@@ -227,7 +227,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
-  import { downloadLink, linkCall, preferredDestination, rememberDestination, type Destination } from "./lib/download-link.svelte";
+  import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
+  import DownloadWhereSource from "./DownloadWhereSource.svelte";
   import RemoteServerSettings from "./RemoteServerSettings.svelte";
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import DeviceSyncSettings from "./DeviceSyncSettings.svelte";
@@ -7887,6 +7888,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   let linkPrompt = $state<{ name: string; resolve: (choice: Destination | null) => void } | null>(null);
   let linkChoice = $state<Destination>("device");
+  let linkSource = $state<DownloadSourceChoice>("best");
   function finishLinkChoice(choice: Destination | null) {
     linkPrompt?.resolve(choice);
     linkPrompt = null;
@@ -7894,13 +7896,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function chooseLinked(items: Track[], kind: "track" | "album" | "playlist", name: string): Promise<AlbumBatchReceipt | null> {
     finishLinkChoice(null);
     linkChoice = preferredDestination();
+    linkSource = preferredLinkedSource();
     const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, resolve });
-    if (choice) rememberDestination(choice);
+    if (choice) { rememberDestination(choice); rememberSource(linkSource); }
     if (choice === "device") return null;
     const receipt: AlbumBatchReceipt = { status: "cancelled", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
     if (!choice) return receipt;
     try {
-      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID() });
+      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID(), sourceProvider: linkSource });
       receipt.status = "accepted";
       setNotice(`Downloading ${name} on ${downloadLink.profile.name}.`);
       void downloadLink.refresh();
@@ -12104,12 +12107,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if linkPrompt}<div class="download-backdrop">
     <dialog use:activateDownloadDialog={() => finishLinkChoice(null)} class="download-dialog" aria-label="Download destination">
       <h3>Download {linkPrompt.name}</h3>
-      <fieldset>
-        <legend>Download to</legend>
-        <label><input type="radio" bind:group={linkChoice} value="device" /> This computer</label>
-        <label><input type="radio" bind:group={linkChoice} value="server" /> On {downloadLink.profile.name}</label>
-      </fieldset>
-      {#if linkChoice === "server"}<p>The server will find a Soulseek source. Follow the import in Downloads.</p>{/if}
+      <DownloadWhereSource bind:destination={linkChoice} bind:source={linkSource} serverName={downloadLink.profile.name ?? "the server"} />
+      {#if linkChoice === "server"}<p>{linkSource === "best" ? "The server picks the best source it has." : `The server looks on ${DOWNLOAD_SOURCES.find(item => item.id === linkSource)?.label}.`} Follow the import in Downloads.</p>{/if}
       <footer><button onclick={() => finishLinkChoice(null)}>Cancel</button>
         <button class="primary" onclick={() => finishLinkChoice(linkChoice)}>{linkChoice === "device" ? "Continue" : "Download"}</button>
       </footer>

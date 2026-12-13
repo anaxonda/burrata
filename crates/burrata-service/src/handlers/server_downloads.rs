@@ -43,12 +43,14 @@ fn output_profile(a: &Value) -> Result<String, CommandError> {
 
 fn source_provider(a: &Value) -> Result<Option<String>, CommandError> {
     let provider = optional_str_arg(a, "sourceProvider", 32)?;
+    // "best" is the user's choice to let the host pick from its source order.
+    let provider = provider.filter(|p| p != "best");
     if let Some(provider) = &provider {
         if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
             .contains(&provider.as_str())
         {
             return Err(CommandError::invalid_argument(
-                "sourceProvider must be monochrome, slskd, youtube, soundcloud or bandcamp",
+                "sourceProvider must be best, monochrome, slskd, youtube, soundcloud or bandcamp",
             ));
         }
     }
@@ -235,7 +237,16 @@ pub fn linked_metadata(a: &Value) -> Result<Value, CommandError> {
             .take(200)
             .collect()
     });
-    let mut args = json!({"tracks":tracks,"kind":kind,"name":name,"destination":"server","sourceProvider":"slskd"});
+    // The sheet's Source choice travels as given (best means the server's own
+    // order); an older client that sends none gets Soulseek, as before.
+    let mut args = json!({"tracks":tracks,"kind":kind,"name":name,"destination":"server"});
+    match source_provider(a)? {
+        Some(provider) => args["sourceProvider"] = json!(provider),
+        None if a.get("sourceProvider").is_none_or(Value::is_null) => {
+            args["sourceProvider"] = json!("slskd")
+        }
+        None => {}
+    }
     if let Some(id) = operation_id(a)? {
         args["operationId"] = json!(id);
     }
@@ -321,6 +332,17 @@ fn linked_payload_is_bounded_and_metadata_only() {
     assert_eq!(v["tracks"][0], json!({"artist":"A","title":"T"}));
     assert_eq!(v["sourceProvider"], "slskd");
     assert!(linked_metadata(&json!({"kind":"track","tracks":[]})).is_err());
+    // The sheet's Source choice is honoured; "best" leaves the choice to the server.
+    let row = json!([{"artist":"A","title":"T"}]);
+    let with = |source: Value| {
+        linked_metadata(&json!({"kind":"track","tracks":row,"sourceProvider":source})).unwrap()
+    };
+    assert_eq!(with(json!("youtube"))["sourceProvider"], "youtube");
+    assert_eq!(with(json!("bandcamp"))["sourceProvider"], "bandcamp");
+    assert!(with(json!("best")).get("sourceProvider").is_none());
+    assert!(
+        linked_metadata(&json!({"kind":"track","tracks":row,"sourceProvider":"napster"})).is_err()
+    );
 }
 
 pub(super) fn call<'a>(

@@ -987,7 +987,7 @@ data commands (read-only):
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
-  download --on-server [--album|--playlist] ID...  use the desktop download link
+  download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -2860,7 +2860,11 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             query("get_playlist", m, Shape::Tracks, true, None)
         }
         "download" => {
-            let opts = parse_opts(rest, &[], &["--on-server", "--album", "--playlist"])?;
+            let opts = parse_opts(
+                rest,
+                &["--source"],
+                &["--on-server", "--album", "--playlist"],
+            )?;
             let album = opts.has("--album");
             let playlist = opts.has("--playlist");
             if !opts.has("--on-server")
@@ -2869,13 +2873,16 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 || (!album && opts.pos.len() != 1)
                 || opts.pos.len() > 500
             {
-                return Err("usage: download --on-server [--album|--playlist] ID...".into());
+                return Err("usage: download --on-server [--source best|slskd|youtube|bandcamp|soundcloud|monochrome] [--album|--playlist] ID...".into());
             }
-            let args = if playlist {
+            let mut args = if playlist {
                 json!({"playlistId":opts.pos[0]})
             } else {
                 json!({"kind":if album{"album"}else{"track"},"trackIds":opts.pos})
             };
+            if let Some(source) = opts.val("--source") {
+                args["sourceProvider"] = json!(source);
+            }
             mutating("download_on_server", args)
         }
         "downloads" if rest == ["--on-server"] => query(
@@ -4423,6 +4430,11 @@ mod tests {
         let call = call_of(&["download", "--on-server", "t"]);
         assert_eq!(call.tool, "download_on_server");
         assert_eq!(call.args, json!({"kind":"track","trackIds":["t"]}));
+        assert_eq!(
+            call_of(&["download", "--on-server", "--source", "youtube", "t"]).args
+                ["sourceProvider"],
+            "youtube"
+        );
         assert_eq!(
             call_of(&["download", "--on-server", "--playlist", "p"]).args["playlistId"],
             "p"
