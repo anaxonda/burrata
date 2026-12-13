@@ -41,7 +41,7 @@ class DebugSafProvider : DocumentsProvider() {
     val dir = f.isDirectory
     c.newRow().add(Document.COLUMN_DOCUMENT_ID, idFor(f)).add(Document.COLUMN_DISPLAY_NAME, if (f == base()) "Burrata test folder" else f.name)
       .add(Document.COLUMN_MIME_TYPE, if (dir) Document.MIME_TYPE_DIR else "audio/wav").add(Document.COLUMN_SIZE, if (dir) null else f.length())
-      .add(Document.COLUMN_LAST_MODIFIED, f.lastModified()).add(Document.COLUMN_FLAGS, 0)
+      .add(Document.COLUMN_LAST_MODIFIED, f.lastModified()).add(Document.COLUMN_FLAGS, if (dir) 0 else Document.FLAG_SUPPORTS_DELETE)
   }
   private val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS)
 
@@ -53,6 +53,11 @@ class DebugSafProvider : DocumentsProvider() {
 
   override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
     documentId == parentDocumentId || documentId.startsWith("$parentDocumentId/")
+
+  override fun deleteDocument(documentId: String) {
+    if (!debuggable()) throw FileNotFoundException("not available")
+    if (!fileFor(documentId).delete()) throw FileNotFoundException("not deleted")
+  }
 
   override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
     if (!debuggable()) throw FileNotFoundException("not available")

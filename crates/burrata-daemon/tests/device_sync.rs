@@ -1709,7 +1709,9 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
     }
     sync_all(&[&phone, &desktop]).await;
     let elapsed = started.elapsed();
-    eprintln!("12,000 entry first sync (three concurrent syncs, local writes, debug build): {elapsed:?}");
+    eprintln!(
+        "12,000 entry first sync (three concurrent syncs, local writes, debug build): {elapsed:?}"
+    );
     // Measured on CI at about 110 s in a debug build with three syncs competing; the bound catches a return to
     // the per-batch full collect (which made this scale with library size times batches), not machine speed.
     assert!(

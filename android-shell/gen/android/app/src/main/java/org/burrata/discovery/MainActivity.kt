@@ -68,8 +68,12 @@ class MainActivity : TauriActivity() {
     val read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
     val write = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     try {
-      // A download folder needs write access; a library folder only reads (some providers refuse write).
-      contentResolver.takePersistableUriPermission(uri, if (pickingLibrary) read else read or write)
+      // A download folder needs write access. A library folder asks for write too, so deleting a track's file
+      // can work; a provider that refuses it still grants plain read access.
+      if (pickingLibrary) {
+        try { contentResolver.takePersistableUriPermission(uri, read or write) }
+        catch (e: Exception) { contentResolver.takePersistableUriPermission(uri, read) }
+      } else contentResolver.takePersistableUriPermission(uri, read or write)
     } catch (e: Exception) { pickingLibrary = false; deliverFolder(""); return@registerForActivityResult }
     val label = StorageExport.folderLabel(uri)
     if (pickingLibrary) {

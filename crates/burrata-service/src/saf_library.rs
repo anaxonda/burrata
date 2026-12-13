@@ -29,6 +29,8 @@ pub trait SafLibraryHost: Send + Sync {
     fn scan(&self, folder_id: &str) -> Result<Vec<SafAudio>, String>;
     /// Release the grant. Library records made from the folder are never deleted by this.
     fn remove(&self, folder_id: &str) -> Result<(), String>;
+    /// Delete a document of a granted folder (the host refuses anything outside the granted folders).
+    fn delete(&self, locator: &str) -> Result<(), String>;
     /// Open a document for reading. The returned file owns a descriptor from the content resolver.
     fn open(&self, locator: &str) -> Result<std::fs::File, String>;
 }
@@ -300,6 +302,14 @@ mod tests {
         }
         fn remove(&self, _: &str) -> Result<(), String> {
             Ok(())
+        }
+        fn delete(&self, locator: &str) -> Result<(), String> {
+            match locator {
+                "doc:good" => {
+                    std::fs::remove_file(self.dir.join("good.wav")).map_err(|e| e.to_string())
+                }
+                _ => Err("document is gone".into()),
+            }
         }
         fn open(&self, locator: &str) -> Result<std::fs::File, String> {
             match locator {

@@ -320,6 +320,16 @@ pub(super) fn call<'a>(
                 let store = ctx.store.clone();
                 let (t, s2, path) = (track_id.clone(), asset_id.clone(), asset.path.clone());
                 blocking(move || -> Result<(), String> {
+                    if let Some(l) = locator.as_ref().filter(|l| l.kind == "saf") {
+                        // A document of a granted folder is deleted through the host, which refuses anything outside.
+                        let host = crate::saf_library::host()
+                            .ok_or("This device has no granted folders")?;
+                        host.delete(&l.locator)?;
+                        burrata_core::local_source::set_saf_missing(&path, true);
+                        store.remove_missing_track_file_record(&t, &s2)?;
+                        store.delete_asset_locator(&s2)?;
+                        return Ok(());
+                    }
                     match (&locator, crate::storage_export::host_exporter()) {
                         (Some(l), Some(exporter)) if exporter.handles(&l.kind) => {
                             exporter.delete(&l.kind, &path, &l.locator)?;

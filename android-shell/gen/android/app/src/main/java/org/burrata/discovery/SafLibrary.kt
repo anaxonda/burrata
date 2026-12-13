@@ -110,6 +110,25 @@ object SafLibrary {
     pfd.detachFd().toString()
   } catch (e: Exception) { "ERR: ${e.message}" }
 
+  /** Delete a document that lies under a granted folder. `ERR: ...` when that is not allowed or fails. */
+  @JvmStatic
+  fun deleteDocument(context: Context, locator: String): String {
+    val app = context.applicationContext
+    val roots = read(app)
+    var inside = false
+    for (i in 0 until roots.length()) {
+      val uri = roots.getJSONObject(i).getString("uri")
+      if (granted(app, uri) && locator.startsWith(uri.trimEnd('/') + "/")) inside = true
+    }
+    if (!inside) return "ERR: not inside a folder you granted"
+    return try {
+      if (android.provider.DocumentsContract.deleteDocument(app.contentResolver, android.net.Uri.parse(locator))) "ok"
+      else "ERR: the folder's provider did not delete it"
+    } catch (e: SecurityException) {
+      "ERR: this folder was granted read-only; grant it again to allow deleting files"
+    } catch (e: Exception) { "ERR: ${e.message}" }
+  }
+
   /** Release the grant and forget the folder. */
   @JvmStatic
   fun remove(context: Context, id: String): String {
