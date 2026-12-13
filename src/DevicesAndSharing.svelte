@@ -61,6 +61,14 @@
   let role = $state<"device" | "remote" | "download">("device");
   let reviewing = $state<{ payload: PairingPayload; fingerprint: string; fromLink: boolean } | null>(null);
   const hub = $derived(sync ? suggestedHub(sync) : null);
+  /** Devices that sync together (a paused link still belongs to the group); servers and plain pairings are listed apart. */
+  const inGroup = (row: DeviceRow) => !row.server && (row.syncing || Boolean(row.blocked));
+  const syncGroup = $derived(rows.filter(inGroup));
+  const pairedOnly = $derived(rows.filter((row) => !inGroup(row)));
+  const lastSynced = (at: string) => {
+    const date = new Date(at);
+    return Number.isNaN(date.getTime()) ? at : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
 
   function syncChoice(next: ShareStatus): void {
     if (!next.portChosen) return void (choice = "auto");
@@ -405,11 +413,7 @@
     </div>
   {/each}
 
-  {#if rows.length === 0}
-    <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
-  {:else}
-    <ul class="devices-list" data-testid="device-list">
-      {#each rows as row (row.key)}
+  {#snippet deviceItem(row: DeviceRow)}
         <li data-testid="device-row">
           <div class="devices-info">
             {#if renaming?.key === row.key}
@@ -422,6 +426,8 @@
               <span class="devices-name">{row.name}</span>
             {/if}
             <span class="devices-status" data-testid="device-status">{row.status}</span>
+            {#if row.peer?.hub}<span class="devices-hub" data-testid="device-hub">Hub (keeps everything in step)</span>{/if}
+            {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Last synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
             {#if row.blocked}
               <span class="devices-blocked" data-testid="device-blocked">{row.blocked.reason}. {row.blocked.waiting}.</span>
               {#if row.blocked.fix === "turnOnSharing"}
@@ -462,8 +468,27 @@
             {/if}
           </div>
         </li>
-      {/each}
-    </ul>
+  {/snippet}
+  {#if rows.length === 0}
+    <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
+  {:else}
+    {#if syncGroup.length}
+      <div class="devices-group" data-testid="sync-group" role="group" aria-label="Syncing together">
+        <h4>Syncing together</h4>
+        <p class="settings-group-hint">This computer and these devices keep the same library and connections.</p>
+        <ul class="devices-list" data-testid="device-list">
+          {#each syncGroup as row (row.key)}{@render deviceItem(row)}{/each}
+        </ul>
+      </div>
+    {/if}
+    {#if pairedOnly.length}
+      <div class="devices-group devices-paired" data-testid="paired-only" role="group" aria-label="Paired, not syncing">
+        <h4>{syncGroup.length ? "Paired only (not syncing)" : "Paired devices"}</h4>
+        <ul class="devices-list" data-testid={syncGroup.length ? "paired-list" : "device-list"}>
+          {#each pairedOnly as row (row.key)}{@render deviceItem(row)}{/each}
+        </ul>
+      </div>
+    {/if}
   {/if}
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
@@ -586,6 +611,10 @@
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
+  .devices-group { border: 1px solid var(--border, #444); border-radius: 10px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+  .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
+  .devices-paired { border-style: dashed; }
+  .devices-hub { font-size: 0.8em; color: var(--accent, #b8ec8c); }
   .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
   .devices-list, .devices-outcomes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
   .devices-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; position: relative; }

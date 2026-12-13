@@ -8,7 +8,7 @@ Layout, top to bottom:
 
 1. **This computer · Visible on your network** with the share switch (`get_network_share`, `set_network_share`). The first
    time, a short alert explains what sharing exposes.
-2. **Your devices**: every paired device (`get_network_share` clients, never guests) and every device-sync link
+2. **Your devices**: syncing devices form one "Syncing together" group (hub marked, last sync, paused reason); the rest are "Paired only". Every paired device (`get_network_share` clients, never guests) and every device-sync link
    (`get_device_sync_status` peers), merged by name into one row each. Status reads "Syncing · Can control this",
    "Paired", "Offline", or, for a link with no pairing record on this computer, "Remote · Syncing" / "Remote · Offline".
    The row menu holds:

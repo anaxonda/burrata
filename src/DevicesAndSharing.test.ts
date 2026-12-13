@@ -67,15 +67,15 @@ describe("Devices and Sharing", () => {
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
   });
 
-  it("lists paired and synced devices in one list with a status line each", async () => {
+  it("lists paired and synced devices with a status line each (syncing ones first, in their group)", async () => {
     standard();
     const target = render();
     await settle();
     const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
     expect(rows).toEqual([
       ["Phone", "Syncing · Can control this"],
-      ["Tablet", "Paired"],
       ["Studio server", "Remote · Syncing"],
+      ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],
     ]);
   });
@@ -256,5 +256,45 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(calls.find((c) => c.command === "set_network_share")!.args).toMatchObject({ enabled: true });
     expect(target.querySelector("[data-testid=device-blocked]")).toBeNull();
+  });
+
+  it("devices that sync together are one group, apart from devices that are only paired", async () => {
+    standard({
+      get_device_sync_status: () => ({ peers: [
+        { peerId: "p1", name: "Studio server", state: "active", categories: ["library"], hub: true, lastSyncAt: "2026-12-13T09:14:00" },
+        { peerId: "p2", name: "Android phone", state: "paused", role: "responder", categories: ["library"], blockedReason: "This computer isn't visible on your network, so the other device can't reach it", blockedFix: "turnOnSharing" },
+      ], incoming: [], outgoing: [] }),
+    });
+    const target = render();
+    await settle();
+    const group = target.querySelector("[data-testid=sync-group]")!;
+    const names = (el: Element) => [...el.querySelectorAll(".devices-name")].map((n) => n.textContent);
+    expect(group.querySelector("h4")!.textContent).toBe("Syncing together");
+    expect(names(group)).toEqual(["Phone", "Studio server", "Android phone"]);
+    expect(group.querySelector("[data-testid=device-hub]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-last-sync]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-blocked]")!.textContent).toContain("isn't visible");
+    const apart = target.querySelector("[data-testid=paired-only]")!;
+    expect(names(apart)).toEqual(["Tablet", "Studio"]);
+    expect(group.contains(apart)).toBe(false);
+  });
+
+  it("turning sync on moves a device into the group and off moves it out", async () => {
+    let tabletSync = false;
+    standard({
+      get_network_share: () => ({ ...base, clients: [phone, { ...tablet, tier: "control", syncAllowed: tabletSync }] }),
+      set_device_sync_access: (args) => { tabletSync = Boolean(args?.allowed); return {}; },
+    });
+    const target = render();
+    await settle();
+    const inGroupNames = () => [...target.querySelectorAll("[data-testid=sync-group] .devices-name")].map((n) => n.textContent);
+    expect(inGroupNames()).not.toContain("Tablet");
+    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input"));
+    await settle();
+    await new Promise((r) => setTimeout(r, 3100));
+    await settle();
+    expect(inGroupNames()).toContain("Tablet");
   });
 });
