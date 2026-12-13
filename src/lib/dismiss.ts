@@ -34,6 +34,8 @@ export function dismissable(node: HTMLElement, options: DismissOptions | (() => 
   };
   const swallowNextClick = (pressed: Node) => {
     stopSwallowing();
+    // A press on the page background has no control underneath to protect.
+    if (pressed === doc.body || pressed === doc.documentElement || pressed === doc) return;
     swallow = (event) => {
       // Only the click that completes this very press: a later, unrelated tap must work.
       if (!(event.target instanceof Node) || !(event.target === pressed || pressed.contains(event.target) || event.target.contains(pressed))) return;
