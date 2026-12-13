@@ -245,6 +245,34 @@ pub fn song(conn: &Connection, account: &str, id: &str) -> Result<Option<Song>, 
     read_song(conn, account, id, true)
 }
 
+/// Songs of the verified server snapshot with this lowercase artist and title.
+/// Used to find a saved track again after the server re-indexed and gave the
+/// same file a new item ID.
+pub fn songs_by_artist_title(
+    conn: &Connection,
+    account: &str,
+    artist_lower: &str,
+    title_lower: &str,
+) -> Result<Vec<Song>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT songs.payload FROM songs JOIN snapshots USING(account)
+             WHERE songs.account=?1 AND songs.artist=?2 AND songs.title=?3
+               AND snapshots.source='server' LIMIT 20",
+        )
+        .map_err(|_| "Could not read the Subsonic catalog")?;
+    let rows = stmt
+        .query_map(params![account, artist_lower, title_lower], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|_| "Could not read the Subsonic catalog")?;
+    rows.map(|row| {
+        let payload = row.map_err(|_| "Could not read the Subsonic catalog")?;
+        serde_json::from_str(&payload).map_err(|_| "Invalid cached Subsonic song".to_string())
+    })
+    .collect()
+}
+
 pub fn catalog_song(conn: &Connection, account: &str, id: &str) -> Result<Option<Song>, String> {
     read_song(conn, account, id, false)
 }
