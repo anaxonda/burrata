@@ -1,5 +1,5 @@
-// Direct app link: the companion talks to a Burrata app's loopback daemon over
-// HTTP (/v1/pair/device, /v1/call) instead of the desktop native-messaging host.
+// Direct app link: the companion talks to a Burrata app's loopback daemon (or a paired Burrata
+// server) over HTTP (/v1/pair/device, /v1/call) instead of the desktop native-messaging host.
 // This is the only transport on browsers without native messaging (Firefox for
 // Android). Only the manual page-import tools are used; the queue-based
 // browser-assisted flows, context menus and YouTube handoff stay desktop-only.
@@ -21,21 +21,29 @@
     constructor(message, code) { super(message); this.code = code || 'FAILED'; }
   }
 
-  // Accepts "7438", "127.0.0.1", "127.0.0.1:7438" or "http://127.0.0.1:7438/".
-  // Loopback over plain HTTP only: the token must never leave the phone/computer.
+  // Accepts "7438", "127.0.0.1", "127.0.0.1:7438", "http://127.0.0.1:7438/" or an https server such
+  // as "https://burrata.example.ts.net:7437". Plain http is for loopback only, so a token never
+  // crosses a network in clear text; a remote Burrata server needs a browser-trusted certificate.
   function normalizeBase(input) {
     let text = String(input ?? '').trim();
     if (!text) text = String(DEFAULT_PORT);
     if (/^\d{1,5}$/.test(text)) text = `127.0.0.1:${text}`;
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) text = `http://${text}`;
     let url;
-    try { url = new URL(text); } catch { throw new LinkError('Enter the app address as 127.0.0.1:7438.', 'INVALID_ARGUMENT'); }
+    try { url = new URL(text); } catch { throw new LinkError('Enter the app address as 127.0.0.1:7438 or https://host:port.', 'INVALID_ARGUMENT'); }
     const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(host)
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(host);
+    if (!((url.protocol === 'http:' && loopback) || (url.protocol === 'https:' && host))
         || url.username || url.password || (url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {
-      throw new LinkError('Only this device (http://127.0.0.1:<port>) can be linked.', 'INVALID_ARGUMENT');
+      throw new LinkError('Use http://127.0.0.1:<port> for this device, or https://host:port for a Burrata server.', 'INVALID_ARGUMENT');
     }
-    return `http://${host}:${url.port || DEFAULT_PORT}`;
+    return `${url.protocol}//${host}:${url.port || (url.protocol === 'https:' ? 443 : DEFAULT_PORT)}`;
+  }
+
+  // The match pattern the browser needs for a base address (patterns ignore the port).
+  function hostPermission(base) {
+    const url = new URL(normalizeBase(base));
+    return `${url.protocol}//${url.hostname}/*`;
   }
 
   async function post(base, path, body, headers, fetcher, timeoutMs) {
@@ -119,5 +127,5 @@
     }
   }
 
-  globalThis.BurrataDaemonTransport = { DEFAULT_PORT, PAIR_PATH, CALL_PATH, TOOLS, LinkError, normalizeBase, pair, callTool, handle };
+  globalThis.BurrataDaemonTransport = { DEFAULT_PORT, PAIR_PATH, CALL_PATH, TOOLS, LinkError, normalizeBase, hostPermission, pair, callTool, handle };
 })();

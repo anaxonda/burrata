@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
+import {execFileSync} from 'node:child_process';
+import {existsSync} from 'node:fs';
 
 const read=path=>readFileSync(new URL(path,import.meta.url),'utf8');
 const commands=new Map(read('../../crates/burrata-service/data/commands.json').split('\n')
@@ -64,8 +66,11 @@ test('app-link transport refuses non-loopback addresses and reports envelope err
   assert.equal(D.normalizeBase(''),'http://127.0.0.1:7438');
   assert.equal(D.normalizeBase('7500'),'http://127.0.0.1:7500');
   assert.equal(D.normalizeBase('http://localhost:7438/'),'http://localhost:7438');
-  for(const bad of ['https://127.0.0.1:7438','http://192.168.1.5:7438','http://example.com','http://user@127.0.0.1:7438','http://127.0.0.1:7438/x'])
-    assert.throws(()=>D.normalizeBase(bad),/Only this device|Enter the app address/);
+  assert.equal(D.normalizeBase('https://burrata.example.ts.net:7437/'),'https://burrata.example.ts.net:7437');
+  assert.equal(D.hostPermission('https://burrata.example.ts.net:7437'),'https://burrata.example.ts.net/*');
+  assert.equal(D.hostPermission('7438'),'http://127.0.0.1/*');
+  for(const bad of ['http://192.168.1.5:7438','http://example.com','http://user@127.0.0.1:7438','http://127.0.0.1:7438/x','https://user:p@example.com','ftp://127.0.0.1'])
+    assert.throws(()=>D.normalizeBase(bad),/Use http|Enter the app address/);
   const refused=async()=>({status:200,text:async()=>JSON.stringify({isError:true,content:[{type:'text',text:'no'}],structuredContent:{error:{code:'UNSUPPORTED',message:'Collection imports are unavailable on this host'}}})});
   await assert.rejects(D.handle({type:'import',snapshot:{}},{base:'http://127.0.0.1:7438',token:'t'},refused),error=>error.code==='UNSUPPORTED'&&/unavailable/.test(error.message));
   await assert.rejects(D.handle({type:'poll'},{base:'http://127.0.0.1:7438',token:'t'},refused),/desktop app browser host/);
@@ -131,4 +136,21 @@ test('both manifests keep host access for the loopback app link and mark Android
   assert.ok(firefox.background.scripts.includes('daemon-transport.js'));
   for(const script of ['../../scripts/build_browser_extension.py','../../scripts/package_managed_provider_extension.mjs'])
     assert.match(read(script),/daemon-transport\.js/,script);
+});
+
+test('one source tree builds both packages: every script background.js loads ships in Firefox and Chromium',()=>{
+  const background=read('../background.js');
+  const loaded=[...background.matchAll(/importScripts\('([\w.-]+)'\)/g)].map(match=>match[1]);
+  assert.ok(loaded.includes('daemon-transport.js'));
+  const firefox=JSON.parse(read('../manifest.json'));
+  const chromium=JSON.parse(read('../manifest.chromium.json'));
+  assert.deepEqual(firefox.background.scripts.filter(name=>name!=='background.js'),loaded.filter(name=>name!=='provider-operations.js'&&name!=='daemon-transport.js').concat('daemon-transport.js').sort((a,b)=>firefox.background.scripts.indexOf(a)-firefox.background.scripts.indexOf(b)));
+  assert.equal(chromium.background.service_worker,'background.js');
+  for(const key of ['permissions','optional_host_permissions','action','content_security_policy'])
+    if(key!=='content_security_policy')assert.deepEqual(chromium[key],firefox[key],`${key} differs between the two manifests`);
+  // Build the Chromium package from the same sources and check every loaded script is in it.
+  execFileSync('python3',['scripts/build_browser_extension.py'],{stdio:'ignore'});
+  for(const name of [...loaded,'background.js','content.js','parsers.js','popup.js','popup.html'])
+    assert.ok(existsSync(new URL(`../../.cache/browser-companion-chromium/${name}`,import.meta.url)),`${name} missing from the Chromium package`);
+  assert.equal(readFileSync(new URL('../../.cache/browser-companion-chromium/daemon-transport.js',import.meta.url),'utf8'),transportSource);
 });

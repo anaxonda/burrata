@@ -13,6 +13,7 @@
   ],
   "optional_host_permissions": [
     "http://127.0.0.1/*",
+    "https://*/*",
     "https://www.beatport.com/*",
     "https://www.traxsource.com/*",
     "https://open.spotify.com/*",

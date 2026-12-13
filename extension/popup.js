@@ -103,8 +103,11 @@ function showAppLink(linked,base){
 appLinkConnect.onclick=async()=>{
   appLinkConnect.disabled=true;appLinkStatus.textContent='Linking…';
   try{
-    // Match patterns ignore the port, so this covers the app's loopback address only.
-    if(!await api.permissions.contains({origins:['http://127.0.0.1/*']})&&!await api.permissions.request({origins:['http://127.0.0.1/*']}))throw new Error('Access to 127.0.0.1 was declined, so the app cannot be reached.');
+    // Match patterns ignore the port. Plain http is for this device only; a server needs https.
+    const address=/^[a-z][a-z0-9+.-]*:\/\//i.test(appLinkAddress.value.trim())||/^\d+$/.test(appLinkAddress.value.trim())?appLinkAddress.value.trim():`http://${appLinkAddress.value.trim()}`;
+    let origin;try{const u=new URL(/^\d+$/.test(address)?`http://127.0.0.1:${address}`:address);origin=`${u.protocol}//${u.hostname}/*`;}catch{throw new Error('Enter the app address as 127.0.0.1:7438 or https://host:port.');}
+    if(!['http://127.0.0.1/*','http://localhost/*','http://[::1]/*'].includes(origin)&&!origin.startsWith('https://'))throw new Error('Use 127.0.0.1 for this device, or https:// for a Burrata server.');
+    if(!await api.permissions.contains({origins:[origin]})&&!await api.permissions.request({origins:[origin]}))throw new Error('Access to that address was declined, so the app cannot be reached.');
     const r=await send({type:'linkApp',base:appLinkAddress.value,code:appLinkCode.value});
     appLinkCode.value='';showAppLink(true,r.linkBase);status.textContent='Burrata app linked. Open a supported page and choose Import current page.';
   }catch(error){appLinkStatus.textContent=error.message||String(error);}

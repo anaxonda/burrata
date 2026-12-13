@@ -1464,7 +1464,11 @@ async fn daemon_snapshot_import_matches_the_shared_host_for_every_supported_site
         .map(|entry| entry.unwrap().path())
         .collect();
     files.sort();
-    assert_eq!(files.len(), 18, "one fixture per supported site and page type: {files:?}");
+    assert_eq!(
+        files.len(),
+        18,
+        "one fixture per supported site and page type: {files:?}"
+    );
     let direct_dir = tempfile::tempdir().unwrap();
     let store =
         burrata_engine::storage_open::open_store(&direct_dir.path().join("library.db")).unwrap();
