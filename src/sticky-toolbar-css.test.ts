@@ -19,6 +19,14 @@ describe("desktop sticky track toolbars", () => {
   it("lets an unpadded scroller (remote playlist detail) opt out of the offset", () => {
     expect(read("./RemotePlaylistDetail.svelte")).toMatch(/\.remote-playlist-detail \{ --sticky-bleed:0px;/);
   });
+  it("a scroller that owns its scroll and has no top padding opts out of the offset too", () => {
+    expect(read("./AlbumDetailView.svelte")).toMatch(/\.album-detail\.owns-scroll \{[^}]*--sticky-bleed: 0px;[^}]*padding-block-start: 0;/);
+  });
+  it("sizes the shared filter field like the bare input it replaced", () => {
+    expect(css).toMatch(/compact-track-filter-bar > \.list-filter/);
+    expect(css).toMatch(/\.table-tools\.compact-tools > \.list-filter/);
+    expect(css).toMatch(/playlist-pinned-tools > \.list-filter/);
+  });
   it("matches the padding of the album page container", () => {
     expect(read("./AlbumDetailView.svelte")).toMatch(/\.album-detail\{[^}]*padding:1rem/);
   });

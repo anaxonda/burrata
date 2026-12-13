@@ -28,6 +28,7 @@
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import TrackList from "./TrackList.svelte";
   import NoteCard from "./NoteCard.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
@@ -447,7 +448,7 @@
   {:else}
   <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
   <div class="track-controls sticky-toolbar compact-track-filter-bar">
-    <input aria-label="Filter tracks" placeholder="Filter tracks" value={filterValue} oninput={event => onFilterChange?.(event.currentTarget.value)} />
+    <ListFilter bind:value={() => filterValue, value => onFilterChange?.(value)} label="Filter tracks" placeholder="Filter tracks" />
     <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
     {#if sortOptions.length}<select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select>{/if}
     {#if onDirectionChange || availabilityOptions.length || onDurationChange}
@@ -491,7 +492,7 @@
   .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
   .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; color: var(--text); }
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
-  .album-detail.owns-scroll { --album-top-inset: 1rem; padding-block-start: 0; }
+  .album-detail.owns-scroll { --album-top-inset: 1rem; --sticky-bleed: 0px; padding-block-start: 0; }
   .album-detail.owns-scroll > :global(.album-hero) { margin-block-start: var(--album-top-inset); }
   @media(max-width:620px) { .album-detail.owns-scroll { --album-top-inset: .7rem; } }
 </style>

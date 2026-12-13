@@ -1,6 +1,7 @@
 <script lang="ts">
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
+  import ListFilter from "./ListFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { createOwnershipVisibility, observeOwnershipCard } from "./lib/ownership-visibility.svelte";
@@ -1024,7 +1025,9 @@
     providerReads.cancelAll(); collectionReads.cancelAll(); void cancelSoulseek(); collectionSoulseekSource = null;
     statuses = Object.fromEntries(Object.keys(statuses).map(id => [id, "Cancelled"]));
   }
+  let resultFilter = $state("");
   const durationFilter = $derived({
+    ...(resultFilter.trim() ? { query: resultFilter } : {}),
     availability: downloadAvailability,
     ...(parseDurationBound(minimumDuration ?? "") !== null ? { minDurationSeconds: parseDurationBound(minimumDuration ?? "")! } : {}),
     ...(parseDurationBound(maximumDuration ?? "") !== null ? { maxDurationSeconds: parseDurationBound(maximumDuration ?? "")! } : {}),
@@ -2262,6 +2265,7 @@
     </div>
       <details class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all"} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
     {#if onQueueTracks}<label class="continue-setting"><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={(event) => setAutoQueueSearchResults(event.currentTarget.checked)} /> Automatically queue newly loaded results</label>{/if}
+    <ListFilter bind:value={resultFilter} compact={phone} label="Filter results" placeholder="Filter results…" />
     {#if !guest}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
     {#if kind === "videos" && searchMode === "online" && activeSourceIds().includes("youtube")}<label>Uploaded <select aria-label="Uploaded since" value={uploadedFilter} onchange={(event) => { uploadedFilter = event.currentTarget.value as UploadedFilter; if (submitted) void runSearch(); }}>{#each UPLOADED_FILTERS as option}<option value={option.id}>{option.label}</option>{/each}</select></label>{/if}
     <label>Min duration <input aria-label="Minimum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={minimumDuration} oninput={(event) => minimumDuration = event.currentTarget.value} /></label>

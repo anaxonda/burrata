@@ -1644,6 +1644,27 @@ describe("SearchPanel", () => {
     expect(instance.playAutomationSearchResult(initial.revision, initial.rows[0]!.occurrenceToken, Number.MAX_SAFE_INTEGER)).toMatchObject({ status });
     expect(onPlay.mock.calls).toEqual(plays ? [[refreshed]] : []);
   });
+  it("narrows loaded search results with the shared filter field", async () => {
+    const mk = (id: string, title: string) => ({ id, provider: "youtube", providerId: id, sourceUrl: `https://youtube.test/watch?v=${id}`, title, artist: "Artist", favorite: false, provenance: {} });
+    const tracks = [mk("f1", "Blue Train"), mk("f2", "Kind of Blue"), mk("f3", "So What")];
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(SearchPanel, { target, props: {
+      initialSources: ["youtube"],
+      availableSources: [{ id: "youtube", name: "YouTube", enabled: true, kinds: ["track"] }],
+      searchSource: async () => ({ sourceId: "youtube", complete: true, results: tracks.map(track => ({ id: track.id, sourceId: "youtube", kind: "track", title: track.title, track })) }),
+    } as never });
+    destroy = () => unmount(instance);
+    const query = target.querySelector<HTMLInputElement>("[aria-label='Search music']")!;
+    query.value = "miles"; query.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const titles = () => [...target.querySelectorAll(".track-title")].map(node => node.textContent?.trim());
+    expect(titles()).toHaveLength(3);
+    const filter = target.querySelector<HTMLInputElement>("[aria-label='Filter results']")!;
+    filter.value = "blue"; filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(titles().sort()).toEqual(["Blue Train", "Kind of Blue"]);
+  });
   it("rejects a prior component's revision when a later search panel remounts", async () => {
     const track = { id:"remount-track", provider:"youtube", providerId:"remount", sourceUrl:"https://youtube.test/watch?v=remount", title:"Remount Song", artist:"Artist", favorite:false, provenance:{} };
     const props = { initialSources:["youtube"], availableSources:[{id:"youtube",name:"YouTube",enabled:true,kinds:["track"]}], searchSource:async()=>({sourceId:"youtube",complete:true,results:[{id:"remount-row",kind:"track",sourceId:"youtube",title:track.title,track}]}) };

@@ -11348,7 +11348,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <section class="history-page" aria-label="Listening history">
         <div class="history-export-action"><button onclick={()=>showPortableHistory=true}>Export history</button></div>
         <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
-          <label class="history-search">Search history<input aria-label="Search playback history" bind:value={historyQuery} placeholder="Track, artist, album or station"/></label>
+          <label class="history-search">Search history<ListFilter bind:value={historyQuery} label="Search playback history" placeholder="Track, artist, album or station" /></label>
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
           <details class="history-advanced-filters">
             <summary class="dropdown-trigger" aria-label="Show history filters">Filters{#if historyProvider || historyStationId || historyFrom || historyTo || historyOrder !== "newest" || historySortField !== "sourceOrder" || historyMinDuration || historyMaxDuration}<span> · active</span>{/if}</summary>
@@ -11614,11 +11614,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {:else}
               <button aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
             {/if}
-            <input
-              bind:value={filter}
-              placeholder="Filter this view…"
-              aria-label="Filter tracks"
-            />
+            <ListFilter bind:value={filter} label="Filter tracks" placeholder="Filter this view…" />
             {#if view === "library"}
               <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
                 <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />

@@ -32,7 +32,7 @@
 <div class="paired-devices" aria-labelledby="paired-devices-title">
   <h3 id="paired-devices-title">Paired devices ({clients.length})</h3>
   {#if clients.length === 0}
-    <p class="settings-group-hint">No device is paired. Use Pair a device from the sharing indicator.</p>
+    <p class="settings-group-hint">No device is paired. Use Pair above.</p>
   {:else}
     <ul>
       {#each clients as client (client.id)}
