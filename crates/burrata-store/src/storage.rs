@@ -4749,7 +4749,8 @@ impl Store {
         // dependency table (a TEMP table on the writer) is reachable from readers:
         // CI showed paging failing with "no such table: local_match_dependencies".
         const READER_PAGING: bool = false;
-        let reader = READER_PAGING && !legacy_writer_materialization && !self.read_connections.is_empty();
+        let reader =
+            READER_PAGING && !legacy_writer_materialization && !self.read_connections.is_empty();
         let conn = if reader {
             self.lock_read_connection()?
         } else {
