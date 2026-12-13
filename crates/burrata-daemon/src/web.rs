@@ -690,6 +690,9 @@ impl Web {
         let url = match setup["state"].as_str() {
             Some("ready" | "needsTrust") => setup["url"].as_str().map(str::to_owned),
             Some("loopback") => self.urls().into_iter().next(),
+            // No resolvable name: link by the LAN address. The daemon's own certificate carries the address and the
+            // link shows its fingerprint, so pairing needs no DNS.
+            Some("unavailable") => lan_first(self.urls()),
             _ => None,
         };
         (url, setup["state"] == "pending")
@@ -2086,6 +2089,29 @@ mod tests {
     }
 
     #[test]
+    fn without_a_resolvable_name_the_browser_link_uses_the_lan_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let web = Web::new(None, dir.path().to_owned(), devices, false);
+        web.set_urls(vec![
+            "https://127.0.0.1:8787".into(),
+            "https://192.168.1.3:8787".into(),
+        ]);
+        web.set_setup(crate::chain::ChainStatus {
+            state: "unavailable".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            web.browser_endpoint(),
+            (Some("https://192.168.1.3:8787".into()), false)
+        );
+        assert_eq!(
+            web.primary_url().as_deref(),
+            Some("https://192.168.1.3:8787")
+        );
+    }
+
+    #[test]
     fn codes_are_single_use_expire_and_lock() {
         let invites = Invitations::default();
         let now = Instant::now();
@@ -2309,4 +2335,14 @@ mod tests {
             assert!(resolve_in(&root, "/link.txt").is_none());
         }
     }
+}
+
+/// The first https address that is not loopback, else the first address.
+fn lan_first(urls: Vec<String>) -> Option<String> {
+    urls.iter()
+        .find(|url| {
+            !url.contains("://127.") && !url.contains("://localhost") && !url.contains("://[::1]")
+        })
+        .or_else(|| urls.first())
+        .cloned()
 }

@@ -114,7 +114,11 @@ fn detection_target(
                 CommandError::invalid_argument("trackId is required when nothing is playing")
             })?,
     };
-    let track = crate::tracks::required_track(&ctx.store, &id)?;
+    let track = if a.get("track").is_some() {
+        super::navigation::listing(&ctx.store, a)?
+    } else {
+        crate::tracks::required_track(&ctx.store, &id)?
+    };
     let key =
         burrata_providers::playing_track_detections::saved_track_detection_key(&ctx.store, &track)
             .ok_or_else(|| {

@@ -11,6 +11,7 @@ use std::{sync::Arc, time::Duration};
 
 pub(super) const NAMES: &[&str] = &[
     "list_remote_playlists",
+    "search_remote_playlists",
     "repair_spotify_durations_public",
     "cancel_public_spotify_duration_repair",
     "public_spotify_duration_repair_running",
@@ -41,6 +42,12 @@ pub(super) const NAMES: &[&str] = &[
     "inspect_source_chapters",
 ];
 
+/// The id a provider read is registered under, so a client can cancel it: the
+/// app's own `requestId` when it sends one, else a fresh one.
+fn read_id(a: &Value) -> Result<String, CommandError> {
+    Ok(optional_str_arg(a, "requestId", 64)?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()))
+}
+
 fn remote_service(
     ctx: &ServiceCtx,
 ) -> Result<Arc<burrata_providers::remote_playlists::RemotePlaylistService>, CommandError> {
@@ -61,13 +68,49 @@ pub(super) fn call<'a>(
                 let provider = str_arg(&a, "provider", 32)?;
                 let owner = optional_str_arg(&a, "ownerId", 256)?;
                 let cursor = optional_str_arg(&a, "cursor", 512)?;
-                serde_json::to_value(
-                    service
-                        .list_playlists(&provider, owner.as_deref(), cursor.as_deref())
-                        .await
-                        .map_err(CommandError::failed)?,
-                )
-                .map_err(|e| CommandError::failed(e.to_string()))?
+                let page = match &ctx.provider_reads {
+                    Some(reads) => {
+                        reads
+                            .run(Some(read_id(&a)?), || async {
+                                service
+                                    .list_playlists(&provider, owner.as_deref(), cursor.as_deref())
+                                    .await
+                            })
+                            .await
+                    }
+                    None => {
+                        service
+                            .list_playlists(&provider, owner.as_deref(), cursor.as_deref())
+                            .await
+                    }
+                }
+                .map_err(CommandError::failed)?;
+                serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
+            }
+            "search_remote_playlists" => {
+                let service = remote_service(ctx)?;
+                let provider = str_arg(&a, "provider", 32)?;
+                let query = str_arg(&a, "query", 256)?;
+                let kind = optional_str_arg(&a, "kind", 32)?;
+                let cursor = optional_str_arg(&a, "cursor", 512)?;
+                let page = match &ctx.provider_reads {
+                    Some(reads) => {
+                        reads
+                            .run(Some(read_id(&a)?), || async {
+                                service
+                                    .search(&provider, &query, kind.as_deref(), cursor.as_deref())
+                                    .await
+                            })
+                            .await
+                    }
+                    None => {
+                        service
+                            .search(&provider, &query, kind.as_deref(), cursor.as_deref())
+                            .await
+                    }
+                }
+                .map_err(CommandError::failed)?;
+                serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "repair_spotify_durations_public" => {
                 require_no_arguments(&a, name)?;
@@ -254,13 +297,18 @@ pub(super) fn call<'a>(
                 let service = remote_service(ctx)?;
                 let artist_id = spotify_id_arg(&a, "artistId")?;
                 let cursor = numeric_spotify_cursor_arg(&a)?;
-                serde_json::to_value(
-                    service
-                        .browse_artist(&artist_id, cursor.as_deref())
-                        .await
-                        .map_err(CommandError::failed)?,
-                )
-                .map_err(|e| CommandError::failed(e.to_string()))?
+                let page = match &ctx.provider_reads {
+                    Some(reads) => {
+                        reads
+                            .run(Some(read_id(&a)?), || async {
+                                service.browse_artist(&artist_id, cursor.as_deref()).await
+                            })
+                            .await
+                    }
+                    None => service.browse_artist(&artist_id, cursor.as_deref()).await,
+                }
+                .map_err(CommandError::failed)?;
+                serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "browse_remote_artist_tracks" => {
                 let service = remote_service(ctx)?;
@@ -271,7 +319,7 @@ pub(super) fn call<'a>(
                     .clone()
                     .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
                 let page = state
-                    .run(Some(uuid::Uuid::new_v4().to_string()), || async {
+                    .run(Some(read_id(&a)?), || async {
                         service
                             .browse_artist_tracks(&artist_id, cursor.as_deref())
                             .await
@@ -322,7 +370,7 @@ pub(super) fn call<'a>(
                     .clone()
                     .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
                 let page = state
-                    .run(Some(uuid::Uuid::new_v4().to_string()), || async {
+                    .run(Some(read_id(&a)?), || async {
                         let settings = ctx.store.settings()?;
                         burrata_providers::youtube_channel::browse_youtube_channel_videos(
                             &owner_id,
@@ -381,7 +429,7 @@ pub(super) fn call<'a>(
                     .clone()
                     .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
                 let result = state
-                    .run(Some(uuid::Uuid::new_v4().to_string()), || async {
+                    .run(Some(read_id(&a)?), || async {
                         service.inspect_spotify_profile_page(&request).await
                     })
                     .await
@@ -404,7 +452,7 @@ pub(super) fn call<'a>(
                     .clone()
                     .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
                 let result = state
-                    .run(Some(uuid::Uuid::new_v4().to_string()), || async {
+                    .run(Some(read_id(&a)?), || async {
                         service.inspect_spotify_artist_page(&request).await
                     })
                     .await
@@ -425,7 +473,7 @@ pub(super) fn call<'a>(
                     .clone()
                     .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
                 let result = state
-                    .run(Some(uuid::Uuid::new_v4().to_string()), || async {
+                    .run(Some(read_id(&a)?), || async {
                         service.inspect_youtube_library_page().await
                     })
                     .await
@@ -448,7 +496,7 @@ pub(super) fn call<'a>(
                 // A distinct guard prevents this diagnostic read from sharing cancellation
                 // state with UI navigation or any other provider read.
                 let result = state
-                    .run(Some(uuid::Uuid::new_v4().to_string()), || async {
+                    .run(Some(read_id(&a)?), || async {
                         service
                             .inspect_youtube_playlist_page(
                                 &request.playlist_id,
@@ -466,13 +514,24 @@ pub(super) fn call<'a>(
                 let provider = str_arg(&a, "provider", 32)?;
                 let playlist_id = str_arg(&a, "playlistId", 2048)?;
                 let cursor = optional_str_arg(&a, "cursor", 2048)?;
-                serde_json::to_value(
-                    service
-                        .browse_playlist(&provider, &playlist_id, cursor.as_deref())
-                        .await
-                        .map_err(CommandError::failed)?,
-                )
-                .map_err(|e| CommandError::failed(e.to_string()))?
+                let page = match &ctx.provider_reads {
+                    Some(reads) => {
+                        reads
+                            .run(Some(read_id(&a)?), || async {
+                                service
+                                    .browse_playlist(&provider, &playlist_id, cursor.as_deref())
+                                    .await
+                            })
+                            .await
+                    }
+                    None => {
+                        service
+                            .browse_playlist(&provider, &playlist_id, cursor.as_deref())
+                            .await
+                    }
+                }
+                .map_err(CommandError::failed)?;
+                serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
             }
             "choose_play_anyway_source" => {
                 let track_id = str_arg(&a, "trackId", 300)?;

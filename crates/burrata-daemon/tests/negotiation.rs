@@ -212,6 +212,10 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         "get_cached_track_album",
         "catalog_artist_corroborate",
         "catalog_artist_suggestions",
+        "match_artist_playback_sources",
+        "list_artist_local_assets_page",
+        "list_release_owned_tracks",
+        "get_autotag_settings",
     ] {
         let denied = net.call(&guest, tool).await;
         assert_eq!(denied["isError"], json!(true), "{tool}");

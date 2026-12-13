@@ -205,11 +205,13 @@ pub fn spawn(
                     "reason":if station_tag_needs_validation {"unchanged_station_tag"} else {"missing_or_quarantined_metadata"},
                     "category":category})
                 );
-                let identified = recognized.ok().and_then(|(track, _note)| track);
-                radio::record_played_radio_identification(
+                // The station tag (or an earlier match) is the established identity within one song;
+                // a fingerprint that drops its mix or version qualifier does not replace it.
+                let identified = radio::adopt_identification(
                     &station.id,
                     generation,
-                    identified.as_ref(),
+                    station_reported.as_ref(),
+                    recognized.ok().and_then(|(track, _note)| track),
                 );
                 metadata = identified.or(station_reported);
             }

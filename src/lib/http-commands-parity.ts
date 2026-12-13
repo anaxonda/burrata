@@ -22,6 +22,8 @@ const adapted = (tool: string, args?: (a: Args) => Args, result?: (r: unknown) =
   ...(args ? { args } : {}),
   ...(result ? { result } : {}),
 });
+/** The arguments are the UI's own; only the result is unwrapped to what the UI reads. */
+const resultOnly = (tool: string, result: (r: unknown) => unknown): ToolMapping => ({ tool, shape: "result", result });
 const field = (name: string) => (result: unknown) => (result as Record<string, unknown> | null)?.[name];
 const pickKeys = (value: unknown, keys: readonly string[]): Args => {
   const source = (value ?? {}) as Args;
@@ -29,6 +31,16 @@ const pickKeys = (value: unknown, keys: readonly string[]): Args => {
 };
 const trackIds = (tracks: unknown): string[] => ((tracks ?? []) as { id: string }[]).map((track) => track.id);
 const idOf = (track: unknown): string | undefined => (track as { id?: string } | undefined)?.id;
+
+/** The track sources `search_tracks` accepts (the app also names chart providers, which only the desktop searches). */
+const SEARCHABLE_TRACK_SOURCES = ["library", "musicbrainz", "youtube", "soundcloud", "bandcamp", "soulseek", "monochrome"];
+
+/**
+ * A listing the server may not have stored (a radio song): its id plus the visible names, so the server resolves a
+ * stored listing by id and otherwise looks the album up by artist, title and album.
+ */
+const LISTING_NAME_KEYS = ["provider", "title", "artist", "album", "version", "durationSeconds", "isrc", "sourceUrl"] as const;
+const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pickKeys(track, LISTING_NAME_KEYS) });
 
 /** The tool's page size limit (`MAX_PAGE`). */
 const MAX_PAGE = 100;
@@ -39,6 +51,39 @@ const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKe
 
 /** UI commands that are also registry tools taking and returning the UI's shapes. */
 export const PARITY_EXACT_TOOLS = [
+  "match_artist_playback_sources",
+  "list_artist_local_assets_page",
+  "list_release_owned_tracks",
+  "catalog_search_verified_playback_links",
+  "inspect_youtube_source",
+  "load_youtube_video_description",
+  "save_library_artist",
+  "remove_library_entity_save",
+  "get_autotag_settings",
+  "save_autotag_settings",
+  "migrate_radio_songs",
+  "get_chart",
+  "identify_playing_track",
+  "cancel_playing_track_identification",
+  "set_loudness_settings",
+  "choose_play_anyway_source",
+  "get_release_setup",
+  "set_radio_recognition",
+  "get_radio_history_setting",
+  "set_radio_history_setting",
+  "poll_radio_station",
+  "local_ownership",
+  "filter_owned_for_download",
+  "list_snapshots",
+  "load_snapshot",
+  "read_analysis_cache_record",
+  "write_analysis_cache_record",
+  "get_musicbrainz_recording_credits",
+  "list_track_prefix",
+  "remote_playlist_connection_status",
+  "retry_autotag",
+  "enrich_import_track",
+  "set_import_playback_mode",
   "preview_local_folder_import",
   "apply_local_folder_import",
   "browse_spotify_track",
@@ -150,71 +195,95 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   ...Object.fromEntries(PARITY_EXACT_TOOLS.map(same)),
 
   // Send listing identities only. The server hydrates provenance and artist evidence.
-  get_cached_track_album: adapted("get_cached_track_album", (a) => ({ trackId: idOf(a.track) })),
-  get_lastfm_top_track_artwork: adapted("get_lastfm_top_track_artwork", (a) => ({ trackId: idOf(a.track) })),
-  remember_track_album_choice: adapted("remember_track_album_choice", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["release"]) })),
-  resolve_recording_metadata: adapted("resolve_recording_metadata", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["releaseRef", "recordingRef"]) })),
-  resolve_track_album: adapted("resolve_track_album", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["requestId", "spotifyOnly"]) })),
-  verify_spotify_album_membership: adapted("verify_spotify_album_membership", (a) => ({ trackId: idOf(a.track), ...pickKeys(a, ["albumId", "requestId"]) })),
+  get_cached_track_album: adapted("get_cached_track_album", (a) => listingRef(a.track)),
+  get_lastfm_top_track_artwork: adapted("get_lastfm_top_track_artwork", (a) => ({ ...listingRef(a.track) })),
+  remember_track_album_choice: adapted("remember_track_album_choice", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["release"]) })),
+  resolve_recording_metadata: adapted("resolve_recording_metadata", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["releaseRef", "recordingRef"]) })),
+  resolve_track_album: adapted("resolve_track_album", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["requestId", "spotifyOnly"]) })),
+  verify_spotify_album_membership: adapted("verify_spotify_album_membership", (a) => ({ ...listingRef(a.track), ...pickKeys(a, ["albumId", "requestId"]) })),
   catalog_artist_corroborate: adapted("catalog_artist_corroborate", (a) => ({ ...pickKeys(a, ["provider", "requestId"]), seed: pickKeys(a.seed, ["artist"]) })),
   lookup_media_context: adapted("lookup_media_context", (a) => ({ request: a.request, confirmed: true })),
 
-  // --- bookmarks (the tools list a saved track by id and page at 100) ---
-  create_track_bookmark: adapted("create_track_bookmark", (a) => ({ trackId: idOf(a.track), positionSeconds: a.positionSeconds, name: a.name })),
-  delete_track_bookmark: adapted("delete_track_bookmark", undefined, field("deleted")),
-  list_track_bookmarks: adapted("list_track_bookmarks", (a) => ({ trackId: idOf(a.track), limit: MAX_PAGE }), field("items")),
-  list_all_track_bookmarks: adapted(
-    "list_track_bookmarks",
-    (a) => ({ query: a.query, limit: Math.min(Number(a.limit ?? 25), MAX_PAGE), offset: a.offset }),
-    (r) => ({ items: (r as { items?: unknown[] }).items ?? [], total: (r as { total?: number }).total ?? 0 }),
-  ),
+  // --- search and save: the tool searches the sources the app lists and answers `{items,...}`; the app reads the tracks ---
+  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
+  // The server saves the tracks its search cached; the app sends the rows it shows.
+  save_library_tracks: exact("save_library_tracks"),
+
+  // A radio song resolves to its catalog recording; the server uses a stored id or the visible names.
+  complete_release_setup: adapted("complete_release_setup", (a) => ({ radioRecognition: a.radioRecognition })),
+  identify_radio_station: adapted("identify_radio_station", (a) => ({ stationId: a.stationId })),
+  get_current_youtube_transcript: adapted("load_youtube_transcript", (a) => ({ videoId: a.videoId })),
+  resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
+
+  // --- search results and library saves: the server holds the rows its searches cached, so the app sends ids ---
+  enrich_search_result: adapted("enrich_search_result", (a) => listingRef(a.track)),
+  prepare_search_result_sources: adapted("prepare_search_result_sources", (a) => ({ trackIds: trackIds(a.tracks) }), field("scheduled")),
+  set_disposition: adapted("set_disposition", (a) => ({ ...listingRef(a.track), value: a.value })),
+  save_library_album: exact("save_library_album"),
+
+  // Detections saved for a recording the app shows (the tool takes the saved track id).
+  get_saved_track_detections: adapted("get_track_detections", (a) => listingRef(a.track)),
+
+  // --- autotag and analysis reads: the tools page their lists at 100 and wrap them in `{items}` ---
+  get_autotag_jobs: adapted("get_autotag_status", () => ({ limit: MAX_PAGE }), field("items")),
+  get_analysis_status: adapted("analysis_status", () => ({ limit: MAX_PAGE }), field("items")),
+  review_autotag_candidate: resultOnly("review_autotag_candidate", field("job")),
+  apply_autotag_review: exact("apply_autotag_review"),
+  apply_recognition_review: exact("review_recognition"),
+
+  // --- imports, playlist sync and download assessment ---
+  request_browser_import: resultOnly("request_browser_import", field("requestId")),
+  preview_portable_playlist_import: exact("preview_portable_playlist_import"),
+  apply_portable_playlist_import: exact("apply_portable_playlist_import"),
+  get_remote_playlist_sync_preview: exact("get_playlist_sync_preview"),
+  apply_remote_playlist_sync_preview: exact("apply_playlist_sync_preview"),
+  refresh_remote_playlist_binding: exact("refresh_remote_playlist"),
+  assess_download_candidate: exact("assess_download_source"),
+  // --- bookmarks (the tools take the UI's own track object and page like the UI) ---
+  create_track_bookmark: exact("create_track_bookmark"),
+  delete_track_bookmark: resultOnly("delete_track_bookmark", field("deleted")),
+  list_track_bookmarks: resultOnly("list_track_bookmarks", field("items")),
+  list_all_track_bookmarks: exact("list_track_bookmarks"),
 
   // --- radio: the tools wrap the station list in `{stations}`; the UI reads the array ---
-  add_custom_radio_station: adapted("add_custom_radio_station", undefined, field("stations")),
-  add_radio_station: adapted("add_radio_station", undefined, field("stations")),
-  edit_radio_station_url: adapted("edit_radio_station_url", undefined, field("stations")),
-  remove_radio_station: adapted("remove_radio_station", undefined, field("stations")),
-  rename_radio_station: adapted("rename_radio_station", undefined, field("stations")),
+  add_custom_radio_station: resultOnly("add_custom_radio_station", field("stations")),
+  add_radio_station: resultOnly("add_radio_station", field("stations")),
+  edit_radio_station_url: resultOnly("edit_radio_station_url", field("stations")),
+  remove_radio_station: resultOnly("remove_radio_station", field("stations")),
+  rename_radio_station: resultOnly("rename_radio_station", field("stations")),
 
   // --- radio recommendations (the tools take a saved track's id, not the whole track) ---
-  get_song_radio: adapted("get_song_radio", (a) => ({ trackId: idOf(a.track), candidate: a.candidate, limit: a.limit })),
-  get_chart_memberships: adapted("get_chart_memberships", undefined, field("memberships")),
-  resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => ({ trackId: idOf(a.track) }), field("candidate")),
-  prepare_download_match_identity: adapted("prepare_download_match_identity", (a) => ({ trackId: idOf(a.track) })),
+  get_song_radio: adapted("get_song_radio", (a) => ({ ...listingRef(a.track), candidate: a.candidate, limit: a.limit })),
+  get_chart_memberships: resultOnly("get_chart_memberships", field("memberships")),
+  resolve_portable_playback_candidate: adapted("resolve_portable_playback_candidate", (a) => listingRef(a.track), field("candidate")),
+  prepare_download_match_identity: exact("prepare_download_match_identity"),
 
   // --- Soulseek, downloads and watches ---
-  save_connections: adapted("save_connections", (a) => (a.update ?? {}) as Args),
-  start_slskd_search: adapted("start_slskd_search", undefined, (r) => ({ id: (r as { searchId?: string }).searchId })),
-  list_download_watches: adapted("list_download_watches", undefined, field("items")),
-  queue_download_watch: adapted("queue_download_watch", (a) => {
-    const request = (a.request ?? {}) as Args;
-    return {
-      trackId: idOf(request.track),
-      outputProfile: request.outputProfile,
-      requiresLossless: request.requiresLossless,
-      playlistContext: request.playlistContext,
-    };
-  }),
+  save_connections: exact("save_connections"),
+  start_slskd_search: resultOnly("start_slskd_search", (r) => ({ id: (r as { searchId?: string }).searchId })),
+  list_download_watches: resultOnly("list_download_watches", field("items")),
+  queue_download_watch: resultOnly("queue_download_watch", field("watch")),
 
   // --- playlists and imports ---
   // `add_to_collection` skips tracks already in the playlist (as `add_tracks_to_playlist` does); `append_playlist_entries` allows repeats.
-  add_to_collection: adapted("add_tracks_to_playlist", (a) => ({ playlistId: a.collectionId, trackIds: trackIds(a.tracks) })),
-  append_playlist_entries: adapted("append_playlist_entries", (a) => ({ playlistId: a.collectionId, trackIds: trackIds(a.tracks) })),
+  add_to_collection: exact("add_to_collection"),
+  append_playlist_entries: exact("append_playlist_entries"),
   // The provider browse commands carry a `requestId` for cancelling a read; the tools take none.
-  list_remote_playlists: adapted("list_remote_playlists", (a) => pickKeys(a, ["provider", "ownerId", "cursor"])),
-  browse_remote_album_tracks: adapted("get_remote_album_tracks", (a) => pickKeys(a, ["albumId", "cursor"])),
-  browse_remote_playlist: adapted("get_remote_playlist", (a) => pickKeys(a, ["provider", "playlistId", "cursor"])),
-  browse_remote_artist: adapted("get_remote_artist", (a) => pickKeys(a, ["artistId", "cursor"])),
-  public_spotify_duration_repair_running: adapted("public_spotify_duration_repair_running", undefined, field("running")),
-  cancel_public_spotify_duration_repair: adapted("cancel_public_spotify_duration_repair", undefined, field("cancelled")),
-  remove_missing_downloads: adapted("remove_missing_downloads", undefined, field("removed")),
-  get_active_backup_job: adapted("get_backup_job", () => ({}), field("job")),
-  list_deleted_collections: adapted("list_deleted_collections", undefined, field("items")),
-  list_remote_playlist_bindings: adapted("list_remote_playlist_bindings", undefined, field("bindings")),
-  browse_remote_artist_tracks: adapted("browse_remote_artist_tracks", (a) => pickKeys(a, ["artistId", "cursor"])),
-  render_portable_playlist_export: adapted("render_portable_playlist_export", undefined, field("text")),
-  render_history_playlist_export: adapted("render_history_playlist_export", undefined, field("text")),
-  list_enrichment_suggestions: adapted("list_enrichment_suggestions", (a) => ({ state: a.status, trackId: a.trackId, limit: a.limit, offset: a.offset })),
+  list_remote_playlists: exact("list_remote_playlists"),
+  search_remote_playlists: exact("search_remote_playlists"),
+  browse_remote_album_tracks: exact("get_remote_album_tracks"),
+  browse_remote_playlist: exact("get_remote_playlist"),
+  browse_remote_artist: exact("get_remote_artist"),
+  public_spotify_duration_repair_running: resultOnly("public_spotify_duration_repair_running", field("running")),
+  cancel_public_spotify_duration_repair: resultOnly("cancel_public_spotify_duration_repair", field("cancelled")),
+  remove_missing_downloads: resultOnly("remove_missing_downloads", field("removed")),
+  get_active_backup_job: resultOnly("get_backup_job", field("job")),
+  list_deleted_collections: resultOnly("list_deleted_collections", field("items")),
+  list_remote_playlist_bindings: resultOnly("list_remote_playlist_bindings", field("bindings")),
+  browse_remote_artist_tracks: exact("browse_remote_artist_tracks"),
+  render_portable_playlist_export: resultOnly("render_portable_playlist_export", field("text")),
+  render_history_playlist_export: resultOnly("render_history_playlist_export", field("text")),
+  list_enrichment_suggestions: exact("list_enrichment_suggestions"),
 
   // --- loudness, waveform and selected analysis ---
   start_loudness_analysis: adapted("start_loudness_analysis", (a) => pickKeys(a, ["assetIds", "interTrackGapsSeconds"]), field("jobId")),
@@ -223,28 +292,42 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   get_local_waveform_analysis: adapted("get_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), (r) => ((r as { cached?: boolean } | null)?.cached === false ? null : r)),
   get_local_waveform_analysis_status: adapted("get_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
   cancel_local_waveform_analysis: adapted("cancel_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
+  get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId })),
+  set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled })),
+  start_selected_stream_analysis: adapted("start_selected_analysis", (a) => ({ kind: "stream", ids: a.trackIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),
+  get_selected_stream_analysis: adapted("get_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
+  cancel_selected_stream_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
   start_selected_asset_analysis: adapted("start_selected_analysis", (a) => ({ kind: "asset", ids: a.assetIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),
   get_selected_asset_analysis: adapted("get_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId })),
   cancel_selected_asset_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId })),
 
   // --- backups (owner): the folder picker and restore stay on the desktop ---
-  create_backup: adapted("create_backup", (a) => ({ includeMedia: (a.options as { includeMedia?: boolean } | undefined)?.includeMedia })),
-  get_backup_job: adapted("get_backup_job", undefined, field("job")),
+  // The app's own `{options}` form; the server saves to its default backup folder (the picker is desktop-only).
+  // The server downloads to the server; a host that auto-waits for Soulseek answers a watch, not a job.
+  enqueue_download: resultOnly("enqueue_download", field("job")),
+  apply_collection_import: exact("apply_collection_import"),
+  update_track: resultOnly("update_track", field("track")),
+  create_backup: exact("create_backup"),
+  get_backup_schedule: exact("get_backup_schedule"),
+  set_backup_schedule: exact("set_backup_schedule"),
+  preview_backup_restore: exact("preview_backup_restore"),
+  get_backup_job: resultOnly("get_backup_job", field("job")),
 
   // --- YouTube support (owner) ---
-  youtube_support_status: adapted("get_youtube_support_status", () => ({})),
-  youtube_support_check: adapted("check_youtube_support_update", (a) => pickKeys(a, ["channel"])),
-  youtube_support_update: adapted("update_youtube_support", (a) => pickKeys(a, ["channel"])),
-  youtube_support_rollback: adapted("rollback_youtube_support", () => ({})),
-  youtube_support_set_auto_update: adapted("set_youtube_support_auto_update", (a) => pickKeys(a, ["enabled"])),
-  youtube_support_diagnose: adapted("diagnose_youtube_support", (a) => pickKeys(a, ["url"])),
+  youtube_support_status: exact("get_youtube_support_status"),
+  youtube_support_check: exact("check_youtube_support_update"),
+  youtube_support_update: exact("update_youtube_support"),
+  youtube_support_rollback: exact("rollback_youtube_support"),
+  youtube_support_set_auto_update: exact("set_youtube_support_auto_update"),
+  youtube_support_diagnose: exact("diagnose_youtube_support"),
 
   // --- music folders: the owner registers, scans and imports by root id (host paths never come back) ---
-  add_directory_browser_root: adapted("add_directory_root", (a) => pickKeys(a, ["path"]), (r) => ({ ...((r as { root?: object })?.root ?? {}), path: "" })),
-  remove_directory_browser_root: adapted("remove_directory_root", (a) => pickKeys(a, ["rootId"])),
-  start_directory_browser_scan: adapted("start_directory_scan", (a) => pickKeys(a, ["rootId"])),
-  get_directory_browser_scan: adapted("get_directory_scan", (a) => pickKeys(a, ["jobId"])),
-  cancel_directory_browser_scan: adapted("cancel_directory_scan", (a) => pickKeys(a, ["jobId"])),
+  // The server does not echo host paths back; the row carries an empty one.
+  add_directory_browser_root: resultOnly("add_directory_root", (r) => ({ ...((r as { root?: object })?.root ?? {}), path: "" })),
+  remove_directory_browser_root: exact("remove_directory_root"),
+  start_directory_browser_scan: exact("start_directory_scan"),
+  get_directory_browser_scan: exact("get_directory_scan"),
+  cancel_directory_browser_scan: exact("cancel_directory_scan"),
 
   // --- lyrics: device playback supplies visibleTrack; omission follows daemon playback ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),
@@ -296,48 +379,31 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
   "desktop playback, capture and live recognition": [
-    "cancel_playing_track_identification", "cancel_selected_stream_analysis", "choose_play_anyway_source",
-    "confirm_managed_provider_account", "detect_playing_track_segment", "enrich_chapters", "get_browser_status",
-    "get_cached_stream_analysis", "get_cached_stream_media_analysis", "get_current_youtube_transcript",
-    "get_musicbrainz_recording_credits", "get_playing_track_detections", "get_radio_history_setting",
-    "get_saved_track_detections", "get_selected_stream_analysis", "identify_playing_track", "identify_radio_station",
-    "poll_radio_station", "redownload_legacy_chapters", "register_chapter_track", "set_loudness_settings",
-    "set_playing_track_detection_enabled", "set_radio_history_setting", "set_radio_recognition",
-    "start_managed_provider_background", "start_managed_provider_login", "start_selected_stream_analysis",
-    "start_stream_media_analysis", "stop_managed_provider_session",
+    "detect_playing_track_segment", "enrich_chapters", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "redownload_legacy_chapters", "register_chapter_track", "start_stream_media_analysis", ],
+  "uses file paths of the machine running Burrata (a web client never holds them)": [
+    "list_assets_for_paths", "list_asset_presence_for_paths",
+  ],
+  "watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported": [
+    "get_browser_status", "playlist_watcher_running",
+  ],
+  "opens a provider sign-in window on the machine running Burrata": [
+    "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
+    "stop_managed_provider_session",
   ],
   "local library and folder management (host paths)": [
     "cancel_directory_browser_sort_availability",
-    "cancel_organize_downloads", "check_downloads_page", "complete_release_setup", "get_chart",
-    "get_directory_browser_sort_availability", "get_organize_downloads",
-    "get_release_setup", "list_artist_local_assets_page", "list_asset_presence_for_paths", "list_assets_for_paths",
-    "list_local_album_matches", "list_release_owned_tracks", "list_snapshots", "list_track_prefix",
-    "load_browser_import", "load_snapshot", "local_ownership", "playlist_watcher_running",
-    "preview_organize_downloads", "preview_unsorted_library_entries", "read_analysis_cache_record",
-    "remove_unsorted_library_entries", "set_local_album_match",
+    "cancel_organize_downloads", "check_downloads_page", "get_directory_browser_sort_availability", "get_organize_downloads",
+    "list_local_album_matches", "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries", "set_local_album_match",
     "start_directory_browser_sort_availability", "start_organize_downloads",
-    "write_analysis_cache_record",
-  ],
+    ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [
-    "apply_autotag_review", "apply_collection_import", "apply_portable_playlist_import",
-    "apply_selected_asset_analysis", "apply_selected_stream_analysis", "enqueue_download", "enrich_import_track",
-    "get_analysis_status", "get_autotag_jobs", "get_backup_schedule", "preview_backup_restore",
-    "preview_portable_playlist_import", "request_browser_import", "retry_autotag", "review_autotag_candidate",
-    "save_library_tracks", "search_tracks", "set_backup_schedule", "set_import_playback_mode",
-    "update_track",
+    "apply_selected_asset_analysis", "apply_selected_stream_analysis",
   ],
-  "not done: no registry tool yet": [
-    "apply_recognition_review", "apply_remote_playlist_sync_preview", "assess_download_candidate",
-    "catalog_search_verified_playback_links", "connect_remote_playlist_provider",
-    "disconnect_remote_playlist_provider", "enrich_search_result", "filter_owned_for_download",
-    "find_soulseek_album_candidates", "get_autotag_settings",
-    "get_playback_waveform", "get_remote_playlist_sync_preview",
-    "import_onetagger_discogs", "inspect_youtube_source", "load_youtube_video_description",
-    "match_artist_playback_sources", "merge_recordings", "prepare_search_result_sources",
-    "preview_import_tracks", "refresh_remote_playlist_binding",
-    "remote_playlist_connection_status", "remove_library_entity_save",
-    "save_autotag_settings", "save_library_album", "save_library_artist", "search_remote_playlists",
-    "set_disposition",
+  "not done: no registry tool yet": [ "connect_remote_playlist_provider",
+    "disconnect_remote_playlist_provider", "find_soulseek_album_candidates",
+    "get_playback_waveform",
+    "import_onetagger_discogs", "merge_recordings",
+    "preview_import_tracks",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

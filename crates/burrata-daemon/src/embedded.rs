@@ -90,6 +90,34 @@ pub struct InviteRequest {
 pub trait ShareControl: Send + Sync {
     fn status(&self) -> Value;
     fn invite(&self, request: InviteRequest) -> Result<Value, String>;
+    /// Remove a paired device by id; its streams end at once.
+    fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String>;
+}
+
+/// Revoke (or, with `dry_run`, plan the revocation of) a paired device. A caller may not remove a
+/// device that holds more authority than it does; local callers (the app itself) have no device in scope.
+fn revoke_paired_device(
+    devices: &tokens::TokenStore,
+    id: &str,
+    dry_run: bool,
+) -> Result<Value, String> {
+    let target = devices
+        .list()?
+        .into_iter()
+        .find(|info| info.id == id)
+        .ok_or_else(|| "No such paired device".to_string())?;
+    let blocked = crate::party::CALLER
+        .try_with(|device| device.tier < target.tier)
+        .unwrap_or(false);
+    if blocked {
+        return Err("this device cannot revoke a device with more access than it has".into());
+    }
+    let summary = json!({"id": target.id, "name": target.name, "tier": target.tier.as_str()});
+    if dry_run {
+        return Ok(json!({"dryRun": true, "wouldRevoke": summary}));
+    }
+    devices.revoke(&target.id)?;
+    Ok(json!({"revoked": summary}))
 }
 
 fn now_unix() -> u64 {
@@ -179,6 +207,22 @@ pub fn share_tool(
             Some(control) => Ok(control.status()),
             None => Err(unsupported("Network sharing")),
         },
+        "revoke_paired_device" => {
+            let object = arguments.as_object();
+            let id = object
+                .and_then(|o| o.get("deviceId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or_else(|| CommandError::invalid_argument("deviceId is required"))?;
+            let dry_run = object
+                .and_then(|o| o.get("dryRun"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            control
+                .ok_or_else(|| unsupported("Paired devices"))?
+                .revoke_device(id, dry_run)
+                .map_err(CommandError::failed)
+        }
         "create_share_invite" => {
             let request = parse_invite_request(arguments)?;
             control
@@ -226,6 +270,26 @@ pub fn qr_svg(text: &str) -> Result<String, String> {
     Ok(format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size} {size}\" shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"QR code\"><rect width=\"{size}\" height=\"{size}\" fill=\"#fff\"/><path d=\"{path}\" fill=\"#000\"/></svg>"
     ))
+}
+
+/// Paired devices as the UI lists them (name, tier, last seen, recently connected).
+fn client_list(devices: &[tokens::TokenInfo]) -> Vec<Value> {
+    let recent = chrono::Utc::now() - chrono::Duration::minutes(5);
+    devices
+        .iter()
+        .map(|d| {
+            let connected = d.last_used_at.is_some_and(|at| at > recent);
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "tier": d.tier.as_str(),
+                "guest": crate::tokens::guest_name(&d.name),
+                "expiresAt": d.expires_at.map(|at| at.timestamp()),
+                "lastUsedAt": d.last_used_at.map(|at| at.timestamp()),
+                "connected": connected,
+            })
+        })
+        .collect()
 }
 
 pub(crate) struct Inner {
@@ -379,22 +443,7 @@ impl ShareControl for Inner {
     fn status(&self) -> Value {
         let setup = self.web.setup();
         let devices = self.devices.list().unwrap_or_default();
-        let recent = chrono::Utc::now() - chrono::Duration::minutes(5);
-        let clients: Vec<Value> = devices
-            .iter()
-            .map(|d| {
-                let connected = d.last_used_at.is_some_and(|at| at > recent);
-                json!({
-                    "id": d.id,
-                    "name": d.name,
-                    "tier": d.tier.as_str(),
-                    "guest": crate::tokens::guest_name(&d.name),
-                    "expiresAt": d.expires_at.map(|at| at.timestamp()),
-                    "lastUsedAt": d.last_used_at.map(|at| at.timestamp()),
-                    "connected": connected,
-                })
-            })
-            .collect();
+        let clients = client_list(&devices);
         let connected = clients.iter().filter(|c| c["connected"] == true).count();
         struct PlainView {
             url: Option<String>,
@@ -445,6 +494,10 @@ impl ShareControl for Inner {
             "party": self.party.is_active(),
             "partyGuests": self.party.guest_count(),
         })
+    }
+
+    fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
+        revoke_paired_device(&self.devices, id, dry_run)
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
@@ -966,13 +1019,18 @@ impl ShareManager {
             plain: Default::default(),
             plain_status: Default::default(),
         });
-        *self.current.write().unwrap() = Some(inner);
+        *self.current.write().unwrap() = Some(inner.clone());
         *active = Some(ActiveShare {
             stop: stop_tx,
             server,
             chain_task,
         });
         drop(active);
+        // Party guests join over plain HTTP on the LAN (no certificate warning); it is on whenever sharing is.
+        // A port that cannot be bound is reported in the sharing status and does not stop sharing.
+        let _ = inner
+            .set_plain_http(true, plain_http::DEFAULT_PLAIN_PORT)
+            .await;
         Ok(self.status())
     }
 
@@ -1055,7 +1113,7 @@ impl ShareControl for ShareManager {
                 "remoteManage": self.remote_manage,
                 "pairedDevices": self.devices.list().map(|d| d.len()).unwrap_or(0),
                 "connected": 0,
-                "clients": [],
+                "clients": client_list(&self.devices.list().unwrap_or_default()),
                 "party": self.party.is_active(),
                 "partyGuests": self.party.guest_count(),
             }),
@@ -1065,10 +1123,43 @@ impl ShareControl for ShareManager {
         status
     }
 
+    fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
+        // Paired devices are listed and revocable whether or not the network listener is up.
+        revoke_paired_device(&self.devices, id, dry_run)
+    }
+
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
         match self.current.read().unwrap().as_ref() {
             Some(inner) => inner.invite(request),
             None => Err("Share on network is off; turn it on first".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod revoke_tests {
+    use super::*;
+
+    #[test]
+    fn a_paired_device_can_be_planned_and_revoked_and_its_token_stops_working() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = tokens::TokenStore::open(dir.path()).unwrap();
+        let (info, token) = devices.create("Test phone", tokens::Tier::Control).unwrap();
+        assert!(devices.authenticate(&token).is_some());
+
+        let plan = revoke_paired_device(&devices, &info.id, true).unwrap();
+        assert_eq!(plan["dryRun"], true);
+        assert!(
+            devices.authenticate(&token).is_some(),
+            "a dry run changes nothing"
+        );
+
+        let done = revoke_paired_device(&devices, &info.id, false).unwrap();
+        assert_eq!(done["revoked"]["name"], "Test phone");
+        assert!(
+            devices.authenticate(&token).is_none(),
+            "the token must stop working"
+        );
+        assert!(revoke_paired_device(&devices, &info.id, false).is_err());
     }
 }

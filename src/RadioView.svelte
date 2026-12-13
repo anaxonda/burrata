@@ -12,6 +12,11 @@
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
   import StationArtwork from "./StationArtwork.svelte";
+  import PhoneListRow from "./PhoneListRow.svelte";
+  import StationLogo from "./StationLogo.svelte";
+  import { directStationLogo } from "./lib/radio-station-art";
+  import { isPhone } from "./lib/phone.svelte";
+  import { radioSecondary } from "./lib/phone-list";
   import ActionMenu from "./ActionMenu.svelte";
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
@@ -266,7 +271,7 @@
       .map(({ item }) => item);
   });
   const selectedStationWebsite = $derived(selectedStation?.homepageUrl || (["main", "mellow", "rock", "global"].includes(selectedStation?.id ?? "") ? selectedStation?.sourceUrl : "") || "");
-  const originalStationFavicon = $derived(selectedStation?.faviconUrl || selectedStation?.favicon || "");
+  const originalStationFavicon = $derived(directStationLogo(selectedStation?.faviconUrl || selectedStation?.favicon));
   const artworkIdentity = $derived(selectedStation ? JSON.stringify([selectedStation.id, selectedStation.streamUrl, originalStationFavicon, selectedStation.homepageUrl]) : "");
   let recoveredArtwork = $state<Record<string, string>>({});
   const artworkRequests = new Set<string>();
@@ -621,9 +626,15 @@
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
   {#if stations.length && !requestedStationId}<nav class="stations" aria-label="Radio stations">
     {#each stations as station (station.id)}
+      {#if isPhone()}
+      <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
+        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} />{/snippet}
+      </PhoneListRow>
+      {:else}
       <button class="station-card" class:active={selectedStationId === station.id} aria-pressed={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
         <span class="station-mark" aria-hidden="true">♫</span><span class="station-copy"><strong>{station.name}</strong><small>{[station.country, station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}</small></span><span class="play-icon" aria-hidden="true">{playingStationId === station.id ? "♫" : playOnStationClick ? "▶" : "›"}</span>
       </button>
+      {/if}
       {#if removable(station)}<button class="danger" aria-label={`Remove ${station.name}`} onclick={() => void removeStation(station)}>Remove</button>{/if}
     {/each}
   </nav>{/if}
@@ -663,7 +674,7 @@
         <p>Only newly identified songs played while listening are added. Repeated songs appear once.</p>
         {#if playlistError}<p role="status">{playlistError}</p>{/if}
       </section>
-      {#if displayedHistoryTracks.length}<TrackList presentation="playlist" selectionContext={`${selectedStationId}:${historyPage}:${historyQuery}`} onAddSelectedToPlaylist={onAddSelectedToPlaylist ? playlistSelectedHistoryTracks : undefined} onQueueSelected={onQueueTracks ? queueSelectedHistoryTracks : undefined} position={(_track, index) => historyPage * historyPageSize + index + 1} tracks={displayedHistoryTracks} listLabel={`${selectedStation.name} listening history`} onPlay={onPlayTrack ? playHistoryTrack : undefined} onDownload={onDownloadTrack ? downloadHistoryTrack : undefined} onFavorite={onFavoriteTrack ? favoriteHistoryTrack : undefined} onNext={onQueueTracks ? track => queueHistoryTrack(track, "next") : undefined} onQueue={onQueueTracks ? track => queueHistoryTrack(track, "append") : undefined} onPlaylist={onAddTrackToPlaylist ? playlistHistoryTrack : undefined} onArtist={artistHistoryTrack} onAlbum={onTrackAlbum ? albumHistoryTrack : undefined} onInfo={onInfoTrack ? infoHistoryTrack : undefined} onContext={onTrackContext ? contextHistoryTrack : undefined} timestamp={historyTimestamp} meta={() => `Via ${selectedStation.name}`} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if currentHistory.length}<p class="radio-empty">No recent tracks match this filter.</p>{:else}<p class="radio-empty">Songs identified while you listen will appear here.</p>{/if}
+      {#if displayedHistoryTracks.length}<TrackList hideNeedsSource presentation="playlist" selectionContext={`${selectedStationId}:${historyPage}:${historyQuery}`} onAddSelectedToPlaylist={onAddSelectedToPlaylist ? playlistSelectedHistoryTracks : undefined} onQueueSelected={onQueueTracks ? queueSelectedHistoryTracks : undefined} position={(_track, index) => historyPage * historyPageSize + index + 1} tracks={displayedHistoryTracks} listLabel={`${selectedStation.name} listening history`} onPlay={onPlayTrack ? playHistoryTrack : undefined} onDownload={onDownloadTrack ? downloadHistoryTrack : undefined} onFavorite={onFavoriteTrack ? favoriteHistoryTrack : undefined} onNext={onQueueTracks ? track => queueHistoryTrack(track, "next") : undefined} onQueue={onQueueTracks ? track => queueHistoryTrack(track, "append") : undefined} onPlaylist={onAddTrackToPlaylist ? playlistHistoryTrack : undefined} onArtist={artistHistoryTrack} onAlbum={onTrackAlbum ? albumHistoryTrack : undefined} onInfo={onInfoTrack ? infoHistoryTrack : undefined} onContext={onTrackContext ? contextHistoryTrack : undefined} timestamp={historyTimestamp} meta={() => `Via ${selectedStation.name}`} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else if currentHistory.length}<p class="radio-empty">No recent tracks match this filter.</p>{:else}<p class="radio-empty">Songs identified while you listen will appear here.</p>{/if}
       {#if historyTotal > historyPageSize}
         <nav class="history-pagination" aria-label="Station history pages" aria-busy={historyBusy}>
           <button disabled={historyPage === 0 || historyBusy} onclick={() => historyPage--}>Previous</button>

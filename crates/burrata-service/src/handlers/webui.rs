@@ -38,6 +38,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_sidebar_layout",
     "get_settings",
     "get_loudness_settings",
+    "set_loudness_settings",
     "get_connections",
     "get_playback_snapshot",
     "get_live_playback_estimates",
@@ -61,6 +62,7 @@ pub(super) const NAMES: &[&str] = &[
     "notes_album_summaries",
     "get_library_track_membership",
     "append_playlist_entries",
+    "add_to_collection",
 ];
 
 const SESSIONS_KEY: &str = "clientSessions.v1";
@@ -220,6 +222,23 @@ fn to_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
 fn safe_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
     let mut value = to_json(value)?;
     strip_file_fields(&mut value);
+    Ok(value)
+}
+
+/// A discovery page keeps every field the result rows carry (a Soulseek row's `directory` and
+/// `source.filename` name files on the remote peer, not on this machine); only the host paths on
+/// each row's embedded `track` are removed.
+pub(crate) fn discovery_page_json(
+    page: burrata_providers::discovery::DiscoveryPage,
+) -> Result<Value, CommandError> {
+    let mut value = to_json(page)?;
+    if let Some(rows) = value.get_mut("results").and_then(Value::as_array_mut) {
+        for row in rows {
+            if let Some(track) = row.get_mut("track") {
+                strip_file_fields(track);
+            }
+        }
+    }
     Ok(value)
 }
 
@@ -603,31 +622,53 @@ pub(super) fn call<'a>(
                         .map_err(failed)?;
                 Ok(json!(saved))
             }
-            "append_playlist_entries" => {
-                let playlist_id = crate::args::str_arg(&a, "playlistId", 300)?;
-                let ids = crate::args::string_array(&a, "trackIds", 500)?;
-                if ids.is_empty() {
-                    return Err(CommandError::invalid_argument("trackIds must not be empty"));
+            "append_playlist_entries" | "add_to_collection" => {
+                // The UI's own arguments: `collectionId` and `tracks`. The
+                // older `playlistId` and `trackIds` still work.
+                let playlist_id = match crate::args::optional_str_arg(&a, "collectionId", 300)? {
+                    Some(id) => id,
+                    None => crate::args::str_arg(&a, "playlistId", 300)?,
+                };
+                let tracks: Vec<Track> = match a.get("tracks") {
+                    Some(value) => parse(value)?,
+                    None => {
+                        let ids = crate::args::string_array(&a, "trackIds", 500)?;
+                        let mut found = Vec::with_capacity(ids.len());
+                        for id in &ids {
+                            found.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(
+                                || {
+                                    CommandError::new(
+                                        ErrorCode::NotFound,
+                                        format!("Track was not found: {id}"),
+                                    )
+                                },
+                            )?);
+                        }
+                        found
+                    }
+                };
+                if tracks.is_empty() {
+                    return Err(CommandError::invalid_argument("tracks must not be empty"));
+                }
+                if tracks.len() > 500 {
+                    return Err(CommandError::invalid_argument(
+                        "At most 500 tracks at a time",
+                    ));
                 }
                 // The app supplies the rule that edits a synced playlist through a personal copy; a headless host edits in place.
                 let edit = ctx.playlist_edit.clone();
+                let unique = name == "add_to_collection";
                 let _guard = ctx.mutations.lock().await;
-                let mut tracks = Vec::with_capacity(ids.len());
-                for id in &ids {
-                    tracks.push(ctx.store.get_track(id).map_err(failed)?.ok_or_else(|| {
-                        CommandError::new(ErrorCode::NotFound, format!("Track was not found: {id}"))
-                    })?);
-                }
                 let store = ctx.store.clone();
                 let appended = tracks.len();
                 let target = tokio::task::spawn_blocking(move || {
-                    let _writer = store.try_library_write()?;
-                    let target = match edit {
-                        Some(edit) => edit.ensure_editable_collection(&store, &playlist_id)?,
-                        None => playlist_id,
-                    };
-                    store.append_playlist_entries(&target, &tracks)?;
-                    Ok::<String, String>(target)
+                    crate::shared::edit_collection_entries(
+                        &store,
+                        edit.as_deref(),
+                        &playlist_id,
+                        &tracks,
+                        unique,
+                    )
                 })
                 .await
                 .map_err(|_| CommandError::failed("The operation did not finish"))?
@@ -689,6 +730,16 @@ pub(super) fn call<'a>(
                     }
                 }
                 Ok(settings)
+            }
+            "set_loudness_settings" => {
+                let settings: burrata_engine::loudness_manager::LoudnessSettings =
+                    parse(a.get("settings").unwrap_or(&Value::Null))?;
+                let _guard = ctx.mutations.lock().await;
+                to_json(
+                    native_or_any(ctx)?
+                        .set_loudness_settings(settings)
+                        .map_err(failed)?,
+                )
             }
             "get_loudness_settings" => {
                 to_json(native_or_any(ctx)?.loudness_settings().map_err(failed)?)
@@ -819,7 +870,7 @@ pub(super) fn call<'a>(
             "poll_search_source" => {
                 let search_id = crate::args::str_arg(&a, "searchId", 300)?;
                 let source_id = crate::args::str_arg(&a, "sourceId", 80)?;
-                safe_json(
+                discovery_page_json(
                     burrata_providers::discovery::poll_search_source(
                         &discovery(ctx),
                         &search_id,
@@ -830,11 +881,26 @@ pub(super) fn call<'a>(
                 )
             }
             "set_favorite" => {
-                let track: Track = parse(a.get("track").unwrap_or(&Value::Null))?;
+                let mut track: Track = parse(a.get("track").unwrap_or(&Value::Null))?;
                 let value = a
                     .get("value")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("value must be a boolean"))?;
+                // A liked radio song is stored as its catalog recording so it plays on every device.
+                if value {
+                    if let crate::radio_song::Resolution::Resolved(catalog) =
+                        crate::radio_song::resolve(
+                            &ctx.store,
+                            &ctx.artists,
+                            &ctx.acquisition,
+                            &ctx.connections,
+                            &track,
+                        )
+                        .await
+                    {
+                        track = *catalog;
+                    }
+                }
                 let _guard = ctx.mutations.lock().await;
                 let store = ctx.store.clone();
                 let acquisition = ctx.acquisition.clone();
@@ -983,5 +1049,42 @@ mod handoff_tests {
         assert!(withdraw_offer(&mut entries, "a", "new"));
         assert!(!live_offer(&entries[0], None, now));
         assert_eq!(entries[0]["session"]["queue"][0]["id"], "track");
+    }
+}
+
+#[cfg(test)]
+mod discovery_shape_tests {
+    use super::*;
+    use burrata_providers::discovery::{DiscoveryPage, DiscoveryResult};
+
+    fn page() -> DiscoveryPage {
+        DiscoveryPage {
+            source_id: "soulseek".into(),
+            results: vec![DiscoveryResult {
+                id: "r1".into(),
+                kind: "track".into(),
+                source_id: "soulseek".into(),
+                title: "Song".into(),
+                subtitle: None,
+                url: None,
+                artwork_url: None,
+                track: None,
+                data: json!({
+                    "peer": "someone",
+                    "directory": "Music/Artist/Album",
+                    "source": {"kind": "soulseek", "username": "someone", "filename": "01 Song.flac"},
+                }),
+            }],
+            next_cursor: None,
+            complete: true,
+            progress: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn discovery_pages_keep_remote_file_names_like_the_typed_result() {
+        let typed = serde_json::to_value(page()).unwrap();
+        assert_eq!(discovery_page_json(page()).unwrap(), typed);
     }
 }

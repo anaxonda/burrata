@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-organize-downloads"
+description = "Enables the get_organize_downloads command without any pre-configured scope."
+commands.allow = ["get_organize_downloads"]
+
+[[permission]]
+identifier = "deny-get-organize-downloads"
+description = "Denies the get_organize_downloads command without any pre-configured scope."
+commands.deny = ["get_organize_downloads"]

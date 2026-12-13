@@ -29,6 +29,7 @@ pub mod remote_http;
 pub mod secrets;
 pub mod service;
 pub mod stream;
+pub mod sync_peers;
 pub mod tailscale;
 pub mod tls;
 pub mod tokens;
@@ -81,6 +82,13 @@ pub struct DaemonConfig {
     pub direct_youtube_streams: bool,
     /// The label for this host when the UI runs on the same device (Android: "This phone").
     pub own_device_label: Option<String>,
+    /// Where downloads go until the user picks a music folder: created and saved when the setting is
+    /// empty (the Android app uses a folder in its own storage so a download works out of the box).
+    pub default_music_directory: Option<PathBuf>,
+    /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
+    pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Android: move finished downloads from `default_music_directory` into shared storage.
+    pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
@@ -103,6 +111,11 @@ pub struct DaemonConfig {
     /// `secrets_file`).
     /// Tests inject an in-memory one so they never touch the real keyring.
     pub credentials: Option<Arc<dyn burrata_providers::connections::CredentialStore>>,
+    /// Name this device shows to sync peers; `None` uses the host name.
+    pub sync_name: Option<String>,
+    /// A hub relays sync between devices and, by default, does not receive
+    /// connection secrets. `None`: a hub unless this is an embedded app.
+    pub sync_hub: Option<bool>,
 }
 
 impl std::fmt::Debug for DaemonConfig {
@@ -125,12 +138,17 @@ impl DaemonConfig {
             start_playback: true,
             direct_youtube_streams: false,
             own_device_label: None,
+            default_music_directory: None,
+            youtube_support_host: None,
+            storage_exporter: None,
             share_toggle: false,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
             secrets_file: None,
             credentials: None,
+            sync_name: None,
+            sync_hub: None,
         }
     }
 }
@@ -264,6 +282,7 @@ pub struct RunningDaemon {
     pub plain_http_addr: Option<SocketAddr>,
     plain_server: Option<JoinHandle<()>>,
     chain_task: Option<JoinHandle<()>>,
+    sync_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
     _lock: File,
 }
@@ -292,6 +311,7 @@ impl RunningDaemon {
         if let Some(task) = self.chain_task {
             task.abort();
         }
+        self.sync_task.abort();
         // Stop the download workers (and wait for them) before the data-dir
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
@@ -399,7 +419,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         eprintln!("burrata-daemon: restore cleanup needs review: {error}");
     }
     let credentials = select_credential_store(&config, &data_dir);
-    let connections = Arc::new(ConnectionManager::with_keyring(store.clone(), credentials));
+    let connections = Arc::new(ConnectionManager::with_keyring(
+        store.clone(),
+        credentials.clone(),
+    ));
     let analysis = Arc::new(AnalysisManager::new(
         events.clone(),
         store.clone(),
@@ -410,6 +433,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    if let Some(exporter) = &config.storage_exporter {
+        burrata_service::storage_export::set_host_exporter(exporter.clone());
+    }
+    if let (Some(exporter), Some(root)) =
+        (&config.storage_exporter, &config.default_music_directory)
+    {
+        downloads.add_hook(Arc::new(burrata_service::storage_export::ExportHook::new(
+            store.clone(),
+            exporter.clone(),
+            root.clone(),
+        )));
+    }
     let artists = Arc::new(ArtistService::new(store.clone())?);
     let autotagger = burrata_engine::autotag::AutoTagger::deferred(
         events.clone(),
@@ -569,6 +604,29 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
         store.clone(),
     ));
+    let device_sync = burrata_service::device_sync::DeviceSyncService::new(
+        store.clone(),
+        Arc::new(sync_peers::StoredPeerDirectory::new(
+            &data_dir,
+            credentials.clone(),
+        )),
+        Arc::new(sync_peers::CredentialSecrets(credentials.clone())),
+        Arc::new(
+            burrata_service::device_sync::connections::BuiltinConnections {
+                store: store.clone(),
+                manager: connections.clone(),
+                sign_ins: None,
+            },
+        ),
+        config.sync_name.clone().unwrap_or_else(|| {
+            std::env::var("HOSTNAME").unwrap_or_else(|_| "Burrata server".into())
+        }),
+        config.sync_hub.unwrap_or(!config.share_toggle),
+    );
+    let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(
+        history.clone(),
+    )));
+    let sync_task = device_sync.spawn();
     let ctx = ServiceCtx {
         store,
         acquisition,
@@ -598,14 +656,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         downloads,
         ui_bridge: None,
         discovery: Some(discovery),
-        youtube_support: Some(Arc::new(
-            burrata_service::youtube_host::ManagedYouTubeSupport::of(youtube_support.clone()),
-        )),
+        youtube_support: Some(match config.youtube_support_host.clone() {
+            Some(host) => host,
+            None => Arc::new(burrata_service::youtube_host::ManagedYouTubeSupport::of(
+                youtube_support.clone(),
+            )),
+        }),
         directory_browser: Some(directory_browser),
         analysis_jobs: Some(Arc::new(burrata_service::analysis_jobs::AnalysisJobs::new())),
         backups: Some(backup_service),
         playback,
         playback_frontend,
+        device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
     // --remote-manage) also turns the manage permission switch on; without it
@@ -616,6 +678,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
+    device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
     let ui_dir = config
         .web_ui
         .clone()
@@ -829,7 +892,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     }
 
     // Restore only after every fallible startup step, under the host lease.
-    let settings = service.ctx.store.settings()?;
+    let mut settings = service.ctx.store.settings()?;
+    if let Some(default_dir) = &config.default_music_directory {
+        // Also repair a value saved by an earlier build: the unresolved spelling of the same folder.
+        let stored = settings.music_directory.trim();
+        if stored.is_empty() || std::path::Path::new(stored) == default_dir.as_path() {
+            std::fs::create_dir_all(default_dir)
+                .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
+            // The download code refuses a path that crosses a symlink (Android's /data/user/0 is one),
+            // so keep the resolved location.
+            let resolved = std::fs::canonicalize(default_dir)
+                .map_err(|e| format!("cannot resolve {}: {e}", default_dir.display()))?;
+            settings.music_directory = resolved.to_string_lossy().into_owned();
+            service
+                .ctx
+                .store
+                .save_settings(&settings)
+                .map_err(|e| e.to_string())?;
+        }
+    }
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
     burrata_providers::verification_staging::inventory_interrupted(
         &service.ctx.store,
@@ -885,6 +966,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         plain_http_addr,
         plain_server,
         chain_task,
+        sync_task,
         share_manager,
         _lock: lock,
     })

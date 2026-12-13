@@ -43,6 +43,89 @@ fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, CommandError> 
 fn unavailable(_: impl std::fmt::Display) -> CommandError {
     CommandError::failed("Catalog lookup unavailable")
 }
+/// The listing a navigation tool works on: the saved or cached listing named by
+/// `trackId`, else (a radio song or other row the server has never stored) a
+/// transient listing built from the visible names only. It carries no ids,
+/// paths or provenance, so lookups run on artist, title and album alone.
+pub(super) fn listing(
+    store: &burrata_store::storage::Store,
+    a: &Value,
+) -> Result<burrata_core::models::Track, CommandError> {
+    let id = a
+        .get("trackId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    if let Some(id) = id {
+        match required_track(store, id) {
+            Ok(mut track) => {
+                // A radio song is stored from the station feed, which may lack the album the client shows.
+                if track
+                    .album
+                    .as_deref()
+                    .is_none_or(|album| album.trim().is_empty())
+                {
+                    track.album = a
+                        .pointer("/track/album")
+                        .and_then(Value::as_str)
+                        .map(|v| v.trim().chars().take(512).collect::<String>())
+                        .filter(|v| !v.is_empty());
+                }
+                return Ok(track);
+            }
+            Err(error) if a.get("track").is_none() => return Err(error),
+            Err(_) => {}
+        }
+    }
+    let named = a
+        .get("track")
+        .and_then(Value::as_object)
+        .ok_or_else(|| CommandError::invalid_argument("trackId or track is required"))?;
+    let text = |key: &str| {
+        named
+            .get(key)
+            .and_then(Value::as_str)
+            .map(|v| v.trim().chars().take(512).collect::<String>())
+            .filter(|v| !v.is_empty())
+    };
+    let (Some(title), Some(artist)) = (text("title"), text("artist")) else {
+        return Err(CommandError::invalid_argument(
+            "track needs a title and an artist",
+        ));
+    };
+    let provider = match named.get("provider").and_then(Value::as_str) {
+        Some("radio_song") => "radio_song",
+        Some("youtube") => "youtube",
+        Some("soundcloud") => "soundcloud",
+        _ => "unknown",
+    };
+    Ok(burrata_core::models::Track {
+        id: id.map(str::to_owned).unwrap_or_else(|| {
+            format!(
+                "transient:{}",
+                burrata_core::matching::normalize(&format!("{artist} {title}")).replace(' ', "-")
+            )
+        }),
+        source_url: if matches!(provider, "youtube" | "soundcloud") {
+            text("sourceUrl")
+                .filter(|url| url.starts_with("https://"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        },
+        provider: provider.into(),
+        title,
+        artist,
+        album: text("album"),
+        version: text("version"),
+        isrc: text("isrc")
+            .filter(|v| v.len() <= 12 && v.bytes().all(|b| b.is_ascii_alphanumeric())),
+        duration_seconds: named
+            .get("durationSeconds")
+            .and_then(Value::as_f64)
+            .filter(|d| d.is_finite() && *d > 0.0),
+        ..Default::default()
+    })
+}
 fn spotify_id(id: &str) -> bool {
     id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
@@ -115,7 +198,7 @@ pub(super) fn call<'a>(
 }
 async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandError> {
     let text = |key| str_arg(&a, key, 512);
-    let track = || required_track(&ctx.store, &text("trackId")?);
+    let track = || listing(&ctx.store, &a);
     let spotify = |key| {
         text(key).and_then(|id| {
             if spotify_id(&id) {
@@ -130,9 +213,9 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
     Ok(match name {
         "get_cached_track_album" => {
             let store = ctx.store.clone();
-            let id = text("trackId")?;
+            let request = a.clone();
             return tokio::task::spawn_blocking(move || {
-                let t = required_track(&store, &id)?;
+                let t = listing(&store, &request)?;
                 Ok(json!(album::cached_lookup(&store, &t).map_err(unavailable)?))
             })
             .await

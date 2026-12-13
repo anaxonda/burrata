@@ -123,6 +123,17 @@ pub trait CollectionImportHost: Send + Sync {
         store: &burrata_store::storage::Store,
         preview_id: &str,
     ) -> Result<Value, String>;
+    /// Applies a preview and appends its reviewed tracks to a chosen playlist,
+    /// optionally under a folder and section.
+    fn apply_with_destination(
+        &self,
+        store: &burrata_store::storage::Store,
+        preview_id: &str,
+        destination_collection_id: Option<&str>,
+        duplicate_policy: Option<&str>,
+        folder_path: Option<&str>,
+        section_name: Option<&str>,
+    ) -> Result<Value, String>;
     fn retry<'a>(
         &'a self,
         store: &'a burrata_store::storage::Store,

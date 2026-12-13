@@ -16,6 +16,20 @@ let suppress = 0;
 let current = 0; // index of the history entry we believe we are on
 let pageBack: { canGoBack: () => boolean; goBack: () => void } | null = null;
 
+/** One physical gesture can reach us twice (the OS back gesture and the in-page edge swipe): drop the second. */
+const GESTURE_DEDUPE_MS = 700;
+let lastPageStepAt = -Infinity;
+let lastPageStepSource: "swipe" | "history" = "history";
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+/** Call before an in-page step back that does not come through history (edge swipe). False: a step just happened, skip it. */
+export function claimPageStep(source: "swipe" | "history" = "swipe"): boolean {
+  const t = now();
+  // Only the other input path is a duplicate; two quick gestures on the same path are two steps.
+  if (source !== lastPageStepSource && t - lastPageStepAt < GESTURE_DEDUPE_MS) return false;
+  lastPageStepAt = t; lastPageStepSource = source;
+  return true;
+}
+
 const stateIndex = (state: unknown): number => {
   const value = (state as Record<string, unknown> | null)?.[KEY];
   return typeof value === "number" ? value : 0;
@@ -47,7 +61,7 @@ function onPopState(event: PopStateEvent) {
     return;
   }
   // No sheet above: step back through pages, then re-arm the sentinel entry.
-  if (landed === 0 && pageBack?.canGoBack()) { pageBack.goBack(); push(); }
+  if (landed === 0 && pageBack?.canGoBack()) { if (claimPageStep("history")) pageBack.goBack(); push(); }
 }
 
 /** Start handling back gestures; `pageBack` steps back through in-app pages. Idempotent. */
@@ -73,13 +87,19 @@ export function pushLayer(close: () => void): () => void {
   return () => {
     const at = stack.indexOf(layer);
     if (at < 0) return; // already closed by the back gesture
-    if (at === stack.length - 1 && layer.index === current) { stack.pop(); stepBackSilently(); }
-    else layer.dead = true; // buried: its entry is skipped when back reaches it
+    if (at === stack.length - 1 && layer.index === current) {
+      stack.pop();
+      // Layers released earlier while buried left dead entries just below: unwind them in the same traversal.
+      let steps = 1;
+      while (stack.length && stack[stack.length - 1]!.dead && stack[stack.length - 1]!.index === layer.index - steps) { stack.pop(); steps += 1; }
+      suppress += 1;
+      history.go(-steps);
+    } else layer.dead = true; // buried: its entry is skipped when back reaches it
   };
 }
 
 /** Test hook. */
 export function resetBackStackForTests() {
   if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
-  stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
+  lastPageStepAt = -Infinity; lastPageStepSource = "history"; stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
 }

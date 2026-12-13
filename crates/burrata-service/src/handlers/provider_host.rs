@@ -166,7 +166,12 @@ pub(super) fn call<'a>(
                 json!({"job":autotag_host(ctx)?.review(&str_arg(&a,"assetId",300)?,&str_arg(&a,"providerId",300)?).map_err(CommandError::failed)?})
             }
             "apply_autotag_review" => {
-                let fields = string_array(&a, "fieldKeys", 3)?;
+                // No field keys applies the review as it stands, as the app's own call does.
+                let fields = if a.get("fieldKeys").is_some_and(|v| !v.is_null()) {
+                    string_array(&a, "fieldKeys", 3)?
+                } else {
+                    Vec::new()
+                };
                 let mut value = autotag_host(ctx)?
                     .apply_review(&str_arg(&a, "assetId", 300)?, &fields)
                     .await

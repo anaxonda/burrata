@@ -420,7 +420,7 @@ describe("LibrarySidebar provider presets", () => {
     expect(settings).not.toBeNull();
     expect(settings.title).toBe("Settings");
     expect(settings.classList.contains("active")).toBe(true);
-    expect(settings.querySelector("span")?.getAttribute("aria-hidden")).toBe("true");
+    expect(settings.querySelector("svg, span")?.getAttribute("aria-hidden")).toBe("true");
     expect(target.querySelector(".sidebar-scroll-end")).toBeNull();
     settings.click();
     expect(onSettings).toHaveBeenCalledTimes(1);

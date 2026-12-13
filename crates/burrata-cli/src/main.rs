@@ -954,6 +954,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--album|--playlist] ID...  use the desktop download link
   downloads [--on-server]     download jobs or linked operations
   settings get [key]          app settings (host paths hidden), or one setting
@@ -2860,6 +2861,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "radio" => parse_radio(rest, g)?,
+        "sync" => parse_sync(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
@@ -3007,6 +3009,155 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
     })
 }
 
+/// `burrata sync start|status|accept|decline|confirm|now|stop|remove|restore|use-connections`.
+/// A code given on the command line is visible to other users in `ps`: it is
+/// still accepted, with a warning. Without it, the code is read from stdin
+/// (a pipe, or typed at a prompt).
+fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
+    if let Some(value) = arg {
+        eprintln!("warning: {what} on the command line can be seen by other users; omit it to be asked instead");
+        return Ok(value.clone());
+    }
+    use std::io::{IsTerminal, Write};
+    if std::io::stdin().is_terminal() {
+        eprint!("Enter {what}: ");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| format!("could not read {what}"))?;
+    let line = line.trim().to_owned();
+    if line.is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    Ok(line)
+}
+
+fn parse_sync(rest: &[String]) -> Result<Action, String> {
+    let sub = rest.first().map(|s| s.as_str());
+    let tail = if rest.is_empty() { rest } else { &rest[1..] };
+    let step = |action: &str, extra: Value| {
+        let mut args = json!({"action": action});
+        if let (Some(map), Some(more)) = (args.as_object_mut(), extra.as_object()) {
+            map.extend(more.clone());
+        }
+        mutating("start_device_sync", args)
+    };
+    Ok(match sub {
+        None | Some("status") => {
+            parse_opts(tail, &[], &[])?;
+            query(
+                "get_device_sync_status",
+                Map::new(),
+                Shape::Record,
+                false,
+                None,
+            )
+        }
+        Some("start") => {
+            let o = parse_opts(tail, &["--categories"], &["--dry-run"])?;
+            let peer = o
+                .pos
+                .first()
+                .ok_or("sync start needs a paired device name")?;
+            let mut args = json!({"action": "request", "peer": peer});
+            if let Some(list) = o.val("--categories") {
+                args["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            if o.flags.contains("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("start_device_sync", args)
+        }
+        Some("accept") | Some("decline") => {
+            let o = parse_opts(tail, &["--categories"], &[])?;
+            let mut extra = json!({});
+            if let Some(peer) = o.pos.first() {
+                extra["peer"] = json!(peer);
+            }
+            if let Some(list) = o.val("--categories") {
+                extra["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            step(sub.unwrap_or("accept"), extra)
+        }
+        Some("confirm") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let Some(peer) = o.pos.first() else {
+                return Err(
+                    "sync confirm needs a device name (the code is read from stdin)".into(),
+                );
+            };
+            let code = secret_arg(o.pos.get(1), "the confirmation code")?;
+            step("confirm", json!({"peer": peer, "code": code}))
+        }
+        Some("pair") => {
+            let o = parse_opts(tail, &["--fingerprint"], &[])?;
+            let (Some(address), Some(code)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err(
+                    "sync pair needs the other device's address and its pairing code".into(),
+                );
+            };
+            let mut extra = json!({"address": address, "code": code});
+            if let Some(fp) = o.val("--fingerprint") {
+                extra["fingerprint"] = json!(fp);
+            }
+            step("pairPeer", extra)
+        }
+        Some("approve") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "approveDevice",
+                json!({"peer": o.pos.first().ok_or("sync approve needs a device id or key fingerprint")?}),
+            )
+        }
+        Some("allow-hub") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let Some(hub) = o.pos.first() else {
+                return Err("sync allow-hub needs a hub and the providers to allow".into());
+            };
+            step(
+                "allowHub",
+                json!({"peer": hub, "providers": o.pos.iter().skip(1).collect::<Vec<_>>()}),
+            )
+        }
+        Some("forget-removal") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "forgetRemoval",
+                json!({"peer": o.pos.first().ok_or("sync forget-removal needs a device")?}),
+            )
+        }
+        Some("now") => step("syncNow", json!({})),
+        Some("remove") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "removeDevice",
+                json!({"peer": o.pos.first().ok_or("sync remove needs a device")?}),
+            )
+        }
+        Some("restore") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let (Some(kind), Some(key)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err("sync restore needs a kind and a key (see sync status, trash)".into());
+            };
+            step("restore", json!({"kind": kind, "key": key}))
+        }
+        Some("use-connections") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step("useConnections", json!({"providers": o.pos}))
+        }
+        Some("stop") => {
+            let o = parse_opts(tail, &[], &[])?;
+            mutating(
+                "stop_device_sync",
+                json!({"peer": o.pos.first().ok_or("sync stop needs a device")?}),
+            )
+        }
+        Some(other) => return Err(format!("unknown sync subcommand: {other}")),
+    })
+}
+
 fn parse_radio(rest: &[String], g: &Globals) -> Result<Action, String> {
     let sub = rest.first().map(|s| s.as_str());
     let tail = if rest.is_empty() { rest } else { &rest[1..] };
@@ -3061,22 +3212,40 @@ fn parse_radio(rest: &[String], g: &Globals) -> Result<Action, String> {
 /// Read credentials permit cache writes. The CLI's --read-only flag excludes them.
 const CACHING_TOOLS: &[&str] = &[
     "browse_soulseek_directory",
+    "browse_spotify_track",
+    "catalog_artist_corroborate",
+    "catalog_artist_crosswalk",
+    "catalog_artist_suggestions",
+    "catalog_search_identity_links",
+    "catalog_search_release_links",
     "discover_music",
     "get_artist_profile",
     "get_artist_top_tracks",
     "get_artist_tracks",
+    "get_chart",
+    "get_lastfm_top_track_artwork",
     "get_lyrics",
     "get_release_tracks",
     "get_song_radio",
     "get_track_details",
     "inspect_source_chapters",
+    "lookup_recording_artwork",
     "prepare_bandcamp_playback_source",
     "prepare_download_match_identity",
     "prepare_playback_catalog_identity",
     "prepare_spotify_recording_crosswalk",
+    "read_analysis_cache_record",
+    "resolve_artist_biography_entities",
+    "resolve_bandcamp_artist_alias",
+    "resolve_classical_work_composer",
+    "resolve_radio_station_artwork",
+    "resolve_radio_station_artwork_large",
+    "resolve_recording_metadata",
+    "resolve_track_album",
     "search_audio_sources",
     "search_source",
     "search_tracks",
+    "verify_spotify_album_membership",
 ];
 
 /// Registered read tools without the CacheWrite effect. Unknown tools fail closed.
@@ -3086,8 +3255,10 @@ const PURE_READ_TOOLS: &[&str] = &[
     "browse_directory",
     "browse_remote_artist_tracks",
     "browse_youtube_channel_videos",
+    "cached_spotify_artist_ref",
     "cancel_slskd_search",
     "capture_main_ui",
+    "catalog_search_verified_playback_links",
     "check_dependencies",
     "check_library_files",
     "check_youtube_support_update",
@@ -3096,6 +3267,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "download_jobs",
     "estimate_backup",
     "explain_playback_failure",
+    "filter_owned_for_download",
     "find_download_candidates",
     "get_acquisition_preferences",
     "get_app_status",
@@ -3106,9 +3278,11 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_artist_releases",
     "get_asset_by_id",
     "get_automation_audit",
+    "get_autotag_settings",
     "get_autotag_status",
     "get_backup_job",
     "get_backup_schedule",
+    "get_cached_track_album",
     "get_capabilities",
     "get_catalog_release_download_status",
     "get_changes",
@@ -3127,6 +3301,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_loudness_settings",
     "get_managed_provider_session_status",
     "get_managed_slskd_download_settings",
+    "get_musicbrainz_recording_credits",
     "get_notes",
     "get_organize_downloads",
     "get_party_state",
@@ -3141,9 +3316,11 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_playlist_mirror_options",
     "get_playlist_preferences",
     "get_playlist_sync_preview",
+    "get_radio_history_setting",
     "get_radio_playlist_option",
     "get_radio_song_track",
     "get_release_editions",
+    "get_release_setup",
     "get_relocate_assets_undo",
     "get_remote_album_tracks",
     "get_remote_artist",
@@ -3163,6 +3340,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_waveform_analysis",
     "get_youtube_support_status",
     "get_youtube_transcript",
+    "identify_radio_station",
     "inspect_audio_source",
     "inspect_backup",
     "inspect_native_output",
@@ -3175,6 +3353,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "inspect_youtube_playlist_page",
     "library_stats",
     "lidarr_album_status",
+    "list_artist_local_assets_page",
     "list_assets",
     "list_assets_by_ids",
     "list_backups",
@@ -3197,28 +3376,39 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_radio_playlist_targets",
     "list_radio_stations",
     "list_recent_failures",
+    "list_release_owned_tracks",
     "list_remote_playlist_bindings",
     "list_remote_playlists",
     "list_search_sources",
+    "list_snapshots",
     "list_track_bookmarks",
     "list_track_files",
     "list_track_files_for_recordings",
     "list_track_info_files",
+    "list_track_prefix",
     "list_tracks",
     "list_tracks_page",
+    "load_snapshot",
+    "load_youtube_transcript",
+    "load_youtube_video_description",
+    "local_ownership",
+    "match_artist_playback_sources",
     "notes_album_summaries",
     "notes_markers",
     "playback_state",
     "poll_music_search",
+    "poll_radio_station",
     "poll_search_source",
     "preview_artist_links",
     "preview_backup_restore",
     "preview_history_playlist_export",
+    "preview_local_folder_import",
     "preview_organize_downloads",
     "preview_portable_playlist_export",
     "preview_relocate_assets",
     "public_spotify_duration_repair_running",
     "query_tracks",
+    "remote_playlist_connection_status",
     "render_history_playlist_export",
     "render_portable_playlist_export",
     "resolve_any",
@@ -3231,11 +3421,14 @@ const PURE_READ_TOOLS: &[&str] = &[
     "search_playback_history",
     "search_radio_stations",
     "search_remote_playlist_writeback_candidates",
+    "search_remote_playlists",
     "start_slskd_search",
     "test_connections",
     "ui_list_library_entities",
     "ui_list_tracks_page",
     "wait_for",
+    "poll_radio_station",
+    "identify_radio_station",
 ];
 
 /// Tools that change app state; refused client-side under `--read-only`.

@@ -1,0 +1,283 @@
+//! Connections category: what leaves a device, what the receiver does with it.
+//!
+//! Secrets exist in plaintext only inside [`ConnItem`] on the sending device
+//! (just before sealing) and on the receiving device (just after opening, on
+//! the way into the platform secret store). `ConnItem`'s `Debug` is redacted.
+use crate::BoxFuture;
+use burrata_providers::connections::{ConnectionManager, ConnectionUpdate};
+use burrata_store::storage::Store;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+#[derive(Clone, PartialEq)]
+pub struct ConnItem {
+    /// `slskd`, `discogs`, `lastfm`, `acoustid`, `lidarr`, `spotify`, `jellyfin`, `navidrome`.
+    pub provider: String,
+    pub secret: String,
+    /// Non-secret settings (server URL, user name).
+    pub settings: Value,
+}
+
+impl std::fmt::Debug for ConnItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnItem")
+            .field("provider", &self.provider)
+            .field("secret", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for ConnItem {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.secret.zeroize();
+    }
+}
+
+impl ConnItem {
+    pub fn to_plain_json(&self) -> Vec<u8> {
+        let value =
+            json!({"provider": self.provider, "secret": self.secret, "settings": self.settings});
+        // The JSON text is written straight into one buffer the caller zeroizes.
+        let mut out = Vec::new();
+        let _ = serde_json::to_writer(&mut out, &value);
+        out
+    }
+
+    pub fn from_plain_json(bytes: &[u8]) -> Result<Self, String> {
+        let mut v: Value = serde_json::from_slice(bytes).map_err(|_| "unreadable".to_string())?;
+        let provider = v["provider"].as_str().ok_or("unreadable")?.to_owned();
+        // The secret is moved out of the parsed value, not copied.
+        let Value::String(secret) = v["secret"].take() else {
+            return Err("unreadable".into());
+        };
+        let settings = v["settings"].take();
+        Ok(Self {
+            provider,
+            secret,
+            settings,
+        })
+    }
+}
+
+/// Source and sink of a device's connections. The desktop and Android hosts
+/// add Jellyfin, Navidrome and Spotify sign-ins through [`SignInHost`].
+pub trait ConnectionsHost: Send + Sync {
+    /// Everything this device can hand to another one (never YouTube).
+    fn export(&self) -> BoxFuture<'_, Vec<ConnItem>>;
+    /// Store an item on this device; returns the outcome word, never the secret.
+    fn import(&self, item: ConnItem, device_name: &str, force: bool) -> BoxFuture<'_, String>;
+}
+
+/// No connections at all (tests, hosts without any).
+pub struct NoConnections;
+
+impl ConnectionsHost for NoConnections {
+    fn export(&self) -> BoxFuture<'_, Vec<ConnItem>> {
+        Box::pin(async { Vec::new() })
+    }
+    fn import(&self, _: ConnItem, _: &str, _: bool) -> BoxFuture<'_, String> {
+        Box::pin(async { "skipped".to_owned() })
+    }
+}
+
+/// Server sign-ins owned by the app (Jellyfin, Navidrome, Spotify). YouTube is
+/// deliberately not part of this interface.
+pub trait SignInHost: Send + Sync {
+    fn export(&self) -> Vec<ConnItem>;
+    fn has(&self, provider: &str) -> bool;
+    /// Sign in on this device with the item (may call the server).
+    fn store(&self, item: ConnItem) -> BoxFuture<'_, Result<(), String>>;
+}
+
+const KEYED: [&str; 4] = ["slskd", "discogs", "lastfm", "acoustid"];
+
+pub struct BuiltinConnections {
+    pub store: Arc<Store>,
+    pub manager: Arc<ConnectionManager>,
+    pub sign_ins: Option<Arc<dyn SignInHost>>,
+}
+
+impl BuiltinConnections {
+    fn credential(&self, provider: &str) -> Option<String> {
+        self.manager
+            .credential(provider)
+            .ok()
+            .flatten()
+            .filter(|s| !s.is_empty())
+    }
+}
+
+/// Create an API key named `Burrata <device>` on a Jellyfin server using an
+/// existing admin token. `Err(note)` when the user is not an admin or the
+/// server refuses, so the caller can fall back to copying the token.
+pub async fn jellyfin_create_key(
+    endpoint: &str,
+    token: &str,
+    device: &str,
+) -> Result<String, String> {
+    let parsed = reqwest::Url::parse(endpoint).map_err(|_| "not a server address".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.username() != ""
+        || parsed.password().is_some()
+        || parsed.host_str().is_none()
+    {
+        return Err("not a usable Jellyfin address".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "could not start the HTTP client".to_string())?;
+    let app = format!("Burrata {device}");
+    let auth = format!("MediaBrowser Token=\"{token}\"");
+    let base = endpoint.trim_end_matches('/');
+    let created = client
+        .post(format!("{base}/Auth/Keys"))
+        .query(&[("app", app.as_str())])
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .map_err(|_| "could not reach Jellyfin".to_string())?;
+    if !created.status().is_success() {
+        return Err(format!(
+            "Jellyfin did not allow creating a key (HTTP {})",
+            created.status().as_u16()
+        ));
+    }
+    let list: Value = client
+        .get(format!("{base}/Auth/Keys"))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .map_err(|_| "could not reach Jellyfin".to_string())?
+        .json()
+        .await
+        .map_err(|_| "unexpected reply from Jellyfin".to_string())?;
+    list["Items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .filter(|i| i["AppName"].as_str() == Some(app.as_str()))
+                .last()
+                .and_then(|i| i["AccessToken"].as_str())
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| "Jellyfin did not return the new key".to_string())
+}
+
+impl ConnectionsHost for BuiltinConnections {
+    fn export(&self) -> BoxFuture<'_, Vec<ConnItem>> {
+        Box::pin(async move {
+            let mut out = Vec::new();
+            let settings = self.manager.settings().ok();
+            for provider in KEYED {
+                if let Some(secret) = self.credential(provider) {
+                    let extra = match (provider, &settings) {
+                        ("slskd", Some(s)) => json!({"baseUrl": s.slskd.base_url}),
+                        _ => json!({}),
+                    };
+                    out.push(ConnItem {
+                        provider: provider.into(),
+                        secret,
+                        settings: extra,
+                    });
+                }
+            }
+            if let Some(secret) = self.credential("lidarr") {
+                let url = crate::connectors::load_settings(&self.store)
+                    .map(|s| s.lidarr.url)
+                    .unwrap_or_default();
+                out.push(ConnItem {
+                    provider: "lidarr".into(),
+                    secret,
+                    settings: json!({"url": url}),
+                });
+            }
+            if let Some(host) = &self.sign_ins {
+                out.extend(
+                    host.export()
+                        .into_iter()
+                        .filter(|i| i.provider != "youtube"),
+                );
+            }
+            out
+        })
+    }
+
+    fn import(&self, item: ConnItem, device_name: &str, force: bool) -> BoxFuture<'_, String> {
+        let device = device_name.to_owned();
+        Box::pin(async move {
+            if item.provider == "youtube" {
+                return "sign-in-needed".into();
+            }
+            match item.provider.as_str() {
+                p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr") => {
+                    if self.credential(p).is_some() && !force {
+                        return "kept-existing".into();
+                    }
+                    if self.manager.set_credential(p, &item.secret, false).is_err() {
+                        return "failed".into();
+                    }
+                    if p == "slskd" {
+                        if let (Ok(mut s), Some(url)) =
+                            (self.manager.settings(), item.settings["baseUrl"].as_str())
+                        {
+                            if s.slskd.base_url.is_empty() {
+                                s.slskd.base_url = url.to_owned();
+                                s.slskd.enabled = true;
+                                let _ = self.manager.update(ConnectionUpdate {
+                                    settings: s,
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    }
+                    if p == "lidarr" {
+                        if let (Ok(mut s), Some(url)) = (
+                            crate::connectors::load_settings(&self.store),
+                            item.settings["url"].as_str(),
+                        ) {
+                            if s.lidarr.url.is_empty() {
+                                s.lidarr.url = url.to_owned();
+                                s.lidarr.enabled = true;
+                                let _ = crate::connectors::save_settings(&self.store, &s);
+                            }
+                        }
+                    }
+                    "copied".into()
+                }
+                "jellyfin" | "navidrome" | "spotify" => {
+                    let Some(host) = &self.sign_ins else {
+                        return "unsupported".into();
+                    };
+                    if host.has(&item.provider) && !force {
+                        return "kept-existing".into();
+                    }
+                    let mut item = item;
+                    let mut outcome = "copied";
+                    if item.provider == "jellyfin" && item.settings["secretKind"] != "password" {
+                        if let Some(endpoint) = item.settings["endpoint"].as_str() {
+                            match jellyfin_create_key(endpoint, &item.secret, &device).await {
+                                Ok(key) => {
+                                    item.secret = key;
+                                    outcome = "created-key";
+                                }
+                                Err(_) => outcome = "copied-with-note",
+                            }
+                        }
+                    } else if item.provider == "navidrome" {
+                        // Navidrome cannot mint a second credential from a token alone.
+                        outcome = "copied-with-note";
+                    }
+                    match host.store(item).await {
+                        Ok(()) => outcome.into(),
+                        Err(_) => "failed".into(),
+                    }
+                }
+                _ => "unsupported".into(),
+            }
+        })
+    }
+}

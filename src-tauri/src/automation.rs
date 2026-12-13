@@ -4390,6 +4390,8 @@ pub struct AutomationService {
     mutations: Arc<tokio::sync::Mutex<()>>,
     /// Server-side download operations; the app's own destination is the device.
     downloads: Arc<burrata_service::download_ops::DownloadService>,
+    /// Device sync, built once the app's sign-in services exist.
+    device_sync: OnceLock<Arc<burrata_service::device_sync::DeviceSyncService>>,
     /// Handle to the owning `Arc`, for the `PlaybackFrontend` given to handlers.
     this: std::sync::Weak<AutomationService>,
 }
@@ -4493,6 +4495,7 @@ impl AutomationService {
                 .this
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::PlaybackFrontend>),
+            device_sync: self.device_sync.get().cloned(),
         }
     }
 
@@ -4556,9 +4559,13 @@ impl AutomationService {
             downloads: burrata_service::download_ops::DownloadService::new(
                 burrata_service::download_ops::DESTINATION_DEVICE,
             ),
+            device_sync: OnceLock::new(),
         });
         let _ = service.load_or_create_token();
         service
+    }
+    pub fn set_device_sync(&self, sync: Arc<burrata_service::device_sync::DeviceSyncService>) {
+        let _ = self.device_sync.set(sync);
     }
     pub fn set_autotag_manager(&self, manager: Arc<crate::autotag::AutoTagger>) {
         if let Ok(mut slot) = self.autotag.lock() {
@@ -6392,9 +6399,10 @@ impl AutomationService {
                     self.status()
                 }
             }
-            "get_network_share" | "set_network_share" | "create_share_invite" => {
-                crate::network_share::tool(name, a).await?
-            }
+            "get_network_share"
+            | "set_network_share"
+            | "create_share_invite"
+            | "revoke_paired_device" => crate::network_share::tool(name, a).await?,
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {
                 crate::network_share::party_tool(n, a).await?
@@ -11010,10 +11018,8 @@ mod tests {
             .find(|v| v["name"] == "assess_download_source")
             .expect("download assessment tool is registered");
         assert_eq!(tool["scope"], "read");
-        assert_eq!(
-            tool["inputSchema"]["required"],
-            json!(["trackId", "candidate"])
-        );
+        // The track is named by `trackId` or sent whole as `track`, so only the candidate is required.
+        assert_eq!(tool["inputSchema"]["required"], json!(["candidate"]));
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     }
 

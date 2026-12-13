@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import org.json.JSONObject
 import java.io.File
@@ -54,10 +55,13 @@ class PlaybackService : Service() {
   private var title = ""
   private var artist = ""
   private var paused = true
+  @Volatile private var playingNow = false
   private var hasTrack = false
   private var started = false
   private var lastActive = System.currentTimeMillis()
   private var lastPositionMs = -1L
+  private var busy = false
+  private var busyCheckedAt = 0L
 
   private val poll = object : Runnable {
     override fun run() {
@@ -105,7 +109,15 @@ class PlaybackService : Service() {
     return START_NOT_STICKY
   }
 
+  /** Swiped away from recents: keep playing (and sharing/downloading) like any music app; otherwise stop. */
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    super.onTaskRemoved(rootIntent)
+    if (!playingNow && !busy) stopSelf()
+  }
+
   override fun onDestroy() {
+    // Without an activity nothing else holds this process: end it so no idle daemon lingers.
+    if (!MainActivity.alive) { Handler(Looper.getMainLooper()).postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 500) }
     handler.removeCallbacksAndMessages(null)
     thread.quitSafely()
     try { unregisterReceiver(noisy) } catch (_: Exception) {}
@@ -200,6 +212,14 @@ class PlaybackService : Service() {
     val positionMs = (snap.optDouble("position", 0.0) * 1000).toLong()
     val durationMs = (snap.optDouble("duration", 0.0) * 1000).toLong()
     if (!paused) lastActive = System.currentTimeMillis()
+    // Sharing on the network or a running download also keeps this foreground service (and so the
+    // process) alive; checked every ~10 s.
+    val nowMs = System.currentTimeMillis()
+    if (nowMs - busyCheckedAt > 10_000) {
+      busyCheckedAt = nowMs
+      busy = try { sharingOrDownloading() } catch (_: Exception) { busy }
+    }
+    if (busy) lastActive = nowMs
 
     if (trackId != lastTrackId) {
       lastTrackId = trackId
@@ -212,6 +232,7 @@ class PlaybackService : Service() {
       )
     }
     val playing = !paused && (status == "playing" || status == "buffering" || status == "resolving")
+    playingNow = playing
     val state = when {
       status == "buffering" || status == "resolving" -> PlaybackState.STATE_BUFFERING
       playing -> PlaybackState.STATE_PLAYING
@@ -243,6 +264,16 @@ class PlaybackService : Service() {
     }
     // Idle for a long time: let the process go (the app reopens it).
     if (!playing && System.currentTimeMillis() - lastActive > 30 * 60 * 1000) stopSelf()
+  }
+
+  private fun sharingOrDownloading(): Boolean {
+    if (call("get_network_share")?.optBoolean("running", false) == true) return true
+    val items = call("download_jobs", JSONObject().put("limit", 100))?.optJSONArray("items") ?: return false
+    for (i in 0 until items.length()) {
+      val state = items.optJSONObject(i)?.optString("state", "") ?: ""
+      if (state !in setOf("completed", "failed", "cancelled", "interrupted", "")) return true
+    }
+    return false
   }
 
   // ---- audio focus ----
@@ -302,9 +333,9 @@ class PlaybackService : Service() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
     val b = Notification.Builder(this, CHANNEL)
-      .setSmallIcon(android.R.drawable.ic_media_play)
+      .setSmallIcon(R.drawable.ic_stat_burrata)
       .setContentTitle(if (title.isEmpty()) "Burrata" else title)
-      .setContentText(if (title.isEmpty()) "Nothing playing" else artist)
+      .setContentText(if (title.isEmpty()) (if (busy) "Sharing or downloading" else "Nothing playing") else artist)
       .setContentIntent(open)
       .setOnlyAlertOnce(true)
       .setOngoing(!paused)
@@ -323,7 +354,7 @@ class PlaybackService : Service() {
   }
 
   private fun startAsForeground(n: Notification) {
-    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+    if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     else startForeground(NOTIFICATION_ID, n)
     started = true
   }

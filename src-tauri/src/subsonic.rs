@@ -598,6 +598,49 @@ impl Service {
         Ok(status)
     }
 
+    /// The saved sign-in for device sync: server, user and password, read from
+    /// the system keyring. The password is never logged or shown.
+    pub(crate) fn sync_export(
+        &self,
+    ) -> Option<burrata_service::device_sync::connections::ConnItem> {
+        let config = self.configuration().ok()??;
+        let password = keyring::Entry::new(
+            self.protocol.keyring_service(),
+            &self.keyring_id(&config.account()),
+        )
+        .and_then(|entry| entry.get_password())
+        .ok()?;
+        Some(burrata_service::device_sync::connections::ConnItem {
+            provider: match self.protocol {
+                Protocol::Subsonic => "navidrome",
+                Protocol::Jellyfin => "jellyfin",
+            }
+            .into(),
+            secret: password,
+            settings: json!({
+                "endpoint": config.endpoint,
+                "username": config.username,
+                "secretKind": "password",
+            }),
+        })
+    }
+
+    pub(crate) fn sync_has(&self) -> bool {
+        self.configuration().ok().flatten().is_some()
+    }
+
+    /// Sign in with a synced item on this device (checks the server first).
+    pub(crate) async fn sync_store(
+        self: &Arc<Self>,
+        item: burrata_service::device_sync::connections::ConnItem,
+    ) -> Result<(), String> {
+        let endpoint = item.settings["endpoint"].as_str().ok_or("missing server")?;
+        let username = item.settings["username"].as_str().ok_or("missing user")?;
+        self.connect(endpoint, username, item.secret.clone())
+            .await
+            .map(|_| ())
+    }
+
     pub(crate) async fn disconnect(&self) -> Result<Status, String> {
         let _update = self.updates.lock().await;
         if let Some(config) = self.configuration()? {
@@ -1977,5 +2020,39 @@ mod tests {
                 ..song.clone()
             }
         ));
+    }
+}
+
+/// Jellyfin and Navidrome sign-ins for device sync. Same code path as the
+/// headless server: only the sign-in storage (system keyring) is app-side.
+pub(crate) struct DesktopSignIns {
+    pub(crate) subsonic: Arc<Service>,
+    pub(crate) jellyfin: Arc<Service>,
+}
+
+impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
+    fn export(&self) -> Vec<burrata_service::device_sync::connections::ConnItem> {
+        [&self.subsonic, &self.jellyfin]
+            .into_iter()
+            .filter_map(|service| service.sync_export())
+            .collect()
+    }
+    fn has(&self, provider: &str) -> bool {
+        match provider {
+            "navidrome" => self.subsonic.sync_has(),
+            "jellyfin" => self.jellyfin.sync_has(),
+            _ => false,
+        }
+    }
+    fn store(
+        &self,
+        item: burrata_service::device_sync::connections::ConnItem,
+    ) -> burrata_service::BoxFuture<'_, Result<(), String>> {
+        let service = match item.provider.as_str() {
+            "navidrome" => self.subsonic.clone(),
+            "jellyfin" => self.jellyfin.clone(),
+            _ => return Box::pin(async { Err("not a server sign-in".to_string()) }),
+        };
+        Box::pin(async move { service.sync_store(item).await })
     }
 }

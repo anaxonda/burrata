@@ -17,7 +17,7 @@
 </script>
 
 <div class="banner notice missing-root-banner" role="status">
-  <span>Many downloaded files are missing from {root}.</span>
+  <span>Many downloaded files are missing from {root.trim() || "a folder"}.</span>
   <div class="missing-root-actions">
     <button type="button" disabled={busy} onclick={() => void onLocate()}>Locate moved folder…</button>
     <button type="button" disabled={busy} onclick={onShowMissing}>Show missing</button>

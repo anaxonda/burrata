@@ -11,6 +11,7 @@ mod bookmarks;
 pub mod catalog_enrichment;
 mod connections;
 mod destructive;
+mod device_sync;
 mod diagnostics;
 mod discovery;
 mod downloads;
@@ -40,9 +41,37 @@ mod settings;
 mod slskd_admin;
 mod speakers;
 mod ui;
+mod ui_gaps;
 mod watches;
 mod webui;
 mod youtube_support;
+
+pub(crate) fn device_sync_categories(v: &Value) -> Result<Vec<String>, CommandError> {
+    let mut out = Vec::new();
+    for item in v
+        .as_array()
+        .ok_or_else(|| CommandError::invalid_argument("categories must be a list"))?
+    {
+        match item.as_str() {
+            Some(c) if burrata_store::storage::device_sync::ALL_CATEGORIES.contains(&c) => {
+                if !out.iter().any(|x: &String| x == c) {
+                    out.push(c.to_owned());
+                }
+            }
+            _ => {
+                return Err(CommandError::invalid_argument(
+                    "categories may only be library, history, settings and connections",
+                ))
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "choose at least one category",
+        ));
+    }
+    Ok(out)
+}
 
 type Call =
     for<'a> fn(&'a ServiceCtx, &'a str, Value) -> BoxFuture<'a, Result<Value, CommandError>>;
@@ -83,9 +112,11 @@ const GROUPS: &[(&[&str], Call)] = &[
     (connections::NAMES, connections::call),
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
+    (ui_gaps::NAMES, ui_gaps::call),
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),
+    (device_sync::NAMES, device_sync::call),
 ];
 
 /// Whether `name` has been migrated to a service handler.
@@ -132,6 +163,7 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "get_network_share",
     "set_network_share",
     "create_share_invite",
+    "revoke_paired_device",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",
     "party_end",
