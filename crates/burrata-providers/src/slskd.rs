@@ -195,6 +195,13 @@ struct EnqueueBatchOptions<'a> {
     external_id: &'a str,
 }
 
+/// How long a search waits for slskd to reconnect to the Soulseek server.
+const SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+/// Shown when slskd is not connected to the Soulseek server (a transient,
+/// retryable condition).
+pub const SOULSEEK_DISCONNECTED: &str =
+    "slskd is not connected to the Soulseek server right now; try again shortly";
+
 impl SlskdClient {
     pub fn new(base_url: &str, api_key: &str) -> Result<Self, String> {
         let parsed = url::Url::parse(base_url.trim()).map_err(|_| "Invalid slskd URL")?;
@@ -332,6 +339,33 @@ impl SlskdClient {
         Ok(())
     }
 
+    /// Whether slskd is connected and logged in to the Soulseek server.
+    pub async fn soulseek_session_up(&self) -> bool {
+        let Ok(response) = self
+            .response(self.client.get(self.endpoint("application")))
+            .await
+        else {
+            return false;
+        };
+        let value: Value = response.json().await.unwrap_or(Value::Null);
+        value["server"]["isConnected"].as_bool().unwrap_or(false)
+            && value["server"]["isLoggedIn"].as_bool().unwrap_or(false)
+    }
+
+    /// Poll until the Soulseek session is up or `wait` passes.
+    async fn wait_for_soulseek_session(&self, wait: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + wait;
+        loop {
+            if self.soulseek_session_up().await {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        }
+    }
+
     pub async fn start_search(&self, query: &str, timeout_seconds: u32) -> Result<String, String> {
         let query = query.trim();
         if query.is_empty() || query.chars().count() > 500 {
@@ -349,9 +383,21 @@ impl SlskdClient {
             filter_responses: true,
             minimum_response_file_count: 1,
         };
-        let response = self
+        let response = match self
             .response(self.client.post(self.endpoint("searches")).json(&request))
-            .await?;
+            .await
+        {
+            Err(error) if error.contains("HTTP 409") => {
+                // slskd answers 409 when its Soulseek session is down. Wait for
+                // it to reconnect and retry once; otherwise say so plainly.
+                if !self.wait_for_soulseek_session(SESSION_WAIT).await {
+                    return Err(SOULSEEK_DISCONNECTED.into());
+                }
+                self.response(self.client.post(self.endpoint("searches")).json(&request))
+                    .await?
+            }
+            other => other?,
+        };
         // Search may return a full object or no body depending on slskd release;
         // our client-generated GUID remains the durable polling key.
         let _ = response.bytes().await;
@@ -3739,6 +3785,47 @@ mod tests {
         })]);
         assert_eq!(done.0, true);
         assert_eq!(done.3, "completed");
+    }
+
+    #[tokio::test]
+    async fn a_search_refused_while_slskd_is_off_the_soulseek_server_retries_after_it_reconnects() {
+        use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
+        use serde_json::json;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tokio::net::TcpListener;
+
+        let posts = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/api/v0/searches",
+                post({
+                    let posts = posts.clone();
+                    move || {
+                        let posts = posts.clone();
+                        async move {
+                            if posts.fetch_add(1, Ordering::SeqCst) == 0 {
+                                (StatusCode::CONFLICT, Json(json!({})))
+                            } else {
+                                (StatusCode::OK, Json(json!({"state":"InProgress"})))
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/api/v0/application",
+                get(|| async { Json(json!({"server":{"isConnected":true,"isLoggedIn":true}})) }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = SlskdClient::new(&format!("http://{address}"), "mock-api-key").unwrap();
+        assert!(client.start_search("Artist Title", 10).await.is_ok());
+        assert_eq!(posts.load(Ordering::SeqCst), 2, "one refusal, one retry");
+        server.abort();
     }
 
     #[tokio::test]

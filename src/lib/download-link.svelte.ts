@@ -10,7 +10,7 @@ type Row = {
   importStatus?: string;
   importDone?: boolean;
   jellyfin?: string;
-  reasonCode?: "noSource" | "timeout" | null;
+  reasonCode?: "noSource" | "timeout" | "soulseekDown" | null;
 };
 export type LinkedOperation = {
   operationId: string; name: string; state: string; tracks: Row[];

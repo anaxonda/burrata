@@ -20,7 +20,7 @@
         {/if}
         {#if op.counts.requested > 1}<small>{op.counts.completed}/{op.counts.requested} downloaded · {matches.length} in Jellyfin</small>{/if}
         {#if op.tracks.some(t => t.importStatus === "failed")}<p>Lidarr import failed. Check the server’s import queue and folders.</p>
-        {:else if phase === "failed" || phase === "partial"}<p>{op.tracks.some(t => t.reasonCode === "noSource") ? "Soulseek has no suitable source for this track right now. Try again later." : op.tracks.some(t => t.reasonCode === "timeout") ? "A Soulseek peer did not answer in time. Try again." : "Some tracks could not download. Check Soulseek connectivity and source availability."}</p>
+        {:else if phase === "failed" || phase === "partial"}<p>{op.tracks.some(t => t.reasonCode === "soulseekDown") ? "The server lost its Soulseek connection. Retry in a minute." : op.tracks.some(t => t.reasonCode === "noSource") ? "Soulseek has no suitable source for this track right now. Try again later." : op.tracks.some(t => t.reasonCode === "timeout") ? "A Soulseek peer did not answer in time. Try again." : "Some tracks could not download. Check Soulseek connectivity and source availability."}</p>
         {:else if phase === "importing"}
           <p>{op.tracks.some(t => !t.importDone) ? "Waiting for Lidarr import" : op.tracks.some(t => t.jellyfin === "failed" || t.jellyfin === "disabled") ? "Jellyfin scan unavailable. Check the server connector." : "Waiting for Jellyfin scan"}</p>
         {/if}

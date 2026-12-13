@@ -956,13 +956,7 @@ impl DownloadService {
                 // Do not forward raw provider failures or paths to the linked client:
                 // only a small vocabulary of reasons the client can explain.
                 let reason = row["reason"].as_str().unwrap_or_default().to_lowercase();
-                row["reasonCode"] = if reason.contains("no suitable source") {
-                    json!("noSource")
-                } else if reason.contains("timed out") || reason.contains("timedout") {
-                    json!("timeout")
-                } else {
-                    Value::Null
-                };
+                row["reasonCode"] = linked_reason_code(&reason).map_or(Value::Null, |c| json!(c));
                 row["reason"] = Value::Null;
                 if row["job"].is_object() {
                     row["job"]["error"] = Value::Null;
@@ -1967,5 +1961,42 @@ mod destination_tests {
         assert!(desktop.check_destination(Some("cloud")).is_err());
         let daemon = DownloadService::new(DESTINATION_SERVER);
         assert!(daemon.check_destination(Some("device")).is_err());
+    }
+}
+
+/// The small vocabulary of failure reasons a linked client may be told.
+fn linked_reason_code(reason_lowercase: &str) -> Option<&'static str> {
+    let r = reason_lowercase;
+    if r.contains("not connected to the soulseek server") || r.contains("http 409") {
+        Some("soulseekDown")
+    } else if r.contains("no suitable source") {
+        Some("noSource")
+    } else if r.contains("timed out") || r.contains("timedout") {
+        Some("timeout")
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod linked_reason_tests {
+    use super::linked_reason_code;
+
+    #[test]
+    fn provider_failures_map_to_a_small_vocabulary() {
+        assert_eq!(
+            linked_reason_code("slskd: slskd is not connected to the soulseek server right now"),
+            Some("soulseekDown")
+        );
+        assert_eq!(
+            linked_reason_code("slskd returned http 409 conflict for post /api/v0/searches"),
+            Some("soulseekDown")
+        );
+        assert_eq!(
+            linked_reason_code("slskd: no suitable source found"),
+            Some("noSource")
+        );
+        assert_eq!(linked_reason_code("the wait timed out"), Some("timeout"));
+        assert_eq!(linked_reason_code("/home/x/secret path failed"), None);
     }
 }
