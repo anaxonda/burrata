@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, type ComponentProps } from "svelte";
   import TrackList from "./TrackList.svelte";
+  import ListFilter from "./ListFilter.svelte";
   import { classicalTrackListRows, classicalWorkTracksInAlbumOrder, filterClassicalWorks, findClassicalWorks, type WorkProgramme } from "./lib/classical-works";
   import type { Track } from "./lib/types";
 
@@ -100,8 +101,7 @@
     {/if}
   {:else}
     <h2>Works</h2>
-    <input type="search" aria-label="Search saved works" placeholder="Search by work, composer, or catalog number"
-      value={query} oninput={event => onQuery(event.currentTarget.value)} />
+    <ListFilter bind:value={() => query, onQuery} label="Search saved works" placeholder="Search by work, composer, or catalog number" />
     {#if truncated}<p role="status">Showing works from the first {maxTracks.toLocaleString()} tagged or catalog recordings.</p>{/if}
     {#if matches.length}
       <ul class="work-results">
@@ -121,7 +121,7 @@
 <style>
   .classical-works{display:grid;align-content:start;gap:.65rem;min-width:0}
   .classical-works h2,.classical-works p{margin:0}
-  .classical-works input{width:min(100%,28rem);box-sizing:border-box}
+  .classical-works :global(.list-filter input){width:min(100%,28rem);box-sizing:border-box}
   .works-back{justify-self:start}
   .work-composers,.work-results span{color:var(--muted)}
   .work-results{display:grid;gap:.3rem;list-style:none;margin:0;padding:0}

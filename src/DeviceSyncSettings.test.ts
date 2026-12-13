@@ -168,6 +168,23 @@ describe("Sync with another device settings", () => {
 });
 
 describe("pairing another device", () => {
+  it("pairs from the typed number alone, with no address, and keeps address and code under Advanced", async () => {
+    handlers = {
+      get_device_sync_status: () => base,
+      start_device_sync: () => ({ peer: "p1" }),
+    };
+    const target = render();
+    await settle();
+    buttons(target).find((b) => b.textContent === "Pair another device")!.click();
+    await tick();
+    expect(target.querySelector<HTMLDetailsElement>("[data-testid=sync-pair-advanced]")!.open).toBe(false);
+    const number = target.querySelector<HTMLInputElement>("[data-testid=pair-number]")!;
+    number.value = "1234 5678";
+    number.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(calls.find((c) => c.command === "start_device_sync")!.args).toEqual({ action: "pairPeer", code: "12345678" });
+    expect(target.querySelector("[data-testid=pair-number]")).toBeNull();
+  });
   it("redeems the address and code through the pairPeer action and clears the form", async () => {
     handlers = {
       get_device_sync_status: () => base,

@@ -68,7 +68,7 @@ pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
-pub const SYNCED_SETTING_KEYS: [&str; 14] = [
+pub const SYNCED_SETTING_KEYS: [&str; 15] = [
     "theme",
     "crossfadeEnabled",
     "crossfadeSeconds",
@@ -79,6 +79,7 @@ pub const SYNCED_SETTING_KEYS: [&str; 14] = [
     "hideLibraryDuplicates",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markUnplayableRadioSongs",
     "liveBpmEnabled",
     "embedLyricsOnDownload",
     "pauseOnSourceOpen",
@@ -478,6 +479,12 @@ impl Store {
                 .ok()
                 .and_then(|p| serde_json::from_str(&p).ok())
                 .unwrap_or(Value::Null);
+            let mut last = last;
+            if let Some(new_id) = meta_get(&tx, &format!("replaced|{}", k.1))? {
+                if last.is_object() {
+                    last["replacedBy"] = Value::String(new_id);
+                }
+            }
             write_record(&tx, &k.0, &k.1, &hlc, &device, true, "", &last)?;
             changed += 1;
         }
@@ -726,7 +733,8 @@ impl Store {
                 continue;
             };
             let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-            if wall < cutoff || payload.is_null() {
+            // A record another recording replaced (a merge or the radio-song conversion) is not a deletion.
+            if wall < cutoff || payload.is_null() || payload["replacedBy"].is_string() {
                 continue;
             }
             let label = ["name", "label", "title"]
@@ -874,8 +882,22 @@ impl Store {
     /// Merge remote ops (last writer wins), then write the winners into the
     /// live tables. Ops that fail validation are counted as rejected.
     pub fn sync_apply(&self, ops: &[SyncOp], categories: &[String]) -> Result<ApplyOutcome> {
+        self.sync_apply_with(ops, categories, true)
+    }
+
+    /// `collect` folds local edits into the change log first. A session that pages through a large
+    /// library collects once, on its first batch: diffing the whole library for every 500 records
+    /// made a first sync O(library x batches).
+    pub fn sync_apply_with(
+        &self,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+    ) -> Result<ApplyOutcome> {
         // Fold in local edits first so they take part in the merge.
-        self.sync_collect()?;
+        if collect {
+            self.sync_collect()?;
+        }
         let mut outcome = ApplyOutcome::default();
         let mut touched: Vec<(String, String)> = Vec::new();
         {
@@ -1135,35 +1157,43 @@ fn ops_for_in(
     let mut stmt = conn
         .prepare("SELECT kind,key,hlc,origin,deleted,payload FROM sync_records WHERE hlc>?1 ORDER BY hlc")
         .map_err(err)?;
+    // Rows the peer already has are skipped before their payload is parsed: a first sync pages through
+    // the whole log, so every batch walks past everything sent before.
     let rows = stmt
         .query_map([floor], |r| {
-            Ok(SyncOp {
-                kind: r.get(0)?,
-                key: r.get(1)?,
-                hlc: r.get(2)?,
-                origin: r.get(3)?,
-                deleted: r.get::<_, i64>(4)? != 0,
-                payload: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(Value::Null),
-            })
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, String>(5)?,
+            ))
         })
         .map_err(err)?;
     let mut ops = Vec::new();
     let mut bytes = 0usize;
     for row in rows {
-        let op = row.map_err(err)?;
-        if peer_vv.get(&op.origin).is_some_and(|seen| *seen >= op.hlc)
-            || !kind_allowed(&op.kind, categories)
+        let (kind, key, hlc, origin, deleted, payload) = row.map_err(err)?;
+        if peer_vv.get(&origin).is_some_and(|seen| *seen >= hlc) || !kind_allowed(&kind, categories)
         {
             continue;
         }
-        let size = op.payload.to_string().len() + op.key.len() + 128;
+        let size = payload.len() + key.len() + 128;
         if limit
             .is_some_and(|l| ops.len() >= l || (!ops.is_empty() && bytes + size > MAX_BATCH_BYTES))
         {
             return Ok((ops, true));
         }
         bytes += size;
-        ops.push(op);
+        ops.push(SyncOp {
+            kind,
+            key,
+            hlc,
+            origin,
+            deleted,
+            payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+        });
     }
     Ok((ops, false))
 }
@@ -1187,7 +1217,7 @@ fn meta_get(conn: &Connection, key: &str) -> Result<Option<String>> {
     .map_err(err)
 }
 
-fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+pub(crate) fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
         params![key, value],
@@ -2464,6 +2494,44 @@ mod tests {
         assert_eq!(b.sync_apply(&all_ops, &library).unwrap().rejected, 1);
         assert!(b.sync_record(KIND_DEVICE, &me).unwrap().is_some());
         assert!(b.sync_record(KIND_SEALED, "slskd/dev-b").unwrap().is_none());
+    }
+
+    #[test]
+    fn replaced_recordings_are_not_trash_but_real_deletions_are() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let radio = |id: &str| Track {
+            id: format!("radio_song:{id}"),
+            provider: "radio_song".into(),
+            provider_id: id.into(),
+            artist: "Artist".into(),
+            title: format!("Song {id}"),
+            ..Track::default()
+        };
+        a.save_library_tracks(&[radio("converted"), radio("removed")])
+            .unwrap();
+        settle(&a, &b);
+        // The conversion notes its replacement, then the legacy entry leaves the library.
+        meta_set(
+            &a.lock_connection().unwrap(),
+            "replaced|radio_song:converted",
+            "musicbrainz:new",
+        )
+        .unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute("UPDATE catalog_listings SET in_library=0 WHERE id IN ('radio_song:converted','radio_song:removed')", [])
+            .unwrap();
+        settle(&a, &b);
+        for store in [&a, &b] {
+            let labels: Vec<String> = store
+                .sync_trash()
+                .unwrap()
+                .into_iter()
+                .map(|item| item.label)
+                .collect();
+            assert_eq!(labels, vec!["Song removed".to_string()]);
+        }
     }
 
     #[test]

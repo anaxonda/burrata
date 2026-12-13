@@ -98,6 +98,13 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   count_assets: {},
   create_share_invite: { role: "guest" },
   get_network_share: {},
+  list_saf_library_folders: {},
+  scan_saf_library_folder: { folderId: "f1" },
+  import_saf_library_folder: { folderId: "f1", limit: 100 },
+  remove_saf_library_folder: { folderId: "f1" },
+  get_device_sync_status: {},
+  start_device_sync: { action: "request", peer: "p1" },
+  stop_device_sync: { peer: "p1" },
   create_collection: { name: "Mix" },
   delete_collection: { collectionId: "c1" },
   get_artist_artwork: { artist },
@@ -212,7 +219,7 @@ describe("command to tool table", () => {
     expect(toolFor("move_playlist_entry")!.result!({ playlistId: "c2", changed: true })).toBe("c2");
     expect(toolFor("move_playlist_entry")!.args).toBeUndefined();
     const history = toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history);
-    expect(history.limit).toBe(100);
+    expect(history.limit).toBe(200);
     expect("availability" in history).toBe(false);
   });
 

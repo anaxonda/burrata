@@ -534,12 +534,21 @@ async fn analysis_decoder_for_asset(
     if !asset.final_codec.eq_ignore_ascii_case("opus") && !extension_may_be_opus {
         return Ok((ffmpeg.to_owned(), None));
     }
-    let Some(is_ogg_opus) = crate::opus_decoder_capability::probe_ogg_opus(
-        ffprobe,
-        std::path::Path::new(&asset.path),
-        cancel,
-    )
-    .await
+    // A `saf://` document is probed through a descriptor the child inherits.
+    #[cfg(unix)]
+    let (_saf_probe_file, probe_path) =
+        if burrata_core::local_source::is_saf(std::path::Path::new(&asset.path)) {
+            let (file, fd_path) =
+                burrata_core::local_source::open_for_child(std::path::Path::new(&asset.path))
+                    .map_err(|_| "Could not open the selected local audio file".to_owned())?;
+            (Some(file), fd_path)
+        } else {
+            (None, std::path::PathBuf::from(&asset.path))
+        };
+    #[cfg(not(unix))]
+    let probe_path = std::path::PathBuf::from(&asset.path);
+    let Some(is_ogg_opus) =
+        crate::opus_decoder_capability::probe_ogg_opus(ffprobe, &probe_path, cancel).await
     else {
         return Err(if cancel_requested(cancel) {
             "Loudness analysis was cancelled".into()

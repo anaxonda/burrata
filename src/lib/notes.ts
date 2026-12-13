@@ -1,7 +1,7 @@
 import { call } from "./api";
 import type { Track } from "./types";
 
-export type NoteKind = "artist" | "album" | "track" | "playlist" | "playlist_entry";
+export type NoteKind = "artist" | "album" | "track" | "playlist" | "playlist_entry" | "work" | "work_recording";
 
 /** Mirrors storage::notes::Note plus the service's level label. */
 export type Note = {
@@ -43,6 +43,8 @@ export const LEVEL_LABEL: Record<NoteKind, string> = {
   track: "This track",
   album: "Album",
   artist: "Artist",
+  work: "Work",
+  work_recording: "Recording of a work",
 };
 
 /** Markers a row shows, in reading order (entry marker leads the row). */
@@ -96,6 +98,19 @@ export async function noteFor(args: Record<string, unknown>) {
 }
 export async function listNotes(args: { kind?: NoteKind; query?: string; limit?: number; cursor?: string } = {}) {
   return call<{ notes: Note[]; total: number; nextCursor: string | null }>("notes_list", { args });
+}
+
+/** Target keys of every note of one kind (for markers on rows without their own marker batch). */
+export async function notedTargetKeys(kind: NoteKind): Promise<Set<string>> {
+  const keys = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < 20; page++) {
+    const result = await listNotes({ kind, limit: 100, ...(cursor ? { cursor } : {}) });
+    for (const note of result?.notes ?? []) keys.add(note.targetKey);
+    if (!result?.nextCursor) break;
+    cursor = result.nextCursor;
+  }
+  return keys;
 }
 
 /** Ids of every playlist that has a note (for sidebar badges). */

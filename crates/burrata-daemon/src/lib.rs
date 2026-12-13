@@ -284,6 +284,8 @@ pub struct RunningDaemon {
     chain_task: Option<JoinHandle<()>>,
     sync_task: JoinHandle<()>,
     share_manager: Option<Arc<embedded::ShareManager>>,
+    /// Answers devices on the network that search for a typed owner code.
+    _announce: Option<burrata_remote::discover::Responder>,
     _lock: File,
 }
 
@@ -433,6 +435,18 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let downloads = burrata_service::download_ops::DownloadService::new(
         burrata_service::download_ops::DESTINATION_SERVER,
     );
+    // Files of folders granted through the Android folder picker are opened through the host.
+    if let Some(host) = burrata_service::saf_library::host() {
+        burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
+            store: store.clone(),
+            host,
+        }));
+        // Which granted-folder files are gone is checked off the database lock, in the background.
+        let check = store.clone();
+        std::thread::spawn(move || {
+            burrata_service::saf_library::refresh_availability(&check);
+        });
+    }
     if let Some(exporter) = &config.storage_exporter {
         burrata_service::storage_export::set_host_exporter(exporter.clone());
     }
@@ -628,6 +642,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     )));
     let sync_task = device_sync.spawn();
     let ctx = ServiceCtx {
+        caller: Default::default(),
         store,
         acquisition,
         artists,
@@ -667,6 +682,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         backups: Some(backup_service),
         playback,
         playback_frontend,
+        local_guard: None,
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
@@ -949,6 +965,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             } => {}
         }
     });
+    let announce = network_addr.and_then(|addr| web.announce_pairing(addr.port()));
     Ok(RunningDaemon {
         youtube_support,
         addr,
@@ -969,6 +986,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         chain_task,
         sync_task,
         share_manager,
+        _announce: announce,
         _lock: lock,
     })
 }

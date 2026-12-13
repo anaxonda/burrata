@@ -27,10 +27,12 @@ fn failed(message: String) -> CommandError {
     }
 }
 
-fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+fn encode<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, CommandError> {
     let mut value = serde_json::to_value(value)
         .map_err(|_| CommandError::failed("Result could not be encoded"))?;
-    strip_host_paths(&mut value);
+    if !ctx.caller.shows_host_paths() {
+        strip_host_paths(&mut value);
+    }
     Ok(value)
 }
 
@@ -55,7 +57,7 @@ pub(super) fn call<'a>(
                     .await
                     .map_err(|_| CommandError::failed("The operation did not finish"))?
                     .map_err(failed)?;
-                Ok(json!({"memberships": encode(&items)?}))
+                Ok(json!({"memberships": encode(ctx, &items)?}))
             }
             "get_radio_song_track" => {
                 let station_id = str_arg(&a, "stationId", 120)?;
@@ -94,13 +96,14 @@ pub(super) fn call<'a>(
                 .await
                 .map_err(|_| CommandError::failed("The operation did not finish"))?
                 .map_err(failed)?;
-                let mut value = encode(&track)?;
-                crate::tracks::strip_file_fields(&mut value);
+                let mut value = encode(ctx, &track)?;
+                crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
                 Ok(value)
             }
-            "get_playlist_preferences" => {
-                encode(&playlist_preferences::load(&ctx.store).map_err(failed)?)
-            }
+            "get_playlist_preferences" => encode(
+                ctx,
+                &playlist_preferences::load(&ctx.store).map_err(failed)?,
+            ),
             "set_playlist_shortcut" => {
                 let slot = slot(&a)?;
                 let collection = a
@@ -115,6 +118,7 @@ pub(super) fn call<'a>(
                 }
                 let _guard = ctx.mutations.lock().await;
                 encode(
+                    ctx,
                     &playlist_preferences::set_shortcut(&ctx.store, slot, collection)
                         .map_err(failed)?,
                 )
@@ -127,6 +131,7 @@ pub(super) fn call<'a>(
                 }
                 let _guard = ctx.mutations.lock().await;
                 encode(
+                    ctx,
                     &playlist_preferences::set_shortcut_binding(&ctx.store, slot, &binding)
                         .map_err(failed)?,
                 )
@@ -138,6 +143,7 @@ pub(super) fn call<'a>(
                 }
                 let _guard = ctx.mutations.lock().await;
                 encode(
+                    ctx,
                     &playlist_preferences::set_favorites_playlist(&ctx.store, &id)
                         .map_err(failed)?,
                 )

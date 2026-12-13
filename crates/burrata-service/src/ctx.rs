@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct ServiceCtx {
+    /// Who is calling; decides whether results may carry host paths. Default `Remote`.
+    pub caller: crate::tracks::CallerScope,
     pub store: Arc<Store>,
     pub acquisition: Arc<AcquisitionManager>,
     pub artists: Arc<ArtistService>,
@@ -57,6 +59,8 @@ pub struct ServiceCtx {
     pub device_sync: Option<Arc<crate::device_sync::DeviceSyncService>>,
     /// App-only playback seam (webview fallback, queued receipts, queue undo).
     pub playback_frontend: Option<Arc<dyn crate::PlaybackFrontend>>,
+    /// The desktop app's live-playback checks; only its own in-process context has one.
+    pub local_guard: Option<Arc<dyn crate::LocalPlaybackGuard>>,
 }
 
 impl ServiceCtx {

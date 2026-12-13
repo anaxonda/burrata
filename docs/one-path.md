@@ -8,12 +8,12 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | | Count |
 |---|---|
 | UI commands | 407 |
-| Reach a shared tool over HTTP | 291 (pass-through 246, adapted 45) |
-| Desktop command calls the shared service code | 100 of 291 |
-| Desktop command still has its own copy of the logic | 191 of 291 |
+| Reach a shared tool over HTTP | 315 (pass-through 268, adapted 47) |
+| Desktop command calls the shared service code | 241 of 315 |
+| Desktop command still has its own copy of the logic | 74 of 315 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 25 |
+| Open (no shared tool yet) | 1 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).
@@ -39,8 +39,8 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `apply_portable_playlist_import` | shared tool | apply_portable_playlist_import (exact) | pass-through |
 | `apply_recognition_review` | shared tool | review_recognition (exact) | pass-through |
 | `apply_remote_playlist_sync_preview` | shared tool | apply_playlist_sync_preview (exact) | pass-through |
-| `apply_selected_asset_analysis` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
-| `apply_selected_stream_analysis` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
+| `apply_selected_asset_analysis` | shared tool | apply_selected_analysis (adapted) | adapted arguments |
+| `apply_selected_stream_analysis` | shared tool | apply_selected_analysis (adapted) | adapted arguments |
 | `assess_download_candidate` | shared tool | assess_download_source (exact) | pass-through |
 | `automation_identify_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
 | `automation_layout_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
@@ -64,11 +64,11 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `cached_spotify_artist_ref` | shared tool | cached_spotify_artist_ref (exact) | pass-through |
 | `cancel_backup_job` | shared tool | cancel_backup_job (exact) | pass-through |
 | `cancel_directory_browser_scan` | shared tool | cancel_directory_scan (exact) | pass-through |
-| `cancel_directory_browser_sort_availability` | open | local library and folder management (host paths) | no shared tool yet |
+| `cancel_directory_browser_sort_availability` | shared tool | cancel_directory_sort_availability (exact) | pass-through |
 | `cancel_download` | shared tool | cancel_download (exact) | pass-through |
 | `cancel_local_waveform_analysis` | shared tool | cancel_waveform_analysis (adapted) | adapter reshapes arguments or result |
 | `cancel_loudness_analysis` | shared tool | cancel_loudness_analysis (exact) | pass-through |
-| `cancel_organize_downloads` | open | local library and folder management (host paths) | no shared tool yet |
+| `cancel_organize_downloads` | shared tool | cancel_organize_downloads (exact) | pass-through |
 | `cancel_playback_resolution` | empty result | no server equivalent | n/a |
 | `cancel_playing_track_identification` | shared tool | cancel_playing_track_identification (exact) | pass-through |
 | `cancel_public_spotify_duration_repair` | shared tool | cancel_public_spotify_duration_repair (result unwrapped) | pass-through arguments, result unwrapped |
@@ -84,7 +84,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `catalog_search_release_links` | shared tool | catalog_search_release_links (exact) | pass-through |
 | `catalog_search_verified_playback_links` | shared tool | catalog_search_verified_playback_links (exact) | pass-through |
 | `check_dependencies` | empty result | no server equivalent | n/a |
-| `check_downloads_page` | open | local library and folder management (host paths) | no shared tool yet |
+| `check_downloads_page` | shared tool | check_downloads_page (exact) | pass-through |
 | `check_library_files` | shared tool | check_library_files (exact) | pass-through |
 | `choose_backup_restore_root` | desktop-only by nature | native file or folder dialogs | n/a |
 | `choose_backup_schedule_destination` | desktop-only by nature | native file or folder dialogs | n/a |
@@ -95,7 +95,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `clear_playback_history` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `complete_release_setup` | shared tool | complete_release_setup (adapted) | adapter reshapes arguments or result |
 | `confirm_managed_provider_account` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
-| `connect_remote_playlist_provider` | open | not done: no registry tool yet | no shared tool yet |
+| `connect_remote_playlist_provider` | shared tool | connect_remote_playlist_provider (exact) | pass-through |
 | `consume_import_drop` | desktop-only by nature | operating system integration | n/a |
 | `control_download_watch` | shared tool | control_download_watch (exact) | pass-through |
 | `count_assets` | shared tool | count_assets (exact) | pass-through |
@@ -107,7 +107,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `delete_collection` | shared tool | delete_collection (exact) | pass-through |
 | `delete_track_bookmark` | shared tool | delete_track_bookmark (result unwrapped) | pass-through arguments, result unwrapped |
 | `detect_playing_track_segment` | open | desktop playback, capture and live recognition | no shared tool yet |
-| `disconnect_remote_playlist_provider` | open | not done: no registry tool yet | no shared tool yet |
+| `disconnect_remote_playlist_provider` | shared tool | disconnect_remote_playlist_provider (exact) | pass-through |
 | `dismiss_enrichment_suggestion` | shared tool | dismiss_enrichment_suggestion (exact) | pass-through |
 | `edit_radio_station_url` | shared tool | edit_radio_station_url (result unwrapped) | pass-through arguments, result unwrapped |
 | `enqueue_download` | shared tool | enqueue_download (result unwrapped) | pass-through arguments, result unwrapped |
@@ -125,7 +125,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `filter_owned_for_download` | shared tool | filter_owned_for_download (exact) | pass-through |
 | `find_candidates` | shared tool | search_audio_sources (result unwrapped) | pass-through arguments, result unwrapped |
 | `find_download_candidates` | shared tool | find_download_candidates (result unwrapped) | pass-through arguments, result unwrapped |
-| `find_soulseek_album_candidates` | open | not done: no registry tool yet | no shared tool yet |
+| `find_soulseek_album_candidates` | shared tool | find_soulseek_album_candidates (exact) | pass-through |
 | `get_active_backup_job` | shared tool | get_backup_job (result unwrapped) | pass-through arguments, result unwrapped |
 | `get_analysis_status` | shared tool | analysis_status (adapted) | adapter reshapes arguments or result |
 | `get_analysis_status_for_assets` | empty result | no server equivalent | n/a |
@@ -146,8 +146,8 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_backup_playback_restore` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `get_backup_schedule` | shared tool | get_backup_schedule (exact) | pass-through |
 | `get_browser_status` | desktop-only by nature | watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported | n/a |
-| `get_cached_stream_analysis` | open | desktop playback, capture and live recognition | no shared tool yet |
-| `get_cached_stream_media_analysis` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `get_cached_stream_analysis` | shared tool | get_cached_stream_analysis (exact) | pass-through |
+| `get_cached_stream_media_analysis` | shared tool | get_cached_stream_media_analysis (exact) | pass-through |
 | `get_cached_track_album` | shared tool | get_cached_track_album (adapted) | adapter reshapes arguments or result |
 | `get_chart` | shared tool | get_chart (exact) | pass-through |
 | `get_chart_memberships` | shared tool | get_chart_memberships (result unwrapped) | pass-through arguments, result unwrapped |
@@ -156,7 +156,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_current_youtube_transcript` | shared tool | load_youtube_transcript (adapted) | adapter reshapes arguments or result |
 | `get_diagnostics` | empty result | no server equivalent | n/a |
 | `get_directory_browser_scan` | shared tool | get_directory_scan (exact) | pass-through |
-| `get_directory_browser_sort_availability` | open | local library and folder management (host paths) | no shared tool yet |
+| `get_directory_browser_sort_availability` | shared tool | get_directory_sort_availability (exact) | pass-through |
 | `get_factory_reset_status` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `get_history_mirror_options` | shared tool | get_history_mirror_options (exact) | pass-through |
 | `get_lastfm_top_track_artwork` | shared tool | get_lastfm_top_track_artwork (adapted) | adapter reshapes arguments or result |
@@ -172,11 +172,11 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_mpv_status` | desktop-only by nature | operating system integration | n/a |
 | `get_musicbrainz_recording_credits` | shared tool | get_musicbrainz_recording_credits (exact) | pass-through |
 | `get_network_share` | shared tool | get_network_share (exact) | pass-through |
-| `get_organize_downloads` | open | local library and folder management (host paths) | no shared tool yet |
+| `get_organize_downloads` | shared tool | get_organize_downloads (exact) | pass-through |
 | `get_party` | shared tool | get_party (party tool) | pass-through |
 | `get_playback_diagnostics_status` | shared tool | get_playback_diagnostics_status (exact) | pass-through |
 | `get_playback_snapshot` | shared tool | get_playback_snapshot (exact) | pass-through |
-| `get_playback_waveform` | open | not done: no registry tool yet | no shared tool yet |
+| `get_playback_waveform` | shared tool | get_playback_waveform (exact) | pass-through |
 | `get_playing_track_detections` | shared tool | get_track_detections (adapted) | adapter reshapes arguments or result |
 | `get_playlist_artwork` | shared tool | get_playlist_artwork (exact) | pass-through |
 | `get_playlist_enrichment_status` | shared tool | get_playlist_enrichment_status (exact) | pass-through |
@@ -209,7 +209,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `identify_radio_station` | shared tool | identify_radio_station (adapted) | adapter reshapes arguments or result |
 | `import_local_file` | desktop-only by nature | native file or folder dialogs | n/a |
 | `import_local_playlist` | desktop-only by nature | native file or folder dialogs | n/a |
-| `import_onetagger_discogs` | open | not done: no registry tool yet | no shared tool yet |
+| `import_onetagger_discogs` | shared tool | import_onetagger_discogs (exact) | pass-through |
 | `import_remote_playlists` | shared tool | import_remote_playlists (exact) | pass-through |
 | `inspect_backup` | desktop-only by nature | native file or folder dialogs | n/a |
 | `inspect_backup_settings` | desktop-only by nature | native file or folder dialogs | n/a |
@@ -248,7 +248,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `list_track_prefix` | shared tool | list_track_prefix (exact) | pass-through |
 | `list_tracks` | shared tool | list_tracks (exact) | pass-through |
 | `list_tracks_page` | shared tool | ui_list_tracks_page (exact) | pass-through |
-| `load_browser_import` | open | local library and folder management (host paths) | no shared tool yet |
+| `load_browser_import` | shared tool | load_browser_import (exact) | pass-through |
 | `load_snapshot` | shared tool | load_snapshot (exact) | pass-through |
 | `load_youtube_video_description` | shared tool | load_youtube_video_description (exact) | pass-through |
 | `local_ownership` | shared tool | local_ownership (exact) | pass-through |
@@ -256,7 +256,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `lookup_media_context` | shared tool | lookup_media_context (adapted) | adapter reshapes arguments or result |
 | `lookup_recording_artwork` | shared tool | lookup_recording_artwork (exact) | pass-through |
 | `match_artist_playback_sources` | shared tool | match_artist_playback_sources (exact) | pass-through |
-| `merge_recordings` | open | not done: no registry tool yet | no shared tool yet |
+| `merge_recordings` | shared tool | merge_recordings (exact) | pass-through |
 | `migrate_native_playback` | desktop-only by nature | operating system integration | n/a |
 | `migrate_radio_songs` | shared tool | migrate_radio_songs (exact) | pass-through |
 | `move_playlist_entry` | shared tool | move_playlist_entry (result unwrapped) | pass-through arguments, result unwrapped |
@@ -284,19 +284,19 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `preview_backup_restore` | shared tool | preview_backup_restore (exact) | pass-through |
 | `preview_collection_import` | shared tool | preview_collection_import (exact) | pass-through |
 | `preview_history_playlist_export` | shared tool | preview_history_playlist_export (exact) | pass-through |
-| `preview_import_tracks` | open | not done: no registry tool yet | no shared tool yet |
+| `preview_import_tracks` | shared tool | preview_import_tracks (exact) | pass-through |
 | `preview_local_audio_import` | desktop-only by nature | native file or folder dialogs | n/a |
-| `preview_organize_downloads` | open | local library and folder management (host paths) | no shared tool yet |
+| `preview_organize_downloads` | shared tool | preview_organize_downloads (exact) | pass-through |
 | `preview_portable_playlist_export` | shared tool | preview_portable_playlist_export (exact) | pass-through |
 | `preview_portable_playlist_import` | shared tool | preview_portable_playlist_import (exact) | pass-through |
 | `preview_relocate_assets` | shared tool | preview_relocate_assets (exact) | pass-through |
 | `preview_restored_playlist_sync` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
-| `preview_unsorted_library_entries` | open | local library and folder management (host paths) | no shared tool yet |
+| `preview_unsorted_library_entries` | shared tool | preview_unsorted_library_entries (exact) | pass-through |
 | `public_spotify_duration_repair_running` | shared tool | public_spotify_duration_repair_running (result unwrapped) | pass-through arguments, result unwrapped |
 | `queue_download_watch` | shared tool | queue_download_watch (result unwrapped) | pass-through arguments, result unwrapped |
 | `read_analysis_cache_record` | shared tool | read_analysis_cache_record (exact) | pass-through |
 | `read_cached_artwork_display` | desktop-only by nature | native file or folder dialogs | n/a |
-| `redownload_legacy_chapters` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `redownload_legacy_chapters` | shared tool | redownload_legacy_chapters (exact) | pass-through |
 | `refresh_remote_playlist_binding` | shared tool | refresh_remote_playlist (exact) | pass-through |
 | `register_browser_host` | desktop-only by nature | operating system integration | n/a |
 | `register_chapter_track` | shared tool | register_chapter_track (exact) | pass-through |
@@ -323,7 +323,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `remove_missing_downloads` | shared tool | remove_missing_downloads (result unwrapped) | pass-through arguments, result unwrapped |
 | `remove_missing_track_file_record` | shared tool | remove_missing_track_file_record (exact) | pass-through |
 | `remove_radio_station` | shared tool | remove_radio_station (result unwrapped) | pass-through arguments, result unwrapped |
-| `remove_unsorted_library_entries` | open | local library and folder management (host paths) | no shared tool yet |
+| `remove_unsorted_library_entries` | shared tool | remove_unsorted_library_entries (exact) | pass-through |
 | `rename_collection` | shared tool | rename_collection (exact) | pass-through |
 | `rename_radio_station` | shared tool | rename_radio_station (result unwrapped) | pass-through arguments, result unwrapped |
 | `render_history_playlist_export` | shared tool | render_history_playlist_export (result unwrapped) | pass-through arguments, result unwrapped |
@@ -400,16 +400,16 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `set_radio_recognition` | shared tool | set_radio_recognition (exact) | pass-through |
 | `set_remote_playlist_write_sync_enabled` | shared tool | set_remote_playlist_write_sync_enabled (exact) | pass-through |
 | `start_directory_browser_scan` | shared tool | start_directory_scan (exact) | pass-through |
-| `start_directory_browser_sort_availability` | open | local library and folder management (host paths) | no shared tool yet |
+| `start_directory_browser_sort_availability` | shared tool | start_directory_sort_availability (exact) | pass-through |
 | `start_local_waveform_analysis` | shared tool | start_waveform_analysis (adapted) | adapter reshapes arguments or result |
 | `start_loudness_analysis` | shared tool | start_loudness_analysis (adapted) | adapter reshapes arguments or result |
 | `start_managed_provider_background` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
 | `start_managed_provider_login` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
-| `start_organize_downloads` | open | local library and folder management (host paths) | no shared tool yet |
+| `start_organize_downloads` | shared tool | start_organize_downloads (exact) | pass-through |
 | `start_selected_asset_analysis` | shared tool | start_selected_analysis (adapted) | adapter reshapes arguments or result |
 | `start_selected_stream_analysis` | shared tool | start_selected_analysis (adapted) | adapter reshapes arguments or result |
 | `start_slskd_search` | shared tool | start_slskd_search (result unwrapped) | pass-through arguments, result unwrapped |
-| `start_stream_media_analysis` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `start_stream_media_analysis` | shared tool | start_stream_media_analysis (exact) | pass-through |
 | `stop_managed_provider_session` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
 | `submit_backup_checkpoint` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `sync_playlists` | empty result | no server equivalent | n/a |
@@ -461,3 +461,11 @@ Reclassified as desktop-only by nature: the four managed-provider sign-in comman
 Open (41): cancel_playing_track_identification, cancel_selected_stream_analysis, choose_play_anyway_source, detect_playing_track_segment, enrich_chapters, get_browser_status, get_cached_stream_analysis, get_cached_stream_media_analysis, get_current_youtube_transcript, get_playing_track_detections, get_selected_stream_analysis, identify_playing_track, redownload_legacy_chapters, register_chapter_track, set_loudness_settings, set_playing_track_detection_enabled, start_selected_stream_analysis, start_stream_media_analysis, cancel_directory_browser_sort_availability, cancel_organize_downloads, check_downloads_page, get_directory_browser_sort_availability, get_organize_downloads, list_local_album_matches, load_browser_import, playlist_watcher_running, preview_organize_downloads, preview_unsorted_library_entries, remove_unsorted_library_entries, set_local_album_match, start_directory_browser_sort_availability, start_organize_downloads, apply_selected_asset_analysis, apply_selected_stream_analysis, connect_remote_playlist_provider, disconnect_remote_playlist_provider, find_soulseek_album_candidates, get_playback_waveform, import_onetagger_discogs, merge_recordings, preview_import_tracks.
 
 Radio recognition on Android: recognition runs through the shared `poll_radio_station` / `identify_radio_station` tools and the shared stream capture (HLS included). The recognizer itself is the external `songrec` program found through `tools::executable`; nothing in `android-shell/` or the Android scripts bundles or builds it, so on a phone it reports "not installed" (`recognizerAvailable: false` in `get_release_setup`, shown in Settings). It needs either an Android arm64 build of the songrec CLI bundled with the app or a pure-Rust fingerprint path; neither exists yet.
+
+### Track-row commands and the caller-visibility context
+
+The shared tools strip host paths unless the caller is the desktop app (`ServiceCtx.caller`, `CallerScope::LocalApp`, set only by the in-process `service_tool`). With that context `get_artist_tracks`, `get_artist_top_tracks`, `get_artist_profile`, `search_playback_history`, `search_source`, `get_radio_song_track` and `list_snapshots` now run the shared code on desktop and keep local paths there; HTTP callers still never see them. Still on their own copy: `list_tracks_page` (the desktop result carries sort-availability state and a different shape, owned with the directory-browser sort work), `search_tracks` (legacy provider ids on desktop) and `browse_remote_album_tracks` / `load_snapshot` (already shared).
+
+### Playback-bound commands and the local playback guard
+
+`LocalPlaybackGuard` (set only on the desktop app's in-process context) holds the checks that tie a call to the app's live playback: the lyrics snapshot and detection-claim authorization, the playing detection key (source generation and seek serial map to the same trackId-keyed key every caller uses, re-checked after the read or write), the streamed-media track lookup and the web-view stream candidate. The lyrics, detection, streamed-media analysis, selected-analysis and apply commands call the shared tools. `identify_playing_track` and `detect_playing_track_segment` call the shared tools when the engine plays; the web-view capture branch stays on the desktop because it records audio inside the app window.

@@ -165,6 +165,7 @@ const COMMANDS: &[&str] = &[
     "remote_parse_pairing",
     "remote_probe_fingerprint",
     "remote_download",
+    "discover_pairing_host",
     "remote_pair",
     "remote_status",
     "remote_set_enabled",

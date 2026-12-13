@@ -2,6 +2,7 @@
 //! device tokens by tier, remote-manage gating, two-step deletions,
 //! catastrophic refusal, audit with token names and event stripping.
 use burrata_core::event_sink::EventSink;
+use burrata_core::models::Track;
 use burrata_daemon::{
     service::PERMISSIONS_KEY, start, tls::fingerprint_of, tokens::Tier, DaemonConfig, RunningDaemon,
 };
@@ -585,5 +586,137 @@ async fn remote_event_streams_are_stripped_of_paths_and_private_urls() {
         assert!(!text.contains(private), "{private} leaked: {text}");
     }
     drop(stream);
+    net.daemon.shutdown().await;
+}
+
+fn register_local_file(
+    store: &burrata_store::storage::Store,
+    dir: &std::path::Path,
+    name: &str,
+) -> (Track, String) {
+    use burrata_core::models::LocalAsset;
+    let path = dir.join(format!("{name}.flac"));
+    std::fs::write(&path, b"fLaC fixture").unwrap();
+    let path_text = path.to_string_lossy().into_owned();
+    let track = Track {
+        id: format!("local:{name}"),
+        provider: "local".into(),
+        provider_id: name.into(),
+        title: format!("Fixture {name}"),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(1.0),
+        local_path: Some(path_text.clone()),
+        asset_id: Some(format!("asset-{name}")),
+        local_availability: "available".into(),
+        artwork_url: Some(format!("file://{path_text}.jpg")),
+        ..Default::default()
+    };
+    store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{name}"),
+            recording_id: String::new(),
+            path: path_text.clone(),
+            hash: format!("hash-{name}"),
+            source_codec: "flac".into(),
+            final_codec: "flac".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(44_100),
+            channels: Some(2),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track: track.clone(),
+        })
+        .unwrap();
+    (track, path_text)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_network_tier_ever_sees_host_paths() {
+    let net = net(true).await;
+    let (track, path) =
+        register_local_file(&net.daemon.service.ctx.store, net._dir.path(), "tiered");
+    let secret = path.trim_end_matches(".flac").to_owned();
+    for (name, tier) in [
+        ("read", Tier::Read),
+        ("control", Tier::Control),
+        ("manage", Tier::Manage),
+        ("admin", Tier::Admin),
+    ] {
+        let token = net.mint(name, tier);
+        for (tool, args) in [
+            ("get_tracks", json!({"ids":[track.id.clone()]})),
+            ("list_tracks", json!({"view":"all"})),
+            ("list_track_files", json!({"trackId":track.id.clone()})),
+        ] {
+            let text = net.call(&token, tool, args).await.unwrap().to_string();
+            assert!(
+                !text.contains("localPath") && !text.contains(&secret),
+                "{name} {tool}: {text}"
+            );
+        }
+    }
+    // Party guests and plain guests are served by the same Remote-scope context.
+    assert_eq!(
+        net.daemon.service.ctx.caller,
+        burrata_service::tracks::CallerScope::Remote
+    );
+    net.daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_and_account_tools_need_the_manage_tier_and_a_selection_token() {
+    let net = net(true).await;
+    let calls = [
+        (
+            "remove_unsorted_library_entries",
+            json!({"selections":[{"id":"x","selectionToken":"t"}]}),
+        ),
+        (
+            "disconnect_remote_playlist_provider",
+            json!({"provider":"spotify"}),
+        ),
+        ("redownload_legacy_chapters", json!({"collectionId":"c1"})),
+    ];
+    for (name, tier) in [("read", Tier::Read), ("control", Tier::Control)] {
+        let token = net.mint(name, tier);
+        for (tool, args) in &calls {
+            assert_eq!(
+                net.call(&token, tool, args.clone()).await.unwrap_err(),
+                "TOKEN_SCOPE_DENIED",
+                "{name} {tool}"
+            );
+        }
+    }
+    // Removal is a destructive tool: a manage token never reaches it remotely, and the admin
+    // token is never accepted for a wildcard or for entries without the preview's token.
+    let manage = net.mint("manage", Tier::Manage);
+    assert_eq!(
+        net.call(
+            &manage,
+            "remove_unsorted_library_entries",
+            calls[0].1.clone()
+        )
+        .await
+        .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    let admin = net.mint("admin", Tier::Admin);
+    for args in [
+        json!({}),
+        json!({"selections":[]}),
+        json!({"selections":[{"id":"x"}]}),
+        json!({"all":true}),
+    ] {
+        assert!(
+            net.call(&admin, "remove_unsorted_library_entries", args.clone())
+                .await
+                .is_err(),
+            "{args}"
+        );
+    }
     net.daemon.shutdown().await;
 }

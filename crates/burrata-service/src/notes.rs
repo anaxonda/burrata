@@ -11,7 +11,9 @@
 //! an existing note under any candidate key is the one that is read, edited and
 //! deleted, and a note written under an MusicBrainz key records a name alias so
 //! tracks that only know the name still find it. `playlist` = collection id;
-//! `playlist_entry` = `<collection id>/<occurrence id>`.
+//! `playlist_entry` = `<collection id>/<occurrence id>`; `work` = the classical
+//! work key from the Composers page (`workKey`); `work_recording` = work key,
+//! U+001F, recording key (`workKey` + `recordingKey`). Movements use `track`.
 use crate::{
     args::{cursor_arg, optional_str_arg, usize_arg, MAX_PAGE},
     support::{dry_run_requested, planned_change},
@@ -26,6 +28,11 @@ use burrata_store::storage::{
     Store,
 };
 use serde_json::{json, Value};
+
+/// Key of the note about one recording of a classical work.
+pub fn work_recording_note_key(work_key: &str, recording_key: &str) -> String {
+    format!("{work_key}\u{1f}{recording_key}")
+}
 
 /// Stack order shown to the user: most specific first.
 pub const STACK_ORDER: [&str; 5] = ["playlist_entry", "playlist", "track", "album", "artist"];
@@ -282,7 +289,7 @@ pub fn resolve_target(store: &Store, a: &Value) -> Result<NoteTarget, CommandErr
         text(a, "kind", 30)?.ok_or_else(|| CommandError::invalid_argument("kind is required"))?;
     if !is_note_kind(&kind) {
         return Err(CommandError::invalid_argument(
-            "kind must be artist, album, track, playlist or playlist_entry",
+            "kind must be artist, album, track, playlist, playlist_entry, work or work_recording",
         ));
     }
     let explicit = text(a, "targetKey", 600)?;
@@ -354,6 +361,24 @@ pub fn resolve_target(store: &Store, a: &Value) -> Result<NoteTarget, CommandErr
                     album.unwrap_or_default(),
                     primary_artist(&artist)
                 ),
+            }
+        }
+        "work" | "work_recording" => {
+            let key = match (explicit, text(a, "workKey", 300)?) {
+                (Some(key), _) => key,
+                (None, Some(work)) if kind == "work" => work,
+                (None, Some(work)) => {
+                    let recording = text(a, "recordingKey", 300)?.ok_or_else(|| {
+                        CommandError::invalid_argument("recordingKey is required")
+                    })?;
+                    work_recording_note_key(&work, &recording)
+                }
+                _ => return Err(CommandError::invalid_argument("workKey is required")),
+            };
+            NoteTarget {
+                kind,
+                key,
+                label: text(a, "label", 300)?.unwrap_or_default(),
             }
         }
         "playlist" => {
@@ -739,6 +764,8 @@ pub fn level_label(kind: &str) -> &'static str {
         "playlist" => "Playlist",
         "track" => "This track",
         "album" => "Album",
+        "work" => "Work",
+        "work_recording" => "Recording of a work",
         _ => "Artist",
     }
 }
@@ -800,6 +827,36 @@ mod tests {
         };
         store.save_track(&track).unwrap();
         (dir, store, track)
+    }
+
+    #[test]
+    fn work_and_recording_notes_go_through_the_shared_tools() {
+        let (_dir, store, _track) = store_with_track();
+        let work = json!({"kind":"work","workKey":"rachmaninoff|c:op 18","label":"Piano Concerto No. 2","body":"about the work"});
+        let saved = set_note_value(&store, &work).unwrap();
+        assert_eq!(saved["note"]["targetKind"], "work");
+        assert_eq!(saved["note"]["level"], "Work");
+        let recording = json!({"kind":"work_recording","workKey":"rachmaninoff|c:op 18","recordingKey":"[\"\",[\"fedorova\"]]","body":"this recording"});
+        let saved = set_note_value(&store, &recording).unwrap();
+        assert_eq!(
+            saved["note"]["targetKey"],
+            work_recording_note_key("rachmaninoff|c:op 18", "[\"\",[\"fedorova\"]]")
+        );
+        let got = get_notes_value(
+            &store,
+            &json!({"kind":"work","workKey":"rachmaninoff|c:op 18"}),
+        )
+        .unwrap();
+        assert_eq!(got["note"]["body"], "about the work");
+        let listed = list_notes_value(&store, &json!({"kind":"work_recording"})).unwrap();
+        assert_eq!(listed["total"], 1);
+        assert!(set_note_value(&store, &json!({"kind":"work","body":"x"})).is_err());
+        let deleted = delete_note_value(
+            &store,
+            &json!({"kind":"work","workKey":"rachmaninoff|c:op 18"}),
+        )
+        .unwrap();
+        assert_eq!(deleted["deleted"], true);
     }
 
     #[test]

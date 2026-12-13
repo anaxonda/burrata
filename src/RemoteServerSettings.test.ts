@@ -56,6 +56,40 @@ describe("RemoteServerSettings", () => {
     const {downloadLink} = await import("./lib/download-link.svelte");
     downloadLink.set({paired:false,enabled:false});
   });
+
+  it("pairs from the typed number alone: finds the host, pins its certificate, then pairs", async () => {
+    let paired = false;
+    handlers = {
+      remote_status: () => (paired ? { paired: true, enabled: false, address: "https://10.0.0.2:7878", fingerprint: FP, name: "Burrata desktop abc", tier: "control" } : { paired: false, enabled: false }),
+      discover_pairing_host: () => ({ addresses: ["https://10.0.0.2:7878"], fingerprint: FP }),
+      remote_pair: () => { paired = true; return { paired: true, enabled: false, address: "https://10.0.0.2:7878", fingerprint: FP, name: "Burrata desktop abc", tier: "control" }; },
+    };
+    const { target } = render();
+    await settle();
+    // The link form is tucked away under Advanced.
+    expect(target.querySelector<HTMLDetailsElement>("[data-testid=remote-advanced]")!.open).toBe(false);
+    await type(target, "[data-testid=pair-number]", "1234 5678");
+    await settle();
+    expect(calls.find((c) => c.command === "discover_pairing_host")!.args).toEqual({ code: "12345678" });
+    expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://10.0.0.2:7878"], code: "12345678", fingerprint: FP });
+    expect(calls.some((c) => c.command === "remote_probe_fingerprint")).toBe(false);
+    expect(target.textContent).toContain("Paired as Burrata desktop abc");
+  });
+
+  it("shows why a typed number found nothing and does not pair", async () => {
+    handlers = {
+      remote_status: () => ({ paired: false, enabled: false }),
+      discover_pairing_host: () => { throw "No device on this network is showing that code."; },
+    };
+    const { target } = render();
+    await settle();
+    await type(target, "[data-testid=pair-number]", "00000000");
+    await settle();
+    expect(target.querySelector("[role=alert]")!.textContent).toContain("No device on this network is showing that code.");
+    expect(calls.some((c) => c.command === "remote_pair")).toBe(false);
+    expect(target.querySelector<HTMLInputElement>("[data-testid=pair-number]")!.value).toBe("");
+  });
+
   it("pairs from a link that carries the fingerprint, without probing the network", async () => {
     let paired = false;
     handlers = {
@@ -92,7 +126,7 @@ describe("RemoteServerSettings", () => {
     button(target, /^Check$/).click();
     await settle();
     expect(target.querySelector("[role=alert]")?.textContent).toContain("only a code");
-    await type(target, "input", "https://10.0.0.2:7878");
+    await type(target, ".remote-server-advanced input", "https://10.0.0.2:7878");
     await settle();
     button(target, /^Check$/).click();
     await settle();

@@ -104,6 +104,10 @@
       "reason": "",
       "status": "supported"
     },
+    "cancel_directory_sort_availability": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "cancel_download": {
       "reason": "",
       "status": "supported"
@@ -125,8 +129,8 @@
       "status": "supported"
     },
     "cancel_playing_track_identification": {
-      "reason": "The UI bridge is unavailable on this host",
-      "status": "unsupported"
+      "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
     },
     "cancel_public_spotify_duration_repair": {
       "reason": "",
@@ -180,6 +184,10 @@
       "reason": "",
       "status": "supported"
     },
+    "check_downloads_page": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "check_library_files": {
       "reason": "",
       "status": "supported"
@@ -210,6 +218,10 @@
     },
     "confirm_managed_provider_account": {
       "reason": "",
+      "status": "supported"
+    },
+    "connect_remote_playlist_provider": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "control_download_watch": {
@@ -260,6 +272,10 @@
       "reason": "",
       "status": "supported"
     },
+    "detect_playing_track_segment": {
+      "reason": "",
+      "status": "supported"
+    },
     "device_sync_peer": {
       "reason": "",
       "status": "supported"
@@ -268,8 +284,16 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "disconnect_remote_playlist_provider": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "discover_music": {
       "reason": "",
+      "status": "supported"
+    },
+    "discover_pairing_host": {
+      "reason": "not probed here (searches the local network); same shared handler as the daemon",
       "status": "supported"
     },
     "dismiss_enrichment_suggestion": {
@@ -360,6 +384,10 @@
       "reason": "",
       "status": "supported"
     },
+    "find_soulseek_album_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_acquisition_preferences": {
       "reason": "",
       "status": "supported"
@@ -424,6 +452,14 @@
       "reason": "",
       "status": "supported"
     },
+    "get_cached_stream_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_cached_stream_media_analysis": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_cached_track_album": {
       "reason": "",
       "status": "supported"
@@ -458,6 +494,10 @@
     },
     "get_directory_scan": {
       "reason": "",
+      "status": "supported"
+    },
+    "get_directory_sort_availability": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "get_download_operation": {
@@ -558,6 +598,10 @@
     },
     "get_playback_snapshot": {
       "reason": "needs the playback engine (present in the app)",
+      "status": "supported"
+    },
+    "get_playback_waveform": {
+      "reason": "",
       "status": "supported"
     },
     "get_playlist": {
@@ -697,7 +741,7 @@
       "status": "supported"
     },
     "identify_playing_track": {
-      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "reason": "needs the playback engine (present in the app)",
       "status": "supported"
     },
     "identify_radio_station": {
@@ -708,7 +752,15 @@
       "reason": "",
       "status": "supported"
     },
+    "import_onetagger_discogs": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "import_remote_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_saf_library_folder": {
       "reason": "",
       "status": "supported"
     },
@@ -880,6 +932,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_saf_library_folders": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_search_sources": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -916,6 +972,10 @@
       "reason": "",
       "status": "supported"
     },
+    "load_browser_import": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "load_snapshot": {
       "reason": "",
       "status": "supported"
@@ -945,6 +1005,10 @@
       "status": "supported"
     },
     "match_artist_playback_sources": {
+      "reason": "",
+      "status": "supported"
+    },
+    "merge_recordings": {
       "reason": "",
       "status": "supported"
     },
@@ -1084,6 +1148,10 @@
       "reason": "",
       "status": "supported"
     },
+    "preview_import_tracks": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "preview_local_folder_import": {
       "reason": "",
       "status": "supported"
@@ -1102,6 +1170,10 @@
     },
     "preview_relocate_assets": {
       "reason": "",
+      "status": "supported"
+    },
+    "preview_unsorted_library_entries": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "preview_verification_playlist_intent": {
@@ -1130,6 +1202,10 @@
     },
     "record_radio_song_playback": {
       "reason": "",
+      "status": "supported"
+    },
+    "redownload_legacy_chapters": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "refresh_remote_playlist": {
@@ -1190,6 +1266,14 @@
     },
     "remove_radio_station": {
       "reason": "",
+      "status": "supported"
+    },
+    "remove_saf_library_folder": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_unsorted_library_entries": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "rename_collection": {
@@ -1385,6 +1469,10 @@
       "status": "supported"
     },
     "scan_local_playlists": {
+      "reason": "",
+      "status": "supported"
+    },
+    "scan_saf_library_folder": {
       "reason": "",
       "status": "supported"
     },
@@ -1596,6 +1684,10 @@
       "reason": "",
       "status": "supported"
     },
+    "start_directory_sort_availability": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "start_loudness_analysis": {
       "reason": "",
       "status": "supported"
@@ -1617,6 +1709,10 @@
       "status": "supported"
     },
     "start_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "start_stream_media_analysis": {
       "reason": "",
       "status": "supported"
     },

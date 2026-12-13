@@ -34,19 +34,21 @@ export async function startFakeSlskd({ downloads, files, queuedPolls = 3 }) {
       }
       if (p === "/api/v0/transfers/downloads/batches" && req.method === "POST") {
         state.enqueued++;
-        batches.set(body.id, { filename: body.files[0].filename, polls: 0 });
-        return json(res, { batch: { transfers: [{ id: crypto.randomUUID() }] } });
+        // A real slskd names the same transfer when the batch is queued and on every later poll.
+        const transferId = crypto.randomUUID();
+        batches.set(body.id, { filename: body.files[0].filename, polls: 0, transferId });
+        return json(res, { batch: { transfers: [{ id: transferId }] } });
       }
       if ((m = p.match(/^\/api\/v0\/transfers\/downloads\/batches\/([^/]+)$/))) {
         const batch = batches.get(m[1]);
         if (!batch) { res.writeHead(404); return res.end(); }
-        const tid = "00000000-0000-0000-0000-000000000001";
-        if (batch.polls++ < queuedPolls) return json(res, { batch: { transfers: [{ id: tid, state: "Queued, Remotely", percentComplete: 0.0 }] } });
+        const tid = batch.transferId;
+        if (batch.polls++ < queuedPolls) return json(res, { batch: { transfers: [{ id: tid, username: "peer", filename: batch.filename, state: "Queued, Remotely", percentComplete: 0.0 }] } });
         const file = files.find((f) => f.name === batch.filename);
         const dir = path.join(downloads, m[1]);
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, batch.filename.split("\\").pop()), file.bytes);
-        return json(res, { batch: { transfers: [{ id: tid, state: "Completed, Succeeded", percentComplete: 100.0, bytesTransferred: file.bytes.length }] } });
+        return json(res, { batch: { transfers: [{ id: tid, username: "peer", filename: batch.filename, size: file.bytes.length, state: "Completed, Succeeded", percentComplete: 100.0, bytesTransferred: file.bytes.length }] } });
       }
       if (/^\/api\/v0\/transfers\/downloads\/[^/]+\/[^/]+$/.test(p)) { res.writeHead(204); return res.end(); }
       if (/\/position$/.test(p)) return json(res, 1);

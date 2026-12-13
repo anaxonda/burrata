@@ -5,6 +5,11 @@
   import ArtistBanner from "./ArtistBanner.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ActionMenu from "./ActionMenu.svelte";
+  import TrackMenu from "./TrackMenu.svelte";
+  import ListFilter from "./ListFilter.svelte";
+  import NoteCard from "./NoteCard.svelte";
+  import { openNoteEditor } from "./lib/note-editor";
+  import { NOTES_CHANGED_EVENT, notedTargetKeys } from "./lib/notes";
   import ListGridToggle from "./ListGridToggle.svelte";
   import type { ArtworkLookup } from "./lib/visible-artwork";
   import {
@@ -17,8 +22,8 @@
 
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
     "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
-    | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
-  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings }: {
+    | "onAddSelectedToPlaylist" | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
+  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings, onDownloadTracks }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
@@ -29,6 +34,8 @@
     onNavigate: (next: LibraryBrowserState) => void;
     trackActions: TrackActions;
     onQueueRecordings?: (tracks: Track[], mode: "append" | "next") => void | Promise<void>;
+    /** Download options for a group of tracks (a recording or a work). */
+    onDownloadTracks?: (tracks: Track[]) => void;
     onOpenComposerArtist?: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void | Promise<void>;
   } = $props();
 
@@ -47,7 +54,27 @@
     tracks: () => Track[];
     kind: "composer" | "work" | "recording";
     composer?: LibraryComposer;
+    /** The note this group carries ("Add note…"); movements use their own track notes. */
+    note?: { kind: "work" | "work_recording"; label: string; args: Record<string, unknown> };
   };
+  const RECORDING_KEY_SEPARATOR = "\u001f";
+  let notedWorks = $state<ReadonlySet<string>>(new Set());
+  let notedRecordings = $state<ReadonlySet<string>>(new Set());
+  onMount(() => {
+    let current = true;
+    const refresh = () => {
+      void notedTargetKeys("work").then(keys => { if (current) notedWorks = keys; }).catch(() => {});
+      void notedTargetKeys("work_recording").then(keys => { if (current) notedRecordings = keys; }).catch(() => {});
+    };
+    refresh();
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => { current = false; window.removeEventListener(NOTES_CHANGED_EVENT, refresh); };
+  });
+  const recordingNoteKey = (entry: LibraryWork, recording: ClassicalRecording) => `${entry.key}${RECORDING_KEY_SEPARATOR}${recording.key}`;
+  /** A stand-in track for the shared TrackMenu: it carries the group's name; actions apply to every track. */
+  const groupTrack = (action: ClassicalAction, tracks: Track[]): Track => ({
+    ...tracks[0]!, title: action.title, artist: count(tracks.length, "track"), favorite: false, localPath: undefined, localAvailability: undefined,
+  });
   let menu = $state<{ action: ClassicalAction; anchor: { x: number; y: number }; pending?: { tracks: Track[]; mode: "append" | "next" } } | null>(null);
   let generation = 0;
   let composerResolution: AbortController | null = null;
@@ -214,7 +241,8 @@
       tracks: () => works.flatMap(work => work.recordings.flatMap(recording => recording.tracks)) };
   }
   function workActions(entry: LibraryWork, recordings: readonly ClassicalRecording[]): ClassicalAction {
-    return { title: entry.title, kind: "work", tracks: () => recordings.flatMap(recording => recording.tracks) };
+    return { title: entry.title, kind: "work", tracks: () => recordings.flatMap(recording => recording.tracks),
+      note: { kind: "work", label: entry.title, args: { workKey: entry.key, label: entry.title } } };
   }
   async function queueAction(tracks: Track[], mode: "append" | "next", confirmed = false) {
     if (!tracks.length || !onQueueRecordings) return;
@@ -295,8 +323,9 @@
           {/if}
         {/snippet}
       </ArtistBanner>
+      <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" />
       <div class="controls">
-        <input type="search" aria-label="Filter recordings" placeholder="Filter recordings…" title="Performer, album, year or source" bind:value={recordingFilter} />
+        <ListFilter bind:value={recordingFilter} label="Filter recordings" placeholder="Filter recordings…" />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
@@ -306,7 +335,8 @@
         <ul class="recording-list">
           {#each visibleRecordings as recording (recording.key)}
             {@const label = `${performersLabel(recording)}${recording.album ? ` — ${recording.album}` : ""}`}
-            {@const action = { title: label, kind: "recording" as const, tracks: () => recording.tracks }}
+            {@const action = { title: label, kind: "recording" as const, tracks: () => recording.tracks,
+              note: { kind: "work_recording" as const, label: `${work.title}: ${label}`, args: { workKey: work.key, recordingKey: recording.key, label: `${work.title}: ${label}` } } }}
             <li class="recording-row" class:complete={recording.complete}>
               <button type="button" class="icon-action play" aria-label={`Play recording: ${label}`} title="Play recording" onclick={() => void play(recording.tracks)}
                 oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>▶</button>
@@ -315,8 +345,10 @@
                   <strong title={performersLabel(recording)}>{performersLabel(recording)}</strong>
                   <span class="recording-meta">{[recording.album, recording.year, recording.providers.map(sourceLabel).join(", ")].filter(Boolean).join(" · ")}</span>
                   <span class="recording-badge" class:complete={recording.complete}>{completeness(recording, work)}</span>
+                  {#if notedRecordings.has(recordingNoteKey(work, recording))}<span class="note-marker" role="img" aria-label="Note about this recording" title="Note about this recording">✎</span>{/if}
                 </summary>
-                <TrackList tracks={recording.tracks} {...trackActions} classicalHeading="movement" presentation="playlist"
+                <NoteCard kind="work_recording" label={action.note.label} args={action.note.args} heading="Recording note" showWhenEmpty={false} />
+                <TrackList tracks={recording.tracks} {...trackActions} showNotes classicalHeading="movement" presentation="playlist"
                   listLabel={`Movements of ${work.title}: ${label}`} position={(_, index) => index + 1}
                   onPlay={(_, tracks, index) => play(tracks, index)} />
               </details>
@@ -346,7 +378,7 @@
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <input type="search" aria-label="Filter works" placeholder="Filter works…" title="Work, catalogue number, form or key" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+        <ListFilter bind:value={() => browserState.query, value => change({ query: value })} label="Filter works" placeholder="Filter works…" />
         <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
           <option value="catalogue">Catalogue number</option>
           <option value="title">Title</option>
@@ -380,7 +412,7 @@
     {/if}
   {:else}
     <div class="controls">
-      <input type="search" aria-label="Filter composers" placeholder="Filter composers…" title="Composer, work or catalogue number" value={browserState.query} oninput={event => change({ query: event.currentTarget.value })} />
+      <ListFilter bind:value={() => browserState.query, value => change({ query: value })} label="Filter composers" placeholder="Filter composers…" />
       <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
         <option value="name">Name</option>
         <option value="works">Works</option>
@@ -419,7 +451,20 @@
   {/if}
 </section>
 
-{#if menu}
+{#if menu && menu.action.kind !== "composer" && !menu.pending && menu.action.tracks().length}
+  {@const action = menu.action}
+  {@const tracks = action.tracks()}
+  {@const queue = onQueueRecordings}
+  {@const actions = trackActions}
+  <TrackMenu group track={groupTrack(action, tracks)} anchor={menu.anchor} onClose={() => { if (!menu?.pending) menu = null; }}
+    onPlay={() => void play(tracks)}
+    onNext={queue ? () => void queueAction(tracks, "next") : undefined}
+    onQueue={queue ? () => void queueAction(tracks, "append") : undefined}
+    onPlaylist={actions.onAddSelectedToPlaylist ? () => actions.onAddSelectedToPlaylist?.(tracks) : undefined}
+    onFavorite={actions.onFavorite ? () => { for (const item of tracks) if (!item.favorite) void actions.onFavorite?.(item); } : undefined}
+    onDownload={onDownloadTracks ? () => onDownloadTracks(tracks) : undefined}
+    onAddNote={action.note ? () => openNoteEditor({ target: action.note! }) : undefined} />
+{:else if menu}
   {@const action = menu.action}
   {@const tracks = action.tracks()}
   <ActionMenu label={`Actions for ${action.title}`} title={action.title} anchor={menu.anchor} onClose={() => menu = null}>
@@ -447,13 +492,14 @@
 <style>
   .classical-action-row { display: flex; align-items: start; gap: .35rem; min-width: 0; }
   .classical-action-row > :first-child { flex: 1; min-width: 0; }
+  .note-marker{color:#e0a030;font-size:.8rem}
   .library-composers{display:flex;flex-direction:column;gap:1rem;min-width:0}
   .library-composers p{margin:0}
   .library-composers h3{margin:0;font-size:1rem}
   /* One row like the Artists/Albums controls: the filter shrinks before the
      selects and the sort-direction button wrap. */
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{flex:1 1 9rem;min-width:8rem;max-width:18rem}
+  .controls :global(.list-filter){flex:1 1 9rem;min-width:8rem;max-width:18rem}
   .controls select,.controls button{flex:none;white-space:nowrap}
   /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
   .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}

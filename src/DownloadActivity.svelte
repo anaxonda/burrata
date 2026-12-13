@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ListFilter from "./ListFilter.svelte";
+  import { searchFold } from "./lib/search-fold";
   import { untrack } from "svelte";
   import { downloadStateLabel as stateLabel, downloadSourceLabel as sourceLabel, downloadPeer as peer, downloadTitle as title, downloadTransferDetail } from "./lib/download-display";
   import type { DownloadJob } from "./lib/types";
@@ -89,6 +91,8 @@
     const provider = attempts[0]?.provider;
     return typeof provider === "string" && provider !== job.candidate.provider ? sourceLabel({ ...job, candidate:{...job.candidate, provider} }) : "";
   }
+  let jobFilter = $state("");
+  const filteredJobs = $derived(jobFilter.trim() ? jobs.filter(job => searchFold(`${job.track.title} ${job.track.artist ?? ""} ${job.state}`).includes(searchFold(jobFilter.trim()))) : jobs);
   const terminal = (state: string) => ["completed", "failed", "cancelled", "interrupted"].includes(state);
   const retryable = (state: string) => ["failed", "cancelled", "interrupted"].includes(state);
   const quality = (job: DownloadJob) => {
@@ -116,9 +120,10 @@
 
   <div class="activity-list" bind:this={activityList}>
     <LinkedDownloads />
+    <ListFilter bind:value={jobFilter} label="Filter downloads" placeholder="Filter downloads…" />
     <ServerDownloads />
     {#if !serverOnly}
-    {#each jobs as job (job.id)}
+    {#each filteredJobs as job (job.id)}
       <article use:observeJob={job.id} class="activity-job" class:failed={job.state === "failed"}>
         <strong class="job-title">{title(job)}</strong>
         <p class="job-artist">{job.track.artist || "Artist not identified"}</p>

@@ -218,6 +218,8 @@ export interface ArtistLocalAssetsPageRequest {
   minDurationSeconds?: number;
   maxDurationSeconds?: number;
   availability: "all" | "on-device" | "not-on-device";
+  /** Library source filter, the same values as Library -> Tracks ("all", "local", "saved", "jellyfin", ...). */
+  provider?: string;
 }
 
 export interface ArtistLocalAssetsPage {
@@ -248,6 +250,8 @@ export interface ArtistPageProps {
   onSectionChange?: (section: "overview" | "releases" | "tracks" | "collaborations" | "local" | "history") => void;
   onArtistSelected?: (artist: ArtistRef | null, name?: string, recordRoute?: boolean) => void;
   onScroll?: (position: number) => void;
+  /** Which media servers are connected (for the source filter). */
+  libraryServers?: { jellyfin: boolean; subsonic: boolean };
   localTracks: Track[];
   onLoadLocalAssetsPage?: (request: ArtistLocalAssetsPageRequest) => Promise<ArtistLocalAssetsPage>;
   searchArtists: (query: string, page: number) => Promise<ArtistSearchPage>;

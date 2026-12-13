@@ -3250,6 +3250,12 @@ const CACHING_TOOLS: &[&str] = &[
 
 /// Registered read tools without the CacheWrite effect. Unknown tools fail closed.
 const PURE_READ_TOOLS: &[&str] = &[
+    "check_downloads_page",
+    "get_directory_sort_availability",
+    "load_browser_import",
+    "preview_import_tracks",
+    "preview_unsorted_library_entries",
+    "start_directory_sort_availability",
     "analysis_status",
     "assess_download_source",
     "browse_directory",
@@ -3321,6 +3327,10 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_radio_song_track",
     "get_release_editions",
     "get_release_setup",
+    "get_cached_stream_analysis",
+    "get_cached_stream_media_analysis",
+    "find_soulseek_album_candidates",
+    "get_playback_waveform",
     "list_local_album_matches",
     "enrich_chapters",
     "get_relocate_assets_undo",
@@ -3364,6 +3374,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_deleted_collections",
     "list_directory_children",
     "list_directory_roots",
+    "list_saf_library_folders",
+    "scan_saf_library_folder",
     "list_download_operations",
     "list_download_watches",
     "list_enrichment_suggestions",

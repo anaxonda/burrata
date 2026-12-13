@@ -2,7 +2,7 @@
 use crate::{
     args::{str_arg, string_array, usize_arg},
     support::{discovery_cursor_arg, validate_discovery_sources},
-    tracks::safe_track,
+    tracks::track_for,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::discovery::{DiscoveryPage, DiscoveryRequest, DiscoveryService};
@@ -88,6 +88,8 @@ pub(super) fn call<'a>(
                         "bandcamp",
                         "soulseek",
                         "monochrome",
+                        "beatport",
+                        "traxsource",
                     ]
                     .contains(&id.as_str())
                 }) {
@@ -95,27 +97,46 @@ pub(super) fn call<'a>(
                         "Choose a searchable track source or library",
                     ));
                 }
+                // Beatport and Traxsource are catalog providers outside the discovery sources.
+                let (legacy, ids): (Vec<String>, Vec<String>) = ids
+                    .into_iter()
+                    .partition(|id| id == "beatport" || id == "traxsource");
+                let legacy_only = !legacy.is_empty() && ids.is_empty();
+                let (mut legacy_tracks, mut legacy_warnings) = (Vec::new(), Vec::new());
+                if !legacy.is_empty() {
+                    (legacy_tracks, legacy_warnings) =
+                        legacy_catalog_search(ctx, &query, &legacy, legacy_only).await?;
+                }
                 let discovery = DiscoveryService::new(
                     ctx.artists.clone(),
                     ctx.acquisition.clone(),
                     ctx.store.clone(),
                     ctx.connections.clone(),
                 );
-                let pages = discovery
-                    .async_shared_search(DiscoveryRequest {
-                        query,
-                        source_ids: ids,
-                        kinds: vec!["track".into()],
-                        cursor: None,
-                        limit: Some(50),
-                        isrc: None,
-                        exact_video_url: false,
-                        uploaded: None,
-                    })
-                    .await;
+                let pages = if legacy_only {
+                    Vec::new()
+                } else {
+                    discovery
+                        .async_shared_search(DiscoveryRequest {
+                            query,
+                            source_ids: ids,
+                            kinds: vec!["track".into()],
+                            cursor: None,
+                            limit: Some(50),
+                            isrc: None,
+                            exact_video_url: false,
+                            uploaded: None,
+                        })
+                        .await
+                };
                 let mut found = Vec::new();
                 let mut seen = std::collections::HashSet::new();
-                let mut warnings = Vec::new();
+                let mut warnings = legacy_warnings;
+                for track in legacy_tracks {
+                    if seen.insert(track.id.clone()) {
+                        found.push(track);
+                    }
+                }
                 for page in &pages {
                     warnings.extend(page.warnings.clone());
                     for result in &page.results {
@@ -128,7 +149,7 @@ pub(super) fn call<'a>(
                         }
                     }
                 }
-                json!({"items":found.into_iter().map(safe_track).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
+                json!({"items":found.into_iter().map(|t| track_for(ctx.caller, t)).collect::<Vec<_>>(),"warnings":warnings,"pages":pages,"partial":pages.iter().any(|page|!page.complete)})
             }
             _ => {
                 return Err(CommandError::new(
@@ -359,4 +380,69 @@ mod tests {
             ]
         );
     }
+}
+
+/// Beatport and Traxsource search, plus the saved library rows matching every word of the query.
+/// Returns the rows and the providers' errors; it fails only when nothing was found and a provider errored.
+async fn legacy_catalog_search(
+    ctx: &ServiceCtx,
+    query: &str,
+    provider_ids: &[String],
+    with_library: bool,
+) -> Result<(Vec<burrata_core::models::Track>, Vec<String>), CommandError> {
+    let query = query.trim();
+    if query.is_empty() || query.chars().count() > 300 {
+        return Err(CommandError::invalid_argument(
+            "Search must contain 1-300 characters",
+        ));
+    }
+    let mut result = Vec::new();
+    let mut errors = Vec::new();
+    for id in provider_ids {
+        match burrata_providers::providers::provider(id) {
+            Ok(provider) => match provider.search_tracks(query).await {
+                Ok(tracks) => {
+                    for track in tracks {
+                        result.push(
+                            ctx.store
+                                .cache_track(&track)
+                                .map_err(CommandError::failed)?,
+                        );
+                    }
+                }
+                Err(error) => errors.push(error),
+            },
+            Err(error) => errors.push(error),
+        }
+    }
+    if with_library {
+        let terms: Vec<String> = query
+            .to_lowercase()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        for track in ctx
+            .store
+            .list_tracks("all", None)
+            .map_err(CommandError::failed)?
+        {
+            let haystack = format!(
+                "{} {} {} {}",
+                track.artist,
+                track.title,
+                track.version.as_deref().unwrap_or(""),
+                track.label.as_deref().unwrap_or("")
+            )
+            .to_lowercase();
+            if terms.iter().all(|term| haystack.contains(term))
+                && !result.iter().any(|row| row.id == track.id)
+            {
+                result.push(track);
+            }
+        }
+    }
+    if result.is_empty() && !errors.is_empty() {
+        return Err(CommandError::failed(errors.join("; ")));
+    }
+    Ok((result, errors))
 }

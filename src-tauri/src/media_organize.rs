@@ -1,66 +1,99 @@
 //! App-only organize commands. The move logic lives in
 //! `burrata_providers::media::organize`; this module supplies the desktop's
 //! playback probe and webview asset scope.
-use burrata_core::download_organize::DownloadMoveRequest;
 pub(crate) use burrata_providers::media::organize::{
-    recover_current as recover_with, OrganizeHost, OrganizeJobs, OrganizePreview, OrganizeProgress,
-    PlayingProbe,
+    recover_current as recover_with, OrganizeJobs,
 };
-use std::sync::Arc;
-use uuid::Uuid;
 
 use burrata_providers::media::organize::snapshot_plays_asset as playing_asset;
 
-fn probe(automation: Arc<crate::automation::AutomationService>) -> PlayingProbe {
-    Arc::new(move |asset| playing_asset(&automation.playback_tracking_snapshot(), asset))
+async fn organize_tool(
+    state: &tauri::State<'_, crate::AppState>,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    burrata_service::handlers::call(&state.automation.service_ctx_local(), tool, args)
+        .await
+        .map_err(|error| error.message)
 }
 
 #[tauri::command]
 pub(crate) async fn preview_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
-    app: tauri::AppHandle,
-) -> Result<OrganizePreview, String> {
-    OrganizeJobs::preview(&host(&state, app)).await
+) -> Result<serde_json::Value, String> {
+    organize_tool(&state, "preview_organize_downloads", serde_json::json!({})).await
 }
 
-fn host(state: &crate::AppState, app: tauri::AppHandle) -> OrganizeHost {
-    let ctx = Arc::new(crate::app_context::TauriAppContext::new(app));
-    let events = crate::app_context::AppContext::events(ctx.as_ref());
-    OrganizeHost {
-        store: state.store.clone(),
-        events,
-        is_playing: probe(state.automation.clone()),
-        allow_asset_file: Arc::new(move |path| {
-            let _ = crate::app_context::AppContext::allow_asset_file(ctx.as_ref(), path);
-        }),
-    }
-}
-
+/// Starts a reviewed preview (or the undo of the last run). The moved files live
+/// outside the webview's asset scope, so the app grants it for each planned
+/// destination once the shared tool accepted the run.
 #[tauri::command]
 pub(crate) async fn start_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
     app: tauri::AppHandle,
-    selection: Option<Vec<DownloadMoveRequest>>,
+    preview_id: Option<String>,
+    asset_ids: Option<Vec<String>>,
     undo: bool,
-) -> Result<OrganizeProgress, String> {
-    state
-        .organize_download_jobs
-        .start(host(&state, app), selection, undo)
+) -> Result<serde_json::Value, String> {
+    let planned: Vec<std::path::PathBuf> = match (&preview_id, undo) {
+        (Some(id), false) => state
+            .automation
+            .service_ctx()
+            .downloads
+            .organize_previews
+            .lock()
+            .map(|previews| {
+                previews
+                    .iter()
+                    .find(|(known, _)| known == id)
+                    .map(|(_, moves)| {
+                        moves
+                            .iter()
+                            .filter(|m| {
+                                asset_ids
+                                    .as_ref()
+                                    .is_none_or(|wanted| wanted.contains(&m.asset_id))
+                            })
+                            .map(|m| std::path::PathBuf::from(&m.destination_path))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    let progress = organize_tool(
+        &state,
+        "start_organize_downloads",
+        serde_json::json!({"previewId": preview_id, "assetIds": asset_ids, "undo": undo}),
+    )
+    .await?;
+    let ctx = crate::app_context::TauriAppContext::new(app);
+    for path in planned {
+        let _ = crate::app_context::AppContext::allow_asset_file(&ctx, &path);
+    }
+    Ok(progress)
 }
 
 #[tauri::command]
-pub(crate) fn get_organize_downloads(
+pub(crate) async fn get_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
-) -> Result<Option<OrganizeProgress>, String> {
-    state.organize_download_jobs.status()
+) -> Result<serde_json::Value, String> {
+    organize_tool(&state, "get_organize_downloads", serde_json::json!({})).await
 }
 
 #[tauri::command]
-pub(crate) fn cancel_organize_downloads(
+pub(crate) async fn cancel_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
-    id: Uuid,
+    id: String,
 ) -> Result<(), String> {
-    state.organize_download_jobs.cancel(id)
+    organize_tool(
+        &state,
+        "cancel_organize_downloads",
+        serde_json::json!({"id": id}),
+    )
+    .await?;
+    Ok(())
 }
 
 pub(crate) fn recover_current(

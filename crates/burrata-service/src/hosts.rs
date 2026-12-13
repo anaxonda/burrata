@@ -239,3 +239,44 @@ pub trait UiBridge: Send + Sync {
         arguments: &'a Value,
     ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
 }
+
+/// Checks that tie a tool call to the desktop app's own live playback: the webview
+/// player's generation, seek serial and detection claims, and local file paths the
+/// app (not a network client) names. Only the app's in-process context carries one;
+/// every remote caller leaves it out and gets the strict behaviour.
+pub trait LocalPlaybackGuard: Send + Sync {
+    /// The playback snapshot the lyrics tools match against, with saved metadata merged in.
+    fn lyrics_snapshot(&self) -> Value;
+    /// Accept or refuse the visible track the app names (its local path and detection claim).
+    fn authorize_lyrics(
+        &self,
+        snapshot: &Value,
+        visible: Option<burrata_providers::lyrics::LyricsRequestInput>,
+    ) -> Result<Option<burrata_providers::lyrics::LyricsRequestInput>, String>;
+    /// The detection key of what the app plays now, if it is still `track_id` at this source
+    /// generation and seek serial (the webview player and the engine map to the same key).
+    fn playing_detection_key(
+        &self,
+        track_id: &str,
+        generation: u64,
+        seek_serial: u64,
+    ) -> Result<burrata_providers::playing_track_detections::DetectionResourceKey, String>;
+    /// The track a streamed-media cache lookup is for: the strict sanitized one, or (for the
+    /// active YouTube handoff) the one the app's playback resolver holds.
+    fn stream_media_track(
+        &self,
+        context: &burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+        duration_seconds: f64,
+        provider: &str,
+        source_id: &str,
+    ) -> Result<burrata_core::models::Track, String>;
+    /// The candidate the app's player resolved for `generation`, when the analysis is of that source.
+    fn stream_media_candidate(
+        &self,
+        generation: u64,
+        context: &burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+        duration_seconds: f64,
+        provider: &str,
+        source_id: &str,
+    ) -> Result<Option<burrata_core::models::Candidate>, String>;
+}

@@ -30,3 +30,22 @@ describe("DownloadActivity navigation", () => {
     expect(onViewAll).toHaveBeenCalledOnce();
   });
 });
+
+describe("DownloadActivity filter", () => {
+  const job = (id: string, title: string, artist: string) => ({
+    id, state: "completed", progress: 100, outputProfile: "source", formatId: "", outputPath: "",
+    track: { id, provider: "youtube", providerId: id, sourceUrl: "", title, artist, favorite: false, provenance: {} },
+    candidate: { provider: "youtube", id, url: "", title, formats: [] },
+  });
+  it("narrows the jobs with the shared filter field", async () => {
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(DownloadActivity, { target, props: { ...baseProps, jobs: [job("a", "Blue Train", "Coltrane"), job("b", "Kind of Blue", "Davis")] as never } });
+    cleanup = () => unmount(instance);
+    await tick();
+    expect(target.querySelectorAll(".job-title")).toHaveLength(2);
+    const field = target.querySelector<HTMLInputElement>('input[aria-label="Filter downloads"]')!;
+    field.value = "davis"; field.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect([...target.querySelectorAll(".job-title")].map(node => node.textContent)).toEqual(["Kind of Blue"]);
+  });
+});
