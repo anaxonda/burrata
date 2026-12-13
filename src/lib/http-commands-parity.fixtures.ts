@@ -237,6 +237,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   set_local_album_match: { localAlbumId: "local:album", targetAlbumId: "musicbrainz:a", decision: "confirm", token: "t" },
   enrich_chapters: { candidate: { id: "c", url: "https://www.youtube.com/watch?v=x", provider: "youtube", title: "t" } },
   register_chapter_track: { track },
+  detect_playing_track_segment: { trackId: "t1", generation: 2, seekSerial: 1, captureId: "cap1" },
   get_cached_stream_analysis: { trackId: "youtube:x", generation: 2 },
   get_cached_stream_media_analysis: { track: { id: "youtube:x", provider: "youtube", providerId: "x", artist: "A", title: "T" }, provider: "youtube", sourceId: "youtube:xxxxxxxxxxx", durationSeconds: 200 },
   start_stream_media_analysis: { track: { id: "youtube:x", provider: "youtube", providerId: "x", artist: "A", title: "T" }, provider: "youtube", sourceId: "youtube:xxxxxxxxxxx", durationSeconds: 200, automatic: false },

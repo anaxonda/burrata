@@ -221,6 +221,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   set_local_album_match: exact("set_local_album_match"),
   enrich_chapters: exact("enrich_chapters"),
   register_chapter_track: exact("register_chapter_track"),
+  detect_playing_track_segment: adapted("detect_playing_track_segment", (a) => ({ trackId: a.trackId, generation: a.generation, seekSerial: a.seekSerial, captureId: a.captureId })),
   get_cached_stream_analysis: exact("get_cached_stream_analysis"),
   get_cached_stream_media_analysis: exact("get_cached_stream_media_analysis"),
   start_stream_media_analysis: exact("start_stream_media_analysis"),
@@ -395,7 +396,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
   "desktop playback, capture and live recognition": [
-    "detect_playing_track_segment", "redownload_legacy_chapters", ],
+    "redownload_legacy_chapters", ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",
   ],

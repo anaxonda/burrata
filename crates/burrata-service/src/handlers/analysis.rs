@@ -30,6 +30,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_cached_stream_analysis",
     "get_cached_stream_media_analysis",
     "start_stream_media_analysis",
+    "detect_playing_track_segment",
 ];
 
 type StreamMediaArgs = (
@@ -480,6 +481,67 @@ pub(super) fn call<'a>(
                 let mut value = encode(&track)?;
                 crate::tracks::strip_file_fields(&mut value);
                 Ok(value)
+            }
+            "detect_playing_track_segment" => {
+                let (id, key) = detection_target(ctx, &a)?;
+                let generation = a
+                    .get("generation")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::invalid_argument("generation must be a number"))?;
+                let seek_serial = a
+                    .get("seekSerial")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::invalid_argument("seekSerial must be a number"))?;
+                let capture_id = str_arg(&a, "captureId", 120)?;
+                // The host plays and listens to the audio itself; a host without its own engine cannot detect.
+                let playback = ctx
+                    .playback
+                    .clone()
+                    .filter(|playback| playback.native_enabled())
+                    .ok_or_else(|| {
+                        CommandError::new(
+                            ErrorCode::Unsupported,
+                            "Track detection needs the audio engine on this host",
+                        )
+                    })?;
+                let snapshot = playback.snapshot();
+                if snapshot["status"].as_str() != Some("playing") {
+                    return Err(CommandError::failed(
+                        "Resume this recording to detect tracks in it",
+                    ));
+                }
+                if snapshot["trackId"].as_str() != Some(id.as_str())
+                    && snapshot["track"]["id"].as_str() != Some(id.as_str())
+                {
+                    return Err(CommandError::failed(
+                        "Playback changed before track detection started",
+                    ));
+                }
+                if !burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                    .map_err(failed)?
+                    .enabled
+                {
+                    return Err(CommandError::failed(
+                        "Track detection is turned off for this recording",
+                    ));
+                }
+                let candidate = snapshot["candidate"]["provider"]
+                    .as_str()
+                    .zip(snapshot["candidate"]["id"].as_str());
+                playback
+                    .identify_playing_track_for_owner(
+                        Some(capture_id),
+                        &id,
+                        generation,
+                        seek_serial,
+                        candidate,
+                    )
+                    .await
+                    .map_err(failed)?;
+                encode(
+                    &burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                        .map_err(failed)?,
+                )
             }
             "get_track_detections" => {
                 let (_, key) = detection_target(ctx, &a)?;

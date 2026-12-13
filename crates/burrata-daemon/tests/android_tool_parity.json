@@ -260,6 +260,10 @@
       "reason": "",
       "status": "supported"
     },
+    "detect_playing_track_segment": {
+      "reason": "",
+      "status": "supported"
+    },
     "device_sync_peer": {
       "reason": "",
       "status": "supported"

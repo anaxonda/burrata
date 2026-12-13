@@ -583,3 +583,46 @@ async fn merge_waveform_and_soulseek_album_tools_answer_every_client() {
         .is_err());
     h.daemon.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chapter_and_local_album_tools_enforce_scope_and_validate_input() {
+    let h = Harness::start().await;
+    assert!(h
+        .read_only(
+            "list_local_album_matches",
+            json!({"localAlbumId": "no-such-album"})
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        h.read_only(
+            "set_local_album_match",
+            json!({"localAlbumId": "a", "targetAlbumId": "b", "decision": "confirm"})
+        )
+        .await
+        .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    assert!(h
+        .full(
+            "set_local_album_match",
+            json!({"localAlbumId": "a", "targetAlbumId": "b", "decision": "maybe"})
+        )
+        .await
+        .is_err());
+    // A chapter row that is not a registered chapter of an inspected source is refused, saving nothing.
+    assert!(h
+        .full(
+            "register_chapter_track",
+            json!({"track": {"id": "chapter:youtube:abc:c1", "provider": "chapter", "title": "x", "artist": "y"}})
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        h.read_only("register_chapter_track", json!({"track": {}}))
+            .await
+            .unwrap_err(),
+        "TOKEN_SCOPE_DENIED"
+    );
+    h.daemon.shutdown().await;
+}

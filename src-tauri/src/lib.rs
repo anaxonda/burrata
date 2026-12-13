@@ -9779,24 +9779,28 @@ async fn read_analysis_cache_record(
     state: State<'_, AppState>,
     namespace: String,
     key: String,
-) -> Result<Option<serde_json::Value>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.read_analysis_cache_record(&namespace, &key))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "read_analysis_cache_record",
+        serde_json::json!({"namespace": namespace, "key": key}),
+    )
+    .await
 }
 #[tauri::command]
-fn write_analysis_cache_record(
+async fn write_analysis_cache_record(
     state: State<'_, AppState>,
     namespace: String,
     key: String,
     payload: serde_json::Value,
     recording_id: Option<String>,
-) -> Result<()> {
-    state
-        .store
-        .write_analysis_cache_record(&namespace, &key, &payload, recording_id.as_deref())
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "write_analysis_cache_record",
+        serde_json::json!({"namespace": namespace, "key": key, "payload": payload, "recordingId": recording_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn import_local_file(
