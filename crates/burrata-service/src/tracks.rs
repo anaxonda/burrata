@@ -68,6 +68,38 @@ pub fn track_arg(store: &Store, a: &Value) -> Result<Track, CommandError> {
     }
 }
 
+/// Who is calling a tool. Network callers (HTTP, daemon, paired devices, guests)
+/// never see host file paths; only the desktop app's own in-process calls do.
+/// The default is `Remote`, so a host must opt in explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CallerScope {
+    #[default]
+    Remote,
+    LocalApp,
+}
+
+impl CallerScope {
+    pub fn shows_host_paths(self) -> bool {
+        self == CallerScope::LocalApp
+    }
+}
+
+/// `safe_track` for a known caller: the local app keeps the file fields.
+pub fn track_for(scope: CallerScope, track: Track) -> Value {
+    if scope.shows_host_paths() {
+        serde_json::to_value(track).unwrap_or_else(|_| json!({}))
+    } else {
+        safe_track(track)
+    }
+}
+
+/// `strip_file_fields` for a known caller (a no-op for the local app).
+pub fn strip_file_fields_for(scope: CallerScope, value: &mut Value) {
+    if !scope.shows_host_paths() {
+        strip_file_fields(value);
+    }
+}
+
 pub fn safe_track(track: Track) -> Value {
     let mut value = serde_json::to_value(track).unwrap_or_else(|_| json!({}));
     strip_file_fields(&mut value);

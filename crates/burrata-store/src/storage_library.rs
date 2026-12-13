@@ -14,7 +14,7 @@ enum AlbumEvidence {
     Cover(String),
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArtistGrouping {
     #[default]

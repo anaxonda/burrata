@@ -27,7 +27,45 @@ pub(super) const NAMES: &[&str] = &[
     "get_track_detections",
     "set_track_detection_enabled",
     "review_recognition",
+    "get_cached_stream_analysis",
+    "get_cached_stream_media_analysis",
+    "start_stream_media_analysis",
+    "detect_playing_track_segment",
 ];
+
+type StreamMediaArgs = (
+    burrata_engine::analysis_stream_selection::StreamMediaTrackContext,
+    String,
+    String,
+    f64,
+    Option<burrata_engine::stream_analysis::StreamAudioVariant>,
+);
+
+fn stream_media_args(a: &Value) -> Result<StreamMediaArgs, CommandError> {
+    let track = serde_json::from_value(a.get("track").cloned().unwrap_or(Value::Null))
+        .map_err(|_| CommandError::invalid_argument("Invalid track context"))?;
+    let duration = a
+        .get("durationSeconds")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .ok_or_else(|| {
+            CommandError::invalid_argument("durationSeconds must be a positive number")
+        })?;
+    let variant = match a.get("audioVariant") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            serde_json::from_value(value.clone())
+                .map_err(|_| CommandError::invalid_argument("Invalid audioVariant"))?,
+        ),
+    };
+    Ok((
+        track,
+        str_arg(a, "provider", 32)?,
+        str_arg(a, "sourceId", 512)?,
+        duration,
+        variant,
+    ))
+}
 
 fn jobs(ctx: &ServiceCtx) -> Result<Arc<AnalysisJobs>, CommandError> {
     ctx.analysis_jobs.clone().ok_or_else(|| {
@@ -212,6 +250,71 @@ pub(super) fn call<'a>(
                 }
                 Ok(json!({"cancelled": true}))
             }
+            "get_cached_stream_analysis" => {
+                let track_id = str_arg(&a, "trackId", 300)?;
+                let generation = a
+                    .get("generation")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::invalid_argument("generation must be a number"))?;
+                // Only an engine that plays on this host has observed the audio.
+                let cached = ctx
+                    .playback
+                    .as_deref()
+                    .and_then(|playback| playback.cached_stream_analysis(&track_id, generation));
+                serde_json::to_value(cached)
+                    .map_err(|_| CommandError::failed("Result could not be encoded"))
+            }
+            "get_cached_stream_media_analysis" => {
+                let (track, provider, source_id, duration, variant) = stream_media_args(&a)?;
+                let Some(playback) = ctx.playback.as_deref() else {
+                    return Ok(Value::Null);
+                };
+                let track = track
+                    .into_sanitized_track(duration, &provider, &source_id)
+                    .map_err(CommandError::invalid_argument)?;
+                let cached = playback.observed_analysis_manager().cached_stream_media(
+                    &track,
+                    &provider,
+                    &source_id,
+                    duration,
+                    variant.as_ref(),
+                );
+                serde_json::to_value(cached)
+                    .map_err(|_| CommandError::failed("Result could not be encoded"))
+            }
+            "start_stream_media_analysis" => {
+                let (track, provider, source_id, duration, variant) = stream_media_args(&a)?;
+                let automatic = a.get("automatic").and_then(Value::as_bool).unwrap_or(false);
+                burrata_engine::restore_work_policy::ensure_stream_media_analysis_allowed(
+                    &ctx.store, automatic,
+                )
+                .map_err(CommandError::failed)?;
+                let playback = ctx.playback.as_deref().ok_or_else(|| {
+                    CommandError::new(
+                        ErrorCode::Unsupported,
+                        "Streamed-track analysis needs the audio engine on this host",
+                    )
+                })?;
+                let job = jobs(ctx)?
+                    .stream_selection
+                    .start_media_analysis(
+                        ctx.store.clone(),
+                        ctx.acquisition.clone(),
+                        playback.observed_analysis_manager(),
+                        burrata_engine::analysis_stream_selection::SelectedStreamMediaAnalysisRequest {
+                            track,
+                            provider,
+                            source_id,
+                            duration_seconds: duration,
+                            audio_variant: variant,
+                            // Only the desktop's web view has a stream generation; the server resolves the source itself.
+                            webview_generation: None,
+                        },
+                        None,
+                    )
+                    .map_err(failed)?;
+                encode(&job)
+            }
             "start_waveform_analysis" => {
                 let asset_id = str_arg(&a, "assetId", 300)?;
                 let bin_count = usize_arg(&a, "binCount", 4096)?
@@ -378,6 +481,67 @@ pub(super) fn call<'a>(
                 let mut value = encode(&track)?;
                 crate::tracks::strip_file_fields(&mut value);
                 Ok(value)
+            }
+            "detect_playing_track_segment" => {
+                let (id, key) = detection_target(ctx, &a)?;
+                let generation = a
+                    .get("generation")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::invalid_argument("generation must be a number"))?;
+                let seek_serial = a
+                    .get("seekSerial")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| CommandError::invalid_argument("seekSerial must be a number"))?;
+                let capture_id = str_arg(&a, "captureId", 120)?;
+                // The host plays and listens to the audio itself; a host without its own engine cannot detect.
+                let playback = ctx
+                    .playback
+                    .clone()
+                    .filter(|playback| playback.native_enabled())
+                    .ok_or_else(|| {
+                        CommandError::new(
+                            ErrorCode::Unsupported,
+                            "Track detection needs the audio engine on this host",
+                        )
+                    })?;
+                let snapshot = playback.snapshot();
+                if snapshot["status"].as_str() != Some("playing") {
+                    return Err(CommandError::failed(
+                        "Resume this recording to detect tracks in it",
+                    ));
+                }
+                if snapshot["trackId"].as_str() != Some(id.as_str())
+                    && snapshot["track"]["id"].as_str() != Some(id.as_str())
+                {
+                    return Err(CommandError::failed(
+                        "Playback changed before track detection started",
+                    ));
+                }
+                if !burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                    .map_err(failed)?
+                    .enabled
+                {
+                    return Err(CommandError::failed(
+                        "Track detection is turned off for this recording",
+                    ));
+                }
+                let candidate = snapshot["candidate"]["provider"]
+                    .as_str()
+                    .zip(snapshot["candidate"]["id"].as_str());
+                playback
+                    .identify_playing_track_for_owner(
+                        Some(capture_id),
+                        &id,
+                        generation,
+                        seek_serial,
+                        candidate,
+                    )
+                    .await
+                    .map_err(failed)?;
+                encode(
+                    &burrata_providers::playing_track_detections::read(&ctx.store, &key)
+                        .map_err(failed)?,
+                )
             }
             "get_track_detections" => {
                 let (_, key) = detection_target(ctx, &a)?;

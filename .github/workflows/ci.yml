@@ -75,7 +75,7 @@ jobs:
     outputs:
       native: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.native == 'true' }}
       extension: ${{ steps.paths.outputs.extension }}
-      webui: ${{ steps.paths.outputs.webui }}
+      webui: ${{ (steps.paths.outcome == 'skipped' && github.event_name == 'workflow_dispatch') || steps.paths.outputs.webui == 'true' }}
       full: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
     steps:
       - uses: actions/checkout@v7

@@ -270,6 +270,23 @@ pub fn complete_release_setup(store: &Store, radio_recognition: bool) -> Result<
     store.set_json_preference("releaseSetupComplete.v1", &serde_json::json!(true))
 }
 
+/// Replace each folder path of a local-album page with its last name.
+pub fn reduce_folders(value: &mut serde_json::Value) {
+    if let Some(folders) = value.get_mut("folders").and_then(|f| f.as_array_mut()) {
+        for folder in folders {
+            if let Some(text) = folder.as_str() {
+                let name = text
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned();
+                *folder = serde_json::Value::String(name);
+            }
+        }
+    }
+}
+
 /// Matching candidates for a local album. `host_paths` keeps the full folder paths (the desktop shows
 /// them); without it each folder is reduced to its last name, so a web client never sees host paths.
 pub fn local_album_matches(
@@ -281,19 +298,7 @@ pub fn local_album_matches(
     let page = store.local_album_matches(local_album_id, query)?;
     let mut value = serde_json::to_value(page).map_err(|e| e.to_string())?;
     if !host_paths {
-        if let Some(folders) = value.get_mut("folders").and_then(|f| f.as_array_mut()) {
-            for folder in folders {
-                if let Some(text) = folder.as_str() {
-                    let name = text
-                        .trim_end_matches(['/', '\\'])
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned();
-                    *folder = serde_json::Value::String(name);
-                }
-            }
-        }
+        reduce_folders(&mut value);
     }
     Ok(value)
 }
@@ -353,6 +358,15 @@ pub async fn register_chapter_track(store: &Store, track: Track) -> Result<Track
 #[cfg(test)]
 mod chapter_tests {
     use super::*;
+
+    #[test]
+    fn local_album_folders_show_only_their_last_name_off_the_desktop() {
+        let mut page = serde_json::json!({"folders": ["/home/me/Music/Album One/", "C:\\Music\\Two"], "state": "x"});
+        reduce_folders(&mut page);
+        assert_eq!(page["folders"], serde_json::json!(["Album One", "Two"]));
+        assert_eq!(page["state"], "x");
+    }
+
     use burrata_core::models::PlaybackRange;
 
     fn store() -> Store {

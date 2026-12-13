@@ -8,12 +8,12 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | | Count |
 |---|---|
 | UI commands | 407 |
-| Reach a shared tool over HTTP | 291 (pass-through 246, adapted 45) |
-| Desktop command calls the shared service code | 100 of 291 |
-| Desktop command still has its own copy of the logic | 191 of 291 |
+| Reach a shared tool over HTTP | 299 (pass-through 252, adapted 47) |
+| Desktop command calls the shared service code | 200 of 299 |
+| Desktop command still has its own copy of the logic | 99 of 299 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 25 |
+| Open (no shared tool yet) | 17 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).
@@ -39,8 +39,8 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `apply_portable_playlist_import` | shared tool | apply_portable_playlist_import (exact) | pass-through |
 | `apply_recognition_review` | shared tool | review_recognition (exact) | pass-through |
 | `apply_remote_playlist_sync_preview` | shared tool | apply_playlist_sync_preview (exact) | pass-through |
-| `apply_selected_asset_analysis` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
-| `apply_selected_stream_analysis` | open | not done: a registry tool exists but its request or result shape differs from the app command | no shared tool yet |
+| `apply_selected_asset_analysis` | shared tool | apply_selected_analysis (adapted) | adapted arguments |
+| `apply_selected_stream_analysis` | shared tool | apply_selected_analysis (adapted) | adapted arguments |
 | `assess_download_candidate` | shared tool | assess_download_source (exact) | pass-through |
 | `automation_identify_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
 | `automation_layout_complete` | desktop-only by nature | test and automation hooks of the desktop app | n/a |
@@ -125,7 +125,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `filter_owned_for_download` | shared tool | filter_owned_for_download (exact) | pass-through |
 | `find_candidates` | shared tool | search_audio_sources (result unwrapped) | pass-through arguments, result unwrapped |
 | `find_download_candidates` | shared tool | find_download_candidates (result unwrapped) | pass-through arguments, result unwrapped |
-| `find_soulseek_album_candidates` | open | not done: no registry tool yet | no shared tool yet |
+| `find_soulseek_album_candidates` | shared tool | find_soulseek_album_candidates (exact) | pass-through |
 | `get_active_backup_job` | shared tool | get_backup_job (result unwrapped) | pass-through arguments, result unwrapped |
 | `get_analysis_status` | shared tool | analysis_status (adapted) | adapter reshapes arguments or result |
 | `get_analysis_status_for_assets` | empty result | no server equivalent | n/a |
@@ -146,8 +146,8 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_backup_playback_restore` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `get_backup_schedule` | shared tool | get_backup_schedule (exact) | pass-through |
 | `get_browser_status` | desktop-only by nature | watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported | n/a |
-| `get_cached_stream_analysis` | open | desktop playback, capture and live recognition | no shared tool yet |
-| `get_cached_stream_media_analysis` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `get_cached_stream_analysis` | shared tool | get_cached_stream_analysis (exact) | pass-through |
+| `get_cached_stream_media_analysis` | shared tool | get_cached_stream_media_analysis (exact) | pass-through |
 | `get_cached_track_album` | shared tool | get_cached_track_album (adapted) | adapter reshapes arguments or result |
 | `get_chart` | shared tool | get_chart (exact) | pass-through |
 | `get_chart_memberships` | shared tool | get_chart_memberships (result unwrapped) | pass-through arguments, result unwrapped |
@@ -176,7 +176,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `get_party` | shared tool | get_party (party tool) | pass-through |
 | `get_playback_diagnostics_status` | shared tool | get_playback_diagnostics_status (exact) | pass-through |
 | `get_playback_snapshot` | shared tool | get_playback_snapshot (exact) | pass-through |
-| `get_playback_waveform` | open | not done: no registry tool yet | no shared tool yet |
+| `get_playback_waveform` | shared tool | get_playback_waveform (exact) | pass-through |
 | `get_playing_track_detections` | shared tool | get_track_detections (adapted) | adapter reshapes arguments or result |
 | `get_playlist_artwork` | shared tool | get_playlist_artwork (exact) | pass-through |
 | `get_playlist_enrichment_status` | shared tool | get_playlist_enrichment_status (exact) | pass-through |
@@ -256,7 +256,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `lookup_media_context` | shared tool | lookup_media_context (adapted) | adapter reshapes arguments or result |
 | `lookup_recording_artwork` | shared tool | lookup_recording_artwork (exact) | pass-through |
 | `match_artist_playback_sources` | shared tool | match_artist_playback_sources (exact) | pass-through |
-| `merge_recordings` | open | not done: no registry tool yet | no shared tool yet |
+| `merge_recordings` | shared tool | merge_recordings (exact) | pass-through |
 | `migrate_native_playback` | desktop-only by nature | operating system integration | n/a |
 | `migrate_radio_songs` | shared tool | migrate_radio_songs (exact) | pass-through |
 | `move_playlist_entry` | shared tool | move_playlist_entry (result unwrapped) | pass-through arguments, result unwrapped |
@@ -409,7 +409,7 @@ The table above is generated: run `scripts/dev/one-path-summary.py` after editin
 | `start_selected_asset_analysis` | shared tool | start_selected_analysis (adapted) | adapter reshapes arguments or result |
 | `start_selected_stream_analysis` | shared tool | start_selected_analysis (adapted) | adapter reshapes arguments or result |
 | `start_slskd_search` | shared tool | start_slskd_search (result unwrapped) | pass-through arguments, result unwrapped |
-| `start_stream_media_analysis` | open | desktop playback, capture and live recognition | no shared tool yet |
+| `start_stream_media_analysis` | shared tool | start_stream_media_analysis (exact) | pass-through |
 | `stop_managed_provider_session` | desktop-only by nature | opens a provider sign-in window on the machine running Burrata | n/a |
 | `submit_backup_checkpoint` | desktop-only by nature | destructive or local-only (the server refuses them from the network) | n/a |
 | `sync_playlists` | empty result | no server equivalent | n/a |
@@ -461,3 +461,7 @@ Reclassified as desktop-only by nature: the four managed-provider sign-in comman
 Open (41): cancel_playing_track_identification, cancel_selected_stream_analysis, choose_play_anyway_source, detect_playing_track_segment, enrich_chapters, get_browser_status, get_cached_stream_analysis, get_cached_stream_media_analysis, get_current_youtube_transcript, get_playing_track_detections, get_selected_stream_analysis, identify_playing_track, redownload_legacy_chapters, register_chapter_track, set_loudness_settings, set_playing_track_detection_enabled, start_selected_stream_analysis, start_stream_media_analysis, cancel_directory_browser_sort_availability, cancel_organize_downloads, check_downloads_page, get_directory_browser_sort_availability, get_organize_downloads, list_local_album_matches, load_browser_import, playlist_watcher_running, preview_organize_downloads, preview_unsorted_library_entries, remove_unsorted_library_entries, set_local_album_match, start_directory_browser_sort_availability, start_organize_downloads, apply_selected_asset_analysis, apply_selected_stream_analysis, connect_remote_playlist_provider, disconnect_remote_playlist_provider, find_soulseek_album_candidates, get_playback_waveform, import_onetagger_discogs, merge_recordings, preview_import_tracks.
 
 Radio recognition on Android: recognition runs through the shared `poll_radio_station` / `identify_radio_station` tools and the shared stream capture (HLS included). The recognizer itself is the external `songrec` program found through `tools::executable`; nothing in `android-shell/` or the Android scripts bundles or builds it, so on a phone it reports "not installed" (`recognizerAvailable: false` in `get_release_setup`, shown in Settings). It needs either an Android arm64 build of the songrec CLI bundled with the app or a pure-Rust fingerprint path; neither exists yet.
+
+### Desktop commands that stay on their own copy until the caller-visibility context lands
+
+`get_artist_tracks`, `browse_remote_album_tracks`, `get_artist_top_tracks`, `load_snapshot` and `list_snapshots` return track rows. The shared tools strip host paths (`localPath`, local availability), which the desktop needs for local playback and Track info, so these five desktop commands keep their own code until the explicit caller-visibility context (desktop in-process sees host paths, HTTP never) exists. The tools themselves are unchanged and serve web and Android.
