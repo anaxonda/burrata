@@ -142,6 +142,8 @@ export const PARITY_EXACT_TOOLS = [
   "list_radio_playlist_targets",
   "list_track_files",
   "locate_missing_track_file",
+  "preview_orphaned_retag_temps",
+  "remove_orphaned_retag_temps",
   "notes_album_summaries",
   "place_imported_playlist_items",
   "preview_collection_import",

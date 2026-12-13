@@ -7,6 +7,7 @@ pub mod diagnostic_metrics;
 pub mod directory_browser;
 pub mod env;
 pub mod library_files;
+pub mod orphaned_retag_temps;
 pub mod tools;
 pub mod trace_sink;
 pub mod traxsource_clock;

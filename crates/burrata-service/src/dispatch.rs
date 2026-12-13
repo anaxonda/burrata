@@ -591,6 +591,7 @@ mod tests {
                 "start_organize_downloads",
                 "save_library_connectors",
                 "locate_missing_track_file",
+                "remove_orphaned_retag_temps",
                 "remove_missing_track_file_record",
                 "delete_track_file",
                 "remove_missing_downloads",

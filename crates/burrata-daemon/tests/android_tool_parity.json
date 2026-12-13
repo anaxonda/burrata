@@ -992,6 +992,14 @@
       "reason": "",
       "status": "supported"
     },
+    "preview_orphaned_retag_temps": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_orphaned_retag_temps": {
+      "reason": "",
+      "status": "supported"
+    },
     "locate_missing_track_file": {
       "reason": "",
       "status": "supported"
