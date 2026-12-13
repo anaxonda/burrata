@@ -11,6 +11,8 @@ const READ_TOOLS: &[&str] = &[
     "preview_relocate_assets",
     "get_relocate_assets_undo",
     "list_directory_roots",
+    "list_saf_library_folders",
+    "scan_saf_library_folder",
     "list_directory_children",
     "browse_directory",
     "get_directory_scan",
@@ -25,6 +27,8 @@ const MANAGE_TOOLS: &[&str] = &[
     "undo_relocate_assets",
     "add_directory_root",
     "remove_directory_root",
+    "remove_saf_library_folder",
+    "import_saf_library_folder",
     "start_directory_scan",
 ];
 

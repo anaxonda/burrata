@@ -207,6 +207,7 @@ async fn guests_get_a_safe_settings_subset_and_no_server_private_tools() {
         "get_connections",
         "check_dependencies",
         "list_directory_roots",
+        "list_saf_library_folders",
         "get_automation_audit",
         "list_backups",
         "get_cached_track_album",

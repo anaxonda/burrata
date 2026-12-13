@@ -565,6 +565,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlist-more { flex: none; min-width: 44px; min-height: 44px; border: 0; background: transparent; font-size: 18px; }
 .app-shell.phone .phone-source-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; color: var(--muted); text-transform: capitalize; }
 .app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
+.app-shell.phone .phone-page-list > .phone-playlist-row { padding-left: 0; }
 .app-shell.phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;
   padding: 16px 20px calc(12px + env(safe-area-inset-bottom, 0px)); max-height: 85dvh;
@@ -870,3 +871,17 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .party-panel label > select { flex: 0 1 50%; width: auto; }
 .app-shell.phone .party-panel input[type="checkbox"] { flex: none; order: 2; }
 .app-shell.phone .party-panel h4 { font-size: 15px; }
+.app-shell.phone .phone-playlist-intro .playlist-scroll-header { padding: 14px 12px; gap: 12px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 96px; width: 96px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-name { font-size: 22px; }
+.app-shell.phone .phone-playlist-open { gap: 12px; justify-content: flex-start; }
+.app-shell.phone .phone-playlist-open > .phone-playlist-title { flex: 1 1 0; min-width: 0; }
+.app-shell.phone .phone-playlist-art { flex: none; width: 48px; height: 48px; border-radius: 6px; overflow: hidden; display: block; background: var(--raised); }
+.app-shell.phone .phone-playlist-open > .phone-playlist-title { white-space: normal; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.app-shell.phone .phone-playlist-open > small { flex: none; }
+/* Track row subtitle: the artist keeps its width, the album gives way with an ellipsis, source and duration stay whole.
+   Without this a long album overflowed into the source text. */
+.app-shell.phone .shared-track-list .track-subtitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone .shared-track-list .track-subtitle > span:first-of-type { flex: 0 0 auto; max-width: 55%; }
+.app-shell.phone .shared-track-list .track-subtitle > span:last-of-type { flex: 0 0 auto; }
+.app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }

@@ -1548,18 +1548,24 @@ impl DeviceSyncService {
         }
         let peer_vv: BTreeMap<String, String> =
             serde_json::from_value(a["vv"].clone()).unwrap_or_default();
+        // A session pages through the library in batches: the first batch collects local edits, and the
+        // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
+        // say is starting a session).
+        let first = !a["continue"].as_bool().unwrap_or(false);
         let _gate = self.gate.lock().await;
         let outcome = self
             .store
-            .sync_apply(&ops, &link.categories)
+            .sync_apply_with(&ops, &link.categories, first)
             .map_err(fail)?;
         self.store
             .sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
             .map_err(fail)?;
         self.note_skew(&id, outcome.skewed > 0);
-        self.apply_removals();
-        let _ = self.publish_device();
-        self.store.sync_collect().map_err(fail)?;
+        if first {
+            self.apply_removals();
+            let _ = self.publish_device();
+            self.store.sync_collect().map_err(fail)?;
+        }
         let (out, more) = self
             .store
             .sync_ops_for(&peer_vv, &link.categories, BATCH)
@@ -1856,31 +1862,46 @@ impl DeviceSyncService {
         let client = self.dial(&dir_id)?;
         let me = self.device_id()?;
         let mut peer_vv = link.vv.clone();
-        for _ in 0..200 {
+        let mut older_peer = false;
+        for round in 0..200 {
+            let first = round == 0;
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
                 let _gate = self.gate.lock().await;
-                self.store.sync_collect().map_err(fail)?;
+                if first {
+                    self.store.sync_collect().map_err(fail)?;
+                }
                 let (ops, more) = self
                     .store
                     .sync_ops_for(&peer_vv, &link.categories, BATCH)
                     .map_err(fail)?;
                 (ops, more, self.store.sync_vv().map_err(fail)?)
             };
-            let reply = client
-                .call_tool(
-                    "device_sync_peer",
-                    json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops}),
-                )
-                .await
-                .map_err(remote_error)?;
+            let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
+            if round > 0 && !older_peer {
+                message["continue"] = json!(true);
+            }
+            let reply = match client.call_tool("device_sync_peer", message.clone()).await {
+                // A peer from before `continue` refuses the unknown field: repeat without it.
+                Err(error)
+                    if round > 0 && !older_peer && error.to_string().contains("continue") =>
+                {
+                    older_peer = true;
+                    message.as_object_mut().map(|m| m.remove("continue"));
+                    client
+                        .call_tool("device_sync_peer", message)
+                        .await
+                        .map_err(remote_error)?
+                }
+                other => other.map_err(remote_error)?,
+            };
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             let outcome = {
                 let _gate = self.gate.lock().await;
                 self.store
-                    .sync_apply(&incoming, &link.categories)
+                    .sync_apply_with(&incoming, &link.categories, false)
                     .map_err(fail)?
             };
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();

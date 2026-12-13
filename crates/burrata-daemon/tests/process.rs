@@ -236,16 +236,26 @@ server.serve_forever()
     )
     .unwrap();
     let data = root.join("data");
-    let mut server = Server(
-        Command::new(exe)
+    // A concurrent test thread that forks while the copy above is still open for writing leaves the copied
+    // binary briefly "busy" (ETXTBSY) in its child until that child execs: retry the spawn for a moment.
+    let mut attempts = 0;
+    let mut server = Server(loop {
+        match Command::new(&exe)
             .current_dir(root)
             .args(["--no-playback", "--no-speakers", "--data-dir"])
             .arg(&data)
             .arg("--secrets-file")
             .arg(root.join("secrets.enc"))
             .spawn()
-            .unwrap(),
-    );
+        {
+            Ok(child) => break child,
+            Err(error) if error.raw_os_error() == Some(26) && attempts < 40 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(error) => panic!("cannot start the daemon: {error}"),
+        }
+    });
     let discovery = wait_for_file(&data.join("automation.json"), &mut server.0);
     let url = discovery["url"]
         .as_str()

@@ -9,6 +9,7 @@
   import ProviderLogo from "./ProviderLogo.svelte";
   import StationArtwork from "./StationArtwork.svelte";
   import PhoneListRow from "./PhoneListRow.svelte";
+  import { groupPlaylistsBySource, normalizePlaylistProvider, playlistSourceLabel } from "./lib/playlist-groups";
   import { isPhone } from "./lib/phone.svelte";
   import { playlistSecondary, radioSecondary } from "./lib/phone-list";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
@@ -307,50 +308,17 @@
 
   function closeDrawer() { drawerRequested = false; }
 
-  const knownSources = [
-    { id: "beatport", label: "Beatport", mark: "B" },
-    { id: "traxsource", label: "Traxsource", mark: "T" },
-    { id: "spotify", label: "Spotify", mark: "S" },
-    { id: "youtube", label: "YouTube", mark: "▶" },
-    { id: "shazam", label: "Shazam", mark: "Z" },
-    { id: "lastfm", label: "Last.fm", mark: "L" },
-    { id: "bandcamp", label: "Bandcamp", mark: "b" },
-  ];
-  const sourceGroups = $derived.by(() => {
-    const knownIds = new Set([...knownSources.map((source) => source.id), "local"]);
-    const providerIds = new Set([
-      ...browserImports.map((item) => normalizeProvider(item.provider)).filter(Boolean),
-      ...collections.map((item) => normalizeProvider(item.sourceProvider ?? "")).filter(Boolean),
-    ]);
-    const additional = [...providerIds].filter((id) => !knownIds.has(id)).sort().map((id) => ({ id, label: sourceLabel(id), mark: sourceLabel(id).slice(0, 1).toUpperCase() }));
-    const sources = [...knownSources, ...additional, { id: "local", label: "Local", mark: "▧" }];
-    return sources.map((source) => {
-    const sourceImports = source.id === "local" ? [] : browserImports.filter((item) => normalizeProvider(item.provider) === source.id && !hasSection(item.collectionId) && !isTopPlaylist(item.collectionId));
-    const importedIds = new Set(sourceImports.map((item) => item.collectionId));
-    const sourceCollections = source.id === "local"
-      ? collections.filter((item) => localPlaylistIds.includes(item.id) && !hasSection(item.id) && !isTopPlaylist(item.id))
-      : collections.filter((item) => normalizeProvider(item.sourceProvider ?? "") === source.id && !hasSection(item.id) && !isTopPlaylist(item.id));
-    return {
-      ...source,
-      imports: sourceImports,
-      collections: sourceCollections.filter((item) => !importedIds.has(item.id)),
-      count: sourceImports.length + sourceCollections.filter((item) => !importedIds.has(item.id)).length,
-    };
-  });
-  });
+  const grouped = $derived(groupPlaylistsBySource({ collections, browserImports, localPlaylistIds, sections, assignments, downloadsId, favoritesPlaylistId }));
+  const sourceGroups = $derived(grouped.groups);
   // Online sources stay out of the way until the user imports from them or
   // signs in; they remain reachable under "More sources".
   const sourceShown = (source: { id: string; count: number }) => source.id === "local" || source.count > 0 || signedInSources.includes(source.id)
     || ((source.id === "spotify" || source.id === "youtube") && Boolean(showAccountPlaylists?.[source.id]));
   const visibleSourceGroups = $derived(sourceGroups.filter(sourceShown));
   const moreSourceGroups = $derived(sourceGroups.filter(source => !sourceShown(source)));
-  const importedCollectionIds = $derived(new Set([
-    ...browserImports.map((item) => item.collectionId),
-    ...localPlaylistIds,
-  ]));
   const favoritesId = $derived(favoritesPlaylistId || "favorites");
   const favoritesCollection = $derived(collections.find((item) => item.id === favoritesPlaylistId));
-  const personalCollections = $derived(collections.filter((item) => !importedCollectionIds.has(item.id) && !hasSection(item.id) && !isTopPlaylist(item.id)));
+  const personalCollections = $derived(grouped.personal);
   const filteredPersonalCollections = $derived(personalCollections.filter(item => matchesPlaylist(item.name, item.ownerName, item.ownerId)));
   function matchesImportedPlaylist(imported: BrowserImport) {
     const collection = collections.find(item => item.id === imported.collectionId);
@@ -422,11 +390,8 @@
   function hasSection(id:string){return sections.some(section=>section.id===assignments[id]);}
   function isTopPlaylist(id:string){return id===downloadsId || id==="history" || id==="favorites" || Boolean(favoritesPlaylistId && id===favoritesPlaylistId);}
   function dragPlaylist(event:DragEvent,id:string){if(event.dataTransfer){event.dataTransfer.setData(PLAYLIST_SECTION_DRAG_TYPE,id);event.dataTransfer.effectAllowed="move";}}
-  function normalizeProvider(provider: string) { return provider.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-"); }
-  function sourceLabel(id: string) {
-    if (id === "lastfm") return "Last.fm";
-    return id.split(/[-_]/).filter(Boolean).map((part) => part[0]!.toUpperCase() + part.slice(1)).join(" ") || "Other";
-  }
+  const normalizeProvider = normalizePlaylistProvider;
+  const sourceLabel = playlistSourceLabel;
 </script>
 
 <svelte:window onkeydown={sidebarKeyboard} />

@@ -5,12 +5,15 @@
    */
   import type { Snippet } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
+  import { pushLayer } from "./lib/back-stack";
   let { label, title, onClose, onBack, children }: {
     label: string; title: string; onClose: () => void; onBack?: () => void; children: Snippet;
   } = $props();
+  // The Back gesture closes the sheet first (one history entry per open sheet).
+  $effect(() => pushLayer(() => onClose()));
 </script>
 
-<dialog class="phone-actions phone-sheet" aria-label={label} use:modalDialog={onClose}
+<dialog class="phone-actions phone-sheet" aria-label={label} use:modalDialog={{ onCancel: onClose, noAutofocus: true }}
   onclick={event => { if (event.target === event.currentTarget) onClose(); }}>
   <header class="phone-sheet-title">
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>‹</button>{/if}

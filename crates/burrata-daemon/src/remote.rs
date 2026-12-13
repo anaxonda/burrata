@@ -284,6 +284,8 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "list_directory_children",
     "preview_local_folder_import",
     "list_directory_roots",
+    "list_saf_library_folders",
+    "scan_saf_library_folder",
     "list_download_operations",
     "list_download_watches",
     "list_notes",

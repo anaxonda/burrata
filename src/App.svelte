@@ -176,6 +176,8 @@
 
   import { measurePlaybackLayout } from "./lib/playback-layout";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import PlaylistSections from "./PlaylistSections.svelte";
+  import { groupPlaylistsBySource } from "./lib/playlist-groups";
   import WorkspaceTabs from "./WorkspaceTabs.svelte";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { inspectArtworkImages } from "./lib/artwork-diagnostics";
@@ -3680,7 +3682,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const windowRows = $derived(
     rowWindow(
       sorted.length,
-      Math.max(0, scrollTop - (playlistHeroVisible && !phone ? playlistIntroHeight : 0)),
+      Math.max(0, scrollTop - (playlistHeroVisible ? playlistIntroHeight : 0)),
       Math.max(rowHeight, viewportHeight - (playlistHeroVisible && !phone ? playlistFiltersHeight : 0)),
       rowHeight,
       overscan,
@@ -3718,6 +3720,26 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   );
   const legacyChapterPlaylist = $derived(Boolean(currentCollection
     && /^.+ — Chapters \([a-f0-9]{8}\)$/i.test(currentCollection.name)));
+  // The phone's Playlists page shows the same art as the desktop sidebar: custom/account image, else a 2x2 collage of covers.
+  let phonePlaylistArtwork = $state<Record<string, string[]>>({});
+  $effect(() => {
+    if (!(phone && phoneRoot === "playlists")) return;
+    const ids = namedCollections.filter(item => item.trackCount > 0 && item.id !== DOWNLOADS_PLAYLIST_ID && !(item as { artworkUrl?: string | null }).artworkUrl).map(item => item.id);
+    void namedCollections.length;
+    let alive = true;
+    void (async () => {
+      const next: Record<string, string[]> = {};
+      try {
+        for (let offset = 0; offset < ids.length; offset += 200) {
+          const part = ids.slice(offset, offset + 200);
+          const result = await call<Record<string, string[]>>("get_playlist_artwork", { collectionIds: part });
+          for (const id of part) if (Array.isArray(result?.[id])) next[id] = result[id];
+        }
+      } catch { /* Artwork is optional */ }
+      if (alive) phonePlaylistArtwork = next;
+    })();
+    return () => { alive = false; };
+  });
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
@@ -8276,6 +8298,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const binding=remotePlaylistBindings.find(binding=>binding.collectionId===item.id || binding.sourceCollectionId===item.id);
     return {...item,...(binding ? {ownerName:binding.ownerName,ownerId:binding.ownerId} : {}),name:sidebarLayout.names?.[item.id]??(binding?item.name.replace(/ \(remote copy\)$/," ").trim():item.name)};
   }));
+  const phonePlaylistGroups = $derived(groupPlaylistsBySource({ collections: namedCollections, browserImports: sidebarImports, localPlaylistIds, sections: sidebarLayout.sections ?? [], assignments: sidebarLayout.assignments ?? {}, downloadsId: DOWNLOADS_PLAYLIST_ID, favoritesPlaylistId: playlistPreferences.favoritesPlaylistId }));
   const openSpotifyAlbumTitle = $derived(
     view === "artist" && (spotifyArtistId || spotifyAlbumId)
       ? spotifyArtistComponent?.getOpenAlbumTitle() ?? null
@@ -10659,6 +10682,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
+  // The download activity panel (phone): Back closes it instead of leaving the app.
+  backLayer(() => showDownloads, () => openPlayerPanel(null));
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
   backLayer(() => showFullNowPlaying, closePhonePlayer);
   // A second layer above it for an open Queue / Lyrics / Track info panel: Back returns to the cover view first.
@@ -10969,12 +10994,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
       {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
-      {@const importedIds = new Set(browserImports.map(item => item.collectionId))}
-      {@const importedGroups = [...new Set(browserImports.map(item => item.provider))].map(provider => ({ provider, items: browserImports.filter(item => item.provider === provider) }))}
       {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
       {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
         <div class="phone-playlist-row">
-          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}><span>{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
+          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}>
+            <span class="phone-playlist-art" aria-hidden="true"><PlaylistArtwork coverUrl={(namedCollections.find(item => item.id === id) as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>
+            <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
           <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
         </div>
       {/snippet}
@@ -10982,11 +11007,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
         {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
-        {#each ownCollections.filter(item => !importedIds.has(item.id)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
-        {#each importedGroups as group (group.provider)}
-          <details class="phone-source-group" open>
-            <summary>{group.provider}<small>{group.items.length}</small></summary>
-            {#each group.items.filter(item => shows(item.title)) as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
+        {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
+        <PlaylistSections showUnsorted={false} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
+          collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
+          activeCollectionId={collectionId} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
+          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+        <!-- Same grouping as the desktop sidebar (src/lib/playlist-groups.ts): one collapsible group per import source. -->
+        {#each phonePlaylistGroups.groups.filter(group => group.count > 0) as group (group.id)}
+          <details class="phone-source-group" data-source={group.id} open>
+            <summary>{group.label}<small>{group.count}</small></summary>
+            {#each group.imports.filter(item => shows(item.title)) as imported (imported.id)}{@render playlistRow(imported.collectionId, imported.title, namedCollections.find(item => item.id === imported.collectionId)?.trackCount ?? 0)}{/each}
+            {#each group.collections.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
           </details>
         {/each}
         {#each accountSources as source (source)}
@@ -11541,6 +11572,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               <p class="playlist-creator">By {#if currentPlaylistCreator.ownerUrl}<button class="creator-profile-link" title="Browse Spotify creator playlists" onclick={() => void openCurrentPlaylistCreator()}>{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId} ↗</button>{:else}{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}{/if}</p>
             {/if}
           {/snippet}
+      {#snippet playlistHeroHeader()}
+                <header class="playlist-header playlist-scroll-header">
+      <div class="playlist-identity">
+        {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
+          <PlaylistArtwork coverUrl={view === "collections" ? (currentCollection as { artworkUrl?: string | null } | undefined)?.artworkUrl : undefined} urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
+        </div>{/if}
+        <div class="playlist-title-copy">
+        {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
+        <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
+        {@render playlistCreator()}
+        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
+        </div>
+      </div>
+      {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
+                </header>
+      {/snippet}
+
           {#snippet mainTrackFilters()}
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
           <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
@@ -11660,23 +11709,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             bind:clientHeight={viewportHeight}
             onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
           >
-            {#if playlistHeroVisible && !phone}
+            {#if playlistHeroVisible && phone}
+              <div class="playlist-scroll-intro phone-playlist-intro" bind:offsetHeight={playlistIntroHeight}>{@render playlistHeroHeader()}</div>
+            {:else if playlistHeroVisible}
               <div class="playlist-scroll-intro" bind:offsetHeight={playlistIntroHeight}>
-                <header class="playlist-header playlist-scroll-header">
-      <div class="playlist-identity">
-        {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
-          <PlaylistArtwork urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
-        </div>{/if}
-        <div class="playlist-title-copy">
-        {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
-        <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
-        {@render playlistCreator()}
-        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
-        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
-        </div>
-      </div>
-      {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
-                </header>
+                {@render playlistHeroHeader()}
                 {@render mainTrackActions()}
                 {@render mainChartActions()}
               </div>

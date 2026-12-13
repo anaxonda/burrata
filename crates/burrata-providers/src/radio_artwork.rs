@@ -33,22 +33,17 @@ pub async fn resolve_station_artwork(
         ])
         .to_string(),
     );
-    if let Some(cached) = store.get_provider_cache(CACHE, &key)? {
-        return Ok(cached["dataUrl"].as_str().map(str::to_owned));
-    }
     // Stations of one site (the four Radio Paradise mixes) share one logo: reuse a successful lookup instead
-    // of fetching the same pages again, which sites answer with throttling.
+    // of fetching the same pages again, which sites answer with throttling. A failure cached for this one
+    // station must not hide a logo another station of the same site has since resolved.
     let site_key = station
         .homepage_url
         .as_deref()
         .map(|homepage| stable_url_hash(&json!(["site", homepage]).to_string()));
-    if let Some(site_key) = &site_key {
-        if let Some(shared) = store
-            .get_provider_cache(CACHE, site_key)?
-            .and_then(|cached| cached["dataUrl"].as_str().map(str::to_owned))
-        {
-            return Ok(Some(shared));
-        }
+    match cached_logo(store, &key, site_key.as_deref())? {
+        CachedLogo::Found(data) => return Ok(Some(data)),
+        CachedLogo::Failed => return Ok(None),
+        CachedLogo::Miss => {}
     }
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     // Wait for a turn before the time budget starts: a lookup that queued behind others must not time out
@@ -94,7 +89,7 @@ pub async fn resolve_station_artwork(
     };
     // Failure is a clean placeholder. Cache it briefly so navigating does not
     // continually retry a dead homepage; successful sanitized thumbnails last 7d.
-    let data = tokio::time::timeout(Duration::from_secs(8), work)
+    let data = tokio::time::timeout(Duration::from_secs(15), work)
         .await
         .ok()
         .and_then(Result::ok);
@@ -108,6 +103,40 @@ pub async fn resolve_station_artwork(
         let _ = store.set_provider_cache(CACHE, site_key, &json!({"dataUrl":data}), 7 * 86400);
     }
     Ok(data)
+}
+
+enum CachedLogo {
+    Found(String),
+    /// A recent lookup of this station failed and no sibling station has a logo.
+    Failed,
+    Miss,
+}
+
+fn cached_logo(store: &Store, key: &str, site_key: Option<&str>) -> Result<CachedLogo, String> {
+    let own = store.get_provider_cache(CACHE, key)?;
+    if let Some(data) = own.as_ref().and_then(|c| c["dataUrl"].as_str()) {
+        // Share it with the station's siblings, which may have cached a failure of their own.
+        if let Some(site_key) = site_key {
+            if store.get_provider_cache(CACHE, site_key)?.is_none() {
+                let _ =
+                    store.set_provider_cache(CACHE, site_key, &json!({"dataUrl": data}), 7 * 86400);
+            }
+        }
+        return Ok(CachedLogo::Found(data.to_owned()));
+    }
+    if let Some(site_key) = site_key {
+        if let Some(data) = store
+            .get_provider_cache(CACHE, site_key)?
+            .and_then(|c| c["dataUrl"].as_str().map(str::to_owned))
+        {
+            return Ok(CachedLogo::Found(data));
+        }
+    }
+    Ok(if own.is_some() {
+        CachedLogo::Failed
+    } else {
+        CachedLogo::Miss
+    })
 }
 
 /// A higher-resolution station image for full-screen Now Playing. Ranks
@@ -429,7 +458,7 @@ async fn fetch_bounded(
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(8))
             .resolve_to_addrs(
                 url.host_str().ok_or("Station artwork has no host")?,
                 &addresses,
@@ -645,6 +674,58 @@ fn unescape_html_ampersands(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cached_failure_does_not_hide_a_logo_a_sibling_station_resolved() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &directory.path().join("library.db"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        store
+            .set_provider_cache(CACHE, "own", &json!({"dataUrl": null}), 600)
+            .unwrap();
+        assert!(matches!(
+            cached_logo(&store, "own", Some("site")).unwrap(),
+            CachedLogo::Failed
+        ));
+        store
+            .set_provider_cache(
+                CACHE,
+                "site",
+                &json!({"dataUrl": "data:image/png;base64,AA"}),
+                600,
+            )
+            .unwrap();
+        assert!(
+            matches!(cached_logo(&store, "own", Some("site")).unwrap(), CachedLogo::Found(d) if d.starts_with("data:"))
+        );
+        assert!(matches!(
+            cached_logo(&store, "other", None).unwrap(),
+            CachedLogo::Miss
+        ));
+        // A station's own success is shared with its site, so a sibling that failed earlier finds it.
+        store
+            .set_provider_cache(
+                CACHE,
+                "main",
+                &json!({"dataUrl": "data:image/png;base64,BB"}),
+                600,
+            )
+            .unwrap();
+        assert!(matches!(
+            cached_logo(&store, "main", Some("site2")).unwrap(),
+            CachedLogo::Found(_)
+        ));
+        store
+            .set_provider_cache(CACHE, "mellow", &json!({"dataUrl": null}), 600)
+            .unwrap();
+        assert!(matches!(
+            cached_logo(&store, "mellow", Some("site2")).unwrap(),
+            CachedLogo::Found(d) if d.ends_with("BB")
+        ));
+    }
+
     #[test]
     fn station_homepages_are_tried_over_https_then_at_the_site_root() {
         let homepage = url::Url::parse("http://www.nova.fr/radionova/radio-nova").unwrap();

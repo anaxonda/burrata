@@ -63,10 +63,35 @@ impl Store {
         .map_err(err)
     }
 
+    /// Library paths of every asset recorded with this locator kind (for availability checks outside the lock).
+    pub fn asset_paths_with_locator_kind(&self, kind: &str) -> Result<Vec<String>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT a.path FROM local_assets a JOIN asset_locators l ON l.asset_id=a.id WHERE l.kind=?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([kind], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
+    }
+
     pub fn delete_asset_locator(&self, asset_id: &str) -> Result<()> {
         let conn = self.lock_connection()?;
         conn.execute("DELETE FROM asset_locators WHERE asset_id=?1", [asset_id])
             .map_err(err)?;
         Ok(())
+    }
+
+    /// The asset already recorded for this locator (an imported SAF document), if any.
+    pub fn find_asset_id_by_locator(&self, kind: &str, locator: &str) -> Result<Option<String>> {
+        let conn = self.lock_connection()?;
+        conn.query_row(
+            "SELECT l.asset_id FROM asset_locators l JOIN local_assets a ON a.id=l.asset_id WHERE l.kind=?1 AND l.locator=?2",
+            params![kind, locator],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)
     }
 }
