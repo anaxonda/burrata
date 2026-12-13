@@ -190,6 +190,20 @@ fn fail(message: impl Into<String>) -> CommandError {
     CommandError::failed(message)
 }
 
+/// Run a short blocking store call from async code without pinning a worker: on
+/// a multi-thread runtime the worker's queue moves to another thread while it
+/// waits on the store's writer lock (a sync batch holds that for seconds), so a
+/// small runtime keeps accepting and answering connections.
+fn inline<T>(work: impl FnOnce() -> T) -> T {
+    let multi = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
+}
+
 /// Run store work on the blocking pool. Store calls hold a SQLite connection
 /// for as long as a batch takes; on an async worker they starve the accept
 /// path of a small runtime (an Android daemon has two workers).
@@ -1577,14 +1591,16 @@ impl DeviceSyncService {
 
     async fn peer_exchange(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
-        self.require_link_owner(caller, &id)?;
-        if self.store.sync_device_removed(&id).map_err(fail)? {
-            self.store.sync_peer_stop(&id).map_err(fail)?;
-            return Err(fail(
-                "device sync link is not active: this device was removed from the group",
-            ));
-        }
-        let link = self.link(&id)?;
+        let link = inline(|| -> Result<SyncPeer, CommandError> {
+            self.require_link_owner(caller, &id)?;
+            if self.store.sync_device_removed(&id).map_err(fail)? {
+                self.store.sync_peer_stop(&id).map_err(fail)?;
+                return Err(fail(
+                    "device sync link is not active: this device was removed from the group",
+                ));
+            }
+            self.link(&id)
+        })?;
         let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
             serde_json::from_value(a["ops"].clone())
                 .map_err(|_| CommandError::invalid_argument("bad ops"))?;
@@ -1611,10 +1627,12 @@ impl DeviceSyncService {
             })
             .await?;
         }
-        self.note_skew(&id, outcome.skewed > 0);
+        inline(|| self.note_skew(&id, outcome.skewed > 0));
         if first {
-            self.apply_removals();
-            let _ = self.publish_device();
+            inline(|| {
+                self.apply_removals();
+                let _ = self.publish_device();
+            });
             on_store(&self.store, |s| s.sync_collect()).await?;
         }
         let categories = link.categories.clone();
@@ -2071,7 +2089,7 @@ impl DeviceSyncService {
                 })
                 .await?;
             }
-            self.note_skew(&link.peer_id, outcome.skewed > 0);
+            inline(|| self.note_skew(&link.peer_id, outcome.skewed > 0));
             if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
             }
@@ -2093,9 +2111,11 @@ impl DeviceSyncService {
     /// Publish this device, seal secrets for new devices, open ones sealed for
     /// this device, and drop acknowledged tombstones.
     async fn after_exchange(&self) {
-        self.sweep_admissions();
-        self.apply_removals();
-        let _ = self.publish_device();
+        inline(|| {
+            self.sweep_admissions();
+            self.apply_removals();
+            let _ = self.publish_device();
+        });
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
         let _ = on_store(&self.store, |s| {

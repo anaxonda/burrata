@@ -565,8 +565,7 @@ fn engine(
 }
 
 fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
-    ctx.store
-        .get_json_preference(SETTINGS_KEY)
+    crate::off_worker(|| ctx.store.get_json_preference(SETTINGS_KEY))
         .map_err(CommandError::failed)?
         .map(serde_json::from_value)
         .transpose()

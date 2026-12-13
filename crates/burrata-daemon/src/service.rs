@@ -66,9 +66,9 @@ impl DaemonService {
     }
 
     pub fn permissions(&self) -> Result<Permissions, CommandError> {
-        self.ctx
-            .store
-            .get_json_preference(PERMISSIONS_KEY)
+        // Runs on request workers: a busy store (a large sync holding every
+        // connection) must not pin one, so hand the worker's queue to another.
+        crate::off_worker(|| self.ctx.store.get_json_preference(PERMISSIONS_KEY))
             .map_err(CommandError::failed)?
             .map(serde_json::from_value)
             .transpose()
