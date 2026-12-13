@@ -176,6 +176,8 @@
 
   import { measurePlaybackLayout } from "./lib/playback-layout";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
+  import PlaylistSections from "./PlaylistSections.svelte";
+  import { groupPlaylistsBySource } from "./lib/playlist-groups";
   import WorkspaceTabs from "./WorkspaceTabs.svelte";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { inspectArtworkImages } from "./lib/artwork-diagnostics";
@@ -3676,7 +3678,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   const windowRows = $derived(
     rowWindow(
       sorted.length,
-      Math.max(0, scrollTop - (playlistHeroVisible && !phone ? playlistIntroHeight : 0)),
+      Math.max(0, scrollTop - (playlistHeroVisible ? playlistIntroHeight : 0)),
       Math.max(rowHeight, viewportHeight - (playlistHeroVisible && !phone ? playlistFiltersHeight : 0)),
       rowHeight,
       overscan,
@@ -3714,6 +3716,26 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   );
   const legacyChapterPlaylist = $derived(Boolean(currentCollection
     && /^.+ — Chapters \([a-f0-9]{8}\)$/i.test(currentCollection.name)));
+  // The phone's Playlists page shows the same art as the desktop sidebar: custom/account image, else a 2x2 collage of covers.
+  let phonePlaylistArtwork = $state<Record<string, string[]>>({});
+  $effect(() => {
+    if (!(phone && phoneRoot === "playlists")) return;
+    const ids = namedCollections.filter(item => item.trackCount > 0 && item.id !== DOWNLOADS_PLAYLIST_ID && !(item as { artworkUrl?: string | null }).artworkUrl).map(item => item.id);
+    void namedCollections.length;
+    let alive = true;
+    void (async () => {
+      const next: Record<string, string[]> = {};
+      try {
+        for (let offset = 0; offset < ids.length; offset += 200) {
+          const part = ids.slice(offset, offset + 200);
+          const result = await call<Record<string, string[]>>("get_playlist_artwork", { collectionIds: part });
+          for (const id of part) if (Array.isArray(result?.[id])) next[id] = result[id];
+        }
+      } catch { /* Artwork is optional */ }
+      if (alive) phonePlaylistArtwork = next;
+    })();
+    return () => { alive = false; };
+  });
   const playlistHeroArtwork = $derived(playlistHeroVisible
     ? safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4)
     : []);
@@ -8271,6 +8293,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
     const binding=remotePlaylistBindings.find(binding=>binding.collectionId===item.id || binding.sourceCollectionId===item.id);
     return {...item,...(binding ? {ownerName:binding.ownerName,ownerId:binding.ownerId} : {}),name:sidebarLayout.names?.[item.id]??(binding?item.name.replace(/ \(remote copy\)$/," ").trim():item.name)};
   }));
+  const phonePlaylistGroups = $derived(groupPlaylistsBySource({ collections: namedCollections, browserImports: sidebarImports, localPlaylistIds, sections: sidebarLayout.sections ?? [], assignments: sidebarLayout.assignments ?? {}, downloadsId: DOWNLOADS_PLAYLIST_ID, favoritesPlaylistId: playlistPreferences.favoritesPlaylistId }));
   const openSpotifyAlbumTitle = $derived(
     view === "artist" && (spotifyArtistId || spotifyAlbumId)
       ? spotifyArtistComponent?.getOpenAlbumTitle() ?? null
@@ -10965,9 +10988,28 @@ import { radioSongPlayFailed } from "./lib/radio-song";
       <section class="phone-page-list" aria-label="Playlists">
         <button class="new-playlist-row" onclick={() => void createNewPlaylist()}>＋ New playlist</button>
         <button onclick={() => { phoneSheetMode = "playlists"; phoneMoreOpen = true; }}>Manage playlists and sources ▸</button>
-        <button onclick={() => void openPlaylist("favorites")}>♥ {sidebarLayout.names?.favorites ?? "Liked Songs"}</button>
-        {#each namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId) as item (item.id)}
-          <button onclick={() => void openPlaylist(item.id)}><span>{item.name}</span><small>{item.trackCount}</small></button>
+        <PhoneListRow class="phone-playlist-row" title={sidebarLayout.names?.favorites ?? "Liked Songs"} subtitle={`${favoriteTrackIds.length} ${favoriteTrackIds.length === 1 ? "track" : "tracks"}`} onclick={() => void openPlaylist("favorites")}>
+          {#snippet art()}<PlaylistArtwork fallback="♥" />{/snippet}
+        </PhoneListRow>
+        {#snippet phonePlaylistRow(item: { id: string; name: string; trackCount: number; artworkUrl?: string | null })}
+          <PhoneListRow class="phone-playlist-row" title={item.name} subtitle={`${item.trackCount} ${item.trackCount === 1 ? "track" : "tracks"}`} onclick={() => void openPlaylist(item.id)}
+            oncontextmenu={(event) => { event.preventDefault(); const collection = namedCollections.find(c => c.id === item.id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}>
+            {#snippet art()}<PlaylistArtwork coverUrl={item.artworkUrl} urls={phonePlaylistArtwork[item.id] ?? []} />{/snippet}
+          </PhoneListRow>
+        {/snippet}
+        <!-- Same grouping as the desktop sidebar: personal playlists, folders, then one group per import source. -->
+        {#each phonePlaylistGroups.personal as item (item.id)}{@render phonePlaylistRow(item)}{/each}
+        <PlaylistSections showUnsorted={false} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
+          collections={namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== "history" && item.id !== "favorites" && item.id !== playlistPreferences.favoritesPlaylistId)}
+          activeCollectionId={collectionId} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
+          onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+        {#each phonePlaylistGroups.groups.filter(group => group.count > 0) as group (group.id)}
+          <h3 class="phone-source-heading" data-source={group.id}>{group.label} <small>{group.count}</small></h3>
+          {#each group.imports as imported (imported.id)}
+            {@const collection = namedCollections.find(c => c.id === imported.collectionId)}
+            {#if collection}{@render phonePlaylistRow(collection)}{/if}
+          {/each}
+          {#each group.collections as collection (collection.id)}{@render phonePlaylistRow(collection)}{/each}
         {/each}
       </section>
     {:else if phone && phoneRoot === "radio"}
@@ -11510,6 +11552,24 @@ import { radioSongPlayFailed } from "./lib/radio-song";
               <p class="playlist-creator">By {#if currentPlaylistCreator.ownerUrl}<button class="creator-profile-link" title="Browse Spotify creator playlists" onclick={() => void openCurrentPlaylistCreator()}>{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId} ↗</button>{:else}{currentPlaylistCreator.ownerName || currentPlaylistCreator.ownerId}{/if}</p>
             {/if}
           {/snippet}
+      {#snippet playlistHeroHeader()}
+                <header class="playlist-header playlist-scroll-header">
+      <div class="playlist-identity">
+        {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
+          <PlaylistArtwork coverUrl={view === "collections" ? currentCollection?.artworkUrl : undefined} urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
+        </div>{/if}
+        <div class="playlist-title-copy">
+        {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
+        <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
+        {@render playlistCreator()}
+        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
+        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
+        </div>
+      </div>
+      {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
+                </header>
+      {/snippet}
+
           {#snippet mainTrackFilters()}
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
           <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
@@ -11633,23 +11693,11 @@ import { radioSongPlayFailed } from "./lib/radio-song";
             bind:clientHeight={viewportHeight}
             onscroll={(e) => (scrollTop = e.currentTarget.scrollTop)}
           >
-            {#if playlistHeroVisible && !phone}
+            {#if playlistHeroVisible && phone}
+              <div class="playlist-scroll-intro phone-playlist-intro" bind:offsetHeight={playlistIntroHeight}>{@render playlistHeroHeader()}</div>
+            {:else if playlistHeroVisible}
               <div class="playlist-scroll-intro" bind:offsetHeight={playlistIntroHeight}>
-                <header class="playlist-header playlist-scroll-header">
-      <div class="playlist-identity">
-        {#if playlistHeroVisible}<div class="playlist-hero-cover" aria-hidden="true">
-          <PlaylistArtwork urls={playlistHeroArtwork} fallback={view === "favorites" ? "♥" : "♫"} />
-        </div>{/if}
-        <div class="playlist-title-copy">
-        {#if playlistHeroVisible}<span class="playlist-kind">Playlist</span>{/if}
-        <p class="playlist-hero-name" aria-hidden="true">{pageHeading}</p>
-        {@render playlistCreator()}
-        {#if playlistHeroVisible}<p class="playlist-summary">{playlistHeroCount.toLocaleString()} tracks</p>{/if}
-        {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
-        </div>
-      </div>
-      {#if playlistHeroVisible && playlistHeroArtwork[0]}<img class="playlist-ambient" src={playlistHeroArtwork[0]} alt="" aria-hidden="true" />{/if}
-                </header>
+                {@render playlistHeroHeader()}
                 {@render mainTrackActions()}
                 {@render mainChartActions()}
               </div>

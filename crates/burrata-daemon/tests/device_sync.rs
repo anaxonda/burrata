@@ -1690,10 +1690,11 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
     let writers = [write_on(&phone, "p"), write_on(&desktop, "d")];
 
     let started = std::time::Instant::now();
+    let (phone_sync, desktop_sync) = (phone.sync(), desktop.sync());
     let (a, b, c) = tokio::join!(
-        phone.sync().sync_now(None),
-        phone.sync().sync_now(None),
-        desktop.sync().sync_now(None),
+        phone_sync.sync_now(None),
+        phone_sync.sync_now(None),
+        desktop_sync.sync_now(None),
     );
     writers_done.store(true, std::sync::atomic::Ordering::Relaxed);
     for writer in writers {

@@ -33,7 +33,10 @@ object SafLibrary {
   }
 
   private fun granted(context: Context, uri: String): Boolean =
-    context.applicationContext.contentResolver.persistedUriPermissions.any { it.uri.toString() == uri && it.isReadPermission }
+    // The debug-only test folder (src/debug) is served by the app itself, so no picker grant exists for it.
+    (uri.startsWith("content://org.burrata.discovery.testdocs/") &&
+      (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) ||
+      context.applicationContext.contentResolver.persistedUriPermissions.any { it.uri.toString() == uri && it.isReadPermission }
 
   /** `id<TAB>label` per granted folder whose grant is still held. */
   @JvmStatic

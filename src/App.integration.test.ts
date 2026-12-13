@@ -12769,8 +12769,10 @@ describe("native playback frontend", () => {
         expect(document.querySelector(".track-list-viewport li ." + link + "-link")).toBeNull();
         document.querySelector<HTMLButtonElement>(".track-list-viewport li .row-more")!.click();
         await settle();
-        const label = link === "artist" ? "Open artist" : "Go to album";
-        [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === label)!.click();
+        const label = link === "artist" ? /^Open artist$/ : /^(Go to|Find) album$/;
+        const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => label.test(b.textContent?.trim() ?? ""));
+        if (!found) throw new Error("no menu button " + label + " among " + [...document.querySelectorAll("dialog button, [role=dialog] button")].map(b => b.textContent?.trim()).join("|"));
+        found.click();
         await settle();
         return;
       }
@@ -14051,6 +14053,26 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".phone-recent")).toBeNull();
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
+  });
+
+  it("shows playlist artwork on the phone Playlists page like the desktop sidebar", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "get_playlist_artwork") {
+        const ids = (args as { collectionIds: string[] }).collectionIds;
+        return Object.fromEntries(ids.map(id => [id, [1, 2, 3, 4].map(i => `https://example.test/${id}-${i}.jpg`)]));
+      }
+      return original(command, args);
+    });
+    await mountPhone();
+    await openHome("Playlists");
+    await settle();
+    expect(document.querySelector(".phone-page-list .phone-row-art .fallback")?.textContent).toBe("♥");
+    const rows = [...document.querySelectorAll(".phone-page-list .phone-playlist-row")];
+    expect(rows.length).toBeGreaterThan(1);
+    // Every saved playlist with tracks shows its collage, not a bare text row.
+    expect(document.querySelector(".phone-page-list .phone-row-art .playlist-artwork img")).not.toBeNull();
+    expect(mocks.call).toHaveBeenCalledWith("get_playlist_artwork", expect.objectContaining({ collectionIds: expect.any(Array) }));
   });
 
   it("opens track filters directly from the phone header", async () => {

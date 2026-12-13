@@ -1,0 +1,26 @@
+import { describe, expect, it } from "vitest";
+import { groupPlaylistsBySource } from "./playlist-groups";
+
+describe("groupPlaylistsBySource", () => {
+  const base = { sections: [{ id: "s1", name: "Gym" }], assignments: { c4: "s1" }, downloadsId: "dl", favoritesPlaylistId: "fav" };
+  it("splits personal, folder, imported-by-source and local playlists like the sidebar", () => {
+    const collections = [
+      { id: "c1" }, { id: "c2", sourceProvider: "spotify" }, { id: "c3", sourceProvider: "Jellyfin" }, { id: "c4" },
+      { id: "c5" }, { id: "dl" }, { id: "fav" }, { id: "c6", sourceProvider: "youtube" },
+    ];
+    const browserImports = [{ id: "i1", provider: "youtube", collectionId: "c6" }];
+    const { groups, personal } = groupPlaylistsBySource({ ...base, collections, browserImports, localPlaylistIds: ["c5"] });
+    expect(personal.map(item => item.id)).toEqual(["c1", "c2", "c3"]);
+    const byId = Object.fromEntries(groups.map(group => [group.id, group]));
+    expect(byId.spotify.collections.map(item => item.id)).toEqual(["c2"]);
+    expect(byId.jellyfin.collections.map(item => item.id)).toEqual(["c3"]);
+    expect(byId.youtube.imports.map(item => item.collectionId)).toEqual(["c6"]);
+    expect(byId.youtube.collections).toEqual([]);
+    expect(byId.local.collections.map(item => item.id)).toEqual(["c5"]);
+    // folder members, Downloads and Liked Songs never appear in any group
+    const all = [...personal, ...groups.flatMap(group => group.collections)].map(item => item.id);
+    expect(all).not.toContain("c4");
+    expect(all).not.toContain("dl");
+    expect(all).not.toContain("fav");
+  });
+});
