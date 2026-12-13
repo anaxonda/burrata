@@ -9,6 +9,7 @@ type Row = {
   job?: { state: string; progress: number };
   importStatus?: string;
   importDone?: boolean;
+  importPartial?: number | null;
   jellyfin?: string;
   reasonCode?: "noSource" | "timeout" | "soulseekDown" | null;
 };

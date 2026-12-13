@@ -408,7 +408,7 @@ pub async fn remote_download(
                 .ok_or("Missing download operation")?;
             let action = args["action"]
                 .as_str()
-                .filter(|a| matches!(*a, "importNow" | "keepWaiting"))
+                .filter(|a| matches!(*a, "importNow" | "keepWaiting" | "importRecognized"))
                 .ok_or("Choose Import now or Keep waiting")?;
             linked_call(
                 &state.dir,

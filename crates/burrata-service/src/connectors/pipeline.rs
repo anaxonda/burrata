@@ -49,6 +49,10 @@ pub struct PostDownloadEvent {
     pub paths: Vec<PathBuf>,
     pub kind: DownloadKind,
     pub album: AlbumMeta,
+    /// The user chose to import the recognized tracks of an incomplete album:
+    /// hand them to Lidarr with its interactive import instead of the scan.
+    #[serde(default)]
+    pub manual_import: bool,
 }
 
 /// Status of a server-side download. `Queued` and `Downloading` belong to the
@@ -232,6 +236,24 @@ impl LibraryConnector {
                     "Import settings changed. Previous handoff retained for review.".into(),
                 );
             }
+            if event.manual_import && manifest.partial.is_some() {
+                // The user chose to import what Lidarr recognized: submit
+                // the interactive import for the files still staged.
+                manifest.event.manual_import = true;
+                manifest.partial = None;
+                manifest.command = None;
+                // The earlier handoff folder was retired with the refused
+                // scan: stage the still-held originals afresh.
+                manifest.scan = None;
+                manifest.stage_root = None;
+                for file in &mut manifest.files {
+                    file.staged = None;
+                    file.staged_id = None;
+                    file.stage_cleanup = None;
+                    file.confirmed = None;
+                }
+                manifest.phase = Phase::Preparing;
+            }
             result = self.process(&mut manifest).await;
             if !manifest.terminal() {
                 return result;
@@ -332,6 +354,23 @@ impl LibraryConnector {
                 "Could not safely remove {cleanup} original(s). Check the import record."
             ))
         }
+        // Lidarr refuses an album with missing tracks. When that is the only
+        // reason, remember how many it recognized so the user can choose to
+        // import them (never done on its own).
+        if lidarr
+            && !m.event.manual_import
+            && m.phase == Phase::Completed
+            && unresolved > 0
+            && unresolved == m.files.len()
+            && m.partial.is_none()
+        {
+            if let Some(count) = self.recognized_when_incomplete(m).await {
+                m.partial = Some(count);
+                notes.push(format!(
+                    "Lidarr needs the whole album. {count} track(s) are recognized and can be imported on request."
+                ));
+            }
+        }
         if m.terminal() && lidarr {
             let snapshot = m.clone();
             if !tokio::task::spawn_blocking(move || snapshot.clean_stage())
@@ -367,7 +406,13 @@ impl LibraryConnector {
         };
         m.notified = matches!(jellyfin, "notified" | "notifiedFullRefresh");
         let done = m.phase == Phase::Completed && notes.is_empty();
-        let message = (!notes.is_empty()).then(|| notes.join(" "));
+        let mut message = (!notes.is_empty()).then(|| notes.join(" "));
+        if message.is_none() && m.event.manual_import {
+            message = Some(format!(
+                "Imported {} track(s) of an incomplete album at your request.",
+                m.files.len()
+            ));
+        }
         let outcome = Self::outcome(&id, status, message, paths, jellyfin);
         m.result = Some(json!(outcome));
         if let Err(e) = m.save(&self.store, done) {
@@ -460,11 +505,13 @@ impl LibraryConnector {
             // Never repeat the POST or remove these files in that state.
             m.phase = Phase::Submitting;
             m.save(&self.store, false)?;
-            m.command = Some(
+            m.command = Some(if m.event.manual_import {
+                client.manual_import(&path, ImportMode::Copy).await?
+            } else {
                 client
                     .scan_downloaded_album(&path, ImportMode::Copy)
-                    .await?,
-            );
+                    .await?
+            });
             m.phase = Phase::Polling;
             m.save(&self.store, false)?;
         }
@@ -504,6 +551,17 @@ impl LibraryConnector {
             }
             tokio::time::sleep(self.poll.interval).await;
         }
+    }
+
+    /// How many staged files Lidarr recognized, when it declined the folder
+    /// only because the album is incomplete.
+    async fn recognized_when_incomplete(&self, m: &Manifest) -> Option<usize> {
+        let key = self.secret(LIDARR_CREDENTIAL).await.ok()?;
+        let client = LidarrClient::new(&m.settings.lidarr.url, &key).ok()?;
+        let dir = m.scan.as_ref()?;
+        let path = m.settings.lidarr.to_lidarr_path(dir);
+        let items = client.manual_import_items(&path).await.ok()?;
+        super::lidarr::only_missing_tracks(&items)
     }
 
     async fn notify_jellyfin(
@@ -579,6 +637,10 @@ struct Manifest {
     result: Option<Value>,
     #[serde(default)]
     notified: bool,
+    /// Files Lidarr recognized when it refused an incomplete album; the user
+    /// may choose to import them.
+    #[serde(default)]
+    partial: Option<usize>,
 }
 
 type Identity = (u64, u64);
@@ -681,6 +743,7 @@ impl Manifest {
             command: None,
             result: None,
             notified: false,
+            partial: None,
         }
     }
     fn save(&self, store: &Store, done: bool) -> Result<(), String> {

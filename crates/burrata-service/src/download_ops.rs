@@ -381,6 +381,7 @@ impl DownloadService {
     fn event_for(jobs: &[&DownloadJob], kind: DownloadKind) -> PostDownloadEvent {
         let first = jobs[0];
         PostDownloadEvent {
+            manual_import: false,
             job_id: first.id.clone(),
             job_ids: jobs
                 .iter()
@@ -1212,6 +1213,9 @@ impl DownloadService {
                 row["importStatus"] = manifest["result"]["status"].clone();
                 row["jellyfin"] = manifest["result"]["jellyfin"].clone();
                 row["importDone"] = import["done"].clone();
+                // How many tracks Lidarr recognized when it declined an
+                // incomplete album; the user may choose to import them.
+                row["importPartial"] = manifest["partial"].clone();
             }
             results.push(result);
             if results.len() == 50 {
@@ -1300,6 +1304,9 @@ impl DownloadService {
         let op = self.find(id).ok_or_else(|| {
             CommandError::new(ErrorCode::NotFound, "Download operation was not found")
         })?;
+        if action == "importRecognized" {
+            return self.import_recognized(ctx, &op).await;
+        }
         let jobs: Vec<String> = {
             let mut inner = op
                 .inner
@@ -1337,6 +1344,50 @@ impl DownloadService {
         }
         self.emit(ctx, &op, None);
         Ok(status_full(ctx, &op))
+    }
+
+    /// The user chose to import the tracks Lidarr recognized in an incomplete
+    /// album. Only offered once Lidarr declined the album for missing tracks.
+    async fn import_recognized(
+        &self,
+        ctx: &ServiceCtx,
+        op: &Arc<Operation>,
+    ) -> Result<Value, CommandError> {
+        let ids: Vec<String> = op
+            .inner
+            .lock()
+            .map_err(|_| CommandError::failed("Operation state unavailable"))?
+            .tracks
+            .iter()
+            .filter(|t| t.state == track_state::COMPLETED)
+            .filter_map(|t| t.job_id.clone())
+            .collect();
+        let jobs: Vec<DownloadJob> = ids
+            .iter()
+            .filter_map(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+            .filter(|j| j.state == "completed")
+            .collect();
+        let offered = jobs.iter().any(|job| {
+            ctx.store
+                .download_import(&job.id)
+                .ok()
+                .flatten()
+                .and_then(|import| import["attempt"].as_str().map(str::to_owned))
+                .and_then(|attempt| ctx.store.download_handoff(&attempt).ok())
+                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+                .is_some_and(|m| m["partial"].as_u64().is_some())
+        });
+        if jobs.is_empty() || !offered {
+            return Err(CommandError::failed(
+                "Lidarr has not offered to import part of this album",
+            ));
+        }
+        let refs: Vec<&DownloadJob> = jobs.iter().collect();
+        let mut event = Self::event_for(&refs, DownloadKind::Album);
+        event.manual_import = true;
+        self.run_hooks(event);
+        self.emit(ctx, op, None);
+        Ok(status_full(ctx, op))
     }
 
     /// What a retry would redo, as `(track index, action)`.
@@ -2234,6 +2285,7 @@ mod shutdown_tests {
         let hook = Arc::new(Blocked(Arc::default(), Arc::default()));
         service.add_hook(hook.clone());
         service.run_hooks(PostDownloadEvent {
+            manual_import: false,
             job_id: "one".into(),
             job_ids: vec![],
             paths: vec![],
