@@ -292,3 +292,230 @@ async fn the_daemon_owns_media_server_sessions_by_default() {
     }
     daemon.shutdown().await;
 }
+
+mod relay {
+    use super::*;
+    use axum::{
+        extract::{Path as AxumPath, Query},
+        http::{header, HeaderMap, StatusCode},
+        response::IntoResponse,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::{collections::HashMap, time::Duration};
+
+    const USER_ID: &str = "11111111111111111111111111111111";
+    const SONG_ID: &str = "22222222222222222222222222222222";
+    const SERVER_ID: &str = "55555555555555555555555555555555";
+    /// Five seconds of 8 kHz mono silence as a WAV file the engine can decode.
+    fn silent_wav() -> Vec<u8> {
+        let (rate, seconds) = (8_000u32, 5u32);
+        let data_len = rate * seconds * 2;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(44 + data_len as usize, 0);
+        bytes
+    }
+
+    fn song() -> Value {
+        json!({
+            "Id": SONG_ID, "Type": "Audio", "MediaType": "Audio", "Name": "Fixture track",
+            "Album": "Fixture album", "AlbumArtist": "Fixture artist",
+            "AlbumId": "33333333333333333333333333333333",
+            "Artists": ["Fixture artist"],
+            "ArtistItems": [{"Id": "44444444444444444444444444444444", "Name": "Fixture artist"}],
+            "RunTimeTicks": 50000000_u64, "IndexNumber": 2, "ParentIndexNumber": 1
+        })
+    }
+
+    /// A minimal Jellyfin: sign-in, a one-song catalog and a range-capable stream.
+    fn jellyfin() -> Router {
+        Router::new()
+            .route(
+                "/Users/AuthenticateByName",
+                post(|| async {
+                    Json(json!({"User":{"Id":USER_ID},"ServerId":SERVER_ID,"AccessToken":"tok"}))
+                }),
+            )
+            .route(
+                "/Items",
+                get(|Query(query): Query<HashMap<String, String>>| async move {
+                    let items = if query["startIndex"] == "0" {
+                        vec![song()]
+                    } else {
+                        vec![]
+                    };
+                    Json(json!({"Items": items, "TotalRecordCount": 1}))
+                }),
+            )
+            .route(
+                "/Items/{id}",
+                get(|AxumPath(id): AxumPath<String>| async move {
+                    if id == SONG_ID {
+                        Json(song()).into_response()
+                    } else {
+                        StatusCode::NOT_FOUND.into_response()
+                    }
+                }),
+            )
+            .route(
+                "/Audio/{id}/stream",
+                get(|headers: HeaderMap| async move {
+                    let audio = silent_wav();
+                    let audio = audio.as_slice();
+                    let requested = headers.get(header::RANGE).is_some();
+                    let range = headers
+                        .get(header::RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.strip_prefix("bytes="))
+                        .and_then(|v| v.split_once('-'))
+                        .and_then(|(a, b)| {
+                            // `bytes=N-` runs to the end of the file.
+                            Some((
+                                a.parse::<usize>().ok()?,
+                                b.parse::<usize>().unwrap_or(usize::MAX),
+                            ))
+                        })
+                        .unwrap_or((0, audio.len() - 1));
+                    let (start, end) = (range.0, range.1.min(audio.len() - 1));
+                    let mut out = HeaderMap::new();
+                    out.insert(header::CONTENT_TYPE, "audio/wav".parse().unwrap());
+                    out.insert(header::ACCEPT_RANGES, "bytes".parse().unwrap());
+                    // A request without a Range header is answered whole, with a 200 and no
+                    // Content-Range.
+                    let status = if requested {
+                        out.insert(
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{end}/{}", audio.len())
+                                .parse()
+                                .unwrap(),
+                        );
+                        StatusCode::PARTIAL_CONTENT
+                    } else {
+                        StatusCode::OK
+                    };
+                    (status, out, audio[start..=end].to_vec())
+                }),
+            )
+    }
+
+    /// Sign in to a mock Jellyfin through the daemon's own tools, resolve a never-saved
+    /// `jellyfin:` id through the daemon's registered session, read its audio back through
+    /// the daemon's loopback relay with a range, and hand it to the engine.
+    #[tokio::test]
+    async fn a_jellyfin_track_plays_through_the_daemon_relay() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", upstream.local_addr().unwrap());
+        let mock = tokio::spawn(async move { axum::serve(upstream, jellyfin()).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.start_playback = true;
+        let daemon = start(config).await.unwrap();
+        daemon
+            .service
+            .ctx
+            .store
+            .set_json_preference(
+                PERMISSIONS_KEY,
+                &json!({"read":true,"control":true,"manage":true}),
+            )
+            .unwrap();
+        let base = format!("http://{}", daemon.addr);
+        let client = reqwest::Client::new();
+        let call = |name: &str, arguments: Value| {
+            let (client, base, token) = (client.clone(), base.clone(), daemon.tokens.full.clone());
+            let name = name.to_owned();
+            async move {
+                let body: Value = client
+                    .post(format!("{base}/v1/call"))
+                    .bearer_auth(token)
+                    .json(&json!({"name": name, "arguments": arguments}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert_ne!(body["isError"], json!(true), "{name}: {body}");
+                body["structuredContent"]["result"].clone()
+            }
+        };
+
+        let status = call(
+            "connect_jellyfin",
+            json!({"endpoint": endpoint, "username": "me", "password": PASSWORD}),
+        )
+        .await;
+        // A first sign-in asks the caller to read the catalog next.
+        assert_eq!(status["refreshAfterLogin"], true, "{status}");
+        let refreshed = call("refresh_jellyfin", json!({})).await;
+        assert_eq!(refreshed["trackCount"], 1, "{refreshed}");
+        let page = call(
+            "browse_jellyfin",
+            json!({"query": "", "offset": 0, "limit": 10}),
+        )
+        .await;
+        let track: burrata_core::models::Track =
+            serde_json::from_value(page["tracks"][0].clone()).unwrap();
+        assert!(track.id.starts_with("jellyfin:"));
+
+        // The session the playback resolver finds is the daemon's, and its relay is the daemon's
+        // own loopback listener.
+        let service = burrata_service::media_server::media_server_service(
+            &daemon.service.ctx.acquisition,
+            "jellyfin",
+        )
+        .expect("the daemon registers its Jellyfin session");
+        let resolved = service
+            .resolve(&track, &burrata_core::models::Settings::default())
+            .await
+            .unwrap();
+        let input = resolved.source.input.clone();
+        assert!(
+            input.starts_with(&format!("{base}/jellyfin-audio/")),
+            "the engine reads through the daemon relay, not the server: {input}"
+        );
+        assert!(!input.contains(&endpoint) && !input.contains("tok"));
+        let bytes = client
+            .get(&input)
+            .header("Range", "bytes=3-5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bytes.status(), 206);
+        assert_eq!(bytes.bytes().await.unwrap().as_ref(), &silent_wav()[3..=5]);
+
+        // Playing the id (never saved or browsed into the library) makes sound through the
+        // engine and the position advances. Hosts with no audio output device (CI runners)
+        // stop here, as the other playback tests do.
+        if burrata_engine::native_output::output_device_available() {
+            call("play_tracks", json!({"trackIds": [track.id.clone()]})).await;
+            let mut position = 0.0;
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let state = call("playback_state", json!({})).await;
+                assert!(state.to_string().contains(&track.id), "{state}");
+                assert!(!state.to_string().contains(PASSWORD));
+                position = state["position"].as_f64().unwrap_or(0.0);
+                if position >= 1.0 {
+                    break;
+                }
+            }
+            assert!(position >= 1.0, "playback never advanced: {position}");
+        }
+        daemon.shutdown().await;
+        mock.abort();
+    }
+}

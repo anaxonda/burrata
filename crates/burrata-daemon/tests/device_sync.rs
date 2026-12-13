@@ -1643,8 +1643,20 @@ async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_
 /// A phone pairs with a desktop that already holds a large library; the first sync, a second sync
 /// started at the same moment, the desktop's own loop and ordinary local writes on both devices all
 /// run at once. None may fail with a locked database, and the phone ends up with everything.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
+    // Measured (12,000 entries, three concurrent syncs, local writes): about 85 s per phone sync and
+    // 135 s for the whole sync phase at opt-level 1 on a lightly loaded machine; 230 to 315 s for the
+    // whole test in a plain debug build while other builds run. One request can then pass the client's
+    // default 60 s call timeout (or the 8 s connect timeout while the busy runtime accepts), which is a
+    // slow host, not a lock wait or a lost request, so this test allows more time. Both daemons, three
+    // sync clients and the writers share this runtime; with 4 workers the blocking store work starved the
+    // server's accept path past its 10 s TLS handshake timeout ("Cannot connect" at about 35 s), so it
+    // gets 8 workers.
+    burrata_remote::client::set_timeouts(
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(300),
+    );
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     phone.pair_to(&desktop, Tier::Manage);
     // 100 playlists of 120 distinct tracks: 12,000 tracks and as many playlist entries.
@@ -1664,6 +1676,7 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
             .unwrap();
         playlists.push(pid);
     }
+    eprintln!("seeded 12,000 entries");
     join(&phone, &desktop, all()).await;
 
     let writers_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1691,10 +1704,21 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
 
     let started = std::time::Instant::now();
     let (phone_sync, desktop_sync) = (phone.sync(), desktop.sync());
+    let timed = |label: &'static str, sync: Arc<DeviceSyncService>| async move {
+        let result = sync.sync_now(None).await;
+        eprintln!(
+            "{label} finished at {:?}: {:?}",
+            started.elapsed(),
+            result
+                .as_ref()
+                .map(|r| r.to_string().chars().take(200).collect::<String>())
+        );
+        result
+    };
     let (a, b, c) = tokio::join!(
-        phone_sync.sync_now(None),
-        phone_sync.sync_now(None),
-        desktop_sync.sync_now(None),
+        timed("phone sync 1", phone_sync.clone()),
+        timed("phone sync 2", phone_sync.clone()),
+        timed("desktop sync", desktop_sync.clone()),
     );
     writers_done.store(true, std::sync::atomic::Ordering::Relaxed);
     for writer in writers {
@@ -1712,10 +1736,11 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
     eprintln!(
         "12,000 entry first sync (three concurrent syncs, local writes, debug build): {elapsed:?}"
     );
-    // Measured on CI at about 110 s in a debug build with three syncs competing; the bound catches a return to
-    // the per-batch full collect (which made this scale with library size times batches), not machine speed.
+    // Measured on CI at about 110 s in a debug build with three syncs competing and 135 s at opt-level 1 on a
+    // busy workstation; the bound catches a return to the per-batch full collect (which made this scale with
+    // library size times batches), not machine speed.
     assert!(
-        elapsed < std::time::Duration::from_secs(170),
+        elapsed < std::time::Duration::from_secs(300),
         "a 12,000 entry first sync took {elapsed:?}"
     );
     for pid in &playlists {
