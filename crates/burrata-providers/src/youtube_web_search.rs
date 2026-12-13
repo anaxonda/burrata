@@ -279,8 +279,14 @@ fn date_cache(
     CACHE.get_or_init(Default::default)
 }
 
-/// Exact upload dates (`YYYY-MM-DD`) for videos the search walk could not
-/// age, via the InnerTube `player` microformat. Bounded concurrency and an
+pub fn validate_video_ids(ids: &[String]) -> Result<(), String> {
+    if !(1..=40).contains(&ids.len()) || !ids.iter().all(|id| valid_video_id(id)) {
+        return Err("Provide 1–40 YouTube video IDs (11 characters each)".into());
+    }
+    Ok(())
+}
+
+/// Exact upload dates (`YYYY-MM-DD`) via the InnerTube `player` microformat. Bounded concurrency and an
 /// overall time budget; results are cached per video id for a long time since
 /// upload dates do not change. Best effort: misses are simply absent.
 pub async fn publish_dates(ids: &[String]) -> std::collections::HashMap<String, String> {
@@ -377,19 +383,11 @@ fn parse_player_publish_date(root: &Value, id: &str) -> Option<String> {
         return None;
     }
     let micro = root.pointer("/microformat/playerMicroformatRenderer")?;
-    let text = ["uploadDate", "publishDate"]
-        .iter()
-        .find_map(|key| micro.get(*key).and_then(Value::as_str))?;
-    let date = text.get(..10)?;
-    let bytes = date.as_bytes();
-    let well_formed = bytes.len() == 10
-        && bytes.iter().enumerate().all(|(i, b)| match i {
-            4 | 7 => *b == b'-',
-            _ => b.is_ascii_digit(),
-        });
-    let month: u32 = date[5..7].parse().ok()?;
-    let day: u32 = date[8..10].parse().ok()?;
-    (well_formed && (1..=12).contains(&month) && (1..=31).contains(&day)).then(|| date.to_owned())
+    ["uploadDate", "publishDate"].into_iter().find_map(|key| {
+        let date = micro.get(key)?.as_str()?.get(..10)?;
+        let parsed = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+        (parsed.to_string() == date).then(|| date.to_owned())
+    })
 }
 
 const MAX_AGE_PAGES: usize = 8;
@@ -790,6 +788,14 @@ fn parse_duration(text: String) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn accepts_bounded_video_ids_only() {
+        assert!(validate_video_ids(&[]).is_err());
+        assert!(validate_video_ids(&["https://youtu.be/abcdefghijk".into()]).is_err());
+        assert!(validate_video_ids(&vec!["abcdefghijk".into(); 41]).is_err());
+        assert!(validate_video_ids(&["abcdefghi-_".into()]).is_ok());
+    }
+
+    #[test]
     fn parses_exact_player_publish_date_for_the_requested_video() {
         let root = serde_json::json!({
             "videoDetails": {"videoId": "aaaaaaaaaaa"},
@@ -804,13 +810,22 @@ mod tests {
         assert_eq!(parse_player_publish_date(&root, "bbbbbbbbbbb"), None);
         let bare = serde_json::json!({
             "videoDetails": {"videoId": "aaaaaaaaaaa"},
-            "microformat": {"playerMicroformatRenderer": {"publishDate": "2021-02-03"}}
+            "microformat": {"playerMicroformatRenderer": {"uploadDate":"2021-02-30","publishDate": "2021-02-03"}}
         });
         assert_eq!(
             parse_player_publish_date(&bare, "aaaaaaaaaaa").as_deref(),
             Some("2021-02-03")
         );
-        for bad in ["", "soon", "2024-13-01", "20240728", "2024-07-xx"] {
+        // Multibyte text inside the first ten bytes must not panic on slicing.
+        for bad in [
+            "",
+            "soon",
+            "2024-13-01",
+            "20240728",
+            "2024-07-xx",
+            "2024-0é-01",
+            "日本語日本語日本語日",
+        ] {
             let root = serde_json::json!({
                 "videoDetails": {"videoId": "aaaaaaaaaaa"},
                 "microformat": {"playerMicroformatRenderer": {"publishDate": bad}}

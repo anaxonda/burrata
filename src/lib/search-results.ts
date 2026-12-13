@@ -23,7 +23,7 @@ export function searchDates(row: SearchRow) {
   const uploaded = firstDate(upload?.iso, provenance.uploadDateIso, provenance.uploadDate, metadata.uploadDateIso, metadata.uploadDate, data.uploadDateIso, data.uploadDate);
   const released = firstDate(row.track?.releaseDate, data.releaseDate, metadata.releaseDate, provenance.releaseDate);
   const recording = firstDate(row.track?.recordingDate);
-  const date = released ?? uploaded ?? recording;
+  const date = uploaded ?? released ?? recording;
   const label = [
     released && "Released " + released.slice(0, 10),
     uploaded && uploaded !== released && "Uploaded " + (upload?.approximate ? "~" : "") + uploaded.slice(0, 10),

@@ -246,6 +246,7 @@ pub(super) fn call<'a>(
                 let to = usize_arg(&a, "to", 1_000_000)?
                     .ok_or_else(|| CommandError::invalid_argument("to is required"))?;
                 let expect = a.get("trackId").and_then(Value::as_str);
+                let expect_digest = a.get("expectedDigest").and_then(Value::as_str);
                 let edit = ctx
                     .playlist_edit
                     .clone()
@@ -256,13 +257,16 @@ pub(super) fn call<'a>(
                     from,
                     to,
                     expect,
+                    expect_digest,
                     dry_run,
+                    |store, id| edit.existing_editable_collection(store, id),
                     |store, id| edit.ensure_editable_collection(store, id),
                 )
                 .map_err(playlist_error)?;
                 let details = json!({
                     "playlistId":outcome.playlist_id,"trackId":outcome.track_id,
                     "from":from,"to":to,"changed":outcome.changed,
+                    "orderDigestBefore":outcome.digest_before,"orderDigest":outcome.digest_after,
                     "copied":outcome.playlist_id != id
                 });
                 if dry_run {

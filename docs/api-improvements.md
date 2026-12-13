@@ -89,6 +89,11 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [android] Remote client mode loads the other server's own UI in the WebView with a pinned certificate → a first-class `remote_servers` registry (name, address, fingerprint) readable by the UI instead of a native bridge (found by claude android-a2, 2026-12-11)
 - [tools] There was no list of which tools a host supports → `crates/burrata-daemon/tests/android_tool_parity.json` is the ledger for the Android daemon; expose it as `get_capabilities.tools` (found by claude android-a2, 2026-12-11)
 
+- [discovery] Aggregate search has only a fixed 60 s per-source deadline and no per-source typed outcome beyond warning text (status inferred from "timed out") → return typed per-source outcomes (ok|timeout|error) from the provider layer instead of parsing warnings (found by claude search-fixes, 2026-12-11)
+- [search] `search_source` (web/desktop) accepts `uploaded` but `search_tracks` does not; `discover_music`/CLI `search --uploaded` now do → add `uploaded` to `search_tracks` and an ID-only `youtube_upload_dates` read tool so clients can fetch exact dates after first paint (found by claude search-fixes, 2026-12-11)
+- [playlists] `move_playlist_entry` replay safety needs a client-held digest (`expectedDigest`); `get_playlist` does not return `orderDigest` → return `orderDigest` from `get_playlist` and have the CLI auto-fill `--expect-digest` from a preceding read (found by claude search-fixes, 2026-12-11)
+- [notes] Note/bookmark text filters were accent-sensitive; no tool reports which fold revision a filter used → expose the search fold revision in `get_library_stats` (found by claude search-fixes, 2026-12-11)
+
 ## Done
 
 - [queue] A page snapshot cannot identify the occurrences inserted during concurrent edits → return queuedEntryIds in request order from the engine mutation (found by codex party-fixes, 2026-12-11)
@@ -146,6 +151,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - 2026-12-13 (android): there is no tool to run the granted-folder availability check on demand (it runs at start and after import) → expose `refresh_saf_availability` (read-safe) that returns the missing count.
 - 2026-12-13 (sync): a record replaced by a merge or the radio-song conversion now carries `replacedBy` in its tombstone and is hidden from `get_device_sync_status.trash`; the trash has no `reason` field for clients → add `reason` (deleted, replaced) to each trash item.
 - 2026-12-13 (sync): `delete_track_bookmark` takes `id`, while `create_track_bookmark` returns `id` and the pairing tools use `deviceId`/`peer` → unify argument names across the bookmark and sync tools.
+
+- [playlists] `move_playlist_entry` is marked non-idempotent and its description says to retry only with `trackId` or `expectedDigest`; the digest now covers the existing personal copy (never creates one on a dry run or stale retry). get_playlist does not expose occurrence ids, so the order guard still compares track ids only; expose occurrence ids if clients need an identity-exact guard (claude opus 5.5, 2026-12-13)
+- [search] CLI discovery calls (discover_music, search_source, search_tracks) now wait up to 150 s for a reply so a stalled source's 60 s deadline cannot discard the pages the other sources returned (claude opus 5.5, 2026-12-13)
 - [pairing] Typed-number pairing needs a LAN search: `burrata_remote::discover` (SPAKE2 host responder + client), reached
   through the shared tool `discover_pairing_host` (desktop Tauri command of the same name, Android over the embedded
   daemon, and the `pairPeer` action internally). Not offered to guests (manage scope). The CLI has no verb for it yet.

@@ -169,6 +169,12 @@ pub trait PlaylistExportHost: Send + Sync {
 /// playlists are edited through a personal copy (the app's playlist sync owns
 /// that rule).
 pub trait PlaylistEditHost: Send + Sync {
+    /// The personal copy edits already go through, without creating one.
+    fn existing_editable_collection(
+        &self,
+        store: &burrata_store::storage::Store,
+        playlist_id: &str,
+    ) -> Result<Option<String>, String>;
     fn ensure_editable_collection(
         &self,
         store: &burrata_store::storage::Store,

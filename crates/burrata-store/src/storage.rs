@@ -1434,21 +1434,7 @@ impl Store {
         hooks: Arc<dyn crate::hooks::StoreHooks>,
     ) -> Result<Self> {
         let mut conn = Connection::open(path).map_err(err)?;
-        crate::track_sort_text::register_sqlite(&conn)?;
-        crate::track_sort_sql::register_availability_aggregate(&conn).map_err(err)?;
-        conn.create_scalar_function(
-            "artist_match_key",
-            1,
-            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            |context| {
-                let value: rusqlite::types::Value = context.get(0)?;
-                Ok(match value {
-                    rusqlite::types::Value::Text(value) => Some(normalize_artist_name(&value)),
-                    _ => None,
-                })
-            },
-        )
-        .map_err(err)?;
+        register_page_functions(&conn)?;
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=8388608;",
         )
@@ -1868,6 +1854,9 @@ impl Store {
                         reader
                             .execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;")
                             .ok()?;
+                        // Pure scalar helpers (search_fold, ...) so keyword
+                        // search can scan on a reader instead of the writer.
+                        register_page_functions(&reader).ok()?;
                         Some(Mutex::new(reader))
                     })
                     .collect()
@@ -4478,8 +4467,7 @@ impl Store {
         )
     }
     /// The expensive read/decode/hydrate work for a page runs on a WAL reader
-    /// into plain Rust structures; the writer mutex is then held only to bulk
-    /// insert the small TEMP relations and run the final page SQL.
+    /// into plain Rust structures. Page TEMP relations also live on a reader.
     fn page_prematerialize(
         &self,
         conn: &Connection,
@@ -4755,7 +4743,31 @@ impl Store {
         }
         #[cfg(test)]
         let lock_started = profile_enabled.then(std::time::Instant::now);
-        let conn = self.lock_connection()?;
+        // OS-level SQLITE_OPEN_READ_ONLY protects main. Lift query_only only
+        // while this request owns the connection, so TEMP remains writable.
+        // Reader-side page materialization is switched off until the local-match
+        // dependency table (a TEMP table on the writer) is reachable from readers:
+        // CI showed paging failing with "no such table: local_match_dependencies".
+        const READER_PAGING: bool = false;
+        let reader =
+            READER_PAGING && !legacy_writer_materialization && !self.read_connections.is_empty();
+        let conn = if reader {
+            self.lock_read_connection()?
+        } else {
+            self.lock_connection()?
+        };
+        struct RestoreQueryOnly<'a>(&'a Connection);
+        impl Drop for RestoreQueryOnly<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.execute_batch("PRAGMA query_only=ON");
+            }
+        }
+        let restore = if reader {
+            conn.execute_batch("PRAGMA query_only=OFF").map_err(err)?;
+            Some(RestoreQueryOnly(&conn))
+        } else {
+            None
+        };
         #[cfg(test)]
         let lock_wait_micros = lock_started.map_or(0, |started| started.elapsed().as_micros());
         let include_server_catalog = matches!(view, "library" | "works")
@@ -4983,13 +4995,7 @@ impl Store {
             // catalog_listings_library_cover and COALESCE evaluates the fallback
             // only for listings the backfill has not reached.
             let fallback_json = listing_subquery_aliases(&track_json);
-            let separator = u32::from(LISTING_SEARCH_SEPARATOR);
-            let fallback_text = ["title", "artist", "album", "version", "genre"]
-                .iter()
-                .map(|field| format!("search_fold(COALESCE(json_extract({fallback_json},'$.{field}'),''))||char({separator})"))
-                .collect::<Vec<_>>()
-                .join("||");
-            conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} THEN l.search_text END,(SELECT {fallback_text} FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
+            conditions.push(format!("instr(COALESCE(CASE WHEN l.sort_projection_revision={search_revision} AND instr(l.search_text,char(30))>0 THEN l.search_text END,(SELECT listing_search_text({fallback_json},CASE WHEN sr.manual_metadata='{{}}' THEN sl.metadata ELSE json_patch(sl.metadata,COALESCE(sr.manual_metadata,'{{}}')) END) FROM catalog_listings sl JOIN recordings sr ON sr.id=sl.recording_id WHERE sl.rowid=l.rowid)),?)>0"));
             let q = burrata_core::text_fold::search_fold(query.trim())
                 .replace(LISTING_SEARCH_SEPARATOR, "");
             values.push(q.into());
@@ -5337,6 +5343,24 @@ impl Store {
             std::env::var("BURRATA_PAGE_HYDRATION_MODE").ok().as_deref() != Some("individual");
         #[cfg(not(test))]
         let batch_hydration = true;
+        drop(page_stmt);
+        // Reuse matching records dependencies on the writer. Release the
+        // reader before switching, and only switch for actual hydration.
+        let reuse = hydrate_tracks
+            && !raw.is_empty()
+            && reader
+            && conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM local_assets)", [], |r| {
+                    r.get::<_, bool>(0)
+                })
+                .map_err(err)?;
+        drop(restore);
+        let conn = if reuse {
+            drop(conn);
+            self.lock_connection()?
+        } else {
+            conn
+        };
         let mut hydrated = if hydrate_tracks && batch_hydration {
             let tracks = raw
                 .iter()
@@ -5348,7 +5372,10 @@ impl Store {
                     )
                 })
                 .collect::<Result<Vec<Track>>>()?;
-            Some(hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?.into_iter())
+            Some(
+                hydrate_track_batches(self.hooks.as_ref(), &conn, tracks, !reader || reuse)?
+                    .into_iter(),
+            )
         } else {
             None
         };
@@ -5827,8 +5854,35 @@ impl Store {
         limit: usize,
         offset: usize,
     ) -> Result<(Vec<Track>, usize)> {
+        // Scanning, ranking and paging run on a WAL reader so a long keyword
+        // search never holds the writer mutex; only hydrating the returned
+        // page takes it (the guard is dropped first, which also matters when
+        // the pool is empty and the reader is the primary connection).
+        let (tracks, total) = {
+            let conn = self.lock_read_connection()?;
+            // One read transaction: ranking and the page's rows come from the
+            // same snapshot, so a concurrent rename cannot return a title that
+            // no longer matches the query it was ranked for.
+            let snapshot = conn.unchecked_transaction().map_err(err)?;
+            self.search_library_page_rows(&snapshot, terms, limit, offset)?
+        };
+        if tracks.is_empty() {
+            return Ok((tracks, total));
+        }
         let conn = self.lock_connection()?;
-        let membership = if server_library::has_visible_catalog(&conn)? {
+        Ok((
+            hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?,
+            total,
+        ))
+    }
+    fn search_library_page_rows(
+        &self,
+        conn: &Connection,
+        terms: &[String],
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<Track>, usize)> {
+        let membership = if server_library::has_visible_catalog(conn)? {
             format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
         } else {
             "l.in_library=1".into()
@@ -5903,7 +5957,7 @@ impl Store {
         if !terms.is_empty() {
             let note_filter = terms
                 .iter()
-                .map(|_| "lower(n.body) LIKE ? ESCAPE '\\'")
+                .map(|_| "search_fold(n.body) LIKE ? ESCAPE '\\'")
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let note_sql = format!(
@@ -5923,8 +5977,12 @@ impl Store {
                 .map_err(err)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(err)?;
+            let known = ranked
+                .iter()
+                .map(|(_, existing)| *existing)
+                .collect::<std::collections::HashSet<_>>();
             for rowid in rowids {
-                if !ranked.iter().any(|(_, existing)| *existing == rowid) {
+                if !known.contains(&rowid) {
                     ranked.push((0, rowid));
                 }
             }
@@ -5961,10 +6019,7 @@ impl Store {
             .filter_map(|rowid| by_rowid.remove(rowid))
             .map(decode::<Track>)
             .collect::<Result<Vec<_>>>()?;
-        Ok((
-            hydrate_page_tracks(self.hooks.as_ref(), &conn, tracks)?,
-            total,
-        ))
+        Ok((tracks, total))
     }
     pub fn set_favorite(&self, track: &Track, value: bool) -> Result<()> {
         let mut conn = self.lock_connection()?;
@@ -6552,6 +6607,47 @@ impl Store {
     /// legacy collection membership populated for older queries.
     pub fn replace_playlist_entries(&self, collection_id: &str, tracks: &[Track]) -> Result<()> {
         self.replace_playlist_entries_with_portable_sources(collection_id, tracks, &HashMap::new())
+    }
+
+    /// Moves the playlist entry at `from` to `to` (0-based) keeping its occurrence
+    /// identity, so notes and hierarchy placement follow the entry itself even
+    /// when the same track appears more than once. Returns `false` when the
+    /// collection has no ordered entries (the caller then rewrites the list).
+    pub fn move_playlist_occurrence(
+        &self,
+        collection_id: &str,
+        from: usize,
+        to: usize,
+    ) -> Result<bool> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let mut rows = ordered_occurrence_rows(&tx, collection_id)?;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        if from >= rows.len() || to >= rows.len() {
+            return Err("Playlist position is out of range".into());
+        }
+        let moved = rows.remove(from);
+        rows.insert(to, moved);
+        tx.execute(
+            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM collection_members WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        for (position, row) in rows.iter().enumerate() {
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
+        }
+        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
+        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        tx.commit().map_err(err)?;
+        Ok(true)
     }
 
     /// Validate reviewed sources against existing rows before an import changes collection state.
@@ -10393,6 +10489,37 @@ const LISTING_SEARCH_CREDITS_MARKER: char = '\u{1e}';
 /// Search-text fields in order; the credits field follows them.
 const LISTING_SEARCH_FIELDS: [&str; 5] = ["title", "artist", "album", "version", "genre"];
 
+fn register_page_functions(conn: &Connection) -> Result<()> {
+    crate::track_sort_text::register_sqlite(conn)?;
+    crate::track_sort_sql::register_availability_aggregate(conn).map_err(err)?;
+    conn.create_scalar_function(
+        "artist_match_key",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let value: rusqlite::types::Value = context.get(0)?;
+            Ok(match value {
+                rusqlite::types::Value::Text(value) => Some(normalize_artist_name(&value)),
+                _ => None,
+            })
+        },
+    )
+    .map_err(err)?;
+    local_matches::register_title_key(conn)?;
+    conn.create_scalar_function(
+        "listing_search_text",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let parse = |i| -> rusqlite::Result<serde_json::Value> {
+                Ok(serde_json::from_str(&ctx.get::<String>(i)?).unwrap_or_default())
+            };
+            Ok(listing_search_text_with_credits(&parse(0)?, &parse(1)?))
+        },
+    )
+    .map_err(err)
+}
+
 /// Fold the fields matched by the library filter into one lowercase string.
 /// Fields are separated so a query cannot match across two of them. The last
 /// field holds remixer and artist-credit names so library search finds them
@@ -12718,6 +12845,145 @@ mod tests {
             .search_library_tracks(&["remixer".into(), "0".into()], 30, 0)
             .unwrap();
         assert_eq!((total, rows[0].id.as_str()), (1, "fixture:seed-0"));
+    }
+
+    #[test]
+    fn library_keyword_scan_runs_on_a_reader_while_the_writer_is_held() {
+        let (_dir, store) = seed_library_search_store(40);
+        let store = std::sync::Arc::new(store);
+        assert!(
+            !store.read_connections.is_empty(),
+            "file-backed test store must have a reader pool"
+        );
+        // Hold the primary (writer) mutex like an unrelated long write would.
+        let writer = store.connection.lock().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                let reader = store.lock_read_connection().unwrap();
+                let result = store.search_library_page_rows(&reader, &["bach".into()], 30, 0);
+                send.send(result.map(|(rows, total)| (rows.len(), total)))
+                    .ok();
+            })
+        };
+        let outcome = receive
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("keyword scan must not wait for the writer mutex");
+        drop(writer);
+        worker.join().unwrap();
+        assert_eq!(outcome.unwrap(), (3, 3));
+    }
+
+    #[test]
+    fn library_search_matches_accented_note_text_with_plain_terms() {
+        let (_dir, store) = seed_library_search_store(3);
+        store
+            .set_note(
+                "track",
+                "fixture:bach-air",
+                "",
+                "Heard it with Beyoncé once",
+                None,
+            )
+            .unwrap();
+        for term in ["beyonce", "Beyoncé", "BEYONCE"] {
+            let (rows, total) = store
+                .search_library_tracks(&[term.to_owned()], 30, 0)
+                .unwrap();
+            assert_eq!(total, 1, "{term}");
+            assert_eq!(rows[0].id, "fixture:bach-air", "{term}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs reader-side paging (READER_PAGING), disabled until local-match dependencies reach readers"]
+    fn prefix_finds_stale_accented_credits_while_writer_is_busy() {
+        let (_dir, store) = seed_library_search_store(1);
+        let store = Arc::new(store);
+        let writer = store.lock_connection().unwrap();
+        writer.execute("UPDATE catalog_listings SET search_text=NULL,metadata=json_set(metadata,'$.provenance.artistCredits[0].name','Björk') WHERE id='fixture:seed-0'", []).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let child = Arc::clone(&store);
+        let worker = std::thread::spawn(move || {
+            let result = child.list_track_prefix_filtered(
+                "library",
+                None,
+                30,
+                Some("bjork"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            );
+            tx.send(result.map(|(rows, total)| (rows.len(), total)))
+                .unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(10));
+        drop(writer);
+        worker.join().unwrap();
+        assert_eq!(result.unwrap().unwrap(), (1, 1));
+        for reader in &store.read_connections {
+            assert_eq!(
+                reader
+                    .lock()
+                    .unwrap()
+                    .query_row("PRAGMA query_only", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_reader_prefix_page() {
+        let (_dir, store) = seed_library_search_store(19_997);
+        for query in [None, Some("b"), Some("song 1999")] {
+            let mut samples = [Vec::new(), Vec::new()];
+            for round in 0..23 {
+                for index in [round % 2, 1 - round % 2] {
+                    let start = Instant::now();
+                    let page = store
+                        .track_page_rows_filtered_impl(
+                            "library",
+                            None,
+                            30,
+                            0,
+                            query,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                            true,
+                            true,
+                            false,
+                            index == 0,
+                        )
+                        .unwrap();
+                    if round >= 3 {
+                        samples[index].push(start.elapsed().as_micros());
+                    }
+                    assert!(!page.0.is_empty());
+                }
+            }
+            for (i, sample) in samples.iter_mut().enumerate() {
+                sample.sort_unstable();
+                eprintln!(
+                    "PAGE query={query:?} reader={} p95_us={}",
+                    i == 1,
+                    sample[18]
+                );
+            }
+        }
     }
 
     /// Seeded timing of library search; prints the elapsed time per query:
