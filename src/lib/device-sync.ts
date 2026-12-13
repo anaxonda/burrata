@@ -50,6 +50,8 @@ export type DeviceSyncStatus = {
   fingerprint?: string;
   unappliedRecords?: number;
   trash?: TrashItem[];
+  /** Notes changed on two devices at once: both texts were kept; newest first. */
+  conflictLog?: { total: number; items: { at: string; kind: string; label: string; otherDevice: string; keptBoth: boolean }[] };
   connections?: { provider: string; outcome: string }[];
 };
 

@@ -473,6 +473,17 @@
   {#if rows.length === 0}
     <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
   {:else}
+    {#if (sync?.conflictLog?.total ?? 0) > 0}
+      <details class="sync-conflicts" data-testid="sync-conflicts">
+        <summary>{sync!.conflictLog!.total} conflict{sync!.conflictLog!.total === 1 ? "" : "s"} resolved</summary>
+        <p class="settings-group-hint">When two devices changed the same note at once, both texts were kept.</p>
+        <ul>
+          {#each sync!.conflictLog!.items as item (item.at + item.label + item.otherDevice)}
+            <li>{item.kind === "bookmark" ? "Bookmark note" : "Note"} “{item.label || "untitled"}”: kept the text from {item.otherDevice} as a second note · {new Date(item.at).toLocaleString()}</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
     {#if syncGroup.length}
       <div class="devices-group" data-testid="sync-group" role="group" aria-label="Syncing together">
         <h4>Syncing together</h4>

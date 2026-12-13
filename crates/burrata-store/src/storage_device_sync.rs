@@ -156,7 +156,10 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             last_sync_at TEXT,conflicts_resolved INTEGER NOT NULL DEFAULT 0,last_error TEXT);
          CREATE TABLE IF NOT EXISTS sync_entry_ids(
             playlist_id TEXT NOT NULL,occurrence_id TEXT NOT NULL,entry_id TEXT NOT NULL,
-            PRIMARY KEY(playlist_id,occurrence_id));",
+            PRIMARY KEY(playlist_id,occurrence_id));
+         CREATE TABLE IF NOT EXISTS sync_conflicts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,kind TEXT NOT NULL,key TEXT NOT NULL,
+            label TEXT NOT NULL,other_device TEXT NOT NULL,kept_both INTEGER NOT NULL DEFAULT 0);",
     )
     .map_err(err)
 }
@@ -905,6 +908,8 @@ impl Store {
         }
         let mut outcome = ApplyOutcome::default();
         let mut touched: Vec<(String, String)> = Vec::new();
+        // Concurrent edits of one note: (kind, key, losing text, losing device's name).
+        let mut keep_both: Vec<(String, String, String, String)> = Vec::new();
         {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
@@ -998,11 +1003,36 @@ impl Store {
                         outcome.stale += 1;
                         if cross && *hlc != op.hlc {
                             outcome.conflicts += 1;
+                            // This device's edit won; the other device's text is kept as a second note.
+                            if !*cur_dead && !op.deleted {
+                                if let Some(text) = loser_text(&op.kind, &op.payload) {
+                                    let name = device_name_in(&tx, &op.origin)?;
+                                    keep_both.push((op.kind.clone(), op.key.clone(), text, name));
+                                }
+                            }
                         }
                         continue;
                     }
                     if cross {
                         outcome.conflicts += 1;
+                        // The other device's edit wins; this device's own text is kept as a second note.
+                        if !*cur_dead && !op.deleted {
+                            let old: Option<String> = tx
+                                .query_row(
+                                    "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
+                                    params![op.kind, op.key],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map_err(err)?;
+                            let old: Value = old
+                                .and_then(|text| serde_json::from_str(&text).ok())
+                                .unwrap_or(Value::Null);
+                            if let Some(text) = loser_text(&op.kind, &old) {
+                                let name = device_name_in(&tx, cur_origin)?;
+                                keep_both.push((op.kind.clone(), op.key.clone(), text, name));
+                            }
+                        }
                     }
                 }
                 write_record(
@@ -1023,7 +1053,91 @@ impl Store {
         if !touched.is_empty() {
             self.sync_materialize(&touched)?;
         }
+        for (kind, key, text, name) in keep_both {
+            self.keep_both_texts(&kind, &key, &text, &name)?;
+        }
         Ok(outcome)
+    }
+
+    /// Two devices changed the same note at once: the later edit won; the other text is added to
+    /// the winner as "Note (from <device>)" and the conflict is logged. Both devices do the same
+    /// thing, so they end with identical text.
+    fn keep_both_texts(&self, kind: &str, key: &str, loser: &str, device: &str) -> Result<()> {
+        let winner: Option<String> = {
+            let conn = self.lock_connection()?;
+            conn.query_row(
+                "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=0",
+                params![kind, key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?
+        };
+        let Some(mut payload) = winner.and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            return Ok(());
+        };
+        let field = if kind == KIND_NOTE { "body" } else { "note" };
+        let current = payload[field].as_str().unwrap_or_default().to_owned();
+        let label = payload["label"]
+            .as_str()
+            .or_else(|| payload["name"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let kept = current.trim() != loser.trim() && !current.contains(loser.trim());
+        if kept {
+            payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
+            if kind == KIND_NOTE {
+                self.apply_note(false, &payload, key)?;
+            } else {
+                self.apply_bookmark(key, false, &payload)?;
+            }
+        }
+        if !kept {
+            // Already merged by an earlier pass (both devices merge): not a new conflict.
+            return Ok(());
+        }
+        let conn = self.lock_connection()?;
+        conn.execute(
+            "INSERT INTO sync_conflicts(at,kind,key,label,other_device,kept_both) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                kind,
+                key,
+                label,
+                device,
+                1_i64
+            ],
+        )
+        .map_err(err)?;
+        conn.execute(
+            "DELETE FROM sync_conflicts WHERE id NOT IN (SELECT id FROM sync_conflicts ORDER BY id DESC LIMIT 200)",
+            [],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
+    /// The newest resolved conflicts (most recent first) and how many are on record.
+    pub fn sync_conflict_log(&self, limit: usize) -> Result<(i64, Vec<Value>)> {
+        let conn = self.lock_read_connection()?;
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sync_conflicts", [], |r| r.get(0))
+            .map_err(err)?;
+        let mut stmt = conn
+            .prepare("SELECT at,kind,label,other_device,kept_both FROM sync_conflicts ORDER BY id DESC LIMIT ?1")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([limit as i64], |r| {
+                Ok(
+                    json!({"at": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?,
+                          "label": r.get::<_, String>(2)?, "otherDevice": r.get::<_, String>(3)?,
+                          "keptBoth": r.get::<_, i64>(4)? != 0}),
+                )
+            })
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        Ok((total, rows))
     }
 
     // ------------------------------------------------------------ peers
@@ -1229,6 +1343,37 @@ pub(crate) fn meta_set(conn: &Connection, key: &str, value: &str) -> Result<()> 
     )
     .map_err(err)?;
     Ok(())
+}
+
+/// The text a concurrent edit would lose: a note's body, or a bookmark's note.
+fn loser_text(kind: &str, payload: &Value) -> Option<String> {
+    let field = match kind {
+        KIND_NOTE => "body",
+        KIND_BOOKMARK => "note",
+        _ => return None,
+    };
+    payload[field]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// The name a device gave itself (its synced device record), else a plain fallback.
+fn device_name_in(conn: &Connection, device: &str) -> Result<String> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
+            params![KIND_DEVICE, device],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(payload
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|p| p["name"].as_str().map(str::to_owned))
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "another device".into()))
 }
 
 fn sync_device_id_in(conn: &Connection) -> Result<String> {
@@ -2185,8 +2330,18 @@ mod tests {
         let wa = a.get_note("artist", "name:x").unwrap().unwrap().body;
         let wb = b.get_note("artist", "name:x").unwrap().unwrap().body;
         assert_eq!(wa, wb);
-        assert_eq!(wa, "edit on b", "later write wins");
+        assert!(wa.starts_with("edit on b"), "later write wins: {wa}");
+        assert!(
+            wa.contains("Note (from") && wa.contains("edit on a"),
+            "the other edit is kept as a second note: {wa}"
+        );
+        assert_eq!(wa.matches("edit on a").count(), 1, "kept once, not echoed");
         assert!(before.conflicts + after.conflicts >= 1);
+        // The device that saw the stale edit first merged it and logged the conflict once.
+        let (ta, la) = a.sync_conflict_log(10).unwrap();
+        let (tb, lb) = b.sync_conflict_log(10).unwrap();
+        let (total, log) = if tb >= ta { (tb, lb) } else { (ta, la) };
+        assert!(total >= 1 && log[0]["keptBoth"] == true, "{log:?}");
     }
 
     #[test]

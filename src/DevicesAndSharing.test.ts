@@ -279,6 +279,18 @@ describe("Devices and Sharing", () => {
     expect(group.contains(apart)).toBe(false);
   });
 
+  it("shows how many note conflicts were resolved, with details", async () => {
+    standard({
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Studio server", state: "active", categories: ["library"], lastSyncAt: "2026-12-13T09:14:00" }], incoming: [], outgoing: [],
+        conflictLog: { total: 2, items: [{ at: "2026-12-13T09:20:00Z", kind: "note", label: "Fedorova", otherDevice: "Android phone", keptBoth: true }] } }),
+    });
+    const target = render();
+    await settle();
+    const box = target.querySelector("[data-testid=sync-conflicts]")!;
+    expect(box.querySelector("summary")!.textContent).toBe("2 conflicts resolved");
+    expect(box.textContent).toContain("kept the text from Android phone as a second note");
+  });
+
   it("turning sync on moves a device into the group and off moves it out", async () => {
     let tabletSync = false;
     standard({

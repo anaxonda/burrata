@@ -358,3 +358,7 @@ that dialled it, the phone would have to mint a token for the desktop and publis
 behind NAT or asleep, and its server is only on while the app runs). That needs a role-agnostic "reachability
 record" per link (last good address, token, who may dial), a second token on the phone, and a tie-break when both
 dial at once. Until then the desktop must be visible for a phone link to sync, and the row says so.
+
+## Note conflicts keep both texts
+
+When two devices changed the same note (or a bookmark's note) at once, the later edit still wins the record, but the other text is appended to it as "Note (from <device name>)" and the conflict is logged (`sync_conflicts`, the newest 200). Both devices do the same merge, so they end with identical text, and a text that is already contained is not appended or logged again. `get_device_sync_status` returns `conflictLog {total, items}` (newest 20); Devices and Sharing shows "N conflicts resolved" with the details. Nothing is deleted; the table is additive.
