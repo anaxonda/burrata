@@ -80,19 +80,46 @@
     }
   }
 
+  /** Pair with a known address and certificate: the download server or the library server, as this section is. */
+  async function finishPairing(addresses: string[], code: string, pin: string): Promise<void> {
+    if (downloads) {
+      status = await linkCall<RemoteStatus>("pair", { addresses, code, fingerprint: pin, name: serverName });
+      downloadLink.set(status);
+      notice = "Download server linked.";
+    } else {
+      status = await call<RemoteStatus>("remote_pair", { addresses, code, fingerprint: pin || null });
+      notice = "Paired. Choose “Use this server” to open its library.";
+    }
+  }
+
+  /** A link pasted into the number field: a link that carries its certificate pairs at once; others are reviewed first. */
+  async function pasteLink(link: string): Promise<void> {
+    text = link;
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const parsed = await call<PairingPayload>("remote_parse_pairing", { text: link });
+      if (parsed.fingerprint && parsed.addresses.length) {
+        await finishPairing(parsed.addresses, parsed.code, parsed.fingerprint);
+        clearForm();
+        return;
+      }
+    } catch (failure) {
+      error = message(failure, "Could not read the pairing link.");
+      return;
+    } finally {
+      busy = false;
+    }
+    await review();
+  }
+
   async function pair(): Promise<void> {
     if (!payload) return;
     busy = true;
     error = "";
     try {
-      if (downloads) {
-        status = await linkCall<RemoteStatus>("pair", { addresses: payload.addresses, code: payload.code, fingerprint, name: serverName });
-        downloadLink.set(status);
-        notice = "Download server linked.";
-      } else {
-      status = await call<RemoteStatus>("remote_pair", { addresses: payload.addresses, code: payload.code, fingerprint: fingerprint || null });
-      notice = "Paired. Choose “Use this server” to open its library.";
-      }
+      await finishPairing(payload.addresses, payload.code, fingerprint);
       clearForm();
     } catch (failure) {
       error = message(failure, "Pairing failed.");
@@ -108,8 +135,7 @@
     notice = "";
     try {
       const found = await call<{ addresses: string[]; fingerprint: string }>("discover_pairing_host", { code });
-      status = await call<RemoteStatus>("remote_pair", { addresses: found.addresses, code, fingerprint: found.fingerprint });
-      notice = "Paired. Choose “Use this server” to open its library.";
+      await finishPairing(found.addresses, code, found.fingerprint);
       clearForm();
     } catch (failure) {
       error = message(failure, "Pairing failed.");
@@ -182,11 +208,11 @@
   {/if}
 
   <div class="remote-server-form">
-    <PairCodeField {busy} onComplete={pairByNumber} hint="On the other Burrata open Settings, Share on network, Pair, and type the number it shows. It pairs when the last digit is in." />
+    {#if downloads}<label>Server name<input maxlength="64" bind:value={serverName} /></label>{/if}
+    <PairCodeField {busy} onComplete={pairByNumber} onLink={pasteLink} hint="On the other Burrata open Settings, Share on network, Pair, and type the number it shows. It pairs when the last digit is in. It also searches your Tailscale network." />
   </div>
 
-  <details class="remote-server-advanced" data-testid="remote-advanced">
-    <summary>Advanced</summary>
+  <div class="remote-server-advanced" data-testid="remote-paste">
   <form
     class="remote-server-form"
     onsubmit={(event) => {
@@ -194,7 +220,6 @@
       void (payload && payload.addresses.length ? pair() : review());
     }}
   >
-    {#if downloads}<label>Server name<input maxlength="64" bind:value={serverName} /></label>{/if}
     <label>
       Pairing link or code
       <textarea
@@ -202,11 +227,11 @@
         rows="2"
         spellcheck="false"
         autocomplete="off"
-        placeholder="https://…/#pair=…  or  1234 5678"
+        placeholder="burrata://pair?…   or   https://…/#pair=…"
         oninput={() => { payload = null; fingerprint = ""; }}
       ></textarea>
     </label>
-    <p class="settings-group-hint">Paste the link or address when the other Burrata is not on this network (or on a server run <code>burrata-daemon pair</code>).</p>
+    <p class="settings-group-hint">Paste the link that <code>burrata-daemon pair</code> prints (the <code>burrata://pair?…</code> line) or that Share on network shows, when the number does not find it.</p>
     {#if !payload || payload.addresses.length === 0}
       <label>
         Server address (only if you pasted just a code)
@@ -233,7 +258,7 @@
       {/if}
     </div>
   </form>
-  </details>
+  </div>
   {#if error}<p role="alert" class="settings-error">{error}</p>{/if}
   {#if notice}<p role="status" class="settings-group-hint">{notice}</p>{/if}
 </section>

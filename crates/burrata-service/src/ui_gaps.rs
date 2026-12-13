@@ -362,7 +362,16 @@ pub async fn register_chapter_track(store: &Store, track: Track) -> Result<Track
 /// then pairs with the number over that pinned connection. The desktop's Tauri
 /// command, the web/Android transports and the device-sync pairing share this.
 pub async fn discover_pairing_host(code: &str) -> Result<serde_json::Value, String> {
-    let found = burrata_remote::discover::find(code.to_owned()).await?;
+    discover_pairing_host_among(code, Vec::new()).await
+}
+
+/// [`discover_pairing_host`] that also probes `known_hosts` (servers seen
+/// before) and the tailnet peers by unicast.
+pub async fn discover_pairing_host_among(
+    code: &str,
+    known_hosts: Vec<String>,
+) -> Result<serde_json::Value, String> {
+    let found = burrata_remote::discover::find_with_hosts(code.to_owned(), known_hosts).await?;
     Ok(serde_json::json!({
         "addresses": [found.address],
         "fingerprint": found.fingerprint.to_string(),

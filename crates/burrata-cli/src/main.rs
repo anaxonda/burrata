@@ -986,6 +986,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  servers [status [library|downloads]] | servers link <library|downloads> <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--album|--playlist] ID...  use the desktop download link
   downloads [--on-server]     download jobs or linked operations
@@ -2897,6 +2898,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
+        "server" | "servers" => parse_server_link(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
@@ -3084,6 +3086,54 @@ fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
         return Err(format!("{what} is empty"));
     }
     Ok(line)
+}
+
+/// `servers [status [library|downloads]] | servers link <library|downloads> <link-or-code>
+/// [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>`.
+fn parse_server_link(rest: &[String]) -> Result<Action, String> {
+    let kind_of = |value: Option<&String>| match value.map(String::as_str) {
+        Some(kind @ ("library" | "downloads")) => Ok(kind.to_owned()),
+        _ => Err("name the server kind: library or downloads".to_owned()),
+    };
+    let sub = rest.first().map(String::as_str);
+    let tail = if rest.is_empty() { rest } else { &rest[1..] };
+    Ok(match sub {
+        None | Some("status") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let mut args = Map::new();
+            if let Some(kind) = o.pos.first() {
+                args.insert("kind".into(), json!(kind_of(Some(kind))?));
+            }
+            query("get_server_link_status", args, Shape::Record, false, None)
+        }
+        Some("link") => {
+            let o = parse_opts(tail, &["--name", "--fingerprint"], &[])?;
+            let kind = kind_of(o.pos.first())?;
+            let text = o.pos[1..].join(" ");
+            if text.trim().is_empty() {
+                return Err("servers link <library|downloads> <pairing link or number>".into());
+            }
+            let mut args = json!({"kind": kind});
+            // A bare number is searched for; anything else is a pasted link.
+            if text.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') {
+                args["code"] = json!(text);
+            } else {
+                args["link"] = json!(text);
+            }
+            if let Some(name) = o.val("--name") {
+                args["name"] = json!(name);
+            }
+            if let Some(fp) = o.val("--fingerprint") {
+                args["fingerprint"] = json!(fp);
+            }
+            mutating("link_server", args)
+        }
+        Some("unlink") => {
+            let o = parse_opts(tail, &[], &[])?;
+            mutating("unlink_server", json!({"kind": kind_of(o.pos.first())?}))
+        }
+        Some(other) => return Err(format!("unknown servers action {other}; use status, link or unlink")),
+    })
 }
 
 fn parse_sync(rest: &[String]) -> Result<Action, String> {

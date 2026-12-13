@@ -66,14 +66,44 @@ describe("RemoteServerSettings", () => {
     };
     const { target } = render();
     await settle();
-    // The link form is tucked away under Advanced.
-    expect(target.querySelector<HTMLDetailsElement>("[data-testid=remote-advanced]")!.open).toBe(false);
+    // The paste field is on the page, not tucked away.
+    expect(target.querySelector("details")).toBeNull();
+    expect(target.querySelector("[data-testid=remote-paste] textarea")).toBeTruthy();
     await type(target, "[data-testid=pair-number]", "1234 5678");
     await settle();
     expect(calls.find((c) => c.command === "discover_pairing_host")!.args).toEqual({ code: "12345678" });
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://10.0.0.2:7878"], code: "12345678", fingerprint: FP });
     expect(calls.some((c) => c.command === "remote_probe_fingerprint")).toBe(false);
     expect(target.textContent).toContain("Paired as Burrata desktop abc");
+  });
+
+  it("pairs a download server from the typed number through the download link, not library mode", async () => {
+    handlers = {
+      discover_pairing_host: () => ({ addresses: ["https://100.74.67.100:18887"], fingerprint: FP }),
+      remote_download: args => args?.action === "pair" ? { paired: true, enabled: false, name: "Home" } : args?.action === "list" ? { items: [] } : { paired: false, enabled: false },
+    };
+    const { target } = render(vi.fn(), true);
+    await settle();
+    await type(target, "[data-testid=pair-number]", "1234 5678");
+    await settle();
+    expect(calls.some((c) => c.command === "remote_pair")).toBe(false);
+    expect(calls.find((c) => c.args?.action === "pair")?.args?.args).toEqual({ addresses: ["https://100.74.67.100:18887"], code: "12345678", fingerprint: FP, name: "Home" });
+    const { downloadLink } = await import("./lib/download-link.svelte");
+    downloadLink.set({ paired: false, enabled: false });
+  });
+
+  it("a link pasted into the number field is a link, not eight digits to search for", async () => {
+    handlers = {
+      remote_status: () => ({ paired: false, enabled: false }),
+      remote_parse_pairing: () => ({ addresses: ["https://100.74.67.100:18887"], code: "ABCDEFGH", fingerprint: FP }),
+      remote_pair: () => ({ paired: true, enabled: false, address: "https://100.74.67.100:18887", fingerprint: FP, name: "n", tier: "control" }),
+    };
+    const { target } = render();
+    await settle();
+    await type(target, "[data-testid=pair-number]", "burrata://pair?address=https%3A%2F%2F100.74.67.100%3A18887&code=ABCDEFGH&fp=x");
+    await settle();
+    expect(calls.some((c) => c.command === "discover_pairing_host")).toBe(false);
+    expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.74.67.100:18887"], code: "ABCDEFGH", fingerprint: FP });
   });
 
   it("shows why a typed number found nothing and does not pair", async () => {

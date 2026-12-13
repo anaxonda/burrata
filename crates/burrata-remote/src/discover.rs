@@ -258,7 +258,7 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Err("No device on this network is showing that code. Check the number and that both are on the same network.".into());
+            return Err("No device on this network or your Tailscale network is showing that code. Check the number, or paste the pairing link instead.".into());
         }
         // Broadcasts are not guaranteed: send the same probe again once or twice.
         if now >= resend {
@@ -294,11 +294,104 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
     }
 }
 
-/// [`find_at`] on the default targets, off the async runtime.
+/// [`find_at`] on the default targets, off the async runtime. Peers on the
+/// Tailscale network and any `known_hosts` (addresses or hosts of servers seen
+/// before) are probed directly too: a broadcast never crosses a tailnet.
 pub async fn find(code: String) -> Result<Found, String> {
-    tokio::task::spawn_blocking(move || find_at(&code, &default_targets(), FIND_TIMEOUT))
-        .await
-        .map_err(|error| error.to_string())?
+    find_with_hosts(code, Vec::new()).await
+}
+
+/// [`find`] with extra hosts to probe by unicast.
+pub async fn find_with_hosts(code: String, known_hosts: Vec<String>) -> Result<Found, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut targets = default_targets();
+        for ip in tailnet_peers()
+            .into_iter()
+            .chain(known_hosts.iter().filter_map(|host| host_ip(host)))
+        {
+            let target = SocketAddr::from((ip, DISCOVERY_PORT));
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        find_at(&code, &targets, FIND_TIMEOUT)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// The IPv4 address of a host or `https://host:port` address given as text.
+/// Names are not resolved: only literal addresses are probed.
+pub fn host_ip(text: &str) -> Option<Ipv4Addr> {
+    let host = text
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let host = host.split(['/', ':']).next()?;
+    host.parse().ok()
+}
+
+/// IPv4 addresses of the other devices on this machine's tailnet, from
+/// `tailscale status --json` (empty when Tailscale is absent or stopped).
+pub fn tailnet_peers() -> Vec<Ipv4Addr> {
+    let Ok(mut child) = std::process::Command::new("tailscale")
+        .args(["status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
+        }
+    }
+    let Some(stdout) = child.stdout.take() else {
+        return Vec::new();
+    };
+    use std::io::Read;
+    let mut text = String::new();
+    if stdout.take(4_000_000).read_to_string(&mut text).is_err() {
+        return Vec::new();
+    }
+    parse_tailnet_peers(&text)
+}
+
+/// Peer IPv4 addresses from `tailscale status --json` output (self excluded).
+pub fn parse_tailnet_peers(json: &str) -> Vec<Ipv4Addr> {
+    let Ok(status) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for peer in status["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|peers| peers.values())
+    {
+        // An offline peer cannot answer; skip it to keep the search short.
+        if peer["Online"].as_bool() == Some(false) {
+            continue;
+        }
+        for ip in peer["TailscaleIPs"].as_array().into_iter().flatten() {
+            if let Some(ip) = ip.as_str().and_then(|ip| ip.parse::<Ipv4Addr>().ok()) {
+                if !found.contains(&ip) && found.len() < 64 {
+                    found.push(ip);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What a host is offering right now.
@@ -435,6 +528,20 @@ mod tests {
 
     const FP: &str = "SHA256:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
     const PORT: u16 = 8787;
+
+    #[test]
+    fn tailnet_peers_come_from_status_json_without_self_or_offline_devices() {
+        let json = r#"{"Self":{"TailscaleIPs":["100.64.0.1","fd7a::1"]},"Peer":{"a":{"Online":true,"TailscaleIPs":["100.74.67.100","fd7a::2"]},"b":{"Online":false,"TailscaleIPs":["100.1.1.1"]},"c":{"TailscaleIPs":["100.2.2.2"]}}}"#;
+        let mut peers = parse_tailnet_peers(json);
+        peers.sort();
+        assert_eq!(
+            peers,
+            vec![Ipv4Addr::new(100, 2, 2, 2), Ipv4Addr::new(100, 74, 67, 100)]
+        );
+        assert!(parse_tailnet_peers("not json").is_empty());
+        assert_eq!(host_ip("https://100.1.2.3:18887"), Some(Ipv4Addr::new(100, 1, 2, 3)));
+        assert_eq!(host_ip("https://junco:18887"), None);
+    }
 
     fn fingerprint() -> Fingerprint {
         Fingerprint::parse(FP).unwrap()

@@ -6501,6 +6501,11 @@ impl AutomationService {
             | "revoke_paired_device"
             | "set_device_sync_access"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
+            "get_server_link_status" | "link_server" | "unlink_server" => {
+                crate::remote_mode::server_link_tool(&self.data_dir, name, a)
+                    .await
+                    .map_err(ToolError::failed)?
+            }
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {
                 crate::network_share::party_tool(n, a).await?

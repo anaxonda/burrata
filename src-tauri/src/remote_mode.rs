@@ -41,8 +41,13 @@ pub struct Profile {
     pub enabled: bool,
 }
 
+/// Bumped when a shared tool changes the saved server from outside the live
+/// `RemoteMode` (which caches its client): the next use rebuilds from disk.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Default)]
 struct Inner {
+    generation: u64,
     client: Option<Arc<RemoteClient>>,
     proxy: Option<Arc<AudioProxy>>,
     player: Option<Arc<RemotePlayer>>,
@@ -121,6 +126,11 @@ impl RemoteMode {
 
     /// The client for the paired server (built once, reused).
     fn client(&self) -> Result<Arc<RemoteClient>, String> {
+        let generation = GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+        if self.lock().generation != generation {
+            self.reset();
+            self.lock().generation = generation;
+        }
         if let Some(client) = self.lock().client.clone() {
             return Ok(client);
         }
@@ -449,8 +459,151 @@ pub async fn remote_probe_fingerprint(address: String) -> Result<String, String>
 /// its address and the certificate fingerprint to pin (see
 /// `burrata_remote::discover`). The caller then pairs with `remote_pair`.
 #[tauri::command]
-pub async fn discover_pairing_host(code: String) -> Result<Value, String> {
-    burrata_service::ui_gaps::discover_pairing_host(&code).await
+pub async fn discover_pairing_host(
+    state: State<'_, RemoteMode>,
+    code: String,
+) -> Result<Value, String> {
+    discover_known(&state.dir, &code).await
+}
+
+const SEEN_HOSTS_FILE: &str = "pairing-hosts.json";
+
+/// Hosts of servers this app was paired with or found before, newest first.
+fn known_pairing_hosts(dir: &std::path::Path) -> Vec<String> {
+    let mut hosts: Vec<String> = std::fs::read(dir.join(SEEN_HOSTS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    for profile_dir in [dir.to_path_buf(), dir.join("download-server")] {
+        if let Some(profile) = std::fs::read(profile_dir.join(PROFILE_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Profile>(&bytes).ok())
+        {
+            hosts.push(profile.address);
+        }
+    }
+    hosts
+}
+
+fn remember_pairing_host(dir: &std::path::Path, address: &str) {
+    let mut hosts: Vec<String> = std::fs::read(dir.join(SEEN_HOSTS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    hosts.retain(|host| host != address);
+    hosts.insert(0, address.to_owned());
+    hosts.truncate(16);
+    if let Ok(bytes) = serde_json::to_vec(&hosts) {
+        let _ = std::fs::write(dir.join(SEEN_HOSTS_FILE), bytes);
+    }
+}
+
+/// Find the server showing `code`: this network, tailnet peers and the
+/// servers seen before; remember the one found.
+async fn discover_known(dir: &std::path::Path, code: &str) -> Result<Value, String> {
+    let found = burrata_service::ui_gaps::discover_pairing_host_among(
+        code,
+        known_pairing_hosts(dir),
+    )
+    .await?;
+    if let Some(address) = found["addresses"][0].as_str() {
+        remember_pairing_host(dir, address);
+    }
+    Ok(found)
+}
+
+fn link_target(dir: &std::path::Path, kind: &str) -> Result<RemoteMode, String> {
+    match kind {
+        "library" => Ok(RemoteMode::with_secrets(dir.to_path_buf(), os_credential_store())),
+        "downloads" => Ok(download_link(dir)),
+        _ => Err("kind must be library or downloads".into()),
+    }
+}
+
+/// The shared tools `get_server_link_status`, `link_server` and
+/// `unlink_server`: what Settings does for the library server and the
+/// download server, for automation and the CLI. Tokens stay in the keyring.
+pub async fn server_link_tool(
+    dir: &std::path::Path,
+    tool: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let kind = args["kind"].as_str();
+    match tool {
+        "get_server_link_status" => match kind {
+            Some(kind) => Ok(link_target(dir, kind)?.status_value()),
+            None => Ok(json!({
+                "library": link_target(dir, "library")?.status_value(),
+                "downloads": link_target(dir, "downloads")?.status_value(),
+            })),
+        },
+        "unlink_server" => {
+            let result = link_target(dir, kind.ok_or("kind is required")?)?.forget();
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            result
+        }
+        "link_server" => {
+            let kind = kind.ok_or("kind is required")?;
+            let target = link_target(dir, kind)?;
+            let text = args["link"].as_str().or(args["code"].as_str());
+            let mut payload = match text {
+                Some(text) => PairingPayload::parse(text)?,
+                None => PairingPayload {
+                    addresses: Vec::new(),
+                    code: burrata_remote::pairing::normalize_code(
+                        args["code"].as_str().unwrap_or_default(),
+                    )?,
+                    fingerprint: None,
+                },
+            };
+            if let Some(addresses) = args["addresses"].as_array() {
+                payload.addresses = addresses
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            if let Some(fingerprint) = args["fingerprint"].as_str().filter(|f| !f.is_empty()) {
+                payload.fingerprint = Some(Fingerprint::parse(fingerprint)?);
+            }
+            if payload.addresses.is_empty() {
+                let found = discover_known(dir, &payload.code).await?;
+                payload.addresses = vec![found["addresses"][0]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()];
+                payload.fingerprint = Some(Fingerprint::parse(
+                    found["fingerprint"].as_str().unwrap_or_default(),
+                )?);
+            }
+            if payload.fingerprint.is_none() {
+                return Err("Give the server's certificate fingerprint (a pairing link carries it, or run `burrata-daemon fingerprint` on the server).".into());
+            }
+            let downloads = kind == "downloads";
+            let name = args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && name.len() <= 64)
+                .unwrap_or("Home");
+            let status = target
+                .pair_profile(
+                    &payload.addresses,
+                    &payload.code,
+                    payload.fingerprint,
+                    downloads.then_some(name),
+                    downloads,
+                )
+                .await;
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if status.is_ok() {
+                if let Some(address) = payload.addresses.first() {
+                    remember_pairing_host(dir, address);
+                }
+            }
+            status
+        }
+        _ => Err(format!("Unknown tool: {tool}")),
+    }
 }
 
 #[tauri::command]

@@ -166,6 +166,10 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "revoke_paired_device",
     "set_device_sync_access",
     "request_device_sync_access",
+    // Desktop-only: the saved library and download servers (keyring tokens).
+    "get_server_link_status",
+    "link_server",
+    "unlink_server",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",
     "party_end",
