@@ -9,8 +9,8 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 |---|---|
 | UI commands | 407 |
 | Reach a shared tool over HTTP | 299 (pass-through 252, adapted 47) |
-| Desktop command calls the shared service code | 228 of 299 |
-| Desktop command still has its own copy of the logic | 71 of 299 |
+| Desktop command calls the shared service code | 229 of 299 |
+| Desktop command still has its own copy of the logic | 70 of 299 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
 | Open (no shared tool yet) | 17 |
@@ -465,3 +465,7 @@ Radio recognition on Android: recognition runs through the shared `poll_radio_st
 ### Track-row commands and the caller-visibility context
 
 The shared tools strip host paths unless the caller is the desktop app (`ServiceCtx.caller`, `CallerScope::LocalApp`, set only by the in-process `service_tool`). With that context `get_artist_tracks`, `get_artist_top_tracks`, `get_artist_profile`, `search_playback_history`, `search_source`, `get_radio_song_track` and `list_snapshots` now run the shared code on desktop and keep local paths there; HTTP callers still never see them. Still on their own copy: `list_tracks_page` (the desktop result carries sort-availability state and a different shape, owned with the directory-browser sort work), `search_tracks` (legacy provider ids on desktop) and `browse_remote_album_tracks` / `load_snapshot` (already shared).
+
+### Playback-bound commands and the local playback guard
+
+`LocalPlaybackGuard` (set only on the desktop app's in-process context) holds the checks that tie a call to the app's live playback: the lyrics snapshot and detection-claim authorization, the playing detection key (source generation and seek serial map to the same trackId-keyed key every caller uses, re-checked after the read or write), the streamed-media track lookup and the web-view stream candidate. The lyrics, detection, streamed-media analysis, selected-analysis and apply commands call the shared tools. `identify_playing_track` and `detect_playing_track_segment` call the shared tools when the engine plays; the web-view capture branch stays on the desktop because it records audio inside the app window.

@@ -6259,9 +6259,14 @@ async fn get_tracks(state: State<'_, AppState>, ids: Vec<String>) -> Result<serd
 async fn identify_playing_track(
     state: State<'_, AppState>,
     capture_id: Option<String>,
-) -> Result<playback::PlayingTrackIdentification> {
+) -> Result<serde_json::Value> {
     if state.playback.native_enabled() {
-        state.playback.identify_playing_track_for(capture_id).await
+        service_typed(
+            &state,
+            "identify_playing_track",
+            serde_json::json!({"captureId": capture_id}),
+        )
+        .await
     } else {
         let snapshot = state.automation.playback_snapshot();
         let generation = snapshot["sourceGeneration"]
@@ -6275,7 +6280,11 @@ async fn identify_playing_track(
             .as_f64()
             .or_else(|| snapshot["position"].as_f64())
             .ok_or("Current playback position is unavailable")?;
-        identify_webview_track_for(&*state, generation, track_id, position, None, None, None).await
+        serde_json::to_value(
+            identify_webview_track_for(&*state, generation, track_id, position, None, None, None)
+                .await?,
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -7184,6 +7193,16 @@ async fn detect_playing_track_segment(
     seek_serial: u64,
     capture_id: String,
 ) -> Result<playing_track_detections::DetectionResourceView> {
+    if state.playback.native_enabled() {
+        // The engine plays and listens itself: the shared tool does the whole detection.
+        return service_typed(
+            &state,
+            "detect_playing_track_segment",
+            serde_json::json!({"trackId": track_id, "generation": generation,
+                "seekSerial": seek_serial, "captureId": capture_id}),
+        )
+        .await;
+    }
     let current = state.automation.playback_tracking_snapshot();
     if current["status"].as_str() != Some("playing") {
         return Err("Resume this recording to detect tracks in it".into());

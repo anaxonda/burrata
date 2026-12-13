@@ -525,7 +525,11 @@ pub(super) fn call<'a>(
                 Ok(value)
             }
             "detect_playing_track_segment" => {
-                let (id, key) = detection_target(ctx, &a)?;
+                let live_key = playing_key(ctx, &a)?;
+                let (id, key) = match live_key.clone() {
+                    Some(key) => (str_arg(&a, "trackId", 300)?, key),
+                    None => detection_target(ctx, &a)?,
+                };
                 let generation = a
                     .get("generation")
                     .and_then(Value::as_u64)
@@ -567,6 +571,11 @@ pub(super) fn call<'a>(
                         "Track detection is turned off for this recording",
                     ));
                 }
+                if live_key.is_some() && playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                    return Err(CommandError::failed(
+                        "Playback source changed before track detection started",
+                    ));
+                }
                 let candidate = snapshot["candidate"]["provider"]
                     .as_str()
                     .zip(snapshot["candidate"]["id"].as_str());
@@ -580,6 +589,11 @@ pub(super) fn call<'a>(
                     )
                     .await
                     .map_err(failed)?;
+                if live_key.is_some() && playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                    return Err(CommandError::failed(
+                        "Playback source changed during track detection",
+                    ));
+                }
                 encode(
                     &burrata_providers::playing_track_detections::read(&ctx.store, &key)
                         .map_err(failed)?,
