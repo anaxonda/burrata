@@ -852,12 +852,18 @@ async fn get_radio_stations(state: State<'_, AppState>) -> Result<serde_json::Va
 }
 #[tauri::command]
 async fn search_radio_stations(
+    state: State<'_, AppState>,
     query: String,
     country: Option<String>,
     tag: Option<String>,
     limit: Option<usize>,
-) -> Result<Vec<radio::RadioStation>> {
-    radio::search_radio_stations(query, country, tag, limit).await
+) -> Result<serde_json::Value> {
+    shared_stations(
+        &state,
+        "search_radio_stations",
+        serde_json::json!({"query": query, "country": country, "tag": tag, "limit": limit}),
+    )
+    .await
 }
 #[tauri::command]
 async fn add_radio_station(
@@ -2445,12 +2451,17 @@ async fn get_cached_track_album(
 }
 
 #[tauri::command]
-fn remember_track_album_choice(
+async fn remember_track_album_choice(
     state: State<'_, AppState>,
     track: Track,
     release: artists::ArtistRef,
-) -> Result<()> {
-    album_navigation::remember_choice(&state.store, &track, &release)
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "remember_track_album_choice",
+        serde_json::json!({"trackId": track.id, "track": track, "release": release}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -7438,8 +7449,17 @@ async fn set_favorite(state: State<'_, AppState>, track: Track, value: bool) -> 
     set_favorite_membership(state, track, value).await
 }
 #[tauri::command]
-fn set_disposition(state: State<'_, AppState>, track: Track, value: Option<String>) -> Result<()> {
-    state.store.set_disposition(&track, value.as_deref())
+async fn set_disposition(
+    state: State<'_, AppState>,
+    track: Track,
+    value: Option<String>,
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "set_disposition",
+        serde_json::json!({"trackId": track.id, "track": track, "value": value}),
+    )
+    .await
 }
 #[tauri::command]
 async fn preview_unsorted_library_entries(
