@@ -249,6 +249,9 @@ impl Handler for DaemonService {
                 | "revoke_paired_device"
                 | "set_device_sync_access"
                 | "update_paired_device"
+                | "get_guest_access"
+                | "set_guest_access"
+                | "give_guest_lasting_access"
                 | "request_device_sync_access" => {
                     crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
                 }

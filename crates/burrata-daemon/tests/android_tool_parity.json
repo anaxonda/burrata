@@ -1428,6 +1428,18 @@
       "reason": "",
       "status": "supported"
     },
+    "get_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "give_guest_lasting_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_device_sync_access": {
       "reason": "",
       "status": "supported"

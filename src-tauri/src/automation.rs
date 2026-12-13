@@ -6501,6 +6501,9 @@ impl AutomationService {
             | "revoke_paired_device"
             | "set_device_sync_access"
             | "update_paired_device"
+            | "get_guest_access"
+            | "set_guest_access"
+            | "give_guest_lasting_access"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {

@@ -1,0 +1,451 @@
+//! Guest listening end to end on the embedded server: per-guest permission switches enforced
+//! server-side on tools, results and streams.
+#![cfg(not(windows))]
+use burrata_core::models::{LocalAsset, Track};
+use burrata_daemon::{
+    chain::ChainConfig,
+    embedded::{start_embedded, EmbeddedConfig, EmbeddedHost, InviteRequest},
+    start,
+    web::{Role, UiAssets},
+    DaemonConfig, RunningDaemon,
+};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::{path::Path, sync::Arc, time::Duration};
+
+/// The "host": a standalone daemon used only as a source of services (its
+/// own listener is never used), standing in for the desktop's ServiceCtx.
+async fn host_services(dir: &Path) -> RunningDaemon {
+    let mut config = DaemonConfig::new(dir.to_path_buf());
+    config.use_memory_credentials();
+    burrata_engine::native_output::use_null_output_for_tests();
+    config.start_playback = true;
+    config.remote_manage = true;
+    start(config).await.unwrap()
+}
+
+struct Assets;
+impl UiAssets for Assets {
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
+        match path {
+            "/index.html" => Some(b"<html><body>embedded ui</body></html>".to_vec()),
+            "/assets/app.js" => Some(b"console.log(1)".to_vec()),
+            _ => None,
+        }
+    }
+}
+
+fn config(dir: &Path) -> EmbeddedConfig {
+    let mut config = EmbeddedConfig::new(dir.to_path_buf(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.lan_only = false;
+    config.tls_sans.push("share.example".into());
+    config.chain = ChainConfig {
+        disable_tailscale: true,
+        ..Default::default()
+    };
+    config.ui_assets = Some(Arc::new(Assets));
+    config
+}
+
+async fn share(source: &RunningDaemon, dir: &Path) -> Result<EmbeddedHost, String> {
+    start_embedded(source.service.ctx.clone(), source.bus.clone(), config(dir)).await
+}
+
+fn client(share_dir: &Path) -> Client {
+    let pem = std::fs::read(share_dir.join("tls/cert.pem")).unwrap();
+    Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&pem).unwrap())
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap()
+}
+
+fn base(host: &EmbeddedHost) -> String {
+    format!("https://127.0.0.1:{}", host.addr().port())
+}
+
+async fn redeem(host: &EmbeddedHost, http: &Client, request: InviteRequest) -> (Value, String) {
+    let invite = host.invite(request).unwrap();
+    let response = http
+        .post(format!("{}/v1/pair/device", base(host)))
+        .json(&json!({"code": invite["code"], "name": "test device"}))
+        .send()
+        .await
+        .unwrap();
+    (invite, response.text().await.unwrap())
+}
+
+async fn owner_token(host: &EmbeddedHost, http: &Client) -> String {
+    let (_, body) = redeem(
+        host,
+        http,
+        InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        },
+    )
+    .await;
+    serde_json::from_str::<Value>(&body).unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn call(http: &Client, host: &EmbeddedHost, token: &str, name: &str, args: Value) -> Value {
+    http.post(format!("{}/v1/call", base(host)))
+        .bearer_auth(token)
+        .json(&json!({"name": name, "arguments": args}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn seed(source: &RunningDaemon, dir: &Path, name: &str, explicit: bool) -> String {
+    let path = dir.join(format!("{name}.wav"));
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend_from_slice(&(36u32 + 16000).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&[1, 0, 1, 0]);
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&[2, 0, 16, 0]);
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.resize(44 + 16000, 0);
+    std::fs::write(&path, bytes).unwrap();
+    let id = format!("local:{name}");
+    let track = Track {
+        id: id.clone(),
+        provider: "local".into(),
+        provider_id: name.into(),
+        title: format!("Fixture {name}"),
+        artist: "Fixture Artist".into(),
+        duration_seconds: Some(1.0),
+        local_path: Some(path.to_string_lossy().into_owned()),
+        asset_id: Some(format!("asset-{name}")),
+        local_availability: "available".into(),
+        provenance: if explicit {
+            json!({"spotify": {"explicit": true}})
+        } else {
+            Value::Null
+        },
+        ..Default::default()
+    };
+    source
+        .service
+        .ctx
+        .store
+        .save_asset(&LocalAsset {
+            id: format!("asset-{name}"),
+            recording_id: String::new(),
+            path: path.to_string_lossy().into_owned(),
+            hash: format!("hash-{name}"),
+            source_codec: "pcm_s16le".into(),
+            final_codec: "pcm_s16le".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: Some(8_000),
+            channels: Some(1),
+            bit_depth: Some(16),
+            duration_seconds: Some(1.0),
+            size_bytes: None,
+            bitrate_origin: None,
+            processing: "none".into(),
+            track,
+        })
+        .unwrap();
+    id
+}
+
+struct Net<'a> {
+    host: &'a EmbeddedHost,
+    http: Client,
+}
+
+impl Net<'_> {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", base(self.host))
+    }
+
+    /// Join (or try to join) a party with its code; returns (status, body, cookie).
+    async fn join(&self, code: &str, name: &str, client: &str) -> (u16, Value, String) {
+        let response = self
+            .http
+            .post(self.url("/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(self.host))
+            .json(&json!({"code": code, "name": name, "client": client}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let cookie = response
+            .headers()
+            .get("set-cookie")
+            .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_owned())
+            .unwrap_or_default();
+        (status, response.json().await.unwrap_or(Value::Null), cookie)
+    }
+
+    /// A tool call with a browser session cookie: (http status, body).
+    async fn cookie_call(&self, cookie: &str, name: &str, args: Value) -> (u16, Value) {
+        let response = self
+            .http
+            .post(self.url("/v1/call"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(self.host))
+            .header("cookie", cookie)
+            .json(&json!({"name": name, "arguments": args}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn owner(&self, token: &str, name: &str, args: Value) -> Value {
+        call(&self.http, self.host, token, name, args).await
+    }
+}
+
+fn result(reply: &Value) -> &Value {
+    assert_eq!(reply["isError"], false, "{reply}");
+    &reply["structuredContent"]["result"]
+}
+
+fn refused(status: u16, body: &Value) -> bool {
+    status >= 400 || body["isError"] == true || body["ok"] == false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let media = dir.path().join("media");
+    std::fs::create_dir_all(&media).unwrap();
+    let shared_track = seed(&source, &media, "shared", false);
+    let hidden_track = seed(&source, &media, "hidden", false);
+
+    let mut ids = std::collections::HashMap::new();
+    for (name, track) in [("Shared", &shared_track), ("Hidden", &hidden_track)] {
+        let created = net
+            .owner(&owner, "create_playlist", json!({"name": name}))
+            .await;
+        assert_eq!(created["isError"], false, "{created}");
+        let id = result(&created)["playlistId"]
+            .as_str()
+            .expect("playlistId")
+            .to_owned();
+        let added = net
+            .owner(
+                &owner,
+                "add_tracks_to_playlist",
+                json!({"playlistId": id, "trackIds": [track]}),
+            )
+            .await;
+        assert_eq!(added["isError"], false, "{added}");
+        ids.insert(name, id);
+    }
+
+    // The host sets what new guests start with: only the Shared playlist is visible.
+    let policy = json!({"library": {"mode": "selected", "playlists": [ids["Shared"]]}});
+    let set = net
+        .owner(&owner, "set_guest_access", json!({"permissions": policy}))
+        .await;
+    assert_eq!(set["isError"], false, "{set}");
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Ann", "web")
+        .await;
+    assert_eq!(status, 200);
+
+    // Library: only the selected playlist, by id.
+    let (_, listed) = net.cookie_call(&cookie, "list_playlists", json!({})).await;
+    let names: Vec<_> = result(&listed)["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{listed}"))
+        .iter()
+        .map(|item| item["playlist"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, vec!["Shared".to_owned()]);
+    let (status, body) = net
+        .cookie_call(
+            &cookie,
+            "get_playlist",
+            json!({"playlistId": ids["Shared"]}),
+        )
+        .await;
+    assert!(!refused(status, &body), "{body}");
+    let (status, body) = net
+        .cookie_call(
+            &cookie,
+            "get_playlist",
+            json!({"playlistId": ids["Hidden"]}),
+        )
+        .await;
+    assert!(refused(status, &body), "a hidden playlist: {body}");
+    let (status, body) = net.cookie_call(&cookie, "list_tracks", json!({})).await;
+    assert!(
+        refused(status, &body),
+        "the whole library stays closed: {body}"
+    );
+
+    // Never reachable: owner routes, accounts, history, other guests, deletion.
+    for tool in [
+        "get_network_share",
+        "set_network_share",
+        "revoke_paired_device",
+        "get_guest_access",
+        "set_guest_access",
+        "list_playback_history",
+        "get_connections",
+        "remove_playlist_entries",
+        "start_device_sync",
+    ] {
+        let (status, body) = net
+            .cookie_call(
+                &cookie,
+                tool,
+                json!({"playlistId": ids["Shared"], "deviceId": "x", "permissions": {}}),
+            )
+            .await;
+        assert!(refused(status, &body), "{tool}: {body}");
+    }
+    // Playback, search, editing and server downloads are switched off.
+    for tool in [
+        "playback_state",
+        "queue_tracks",
+        "playback_command",
+        "search_source",
+        "add_tracks_to_playlist",
+        "download_on_server",
+    ] {
+        let (status, body) = net
+            .cookie_call(
+                &cookie,
+                tool,
+                json!({"playlistId": ids["Shared"], "trackIds": [hidden_track]}),
+            )
+            .await;
+        assert!(refused(status, &body), "{tool}: {body}");
+    }
+
+    // Streaming follows the library switch; keeping a copy needs its own switch.
+    let stream = |id: &str, download: bool| {
+        let url = net.url(&format!(
+            "/v1/stream/{}{}",
+            id.replace(':', "%3A"),
+            if download { "/download" } else { "" }
+        ));
+        let request = net
+            .http
+            .get(url)
+            .header("cookie", cookie.clone())
+            .header("origin", base(&host));
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(stream(&hidden_track, false).await, 403);
+    assert_ne!(stream(&shared_track, false).await, 403);
+    assert_eq!(
+        stream(&shared_track, true).await,
+        403,
+        "save to their device is off"
+    );
+
+    // The host flips switches for this one guest; enforcement follows at once.
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let guest = result(&access)["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["permissions"].is_object())
+        .expect("the guest carries the policy")
+        .clone();
+    let guest_id = guest["id"].as_str().unwrap();
+    let mut permissions = guest["permissions"].clone();
+    permissions["saveToDevice"] = json!(true);
+    permissions["searchOnline"] = json!(true);
+    permissions["playback"] = json!("queue");
+    let set = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": guest_id, "permissions": permissions}),
+        )
+        .await;
+    assert_eq!(set["isError"], false, "{set}");
+    assert_ne!(stream(&shared_track, true).await, 403);
+    assert_eq!(
+        stream(&hidden_track, true).await,
+        403,
+        "still not the hidden playlist"
+    );
+    let (status, body) = net.cookie_call(&cookie, "playback_state", json!({})).await;
+    assert!(!refused(status, &body), "{body}");
+    let (status, body) = net
+        .cookie_call(
+            &cookie,
+            "playback_command",
+            json!({"command": {"action": "pause"}}),
+        )
+        .await;
+    assert!(refused(status, &body), "queue is not full control: {body}");
+    let (status, body) = net
+        .cookie_call(
+            &cookie,
+            "search_source",
+            json!({"query": "x", "kinds": ["track"], "sourceIds": ["library"]}),
+        )
+        .await;
+    assert!(
+        refused(status, &body),
+        "the library source needs the whole library: {body}"
+    );
+
+    // Give lasting access: the guest becomes a device under a real name.
+    let promoted = net
+        .owner(
+            &owner,
+            "give_guest_lasting_access",
+            json!({"guestId": guest_id, "name": "Ann's phone"}),
+        )
+        .await;
+    assert_eq!(promoted["isError"], false, "{promoted}");
+    let after = net.owner(&owner, "get_guest_access", json!({})).await;
+    assert!(result(&after)["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|g| g["id"] != guest_id));
+    let shared = net.owner(&owner, "get_network_share", json!({})).await;
+    assert!(result(&shared)["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "Ann's phone" && c["guest"] == false));
+}
