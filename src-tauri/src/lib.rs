@@ -3068,13 +3068,8 @@ async fn get_artist_top_tracks(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     cursor: Option<String>,
-) -> Result<serde_json::Value> {
-    shared_tool(
-        &state,
-        "get_artist_top_tracks",
-        serde_json::json!({"artist": artist, "cursor": cursor}),
-    )
-    .await
+) -> Result<artists::ArtistTrackPage> {
+    youtube_music::catalog::artist_top_tracks(&state.store, &artist, cursor.as_deref()).await
 }
 
 #[tauri::command]
@@ -3083,13 +3078,21 @@ async fn get_artist_tracks(
     artist: artists::ArtistRef,
     cursor: Option<String>,
     query: Option<String>,
-) -> Result<serde_json::Value> {
-    shared_tool(
-        &state,
-        "get_artist_tracks",
-        serde_json::json!({"artist": artist, "cursor": cursor, "query": query}),
-    )
-    .await
+) -> Result<artists::ArtistTrackPage> {
+    if let Some(query) = query {
+        return state
+            .artists
+            .search_artist_tracks(&artist, cursor.as_deref(), &query)
+            .await;
+    }
+    state
+        .artists
+        .get_artist_tracks(
+            &artist,
+            cursor.as_deref(),
+            &artist_catalog_credentials(&state, &artist.provider).await?,
+        )
+        .await
 }
 #[tauri::command]
 async fn get_artist_collaborations(
@@ -5063,12 +5066,11 @@ async fn list_snapshots(
     provider_id: String,
     url: String,
 ) -> Result<Vec<Chart>> {
-    service_typed(
-        &state,
-        "list_snapshots",
-        serde_json::json!({"providerId": provider_id, "url": url}),
-    )
-    .await
+    // Store reads run on the blocking pool so lock waits never freeze the main thread.
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.list_snapshots(&provider_id, &url))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_chart_memberships(
@@ -5083,8 +5085,12 @@ async fn get_chart_memberships(
     .await
 }
 #[tauri::command]
-async fn load_snapshot(state: State<'_, AppState>, id: String) -> Result<serde_json::Value> {
-    shared_tool(&state, "load_snapshot", serde_json::json!({"id": id})).await
+async fn load_snapshot(state: State<'_, AppState>, id: String) -> Result<Chart> {
+    // Store reads run on the blocking pool so lock waits never freeze the main thread.
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.load_snapshot(&id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_track_details(state: State<'_, AppState>, track: Track) -> Result<Track> {
@@ -9282,13 +9288,16 @@ async fn browse_remote_album_tracks(
     album_id: String,
     cursor: Option<String>,
     request_id: Option<String>,
-) -> Result<serde_json::Value> {
-    shared_tool(
-        &state,
-        "get_remote_album_tracks",
-        serde_json::json!({"albumId": album_id, "cursor": cursor, "requestId": request_id}),
-    )
-    .await
+) -> Result<remote_playlists::RemoteAlbumTracksPage> {
+    state
+        .provider_reads
+        .run(request_id, || async {
+            state
+                .remote_playlists
+                .browse_album_tracks(&album_id, cursor.as_deref())
+                .await
+        })
+        .await
 }
 #[tauri::command]
 async fn prepare_spotify_recording_crosswalk(
