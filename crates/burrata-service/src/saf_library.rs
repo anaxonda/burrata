@@ -388,11 +388,25 @@ mod tests {
         assert!(!burrata_core::local_source::is_file_without_host(path));
         std::fs::write(dir.path().join("good.wav"), wav_bytes()).unwrap();
         assert_eq!(refresh_availability(&store), 0);
+        let host_again = host.clone();
         let again = import_folder(&store, host, &folder, 10).await.unwrap();
         assert_eq!(
             (again.imported, again.already_imported, again.failed),
             (0, 1, 1)
         );
+
+        // Forgetting a missing record must not leave a locator that blocks importing the document again.
+        std::fs::remove_file(dir.path().join("good.wav")).unwrap();
+        refresh_availability(&store);
+        let track_id = store.get_asset_by_id(&asset_id).unwrap().unwrap().track.id;
+        store
+            .remove_missing_track_file_record(&track_id, &asset_id)
+            .unwrap();
+        std::fs::write(dir.path().join("good.wav"), wav_bytes()).unwrap();
+        let back = import_folder(&store, host_again, &folder, 10)
+            .await
+            .unwrap();
+        assert_eq!(back.imported, 1);
     }
 
     #[test]

@@ -9457,6 +9457,9 @@ impl Store {
         .map_err(err)?;
         tx.execute("DELETE FROM local_assets WHERE id=?1", [asset_id])
             .map_err(err)?;
+        // The record's storage locator goes with it, or the same document could never be imported again.
+        tx.execute("DELETE FROM asset_locators WHERE asset_id=?1", [asset_id])
+            .map_err(err)?;
         // A local listing left with no file at all is only a dead row: forget it too when nothing else refers to it.
         let _ = tx.execute(
             "DELETE FROM catalog_listings WHERE id=?1 AND id LIKE 'local:%'
