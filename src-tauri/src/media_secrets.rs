@@ -6,7 +6,8 @@ pub(crate) struct KeyringSecrets;
 
 impl ServerSecrets for KeyringSecrets {
     fn get(&self, service: &str, key: &str) -> Result<Option<String>, String> {
-        match crate::subsonic::os_keyring_entry(service, key).and_then(|entry| entry.get_password()) {
+        match crate::subsonic::os_keyring_entry(service, key).and_then(|entry| entry.get_password())
+        {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -20,7 +21,9 @@ impl ServerSecrets for KeyringSecrets {
     }
 
     fn delete(&self, service: &str, key: &str) -> Result<(), String> {
-        match crate::subsonic::os_keyring_entry(service, key).and_then(|entry| entry.delete_credential()) {
+        match crate::subsonic::os_keyring_entry(service, key)
+            .and_then(|entry| entry.delete_credential())
+        {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.to_string()),
         }
