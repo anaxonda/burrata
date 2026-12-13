@@ -37,6 +37,8 @@ pub struct DaemonService {
     pub share: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
     /// Runtime on/off for the daemon's own network listener (the Android app).
     pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
+    /// The paired-device tools on a daemon without an embedded share host.
+    pub device_tools: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
     /// Party mode (item 73c): state and tools of the shared party.
     pub party: Arc<crate::party::Party>,
 }
@@ -61,6 +63,7 @@ impl DaemonService {
             bus,
             share: std::sync::OnceLock::new(),
             share_manager: std::sync::OnceLock::new(),
+            device_tools: std::sync::OnceLock::new(),
             party: crate::party::Party::new(),
         })
     }
@@ -243,6 +246,17 @@ impl Handler for DaemonService {
                 "set_network_share" if self.share_manager.get().is_some() => {
                     self.share_manager.get().unwrap().set(&arguments).await
                 }
+                "request_device_sync_access" if arguments["peer"].is_string() => {
+                    self.ctx
+                        .device_sync
+                        .clone()
+                        .ok_or_else(|| {
+                            CommandError::new(ErrorCode::Unsupported, "Device sync is not available")
+                        })?
+                        .require_local_then()?
+                        .request_access_from(arguments["peer"].as_str().unwrap_or_default())
+                        .await
+                }
                 "get_network_share"
                 | "create_share_invite"
                 | "set_network_share"
@@ -250,12 +264,36 @@ impl Handler for DaemonService {
                 | "set_device_sync_access"
                 | "update_paired_device"
                 | "request_device_sync_access" => {
-                    crate::embedded::share_tool(self.share.get(), &spec.name, &arguments)
+                    let device_tool = matches!(
+                        spec.name.as_str(),
+                        "request_device_sync_access"
+                            | "set_device_sync_access"
+                            | "update_paired_device"
+                            | "revoke_paired_device"
+                    );
+                    let control = self
+                        .share
+                        .get()
+                        .or_else(|| device_tool.then(|| self.device_tools.get()).flatten());
+                    crate::embedded::share_tool(control, &spec.name, &arguments)
+                }
+                "get_server_link_status" | "link_server" | "unlink_server"
+                    if arguments["kind"].as_str() == Some("device") =>
+                {
+                    self.ctx
+                        .device_sync
+                        .clone()
+                        .ok_or_else(|| {
+                            CommandError::new(ErrorCode::Unsupported, "Device sync is not available")
+                        })?
+                        .require_local_then()?
+                        .server_link_tool(&spec.name, &arguments)
+                        .await
                 }
                 "get_server_link_status" | "link_server" | "unlink_server" => {
                     Err(CommandError::new(
                         ErrorCode::Unsupported,
-                        "Linking servers is only available in the desktop app".to_owned(),
+                        "Linking a library or download server is only available in the desktop app; use kind device here".to_owned(),
                     ))
                 }
                 // Observes the engine, the store and the playback frontend,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissable } from "./lib/dismiss";
   import type { Snippet } from "svelte";
 
   export type OverflowItem = {
@@ -43,12 +44,12 @@
     const next = event.relatedTarget;
     if (open && next instanceof Node && root && !root.contains(next)) open = false;
   }
-  function pointerdown(event: PointerEvent) {
-    if (open && root && !root.contains(event.target as Node)) open = false;
-  }
+  $effect(() => {
+    if (!open || !root) return;
+    return dismissable(root, { onDismiss: () => { open = false; }, restoreFocus: () => trigger }).destroy;
+  });
 </script>
 
-<svelte:window onpointerdown={pointerdown} />
 <div class="player-overflow" bind:this={root} onkeydown={keydown} onfocusout={focusout} role="presentation">
   <button bind:this={trigger} type="button" class="player-overflow-trigger" aria-label={label} title={label}
     aria-haspopup="menu" aria-expanded={open} onclick={toggle}>⋯</button>

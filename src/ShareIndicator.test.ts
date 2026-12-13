@@ -487,7 +487,7 @@ describe("Share on network settings", () => {
     expect(advanced.open).toBe(false);
     const outside = (selector: string) => [...target.querySelectorAll(selector)].filter((node) => !advanced.contains(node));
     expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["⋯", "+ Add a device", "Guest QR & link", "Show party screen (QR + now playing for a TV)", "End party"]);
-    expect(outside("input")).toHaveLength(1);
+    expect(outside("input")).toHaveLength(2);
     expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
     expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();
     expect(advanced.querySelector("[data-testid=plain-http-problem]")).not.toBeNull();

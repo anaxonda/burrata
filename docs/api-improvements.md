@@ -12,6 +12,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [pairing] A desktop could not sync with a server unless its own Share on network was on: start_device_sync needed a linked device, and request_device_sync_access only reached this device own server → link_server/unlink_server/get_server_link_status take kind device (returns the peer id start_device_sync takes), request_device_sync_access takes peer, CLI `servers link device|unlink device|access|list` (found by the live desktop-junco test, 2026-12-13)
 - [media-server] Saved Jellyfin/Subsonic items went stale after a server re-index → added remap_saved_server_tracks (dry-run capable; also run by refresh_*): MusicBrainz id, then artist/title/duration; reports unresolved counts, never deletes (found by claude-s12, 2026-12-13)
 - [detection] Radio recognition (`identify_radio_station`) and long-recording detection (`detect_playing_track_segment`) are two tools with two capture paths, and the desktop still uses its PCM tap for detection → one `recognize_playing` tool that fetches an excerpt from the playing item's source on every host, then does radio or segment post-processing (see docs/specs/song-recognition.md) (found by claude set-detection, 2026-12-13)
 - [detection] `detect_playing_track_segment` needs the client to pass `position`; a server-side "currently playing on this device" lookup does not exist for web clients → accept the web player's session position server-side (found by claude set-detection, 2026-12-13)

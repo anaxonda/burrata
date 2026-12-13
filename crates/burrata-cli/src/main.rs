@@ -986,7 +986,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
-  servers [status [library|downloads]] | servers link <library|downloads> <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>
+  servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
@@ -3116,17 +3116,19 @@ fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
     Ok(line)
 }
 
-/// `servers [status [library|downloads]] | servers link <library|downloads> <link-or-code>
-/// [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>`.
+/// `servers [status|list [library|downloads|device]] | servers link <library|downloads|device>
+/// <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>
+/// | servers unlink device <peer> | servers access <peer>`. `device` is a server or device to
+/// sync with; this device only dials out, so its own sharing can stay off.
 fn parse_server_link(rest: &[String]) -> Result<Action, String> {
     let kind_of = |value: Option<&String>| match value.map(String::as_str) {
-        Some(kind @ ("library" | "downloads")) => Ok(kind.to_owned()),
-        _ => Err("name the server kind: library or downloads".to_owned()),
+        Some(kind @ ("library" | "downloads" | "device")) => Ok(kind.to_owned()),
+        _ => Err("name the server kind: library, downloads or device".to_owned()),
     };
     let sub = rest.first().map(String::as_str);
     let tail = if rest.is_empty() { rest } else { &rest[1..] };
     Ok(match sub {
-        None | Some("status") => {
+        None | Some("status") | Some("list") => {
             let o = parse_opts(tail, &[], &[])?;
             let mut args = Map::new();
             if let Some(kind) = o.pos.first() {
@@ -3161,11 +3163,25 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
         }
         Some("unlink") => {
             let o = parse_opts(tail, &[], &[])?;
-            mutating("unlink_server", json!({"kind": kind_of(o.pos.first())?}))
+            let kind = kind_of(o.pos.first())?;
+            let mut args = json!({"kind": kind});
+            if kind == "device" {
+                let peer = o
+                    .pos
+                    .get(1)
+                    .ok_or("servers unlink device <peer id or name>")?;
+                args["peer"] = json!(peer);
+            }
+            mutating("unlink_server", args)
+        }
+        Some("access") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let peer = o.pos.first().ok_or("servers access <peer id or name>")?;
+            mutating("request_device_sync_access", json!({"peer": peer}))
         }
         Some(other) => {
             return Err(format!(
-                "unknown servers action {other}; use status, link or unlink"
+                "unknown servers action {other}; use status, list, link, unlink or access"
             ))
         }
     })
