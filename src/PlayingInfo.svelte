@@ -46,6 +46,7 @@ import { trackSource } from "./lib/source-link";
     onArtistName,
     loadArtist,
     loadRecording,
+    onChooseSource,
     contextLookupConfigured = false,
     contextLookupRevision = 0,
     contextTargets = undefined,
@@ -103,6 +104,7 @@ import { trackSource } from "./lib/source-link";
     onArtistName?: (name: string) => void;
     loadArtist?: (track: Track) => Promise<ArtistProfile | null>;
     loadRecording?: (track: Track) => Promise<RecordingInformationResult>;
+    onChooseSource?: (track: Track) => void;
     contextLookupConfigured?: boolean;
     contextLookupRevision?: number;
     contextTargets?: { track: Track; label: string; targetKind: "song" | "concert" | "set" }[];
@@ -557,7 +559,7 @@ import { trackSource } from "./lib/source-link";
     {#if sourceOpenError}<p role="status">{sourceOpenError}</p>{/if}
 
     {#if loadArtist && track.artist && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} compact />{/if}
-    {#if loadRecording && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<RecordingInformation catalogEnrichment {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} showSourceDetails={!docked} compact />{/if}
+    {#if loadRecording && (!radioLinks.isRadio || track.provenance && (track.provenance as Record<string, unknown>).radioMetadata)}<RecordingInformation catalogEnrichment {onChooseSource} {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} showSourceDetails={!docked} compact />{/if}
     <div class="actions">
       {#if onFavorite}<button aria-label={favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={favorite} onclick={onFavorite}><HeartIcon filled={favorite} /> {favorite ? "Favorited" : "Add to favorites"}</button>{/if}
       {#if onPlay}<button class="primary" onclick={onPlay}>Play</button>{/if}
