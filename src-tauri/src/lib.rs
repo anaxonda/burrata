@@ -2744,20 +2744,13 @@ async fn get_artist_discography(
     artist: artists::ArtistRef,
     cursor: Option<String>,
     request_id: Option<String>,
-) -> Result<artists::ArtistReleasePage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .artists
-                .get_artist_discography(
-                    &artist,
-                    cursor.as_deref(),
-                    &artist_catalog_credentials(&state, &artist.provider).await?,
-                )
-                .await
-        })
-        .await
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "get_artist_discography",
+        serde_json::json!({"artist": artist, "cursor": cursor, "requestId": request_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_release_editions(
@@ -7873,12 +7866,13 @@ async fn browse_soulseek_directory(
     username: String,
     directory: String,
     request_id: String,
-) -> Result<acquisition::SoulseekDirectoryBrowse> {
-    let guard = state.provider_reads.begin(request_id)?;
-    state
-        .acquisition
-        .browse_soulseek_directory(&username, &directory, guard.cancellation())
-        .await
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "browse_soulseek_directory",
+        serde_json::json!({"username": username, "directory": directory, "requestId": request_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -9228,20 +9222,13 @@ async fn browse_youtube_channel_videos(
     cursor: Option<String>,
     limit: Option<usize>,
     request_id: Option<String>,
-) -> Result<youtube_channel::YoutubeChannelVideosPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            let settings = state.store.settings()?;
-            youtube_channel::browse_youtube_channel_videos(
-                &owner_id,
-                cursor.as_deref(),
-                limit,
-                &settings,
-            )
-            .await
-        })
-        .await
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "browse_youtube_channel_videos",
+        serde_json::json!({"ownerId": owner_id, "cursor": cursor, "limit": limit, "requestId": request_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn browse_remote_artist(

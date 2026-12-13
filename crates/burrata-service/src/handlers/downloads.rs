@@ -1,6 +1,6 @@
 //! Audio-source search, download job control and library analysis.
 use crate::{
-    args::{require_no_arguments, str_arg, string_array, usize_arg, MAX_PAGE},
+    args::{optional_str_arg, require_no_arguments, str_arg, string_array, usize_arg, MAX_PAGE},
     support::{
         acquisition_preferences, download_playlist_context, dry_run_requested, idempotent_id,
         planned_change, safe_job, IDEMPOTENCY_KEY,
@@ -112,7 +112,19 @@ pub(super) fn call<'a>(
                 )
             }
             "browse_soulseek_directory" => {
-                let (_cancel, receiver) = tokio::sync::watch::channel(false);
+                // A request id lets the caller cancel the browse (the app does when the panel closes).
+                let (guard, receiver) =
+                    match (&ctx.provider_reads, optional_str_arg(&a, "requestId", 64)?) {
+                        (Some(reads), Some(id)) => {
+                            let guard = reads.begin(id).map_err(CommandError::failed)?;
+                            let receiver = guard.cancellation();
+                            (Some(guard), receiver)
+                        }
+                        _ => {
+                            let (_sender, receiver) = tokio::sync::watch::channel(false);
+                            (None, receiver)
+                        }
+                    };
                 let browse = ctx
                     .acquisition
                     .browse_soulseek_directory(
@@ -120,8 +132,9 @@ pub(super) fn call<'a>(
                         &str_arg(&a, "directory", 2048)?,
                         receiver,
                     )
-                    .await
-                    .map_err(CommandError::failed)?;
+                    .await;
+                drop(guard);
+                let browse = browse.map_err(CommandError::failed)?;
                 // Browsed peer rows remain catalog cache entries, not Library
                 // membership. This makes returned IDs usable by the explicit
                 // download tool without silently adding them to the Library.

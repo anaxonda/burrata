@@ -34,11 +34,18 @@ pub(super) fn call<'a>(
             "get_artist_discography" => {
                 let artist = artist_arg(&a)?;
                 let cursor = cursor_arg(&a)?;
-                let found = ctx
-                    .artists
-                    .get_artist_discography(&artist, cursor, &credentials(ctx).await?)
-                    .await
-                    .map_err(CommandError::failed)?;
+                let credentials = credentials(ctx).await?;
+                let request_id = optional_str_arg(&a, "requestId", 64)?;
+                let read = || async {
+                    ctx.artists
+                        .get_artist_discography(&artist, cursor, &credentials)
+                        .await
+                };
+                let found = match (&ctx.provider_reads, request_id) {
+                    (Some(reads), Some(id)) => reads.run(Some(id), read).await,
+                    _ => read().await,
+                }
+                .map_err(CommandError::failed)?;
                 json!(found)
             }
             "get_release_editions" => {
