@@ -382,7 +382,7 @@ async fn gated_call(
         device_id: device.id.clone(),
         name: device.name.clone(),
         // Owner tier: a manage or admin token that is not a guest session.
-        owner: device.tier >= Tier::Manage && !device.is_guest(),
+        owner: (device.tier >= Tier::Manage || device.sync_allowed) && !device.is_guest(),
         local: local && !device.is_guest(),
     };
     let mut result = burrata_service::device_sync::CALLER
@@ -555,6 +555,7 @@ mod tests {
                 id: info.id.clone(),
                 name: info.name.clone(),
                 tier: info.tier,
+                sync_allowed: info.sync_allowed,
             }),
         );
         let mut live = std::pin::pin!(live);

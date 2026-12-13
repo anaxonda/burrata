@@ -629,6 +629,7 @@ mod tests {
                 "set_playlist_shortcut_binding",
                 "set_favorites_playlist",
                 "revoke_paired_device",
+                "set_device_sync_access",
                 "apply_local_folder_import",
                 "start_device_sync"
             ]

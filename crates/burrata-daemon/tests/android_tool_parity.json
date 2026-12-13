@@ -1328,7 +1328,15 @@
       "reason": "",
       "status": "supported"
     },
+    "request_device_sync_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "revoke_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_device_sync_access": {
       "reason": "",
       "status": "supported"
     },

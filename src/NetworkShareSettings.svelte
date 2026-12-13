@@ -93,6 +93,19 @@
     }
   }
 
+  async function setSync(deviceId: string, allowed: boolean): Promise<void> {
+    busy = true;
+    error = "";
+    try {
+      await call("set_device_sync_access", { deviceId, allowed });
+    } catch (failure) {
+      error = message(failure, "Could not change this device's sync access.");
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  }
+
   function toggle(on: boolean): void {
     if (!on) return void apply(false);
     // First time: explain what is exposed before anything listens.
@@ -167,7 +180,7 @@
         <dt>Status</dt><dd data-testid="share-status-detail">{status.tls?.message ?? "Running"}</dd>
       </dl>
     {/if}
-    {#if status.clients?.length}<PairedDevices clients={status.clients} {busy} onRevoke={revoke} />{/if}
+    {#if status.clients?.length}<PairedDevices clients={status.clients} {busy} onRevoke={revoke} onSync={setSync} />{/if}
     {#if party?.active}<PartyPanel {party} onchange={(next) => (party = next)} />{/if}
   </details>
 </section>

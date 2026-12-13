@@ -826,6 +826,7 @@ impl Web {
                 id: info.id,
                 name: info.name,
                 tier: info.tier,
+                sync_allowed: info.sync_allowed,
             },
             token,
         ))
@@ -858,6 +859,7 @@ impl Web {
                         id: info.id,
                         name: info.name,
                         tier: info.tier,
+                        sync_allowed: info.sync_allowed,
                     },
                     token,
                     OWNER_SESSION.as_secs(),
@@ -894,6 +896,7 @@ impl Web {
                         id: info.id,
                         name: info.name,
                         tier: info.tier,
+                        sync_allowed: info.sync_allowed,
                     },
                     token,
                     GUEST_SESSION.as_secs(),
