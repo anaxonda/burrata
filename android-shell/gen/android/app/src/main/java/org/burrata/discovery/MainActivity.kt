@@ -11,36 +11,36 @@ import java.io.File
 import java.util.zip.ZipInputStream
 
 class MainActivity : TauriActivity() {
+  companion object {
+    /** True while an activity exists; the playback service ends the process only when none does. */
+    @Volatile var alive = false
+  }
+
+  override fun onDestroy() {
+    alive = false
+    super.onDestroy()
+  }
+
   private var webView: android.webkit.WebView? = null
   private var pendingShare: String? = null
   private val ui = android.os.Handler(android.os.Looper.getMainLooper())
 
-  // Folder picker: system tree chooser, then the all-files grant the daemon needs to read it.
-  private var pickedTreeId: String? = null
+  // Folder picker: the system tree chooser (Storage Access Framework). No broad storage permission is needed:
+  // the app keeps the persisted grant for exactly the folder the user picked.
   private val treeLauncher = registerForActivityResult(
     androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
   ) { result ->
     val uri = result.data?.data
     if (result.resultCode != RESULT_OK || uri == null) { deliverFolder(""); return@registerForActivityResult }
-    val id = try { android.provider.DocumentsContract.getTreeDocumentId(uri) } catch (e: Exception) { null }
-    if (id == null) { deliverFolder(""); return@registerForActivityResult }
-    pickedTreeId = id
-    if (android.os.Environment.isExternalStorageManager()) deliverFolder(id) else requestAllFilesAccess()
-  }
-  private val allFilesLauncher = registerForActivityResult(
-    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-  ) {
-    val id = pickedTreeId
-    pickedTreeId = null
-    deliverFolder(if (id != null && android.os.Environment.isExternalStorageManager()) id else "!all-files")
-  }
-
-  private fun requestAllFilesAccess() {
-    val intent = android.content.Intent(
-      android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-      android.net.Uri.parse("package:$packageName")
-    )
-    try { allFilesLauncher.launch(intent) } catch (e: Exception) { deliverFolder("!all-files") }
+    try {
+      contentResolver.takePersistableUriPermission(
+        uri,
+        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+      )
+    } catch (e: Exception) { deliverFolder(""); return@registerForActivityResult }
+    val label = StorageExport.folderLabel(uri)
+    StorageExport.saveExportFolder(this, uri.toString(), label)
+    deliverFolder(label)
   }
 
   private fun deliverFolder(id: String) {
@@ -94,22 +94,17 @@ class MainActivity : TauriActivity() {
   }
 
   /** Back from a remote server's first screen returns to this phone. */
-  private var lastBackAt = 0L
-
-  override fun onBackPressed() {
+  /**
+   * Back. With targetSdk 36 the system's predictive Back finishes the activity unless a dispatcher callback
+   * handles it, and finishing ends the app's event loop while playback is still running. The page keeps one
+   * history entry per open sheet and page step; with none left we are at a tab root, where Back sends Burrata
+   * to the background like any music app (playback and the foreground service continue).
+   */
+  private fun handleBack() {
     val view = webView
     if (remoteOrigin != null && view != null && !view.canGoBack()) { leaveRemote(); return }
-    // The page keeps one history entry per open sheet and page step; with none left we are at a tab root,
-    // where a second Back within two seconds is needed to leave the app.
-    if (view != null && !view.canGoBack()) {
-      val now = android.os.SystemClock.elapsedRealtime()
-      if (now - lastBackAt > 2000) {
-        lastBackAt = now
-        android.widget.Toast.makeText(this, "Press Back again to exit", android.widget.Toast.LENGTH_SHORT).show()
-        return
-      }
-    }
-    super.onBackPressed()
+    if (view != null && view.canGoBack()) { view.goBack(); return }
+    moveTaskToBack(true)
   }
 
   private fun leaveRemote() {
@@ -158,6 +153,31 @@ class MainActivity : TauriActivity() {
     fun remoteInfo(): String = remoteOrigin ?: ""
     @android.webkit.JavascriptInterface
     fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
+
+    /** Battery optimisation exemption: asked for only when the user turns on something long-running. */
+    @android.webkit.JavascriptInterface
+    fun batteryExempt(): Boolean =
+      (getSystemService(POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(packageName)
+
+    @android.webkit.JavascriptInterface
+    fun requestBatteryExemption() {
+      if (remoteOrigin != null || batteryExempt()) return
+      ui.post {
+        try {
+          startActivity(
+            android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+              .setData(android.net.Uri.parse("package:$packageName"))
+          )
+        } catch (_: Exception) {}
+      }
+    }
+
+    /** Readable name of the chosen download folder ("Download/Burrata"), or "" when none is set. */
+    @android.webkit.JavascriptInterface
+    fun exportFolder(): String = StorageExport.exportFolderLabel(this@MainActivity)
+
+    @android.webkit.JavascriptInterface
+    fun clearExportFolder() { StorageExport.clearExportFolder(this@MainActivity) }
 
     @android.webkit.JavascriptInterface
     fun pickFolder() {
@@ -212,6 +232,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    alive = true
     val bg = 0xFF101412.toInt() // Burrata background, shown behind the system bars
     enableEdgeToEdge(SystemBarStyle.dark(bg), SystemBarStyle.dark(bg))
     // The Rust side reads these (A1b diagnostics, later the engine data dirs).
@@ -226,6 +247,10 @@ class MainActivity : TauriActivity() {
     java.io.File(filesDir, "remote-origin").delete() // a remote session never survives a restart
     extractPythonBundle()
     super.onCreate(savedInstanceState)
+    // Added after the framework's own callbacks so it runs first.
+    onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+      override fun handleOnBackPressed() = handleBack()
+    })
     if (android.os.Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
     ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)

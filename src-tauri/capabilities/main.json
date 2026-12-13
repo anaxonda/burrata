@@ -260,6 +260,7 @@
     "allow-catalog-search-verified-playback-links",
     "allow-poll-search-source",
     "allow-inspect-youtube-source",
+    "allow-remove-download-job",
     "allow-resolve-radio-song",
     "allow-migrate-radio-songs",
     "allow-enrich-search-result",

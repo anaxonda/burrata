@@ -256,6 +256,10 @@
       "reason": "",
       "status": "supported"
     },
+    "delete_track_file": {
+      "reason": "",
+      "status": "supported"
+    },
     "diagnose_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1128,6 +1132,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remove_download_job": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_from_collection": {
       "reason": "",
       "status": "supported"
@@ -1292,6 +1300,10 @@
       "reason": "",
       "status": "supported"
     },
+    "revoke_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "rollback_youtube_support": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1441,7 +1453,7 @@
       "status": "supported"
     },
     "set_loudness_settings": {
-      "reason": "needs the playback engine (present in the app)",
+      "reason": "",
       "status": "supported"
     },
     "set_network_share": {

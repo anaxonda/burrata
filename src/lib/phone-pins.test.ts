@@ -9,13 +9,17 @@ const ids = (tabs: { id: string }[]) => tabs.map(tab => tab.id);
 
 describe("tab bar choices", () => {
   it("offers the optional tabs and keeps Library, Search and the settings tab fixed", () => {
-    expect(ids(optionalTabs)).toEqual(["queue", "playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums"]);
+    expect(ids(optionalTabs)).toEqual(["queue", "playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums", "works"]);
     expect(["library", "search", "more", "settings"].every(fixed)).toBe(true);
     expect(setTabEnabled(defaults, "library", false)).toBe(defaults);
   });
+  it("offers Composers as an optional tab labelled Composers", () => {
+    expect(optionalTabs.find(tab => tab.id === "works")?.label).toBe("Composers");
+    expect(ids(setTabEnabled(defaults, "works", true))).toEqual(["library", "search", "works", "settings"]);
+  });
   it("adds before the fixed tab and removes again", () => {
     const withQueue = setTabEnabled(defaults, "queue", true);
-    expect(ids(withQueue)).toEqual(["library", "search", "queue", "more"]);
+    expect(ids(withQueue)).toEqual(["library", "search", "queue", "settings"]);
     expect(isPinned(withQueue, "queue")).toBe(true);
     expect(setTabEnabled(withQueue, "queue", true)).toBe(withQueue);
     expect(ids(setTabEnabled(withQueue, "queue", false))).toEqual(ids(defaults));
@@ -28,7 +32,7 @@ describe("tab bar choices", () => {
   it("persists order and choices per device", () => {
     const tabs = moveTab(setTabEnabled(setTabEnabled(defaults, "queue", true), "history", true), 3, 2);
     savePreference(tabKey, JSON.stringify(tabs));
-    expect(ids(readTabs())).toEqual(["library", "search", "history", "queue", "more"]);
+    expect(ids(readTabs())).toEqual(["library", "search", "history", "queue", "settings"]);
   });
   it("migrates old pins: list-type pins stay, playlist, station, artist and album pins go", () => {
     savePreference(tabKey, JSON.stringify([
@@ -36,7 +40,7 @@ describe("tab bar choices", () => {
       { id: "playlist:abc", label: "Road trip" }, { id: "queue", label: "Queue" },
       { id: "station:main", label: "Main" }, { id: "album:x", label: "A", entity: {} }, { id: "more", label: "More" },
     ]));
-    expect(ids(readTabs())).toEqual(["library", "search", "queue", "more"]);
+    expect(ids(readTabs())).toEqual(["library", "search", "queue", "settings"]);
     savePreference(tabKey, JSON.stringify([{ id: "library" }, { id: "playlists", label: "Playlists" }]));
     expect(readTabs()).toBe(defaults);
   });

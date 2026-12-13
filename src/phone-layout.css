@@ -547,15 +547,15 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > main:has(.playlist-pinned-tools) > header .header-new-playlist { display: none; }
 .app-shell.phone .phone-page-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 12px; }
 /* Long playlist and station names wrap inside the row; the count stays visible at the right. */
-.app-shell.phone .phone-page-list button > span { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.app-shell.phone .phone-page-list button > small { flex: none; }
-.app-shell.phone .phone-page-list button {
+.app-shell.phone .phone-page-list > button > span { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.app-shell.phone .phone-page-list > button > small { flex: none; }
+.app-shell.phone .phone-page-list > button {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   width: 100%; padding: 12px; background: transparent; text-align: left;
   border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none;
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
-.app-shell.phone .phone-page-list button:first-child { color: var(--accent); }
+.app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
 .app-shell.phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;
   padding: 16px 20px calc(12px + env(safe-area-inset-bottom, 0px)); max-height: 85dvh;
@@ -771,6 +771,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
 .app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }
+.app-shell.phone > .phone-notice.failed-notice { display: flex; align-items: center; left: 10px; right: 10px; padding: 0; overflow: hidden; }
+.app-shell.phone > .phone-notice.failed-notice .failed-notice-open { flex: 1; min-height: 44px; background: none; border: 0; color: inherit; text-align: left; padding: 0 14px; }
+.app-shell.phone > .phone-notice.failed-notice .failed-notice-close { min-width: 44px; min-height: 44px; background: none; border: 0; color: inherit; }
 
 /* ---- Library album/artist LIST rows: 60px rows, 48px art, title + one ellipsised line, trailing menu ------------ */
 .app-shell.phone .library-browser .entity-list { gap: 2px; }
@@ -852,3 +855,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
     inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + env(safe-area-inset-left, 0px));
   }
 }
+/* Party settings inside Settings → Share on network: rows, not centred columns. */
+.app-shell.phone .party-panel { font-size: 15px; gap: 4px; }
+.app-shell.phone .party-panel label { display: flex; flex-direction: row; align-items: center; justify-content: space-between; text-align: left; gap: 12px; min-height: 48px; margin: 0; }
+.app-shell.phone .party-panel label > select { flex: 0 1 50%; width: auto; }
+.app-shell.phone .party-panel input[type="checkbox"] { flex: none; order: 2; }
+.app-shell.phone .party-panel h4 { font-size: 15px; }

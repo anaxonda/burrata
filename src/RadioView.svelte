@@ -13,6 +13,8 @@
   import TrackList from "./TrackList.svelte";
   import StationArtwork from "./StationArtwork.svelte";
   import PhoneListRow from "./PhoneListRow.svelte";
+  import StationLogo from "./StationLogo.svelte";
+  import { directStationLogo } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
   import ActionMenu from "./ActionMenu.svelte";
@@ -269,7 +271,7 @@
       .map(({ item }) => item);
   });
   const selectedStationWebsite = $derived(selectedStation?.homepageUrl || (["main", "mellow", "rock", "global"].includes(selectedStation?.id ?? "") ? selectedStation?.sourceUrl : "") || "");
-  const originalStationFavicon = $derived(selectedStation?.faviconUrl || selectedStation?.favicon || "");
+  const originalStationFavicon = $derived(directStationLogo(selectedStation?.faviconUrl || selectedStation?.favicon));
   const artworkIdentity = $derived(selectedStation ? JSON.stringify([selectedStation.id, selectedStation.streamUrl, originalStationFavicon, selectedStation.homepageUrl]) : "");
   let recoveredArtwork = $state<Record<string, string>>({});
   const artworkRequests = new Set<string>();
@@ -626,7 +628,7 @@
     {#each stations as station (station.id)}
       {#if isPhone()}
       <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
-        {#snippet art()}{#if station.faviconUrl || station.favicon}<img src={station.faviconUrl || station.favicon || ""} alt="" loading="lazy" />{:else}♫{/if}{/snippet}
+        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} />{/snippet}
       </PhoneListRow>
       {:else}
       <button class="station-card" class:active={selectedStationId === station.id} aria-pressed={selectedStationId === station.id} onclick={() => void chooseStation(station)}>

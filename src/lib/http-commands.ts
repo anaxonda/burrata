@@ -172,6 +172,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
   inspect_candidate: { tool: "inspect_audio_source", shape: "result", result: field("candidate") },
   cancel_download: { tool: "cancel_download", shape: "exact" },
   retry_download: { tool: "retry_download", shape: "exact" },
+  remove_download_job: { tool: "remove_download_job", shape: "exact" },
   // The tools wrap the stations in `{stations}`; the UI reads the array.
   get_radio_stations: { tool: "list_radio_stations", shape: "adapted", result: field("stations") },
   search_radio_stations: { tool: "search_radio_stations", shape: "adapted", result: field("stations") },

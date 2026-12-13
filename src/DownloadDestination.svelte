@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inAndroidApp } from "./lib/android-app";
   import { destinationAvailability, offersDestinationChoice, type DownloadDestination } from "./lib/server-downloads";
 
   let {
@@ -17,7 +18,7 @@
     <label><input type="radio" {name} value="server" bind:group={value} /> The server</label>
   </fieldset>
 {:else if availability.server}
-  <p class="download-destination-note" role="note">This download runs on the server and is added to its library.</p>
+  <p class="download-destination-note" role="note">{inAndroidApp() ? "This download is saved to your library on this phone." : "This download runs on the server and is added to its library."}</p>
 {/if}
 
 <style>

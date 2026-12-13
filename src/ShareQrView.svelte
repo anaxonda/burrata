@@ -132,7 +132,7 @@
       {role === "party" ? "Scan to join: search and add tracks to the queue, within the limits you set." : "Scan this with the other device, or type the number there."}
     </p>
     <div class="share-qr-code" class:expired>
-      {#if invite.qrSvg}{@html invite.qrSvg}{:else if browserPending}<p>Preparing the browser certificate. The code below works for the Burrata app now.</p>{:else}<p>Browser sharing needs a reachable DNS or .local name. Check the certificate in sharing settings.</p>{/if}
+      {#if invite.qrSvg}{@html invite.qrSvg}{:else if browserPending}<p>Preparing the browser certificate. The code below works for the Burrata app now.</p>{:else}<p>No network address was found for this device. Connect to a network and try again.</p>{/if}
       {#if expired}<div class="share-qr-expired">Expired</div>{/if}
     </div>
     {#if role === "owner"}<p class="share-qr-code-text"><strong data-testid="share-code">{invite.display}</strong></p>{/if}

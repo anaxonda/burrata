@@ -28,10 +28,14 @@ cpal = { path = "../src-tauri/vendor/cpal" }
 burrata-core = { path = "../crates/burrata-core" }
 burrata-providers = { path = "../crates/burrata-providers" }
 burrata-daemon = { path = "../crates/burrata-daemon" }
+burrata-service = { path = "../crates/burrata-service" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 log = "0.4"
 android_logger = "0.14"
+libc = "0.2"
+jni = "0.21"
+ndk-context = "0.1"
 
 [workspace]
 
@@ -49,5 +53,7 @@ opt-level = 1
 debug = 0
 
 [profile.release]
-strip = "debuginfo"
-lto = "thin"
+strip = "symbols"
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

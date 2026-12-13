@@ -8419,6 +8419,13 @@ async fn enqueue_download(
         .await
 }
 #[tauri::command]
+async fn remove_download_job(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    state
+        .store
+        .delete_failed_job(&job_id)
+        .map_err(|e| e.to_string().into())
+}
+#[tauri::command]
 async fn cancel_download(state: State<'_, AppState>, job_id: String) -> Result<()> {
     state.acquisition.cancel(&job_id).await
 }
@@ -10834,6 +10841,7 @@ pub fn run() {
             queue_download_watch,
             control_download_watch,
             cancel_download,
+            remove_download_job,
             retry_download,
             list_jobs,
             get_settings,

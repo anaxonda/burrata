@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
+  import PhoneListRow from "./PhoneListRow.svelte";
+  import StationLogo from "./StationLogo.svelte";
+  import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
     startupWarning?: string;
     startupBackupReads?: BackupStartupReads;
@@ -6,8 +10,11 @@
   let kioskOpen = $state(typeof location !== "undefined" && isKioskHash(location.hash));
   $effect(() => {
     const sync = () => (kioskOpen = isKioskHash(location.hash));
+    // Settings opens the party screen with an event: changing the URL would push a history entry that Back mistakes for a page step.
+    const open = () => (kioskOpen = true);
     window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
+    window.addEventListener("burrata:open-kiosk", open);
+    return () => { window.removeEventListener("hashchange", sync); window.removeEventListener("burrata:open-kiosk", open); };
   });
   import { beginBackupStartupReads, type BackupStartupReads } from "./lib/backup-startup-reads";
   import { autoPage } from "./lib/auto-page";
@@ -220,6 +227,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import NetworkShareSettings from "./NetworkShareSettings.svelte";
   import AndroidRemoteConnect from "./AndroidRemoteConnect.svelte";
   import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
+  import SettingsIcon from "./SettingsIcon.svelte";
+  import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
+  import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
   import PartyKiosk from "./PartyKiosk.svelte";
   import { partyTool, type PartyHostState } from "./lib/party";
@@ -252,6 +262,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PortablePlaylist from "./PortablePlaylist.svelte";
   import PortableHistory from "./PortableHistory.svelte";
   import SettingRow from "./SettingRow.svelte";
+  import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
   import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
@@ -441,7 +452,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PhoneTabSettings from "./PhoneTabSettings.svelte";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
-  import { armPageBack, installBackStack, pushLayer } from "./lib/back-stack";
+  import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
@@ -1100,7 +1111,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
-    if (webDevice.active && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (webDevice.active && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     return items;
   });
   function readLayoutWidth(kind: "sidebar" | "info", fallback: number) {
@@ -7781,6 +7792,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         persistedMusicDirectory = targetDirectory;
       }
       if (capabilities().tauri) settings = latestSettings;
+      requestBatteryExemptionIfNeeded();
       const job = await deviceCall<DownloadJob>("enqueue_download", {
         request: {
           chapterIds: splitChapters ? selectedChapterIds : null,
@@ -8654,17 +8666,22 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const station = playingRadioStation;
     // Resolved whenever a station plays: full screen uses it as the cover and the
     // mini player falls back to it when the listed favicon fails.
-    if (!station || !desktop()) return;
+    if (!station) return;
     if (untrack(() => radioLargeArtwork?.stationId === station.id)) return;
     const stationId = station.id;
     radioLargeArtwork = { stationId, url: null };
-    void call<string | null>("resolve_radio_station_artwork_large", { stationId }).then(url => {
-      if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
-    }).catch(() => {});
+    // A larger image when the station has one, else its regular logo (both resolved by the host, so a
+    // plain-http logo still shows); the player draws a placeholder only when neither exists.
+    void call<string | null>("resolve_radio_station_artwork_large", { stationId })
+      .then(url => (typeof url === "string" && url.startsWith("data:image/") ? url : resolveStationLogo(stationId)))
+      .catch(() => resolveStationLogo(stationId))
+      .then(url => {
+        if (radioLargeArtwork?.stationId === stationId) radioLargeArtwork = { stationId, url: typeof url === "string" && url.startsWith("data:image/") ? url : null };
+      }).catch(() => {});
   });
   const radioStationCover = $derived(playingRadioStation && radioLargeArtwork?.stationId === playingRadioStation.id && !currentRadioSong?.artworkUrl && !activeDetectedArtwork
     && !((playingTrack?.provenance as { radioMetadata?: { artworkUrl?: string | null } } | undefined)?.radioMetadata?.artworkUrl)
-    ? radioLargeArtwork.url : null);
+    ? radioCover({ stationLogo: radioLargeArtwork.url }) : null);
   const playingRadioStationName = $derived.by(() => {
     if (!liveRadioPlayback) return "";
     const provenance = playingTrack?.provenance as {radioStationName?:string} | undefined;
@@ -8677,7 +8694,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       providerId: station.id,
       title: station.name,
       artist: station.provider === "radio_paradise" ? "Radio Paradise" : "Internet radio",
-      artworkUrl: station.faviconUrl ?? undefined,
+      artworkUrl: directStationLogo(station.faviconUrl) || undefined,
       sourceUrl: station.homepageUrl ?? station.sourceUrl,
       favorite: false,
       provenance: { stationId: station.id, radioStreamUrl: station.streamUrl, sourceKind: "radio" },
@@ -9352,9 +9369,19 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
             // An exhausted budget can omit a folder or report only a prefix.
             const dismissals = report.budgetExhausted ? previous : reconcileMissingRootDismissals(observed, previous);
             if (!report.budgetExhausted) saveMissingRootDismissals(localStorage, dismissals);
+            // A folder without a usable name (web sessions hide host paths) cannot be located or remembered.
             missingLibraryRoots = [...observed.values()]
-              .filter(root => root.triggered && shouldShowMissingRootNotice(root.root, root, dismissals))
+              .filter(root => root.triggered && root.root.trim() !== "" && shouldShowMissingRootNotice(root.root, root, dismissals))
               .sort((a, b) => Number(b.isConfiguredRoot) - Number(a.isConfiguredRoot) || b.missingCount - a.missingCount);
+            // "Notice only the first time": remember each folder as soon as its notice is shown, so a
+            // later launch repeats it only when more files have gone missing.
+            if (!report.budgetExhausted) {
+              let remembered = dismissals;
+              for (const shown of missingLibraryRoots) {
+                if (!remembered[shown.root]) remembered = recordMissingRootDismissal(shown.root, shown, remembered, false);
+              }
+              if (remembered !== dismissals) saveMissingRootDismissals(localStorage, remembered);
+            }
           })
           .catch(() => {});
         void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
@@ -10336,8 +10363,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   import { edgeSwipeBack, motionKind, playPageMotion, slideOutPage } from "./lib/phone-motion";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
-  type PhoneTabId = "library" | "search" | "more";
-  let phoneSheetMode = $state<"more" | "playlists">("more");
+  type PhoneTabId = "library" | "search" | "settings";
+  let phoneSheetMode = $state<"more" | "playlists">("playlists");
   let lastPhoneTab = $state<PhoneTabId>("library");
   let phoneTabs = $state<PhoneTab[]>(defaults);
   let phoneSection = $state<Section>("playlists");
@@ -10347,7 +10374,6 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   /** Phone Library tab: the section list is the tab's first page; sections open above it. The section underneath stays mounted, so its scroll is kept. */
   let phoneHome = $state(true);
   let pinPage = $state<PhoneTab | null>(null);
-  let shareIndicator = $state<ReturnType<typeof ShareIndicator>>();
   let sharing = $state<"off" | "sharing" | "party">("off");
   const webDownloads = $derived(Boolean(serverClient()) && !capabilities().tauri);
   const runningDownloads = $derived(webDownloads
@@ -10356,7 +10382,25 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   const failedDownloads = $derived(webDownloads
     ? serverDownloads.items.filter(item => item.phase === "failed" || item.phase === "partial")
     : jobs.filter(job => job.state === "failed"));
-  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "more"
+  let seenFailures = $state(loadSeenFailures());
+  const failedIds = $derived(failedDownloads.map((job) => String(job.id)));
+  const failedNoticeIds = $derived(unseenFailures(failedIds, seenFailures));
+  function markFailuresSeen(ids: readonly string[]) {
+    if (!ids.length) return;
+    seenFailures = new Set([...seenFailures, ...ids]);
+    saveSeenFailures(seenFailures);
+  }
+  async function openFailedDownloads() {
+    markFailuresSeen(failedNoticeIds);
+    await phoneOpen("library", () => openHomeSection("downloaded"));
+  }
+  $effect(() => {
+    const ids = failedNoticeIds;
+    if (!ids.length) return;
+    const timer = setTimeout(() => markFailuresSeen(ids), FAILED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  });
+  const phoneViewTab = $derived<PhoneTabId | null>(view === "search" ? "search" : view === "settings" ? "settings"
     : ["library","directory-browser","radio","history","favorites","collections","downloads"].includes(view) ? "library" : null);
   const phoneRoot = $derived.by((): Section | null => {
     if (view === "history") return "history";
@@ -10370,7 +10414,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   });
   const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
   $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
-  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
+  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", works: "♬", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
   /** Open a section from the Library list; Back returns to the list. */
   async function openHomeSection(id: Section) {
     if (id === "downloaded" && webDownloads) { openPlayerPanel("downloads"); return; }
@@ -10389,7 +10433,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     if (view === "favorites" || view === "collections" || (view === "charts" && activeBrowserImport)) return { id: "playlist:" + (view === "favorites" ? "favorites" : view === "charts" ? activeBrowserImport!.collectionId : collectionId), label: pageHeading };
     return null;
   });
-  const phoneTab = $derived(phoneMoreOpen ? (phoneSheetMode === "more" ? "more" : "library")
+  const phoneTab = $derived(phoneMoreOpen ? "library"
     : phoneTabs.find(tab => tab.id === phonePage?.id)?.id ?? phoneViewTab ?? lastPhoneTab);
   $effect(() => { if (phoneViewTab) lastPhoneTab = phoneViewTab; });
   function setPhoneTabs(next: PhoneTab[]) {
@@ -10435,14 +10479,17 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     });
   });
   async function phoneSettings(category: SettingsCategory = "general", target?: string) {
-    await phoneOpen("more", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
+    await phoneOpen("settings", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
   }
-  function phoneSharing(startParty = false) {
+  /** The one place sharing and parties are controlled: Settings → Share on network. */
+  function openShareSettings() {
     if (showFullNowPlaying) closePhonePlayer();
-    if (sharing !== "off" && shareIndicator) shareIndicator.showSharing(startParty && sharing === "sharing");
-    else if (capabilities().tauri || inAndroidApp()) void phoneSettings("general", "network-share-toggle");
-    else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
+    if (capabilities().tauri || inAndroidApp()) {
+      if (phone) void phoneSettings("general", "network-share-toggle");
+      else void navigate("settings").then(() => openSettingsCategory("general", "network-share-toggle"));
+    } else setNotice("Enable Share on network in Burrata on the host to share or start a party.");
   }
+  const phoneSharing = (_startParty = false) => openShareSettings();
   async function openPin(id: string) {
     if (sectionIds.includes(id as Section)) await openSection(id as Section, false);
   }
@@ -10468,11 +10515,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   }
   async function selectPhoneTab(tab: string) {
     if (restoringRoute) return;
-    if (tab === "more") {
+    if (tab === "settings") {
+      phoneMoreOpen = false;
+      if (showFullNowPlaying) showFullNowPlaying = false;
       if (showQueue || showPlayingInfo) openPlayerPanel(null);
-      const same = phoneMoreOpen && phoneSheetMode === tab;
-      phoneSheetMode = tab;
-      phoneMoreOpen = !same;
+      if (untrack(() => view) === "settings" && scrollPhoneTabToTop()) return;
+      await phoneSettings();
       return;
     }
     const wasOpen = phoneMoreOpen;
@@ -10567,6 +10615,15 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     const action = pullToRefresh(main, { onRefresh: refreshCurrentList, enabled: () => !phoneMoreOpen && !showFullNowPlaying && (view === "library" || view === "history" || view === "collections" || view === "favorites") });
     return () => action.destroy();
   });
+  /** Back from a tab's first page: Settings returns to the tab it was opened from; other tabs have nothing behind them. */
+  const canPageBack = $derived(backRoutes.length > 0 || (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
+  async function pageBack(): Promise<void> {
+    if (backRoutes.length) { await travelRoute("back"); return; }
+    if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
+    else if (phone && phoneViewTab === "library") await selectPhoneTab("library");
+  }
+  let lastBeforeSettings = $state<"library" | "search">("library");
+  $effect(() => { if (phoneViewTab === "library" || phoneViewTab === "search") lastBeforeSettings = phoneViewTab; });
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
@@ -10574,6 +10631,8 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       return pushLayer(close);
     });
   }
+  function closeKiosk() { kioskOpen = false; if (isKioskHash(location.hash)) location.hash = ""; }
+  backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
@@ -10582,9 +10641,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   backLayer(() => showFullNowPlaying && phonePanel !== null, () => selectPhonePanel(null));
   $effect(() => {
     if (!phone) return;
-    installBackStack({ canGoBack: () => backRoutes.length > 0 && !restoringRoute, goBack: () => void travelRoute("back") });
+    installBackStack({ canGoBack: () => canPageBack && !restoringRoute, goBack: () => void pageBack() });
   });
-  $effect(() => { if (phone && backRoutes.length) armPageBack(); });
+  $effect(() => { if (phone && canPageBack) armPageBack(); });
   // Phone page motion: pages push in from the right, Back pops, tab switches cross-fade. Only the page container animates.
   let motionPrevious: { key: string; tab: string | null; depth: number } | null = null;
   let swipedBack = false;
@@ -10610,14 +10669,14 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       release = await slideOutPage(document.querySelector<HTMLElement>("main#main-content"));
       swipedBack = true; setTimeout(() => { swipedBack = false; }, 800);
     }
-    try { await travelRoute("back"); } finally { requestAnimationFrame(() => requestAnimationFrame(release)); }
+    try { await pageBack(); } finally { requestAnimationFrame(() => requestAnimationFrame(release)); }
   }
   // Swipe from the left edge to go Back; the page follows the finger and returns if released early.
   $effect(() => {
     if (!phone || startupPending) return;
     return edgeSwipeBack(() => document.querySelector<HTMLElement>("main#main-content"), {
       enabled: () => backRoutes.length > 0 && !restoringRoute && !phoneMoreOpen && !showFullNowPlaying && !phoneToolsOpen && !pinPage && !document.querySelector("dialog[open]"),
-      onCommit: () => { swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
+      onCommit: () => { if (!claimPageStep()) return; swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
     });
   });
   $effect(() => { if (!phone) { phoneMoreOpen = false; phoneToolsOpen = false; pinPage = null; } });
@@ -10728,7 +10787,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
     onPlaylist={(id) => { if (id === DOWNLOADS_PLAYLIST_ID && webDownloads) { openPlayerPanel("downloads"); void refreshJobs(); } else void phoneOpen("library", () => openPlaylist(id)); }} onPlaylistContext={(id, event) => { const collection = namedCollections.find(item => item.id === id)??(["favorites","history"].includes(id)?{id,name:sidebarLayout.names?.[id]??(id==="favorites"?"Liked Songs":"History"),trackCount:0}:null); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }} onSource={(source) => source === "spotify" || source === "youtube" ? void searchProviderPlaylists(source) : void browseProviderCharts(source)}
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
-    onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("more", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
+    onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
   <main id="main-content" data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#if workspaceTabs.length > 1}
@@ -10737,21 +10796,21 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     {/if}
     {#key activeWorkspaceTab}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
-      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !backRoutes.length} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot}
         <div class="phone-library-heading">
           <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
-          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
+          {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         </div>
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
-        {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator bind:this={shareIndicator} onMode={mode => sharing = mode} />
+        {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator onMode={mode => sharing = mode} onOpen={openShareSettings} />
         {/if}
-        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}>⚙</button>{/if}
-        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={() => { location.hash = ""; }} />{/if}
+        {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
+        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
@@ -10895,7 +10954,9 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       <section class="phone-page-list" aria-label="Radio stations">
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations as station (station.id)}
-          <button onclick={() => selectRadioStation(station)}><span>{station.name}</span></button>
+          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)}>
+            {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} />{/snippet}
+          </PhoneListRow>
         {/each}
       </section>
     {:else if view === "artist"}
@@ -11104,8 +11165,10 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         <section class="settings-group" aria-labelledby="download-save-settings-title">
           <h2 id="download-save-settings-title">Save to</h2>
           <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
-            <input id="music-directory-setting" aria-label="Music folder" bind:value={settings.musicDirectory} placeholder="/home/you/Music/DJ" onchange={saveMusicDirectory} onkeydown={(event) => { if (event.key === "Enter") saveMusicDirectory(); }} />
-            {#if supports("choose_music_directory")}<button disabled={busy>0} onclick={()=>void chooseMusicDirectory()}>Choose…</button>{/if}
+            <FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
+              nativeCommand={supports("choose_music_directory") ? () => call<string | null>("choose_music_directory") : undefined}
+              onPick={(path) => { settings.musicDirectory = path; if (supports("choose_music_directory")) { persistedMusicDirectory = path; setNotice("Music folder saved."); } else saveMusicDirectory(); }}
+              onTyped={(path) => { settings.musicDirectory = path; saveMusicDirectory(); }} />
           </SettingRow>
           <SettingRow label="Moved library folder" hint="Relink database paths when downloaded files already moved to another folder.">
             {#if supports("pick_directory")}<button type="button" disabled={busy>0} onclick={() => void startRelocateMovedFolder(settings.musicDirectory)}>Relink moved folder…</button>{/if}
@@ -11921,6 +11984,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
         <DownloadDestination bind:value={downloadDestination} />
+        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{error}</p>{/if}
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
         <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
@@ -11998,12 +12062,12 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
         {#if !settings.musicDirectory}<button onclick={() => { downloadTrack = null; void navigate("settings"); }}>Open Settings</button>{/if}{/if}
         <footer>
           <button onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>Cancel</button>
-          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? "Download on the server" : "Download"}</button>
+          <button class="primary" disabled={!downloadCandidate || downloadSubmitting || downloadCandidate.permission === "restricted" || (splitChapters && !focusedDownloadChapterId && !selectedChapterIds.length)} onclick={() => void queueDownloadChoice()}>{downloadDestination === "server" ? (inAndroidApp() ? "Download" : "Download on the server") : "Download"}</button>
         </footer>
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
+  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onRemove={(jobId) => void run(async () => { await call("remove_download_job", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#snippet playerPanel()}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->
@@ -12114,17 +12178,11 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
   {#if phone}
     <div class="phone-offer"><WebOfferBanner {phone} /></div>
     {#if !phoneNowPlaying && !phoneMoreOpen && !showPlaybackError}
-      {#if failedDownloads.length}
-        <button class="phone-notice" disabled={Boolean(busy)} onclick={() => void run(async () => {
-          for (const job of failedDownloads) {
-            try {
-              if ("phase" in job) await serverDownloads.retry(job);
-              else await call("retry_download", { jobId: job.id });
-            }
-            catch { setNotice("Some downloads could not be retried."); }
-          }
-          if (!webDownloads) await refreshJobs(true);
-        })}>{failedDownloads.length} {webDownloads ? (failedDownloads.length === 1 ? "download" : "downloads") : (failedDownloads.length === 1 ? "track" : "tracks")} failed · Retry</button>
+      {#if failedNoticeIds.length}
+        <div class="phone-notice failed-notice" role="status" data-testid="failed-download-notice">
+          <button type="button" class="failed-notice-open" onclick={() => void openFailedDownloads()}>{failedNoticeIds.length} {failedNoticeIds.length === 1 ? "download" : "downloads"} failed · View</button>
+          <button type="button" class="failed-notice-close" aria-label="Dismiss" onclick={() => markFailuresSeen(failedNoticeIds)}>✕</button>
+        </div>
       {:else if ytSupport?.updateAvailable && view !== "settings"}
         <button class="phone-notice" onclick={() => void phoneSettings("advanced", "release-setup-title")}>Update ready</button>
       {/if}
@@ -12276,7 +12334,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
       {#if !phoneNowPlaying && barShows("info")}<button title="Track details" aria-label="Show track details" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
       {#if phoneNowPlaying}
         <PhoneOutput output={webDevice.active?.guest ? undefined : webDevice.active?.player.output}
-          browser={capabilities().web} {sharing} onSharing={phoneSharing} />
+          browser={capabilities().web} />
       {/if}
       {#if playbarLayout !== "wide" || playbarOverflowItems.length}
         <PlayerOverflowMenu items={playbarOverflowItems}

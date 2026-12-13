@@ -3249,6 +3249,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "ui_list_library_entities",
     "ui_list_tracks_page",
     "wait_for",
+    "poll_radio_station",
+    "identify_radio_station",
 ];
 
 /// Tools that change app state; refused client-side under `--read-only`.

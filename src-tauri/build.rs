@@ -267,6 +267,7 @@ const COMMANDS: &[&str] = &[
     "queue_download_watch",
     "control_download_watch",
     "cancel_download",
+    "remove_download_job",
     "retry_download",
     "list_jobs",
     "get_settings",

@@ -161,6 +161,7 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   inspect_candidate: { track, candidate: { id: "youtube:abc", provider: "youtube" } },
   cancel_download: { jobId: "j1" },
   retry_download: { jobId: "j1" },
+  remove_download_job: { jobId: "j1" },
   search_radio_stations: { query: "jazz", country: null, tag: "jazz", limit: 20 },
 };
 
