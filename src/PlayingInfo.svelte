@@ -435,7 +435,7 @@ import { trackSource } from "./lib/source-link";
     </div>
 
     {#if bookmarksContext && bookmarkCount}
-      <section class="track-bookmarks-summary" aria-label="Bookmarks"><dl><div><dt>Bookmarks</dt><dd><button type="button" class="artist-link" onclick={() => bookmarksContext.open(track)}>{bookmarkCount} on this track</button></dd></div></dl></section>
+      <section class="track-bookmarks-summary" aria-label="Bookmarks"><dl><div><dt>Bookmarks</dt><dd><button type="button" class="bookmarks-open" onclick={() => bookmarksContext.open(track)}>{bookmarkCount} on this track ›</button></dd></div></dl></section>
     {/if}
     {#if librarySummary}
       <section class="track-library-summary" aria-label="Library and listening activity">
@@ -612,6 +612,7 @@ import { trackSource } from "./lib/source-link";
   .hero-copy { min-width: 0; }
   .hero-copy .eyebrow { margin-bottom: 6px; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
+  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
   .artist-link { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 2px 0; overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; background: transparent; color: var(--accent); text-align: left; font-size: 15px; }
   .unknown-artist { margin:2px 0; color:var(--muted); font-size:13px; }
   .track-version { margin: 0 0 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }

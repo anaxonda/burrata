@@ -30,7 +30,8 @@
   onMount(() => { void load(); });
   async function remove(bookmark: TrackBookmark) {
     await onDelete(bookmark);
-    items = items.filter(item => item.id !== bookmark.id);
+    // Re-read the list: a refused delete must not look like it worked.
+    await load();
   }
   async function save(bookmark: SeekBookmarkMarker, name: string, note: string) {
     await onSave(bookmark, name, note);
