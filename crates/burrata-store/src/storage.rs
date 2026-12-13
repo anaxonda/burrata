@@ -8779,10 +8779,10 @@ impl Store {
                 .any(|text| burrata_core::text_fold::search_fold(text).contains(&query))
             });
         }
-        let text_key = |text: Option<&str>| {
+        fn text_key(text: Option<&str>) -> Option<String> {
             text.map(burrata_core::text_fold::search_fold)
                 .filter(|value| !value.is_empty())
-        };
+        }
         type Key = fn(&Track) -> Option<String>;
         let sortable: [(&str, Key); 5] = [
             ("title", |t| text_key(Some(&t.title))),
@@ -8793,10 +8793,15 @@ impl Store {
                     .filter(|d| d.is_finite())
                     .map(|d| format!("{:020.3}", d))
             }),
-            ("releaseDate", |t| t.release_date.clone().filter(|d| !d.is_empty())),
+            ("releaseDate", |t| {
+                t.release_date.clone().filter(|d| !d.is_empty())
+            }),
         ];
         for (field, key) in &sortable {
-            sort_availability.insert((*field).to_owned(), matches.iter().any(|t| key(t).is_some()));
+            sort_availability.insert(
+                (*field).to_owned(),
+                matches.iter().any(|t| key(t).is_some()),
+            );
         }
         for field in ["dateAdded", "bpm", "key", "plays", "views"] {
             sort_availability.insert(field.to_owned(), false);
@@ -8808,7 +8813,13 @@ impl Store {
             let descending = direction == Some("desc");
             // Rows without the field always sort last.
             matches.sort_by(|a, b| match (key(a), key(b)) {
-                (Some(a), Some(b)) => if descending { b.cmp(&a) } else { a.cmp(&b) },
+                (Some(a), Some(b)) => {
+                    if descending {
+                        b.cmp(&a)
+                    } else {
+                        a.cmp(&b)
+                    }
+                }
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,

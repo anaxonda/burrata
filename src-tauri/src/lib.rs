@@ -9637,7 +9637,10 @@ async fn list_artist_local_assets_page(
                 availability.as_deref(),
                 provider.as_deref(),
             )?;
-            let items: Vec<_> = items.into_iter().map(|track| serde_json::json!({"track": track})).collect();
+            let items: Vec<_> = items
+                .into_iter()
+                .map(|track| serde_json::json!({"track": track}))
+                .collect();
             return Ok(serde_json::json!({
                 "items": items, "total": total, "limit": limit.clamp(1, 200),
                 "offset": offset, "sortAvailability": sort_availability,

@@ -649,16 +649,22 @@ mod tests {
             .set_note("work", work, "Cello Suite 1", "about the work", None)
             .unwrap();
         store
-            .set_note("work_recording", &recording, "Anna", "about this recording", None)
+            .set_note(
+                "work_recording",
+                &recording,
+                "Anna",
+                "about this recording",
+                None,
+            )
             .unwrap();
-        assert!(store
-            .set_note("work", work, "", "x", Some(1.0))
-            .is_err());
+        assert!(store.set_note("work", work, "", "x", Some(1.0)).is_err());
         assert_eq!(
             store.get_note("work", work).unwrap().unwrap().body,
             "about the work"
         );
-        let listed = store.list_notes(Some("work_recording"), None, 50, 0).unwrap();
+        let listed = store
+            .list_notes(Some("work_recording"), None, 50, 0)
+            .unwrap();
         assert_eq!(listed.total, 1);
         assert_eq!(listed.items[0].target_key, recording);
         assert!(store.delete_note("work", work).unwrap());
@@ -686,9 +692,11 @@ mod tests {
         initialize(&conn).unwrap();
         initialize(&conn).unwrap();
         let (body, position): (String, Option<f64>) = conn
-            .query_row("SELECT body,position_seconds FROM notes WHERE id='n1'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT body,position_seconds FROM notes WHERE id='n1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!((body.as_str(), position), ("keep me", Some(3.5)));
         conn.execute(

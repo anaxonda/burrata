@@ -10973,7 +10973,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
         </div>
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
-        <header class="phone-playlists-header"><h2>Playlists</h2><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        <header class="phone-playlists-header"><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
         {@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}
         {@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}
         {#each ownCollections.filter(item => !importedIds.has(item.id)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}

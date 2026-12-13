@@ -13941,6 +13941,16 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  it("shows a complete Playlists page: + in the header, no sidebar sheet button, a menu on every row", async () => {
+    await mountPhone();
+    await openHome("Playlists");
+    const page = document.querySelector('[aria-label="Playlists"].phone-page-list')!;
+    expect(page).not.toBeNull();
+    expect(page.textContent).not.toContain("Manage playlists and sources");
+    expect(page.querySelector('button[aria-label="New playlist"]')).not.toBeNull();
+    for (const name of ["Liked Songs", "History"]) expect(page.querySelector(`button[aria-label="More actions for ${name}"]`)).not.toBeNull();
+    expect(document.querySelector(".sheet-playlists.drawer-open")).toBeNull();
+  });
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();
     expect(document.querySelector('[aria-label="Library section"]')).toBeNull();

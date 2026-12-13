@@ -157,12 +157,17 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                         )
                     })
                     .await?;
-                    let items: Vec<Value> = items.into_iter().map(|track| json!({"track": track})).collect();
+                    let items: Vec<Value> = items
+                        .into_iter()
+                        .map(|track| json!({"track": track}))
+                        .collect();
                     Ok(
                         json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}),
                     )
                 }
-                _ => Err(CommandError::invalid_argument("scope must be local or library")),
+                _ => Err(CommandError::invalid_argument(
+                    "scope must be local or library",
+                )),
             }
         }
         "list_release_owned_tracks" => {

@@ -830,6 +830,36 @@ mod tests {
     }
 
     #[test]
+    fn work_and_recording_notes_go_through_the_shared_tools() {
+        let (_dir, store, _track) = store_with_track();
+        let work = json!({"kind":"work","workKey":"rachmaninoff|c:op 18","label":"Piano Concerto No. 2","body":"about the work"});
+        let saved = set_note_value(&store, &work).unwrap();
+        assert_eq!(saved["note"]["targetKind"], "work");
+        assert_eq!(saved["note"]["level"], "Work");
+        let recording = json!({"kind":"work_recording","workKey":"rachmaninoff|c:op 18","recordingKey":"[\"\",[\"fedorova\"]]","body":"this recording"});
+        let saved = set_note_value(&store, &recording).unwrap();
+        assert_eq!(
+            saved["note"]["targetKey"],
+            work_recording_note_key("rachmaninoff|c:op 18", "[\"\",[\"fedorova\"]]")
+        );
+        let got = get_notes_value(
+            &store,
+            &json!({"kind":"work","workKey":"rachmaninoff|c:op 18"}),
+        )
+        .unwrap();
+        assert_eq!(got["note"]["body"], "about the work");
+        let listed = list_notes_value(&store, &json!({"kind":"work_recording"})).unwrap();
+        assert_eq!(listed["total"], 1);
+        assert!(set_note_value(&store, &json!({"kind":"work","body":"x"})).is_err());
+        let deleted = delete_note_value(
+            &store,
+            &json!({"kind":"work","workKey":"rachmaninoff|c:op 18"}),
+        )
+        .unwrap();
+        assert_eq!(deleted["deleted"], true);
+    }
+
+    #[test]
     fn queue_source_resolves_occurrences_and_drives_the_stack_after_a_reorder() {
         let (_dir, store, track) = store_with_track();
         let other = Track {
