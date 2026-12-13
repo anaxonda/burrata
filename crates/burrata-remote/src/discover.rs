@@ -347,9 +347,7 @@ pub fn tailnet_peers() -> Vec<Ipv4Addr> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -539,7 +537,10 @@ mod tests {
             vec![Ipv4Addr::new(100, 2, 2, 2), Ipv4Addr::new(100, 74, 67, 100)]
         );
         assert!(parse_tailnet_peers("not json").is_empty());
-        assert_eq!(host_ip("https://100.1.2.3:18887"), Some(Ipv4Addr::new(100, 1, 2, 3)));
+        assert_eq!(
+            host_ip("https://100.1.2.3:18887"),
+            Some(Ipv4Addr::new(100, 1, 2, 3))
+        );
         assert_eq!(host_ip("https://junco:18887"), None);
     }
 

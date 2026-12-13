@@ -3115,7 +3115,10 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
             }
             let mut args = json!({"kind": kind});
             // A bare number is searched for; anything else is a pasted link.
-            if text.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') {
+            if text
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+            {
                 args["code"] = json!(text);
             } else {
                 args["link"] = json!(text);
@@ -3132,7 +3135,11 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
             let o = parse_opts(tail, &[], &[])?;
             mutating("unlink_server", json!({"kind": kind_of(o.pos.first())?}))
         }
-        Some(other) => return Err(format!("unknown servers action {other}; use status, link or unlink")),
+        Some(other) => {
+            return Err(format!(
+                "unknown servers action {other}; use status, link or unlink"
+            ))
+        }
     })
 }
 

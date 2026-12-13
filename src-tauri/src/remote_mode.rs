@@ -501,11 +501,9 @@ fn remember_pairing_host(dir: &std::path::Path, address: &str) {
 /// Find the server showing `code`: this network, tailnet peers and the
 /// servers seen before; remember the one found.
 async fn discover_known(dir: &std::path::Path, code: &str) -> Result<Value, String> {
-    let found = burrata_service::ui_gaps::discover_pairing_host_among(
-        code,
-        known_pairing_hosts(dir),
-    )
-    .await?;
+    let found =
+        burrata_service::ui_gaps::discover_pairing_host_among(code, known_pairing_hosts(dir))
+            .await?;
     if let Some(address) = found["addresses"][0].as_str() {
         remember_pairing_host(dir, address);
     }
@@ -514,7 +512,10 @@ async fn discover_known(dir: &std::path::Path, code: &str) -> Result<Value, Stri
 
 fn link_target(dir: &std::path::Path, kind: &str) -> Result<RemoteMode, String> {
     match kind {
-        "library" => Ok(RemoteMode::with_secrets(dir.to_path_buf(), os_credential_store())),
+        "library" => Ok(RemoteMode::with_secrets(
+            dir.to_path_buf(),
+            os_credential_store(),
+        )),
         "downloads" => Ok(download_link(dir)),
         _ => Err("kind must be library or downloads".into()),
     }
