@@ -720,6 +720,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_server_link_status": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
+    },
     "get_settings": {
       "reason": "",
       "status": "supported"
@@ -867,6 +871,10 @@
     "lidarr_album_status": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
+    },
+    "link_server": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
     },
     "list_artist_local_assets_page": {
       "reason": "",
@@ -1033,14 +1041,6 @@
       "status": "supported"
     },
     "local_ownership": {
-      "reason": "",
-      "status": "supported"
-    },
-    "preview_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
-    "remove_orphaned_retag_temps": {
       "reason": "",
       "status": "supported"
     },
@@ -1212,6 +1212,10 @@
       "reason": "",
       "status": "supported"
     },
+    "preview_orphaned_retag_temps": {
+      "reason": "",
+      "status": "supported"
+    },
     "preview_portable_playlist_export": {
       "reason": "",
       "status": "supported"
@@ -1284,6 +1288,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remap_saved_server_tracks": {
+      "reason": "",
+      "status": "supported"
+    },
     "remember_track_album_choice": {
       "reason": "",
       "status": "supported"
@@ -1317,6 +1325,10 @@
       "status": "supported"
     },
     "remove_missing_track_file_record": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_orphaned_retag_temps": {
       "reason": "",
       "status": "supported"
     },
@@ -1823,6 +1835,10 @@
     "undo_relocate_assets": {
       "reason": "",
       "status": "supported"
+    },
+    "unlink_server": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
     },
     "update_paired_device": {
       "reason": "",

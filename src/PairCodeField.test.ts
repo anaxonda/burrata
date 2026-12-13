@@ -36,6 +36,17 @@ describe("typed pairing numbers", () => {
 });
 
 describe("PairCodeField", () => {
+  it("hands a pasted link to onLink instead of searching for the digits in its address", async () => {
+    const onComplete = vi.fn();
+    const onLink = vi.fn();
+    const target = render({ onComplete, onLink });
+    const link = "burrata://pair?address=https%3A%2F%2F100.74.67.100%3A18887&code=ABCDEFGH&fp=SHA256%3AAB";
+    const input = await type(target, link);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(onLink).toHaveBeenCalledExactlyOnceWith(link);
+    expect(input.value).toBe("");
+  });
+
   it("is a numeric field and pairs as soon as the eighth digit is typed", async () => {
     const onComplete = vi.fn();
     const target = render({ onComplete });

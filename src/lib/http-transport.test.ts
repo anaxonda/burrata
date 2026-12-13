@@ -335,6 +335,19 @@ describe("HttpTransport web parity commands", () => {
     expect(unchanged).toHaveBeenCalledTimes(1);
   });
 
+  it("never sends a call the token cannot use: a plain message instead of the server's scope error", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => reply(envelope({ theme: "light" })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    http.setVisibleTools(["get_settings", "get_capabilities"]);
+    await expect(http.call("save_settings", { settings: { theme: "dark" } })).rejects.toMatchObject({ code: "NOT_ALLOWED_FOR_THIS_DEVICE" });
+    expect(http.allows("update_settings")).toBe(false);
+    expect(http.allows("get_settings")).toBe(true);
+    // Only get_settings (readable) went out; update_settings was refused before any request.
+    expect(bodies(fetchMock).map((body: { name: string }) => body.name)).toEqual(["get_settings"]);
+    http.setVisibleTools(null);
+    expect(http.allows("update_settings")).toBe(true);
+  });
+
   it("refuses desktop-only commands with UNSUPPORTED_ON_WEB and reports them unsupported", async () => {
     const http = new HttpTransport({ fetch: vi.fn() });
     expect(http.supports("pick_directory")).toBe(false);

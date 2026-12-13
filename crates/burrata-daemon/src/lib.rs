@@ -186,9 +186,16 @@ pub fn default_data_dir() -> Option<PathBuf> {
 pub struct FileConfig {
     /// Listen address; a non-loopback value enables the HTTPS network listener.
     pub listen: Option<String>,
-    /// Allow remote manage-scope calls and admin-token deletions (default false).
+    /// Old switch for remote manage-scope calls. Owner devices now manage by
+    /// default, so this is still read (old files stay valid) but no longer
+    /// restricts anything: use `onlyLocalChanges` to lock the server.
     #[serde(default)]
     pub remote_manage: bool,
+    /// Server lock "Only allow changes from this machine" (default false): paired
+    /// devices, owners included, cannot call manage-scope tools; only the
+    /// machine itself can change settings and connections.
+    #[serde(default)]
+    pub only_local_changes: bool,
     /// Extra certificate names (host names or IPs).
     #[serde(default)]
     pub tls_sans: Vec<String>,
@@ -239,6 +246,12 @@ impl Default for FileConfig {
 }
 
 impl FileConfig {
+    /// Whether paired owner devices may call manage-scope tools: always, unless
+    /// the server is locked to this machine.
+    pub fn owners_may_manage(&self) -> bool {
+        !self.only_local_changes
+    }
+
     /// The TLS chain settings of the file.
     pub fn chain(&self) -> chain::ChainConfig {
         chain::ChainConfig {

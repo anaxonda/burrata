@@ -545,9 +545,9 @@
         </label>
       {/if}
       {#if scanAvailable()}<button type="button" data-testid="scan-qr" onclick={() => void scan()}>Scan the other device's QR code</button>{/if}
-      <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
+      <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} onLink={(text) => { link = text; return reviewLink(); }} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
       <label class="devices-link" data-testid="paste-link">Or paste a link (works over Tailscale or the internet)
-        <input aria-label="Pairing link" placeholder="https://…/#pair=…" bind:value={link} autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <input aria-label="Pairing link" placeholder="burrata://pair?…  or  https://…/#pair=…" bind:value={link} autocomplete="off" autocapitalize="off" spellcheck="false" />
       </label>
       <button type="button" disabled={busy || !link.trim()} onclick={() => void reviewLink()}>{reviewing ? "Check again" : "Connect"}</button>
       {#if reviewing && !reviewing.fromLink}

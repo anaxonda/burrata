@@ -578,6 +578,7 @@ mod tests {
         assert_eq!(
             capable,
             [
+                "remap_saved_server_tracks",
                 "create_playlist",
                 "add_tracks_to_playlist",
                 "move_playlist_entry",
