@@ -3510,8 +3510,10 @@ describe("saved recording navigation", () => {
     favorite.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 310, clientY: 180 }));
     await settle();
     const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Liked Songs"]')!;
-    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].map(menuActionText)).toContain("Export playlist");
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Export playlist")!.click();
+    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].map(menuActionText)).toContain("Playlist file…");
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Playlist file…")!.click();
+    await settle();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Save as file…")!.click();
     await settle();
     expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Portable playlist"]')).toBeTruthy();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Include search links for this export"]')?.checked).toBe(true);
@@ -8357,7 +8359,7 @@ describe("saved recording navigation", () => {
     expect((save[1] as {settings:Settings}).settings).toMatchObject({backgroundSourcePreparation:false,streamingFallbackEnabled:true});
   });
 
-  it("defaults the compact playback bar off and persists the general setting", async () => {
+  it("defaults the compact playback bar on and persists turning it off", async () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
@@ -8367,14 +8369,15 @@ describe("saved recording navigation", () => {
       .find((item) => item.textContent?.trim() === "General")!.click();
     await settle();
     const compact = document.querySelector<HTMLInputElement>('[aria-label="Compact playback bar"]')!;
-    expect(compact.checked).toBe(false);
+    expect(compact.checked).toBe(true);
+    expect(document.querySelector("footer.player")?.classList.contains("compact")).toBe(true);
     expect(compact.closest("label")?.textContent).toContain("Shrinks the bottom player.");
-    compact.checked = true;
+    compact.checked = false;
     compact.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     const saved = mocks.call.mock.calls.filter(([command]) => command === "save_settings").slice(-1)[0]!;
-    expect((saved[1] as { settings: Settings }).settings.compactPlaybackBar).toBe(true);
-    expect(document.querySelector("footer.player")?.classList.contains("compact")).toBe(true);
+    expect((saved[1] as { settings: Settings }).settings.compactPlaybackBar).toBe(false);
+    expect(document.querySelector("footer.player")?.classList.contains("compact")).toBe(false);
   });
 
   it("defaults provider counts on for older settings and saves the appearance toggle", async () => {
@@ -8449,7 +8452,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>("button")]
       .find((item) => item.textContent?.trim() === "Choose playlists to sync…")!.click();
     await settle();
-    const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Local playlist copy settings"]')!;
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Playlist file settings"]')!;
     const select = dialog.querySelector<HTMLSelectElement>('[aria-label="Playlist for local copy"]')!;
     select.value = "collection-full";
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -8458,14 +8461,14 @@ describe("saved recording navigation", () => {
     expect(djXml.checked).toBe(false);
     djXml.click();
     [...dialog.querySelectorAll<HTMLButtonElement>("button")]
-      .find((item) => item.textContent?.trim() === "Save playlist copy")!.click();
+      .find((item) => item.textContent?.trim() === "Save playlist file")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("set_playlist_mirror_options", {
       collectionId: "collection-full",
       options: expect.objectContaining({ included: true, includeDjXml: true }),
     });
     expect(mocks.call).toHaveBeenCalledWith("sync_playlists");
-    dialog.querySelector<HTMLButtonElement>('[aria-label="Close local playlist copy settings"]')!.click();
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Close playlist file settings"]')!.click();
 
     document.querySelector<HTMLButtonElement>('[aria-label="Library"]')!.click();
     await settle();
@@ -8490,7 +8493,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>("button")]
       .find((item) => item.textContent?.trim() === "Choose playlists to sync…")!.click();
     await settle();
-    const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Local playlist copy settings"]')!;
+    const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Playlist file settings"]')!;
     expect(dialog).not.toBeNull();
     const playlist = dialog.querySelector<HTMLSelectElement>('[aria-label="Playlist for local copy"]')!;
     playlist.value = "collection-full";
@@ -8498,7 +8501,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("get_playlist_mirror_options", { collectionId: "collection-full" });
 
-    const mediaLinks = dialog.querySelector<HTMLInputElement>('[aria-label="Include media links in this playlist copy"]')!;
+    const mediaLinks = dialog.querySelector<HTMLInputElement>('[aria-label="Include media links in this playlist file"]')!;
     expect(mediaLinks.checked).toBe(true);
     mediaLinks.checked = false;
     mediaLinks.dispatchEvent(new Event("change", { bubbles: true }));
@@ -8509,14 +8512,14 @@ describe("saved recording navigation", () => {
     expect(reset).toBeDefined();
     reset!.click();
     await settle();
-    expect(dialog.querySelector<HTMLInputElement>('[aria-label="Include media links in this playlist copy"]')?.checked).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('[aria-label="Include media links in this playlist file"]')?.checked).toBe(true);
     expect(dialog.textContent).not.toContain("This copy will contain playlist metadata only");
     [...dialog.querySelectorAll<HTMLButtonElement>("button")]
-      .find((item) => item.textContent?.trim() === "Save playlist copy")!.click();
+      .find((item) => item.textContent?.trim() === "Save playlist file")!.click();
     await settle();
     const saved = mocks.call.mock.calls.filter(([command]) => command === "set_playlist_mirror_options").slice(-1)[0]!;
     expect(saved[1]).toMatchObject({ collectionId: "collection-full", options: { included: true, includeMediaLinks: null, includeYtdlpSearch: null } });
-    dialog.querySelector<HTMLButtonElement>('[aria-label="Close local playlist copy settings"]')!.click();
+    dialog.querySelector<HTMLButtonElement>('[aria-label="Close playlist file settings"]')!.click();
     document.querySelector<HTMLButtonElement>(".library-sidebar button[aria-label='Library']")!.click();
     await settle();
     expect(document.querySelector("main h1")?.textContent).toBe("Library");
@@ -8525,10 +8528,12 @@ describe("saved recording navigation", () => {
     renderedPlaylist.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 340, clientY: 200 }));
     await settle();
     const menu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Saved Collection"]')!;
-    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].some((button) => menuActionText(button) === "Local playlist copies…")).toBe(true);
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Local playlist copies…")!.click();
+    expect([...menu.querySelectorAll<HTMLButtonElement>("button")].some((button) => menuActionText(button) === "Playlist file…")).toBe(true);
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Playlist file…")!.click();
     await settle();
-    expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Local playlist copy settings"]')).not.toBeNull();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find((button) => menuActionText(button) === "Keep a copy up to date…")!.click();
+    await settle();
+    expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Playlist file settings"]')).not.toBeNull();
   });
 
   it("saves playback preferences without saving an unfinished music-folder edit", async () => {
@@ -8569,10 +8574,10 @@ describe("saved recording navigation", () => {
     const theme = [...document.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent?.trim().startsWith("Theme"))!.querySelector("select")!;
     theme.value = "light"; theme.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const compact = document.querySelector<HTMLInputElement>('[aria-label="Compact playback bar"]')!;
-    compact.checked = true; compact.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    compact.checked = false; compact.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(mocks.call.mock.calls.filter(([command]) => command === "save_settings")).toHaveLength(1);
     releaseFirst?.(); await settle(); await settle();
-    expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: true, musicDirectory: "/saved/music" });
+    expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: false, musicDirectory: "/saved/music" });
   });
 
   it("opens the AcoustID connection from download settings", async () => {

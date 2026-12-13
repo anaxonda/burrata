@@ -790,6 +790,29 @@ async fn saved_radio_plays_redirected_aac_fmp4_vod_and_refreshes_a_live_playlist
     f.daemon.shutdown().await;
 }
 
+/// A browser signs `radio:<id>` for a saved station the server never cached
+/// as a track; the stream endpoint must still find the station.
+#[tokio::test(flavor = "multi_thread")]
+async fn uncached_saved_station_is_found_by_the_stream_endpoint() {
+    let f = fixture().await;
+    let store = &f.daemon.service.ctx.store;
+    let url = "http://127.0.0.1:9/station".to_string();
+    let stations =
+        burrata_providers::radio::add_custom_radio_station("Uncached".into(), url.clone(), store)
+            .await
+            .unwrap();
+    let station = stations.iter().find(|s| s.stream_url == url).unwrap();
+    let id = format!("radio:{}", station.id);
+    assert!(store.get_track(&id).unwrap().is_none());
+    let response = f.get(&format!("/v1/stream/{id}")).send().await.unwrap();
+    if response.status() == 404 {
+        assert!(!response.text().await.unwrap().contains("No such track"));
+    }
+    let missing = f.get("/v1/stream/radio:nonexistent").send().await.unwrap();
+    assert!(missing.text().await.unwrap().contains("No such track"));
+    f.daemon.shutdown().await;
+}
+
 // ------------------------------------------------------------- live stations
 
 /// Saves `url` as a station and returns the id of a playable radio track.

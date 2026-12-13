@@ -440,16 +440,18 @@ pub fn run_web_command(data_dir: &Path, command: &str, args: &[String]) -> Resul
             _ => text.push_str("Network-wide guest access is closed.\n"),
         }
     }
-    // The Burrata apps pin the certificate, so their payload carries the
-    // fingerprint along with the addresses and the same one-time code.
-    if let Some(app_link) = reply["appLink"].as_str() {
-        text.push_str("\nBurrata app (Settings > Connect to a Burrata server): scan this QR code or paste the line below.\n");
-        text.push_str(&qr_text(app_link)?);
-        text.push_str(&format!("{app_link}\n"));
-        if let Some(fingerprint) = reply["fingerprint"].as_str() {
-            text.push_str(&format!("Certificate fingerprint: {fingerprint}\n"));
+    // One QR and one link. With no https address to open (a loopback-only
+    // server) the app link stands in as the one link.
+    if links.is_empty() {
+        if let Some(app_link) = reply["appLink"].as_str() {
+            text.push_str(&qr_text(app_link)?);
+            text.push_str(&format!("{app_link}\n"));
         }
     }
+    // The https link also carries the certificate
+    // fingerprint (`fp`), so a Burrata app reads host, port, code and pin from
+    // it and a browser opens the page and pairs. The old `burrata://` form is
+    // still parsed but not printed.
     if let Some(urls) = reply["urls"].as_array() {
         text.push_str("Open one of:\n");
         for url in urls.iter().filter_map(Value::as_str) {
@@ -582,8 +584,9 @@ pub fn run_manage_command(data_dir: &Path, args: &[String]) -> Result<String, St
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
-    let current = file
-        .get("remoteManage")
+    // On unless the server is locked to this machine (`onlyLocalChanges`).
+    let current = !file
+        .get("onlyLocalChanges")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let wanted = match action {
@@ -605,6 +608,8 @@ pub fn run_manage_command(data_dir: &Path, args: &[String]) -> Result<String, St
         ));
     }
     file.insert("remoteManage".into(), Value::Bool(wanted));
+    // `disable` locks the server to this machine; `enable` lifts the lock.
+    file.insert("onlyLocalChanges".into(), Value::Bool(!wanted));
     let text = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
@@ -630,7 +635,11 @@ mod manage_tests {
     fn manage_enable_edits_only_remote_manage_and_status_reads_it() {
         let dir = tempfile::tempdir().unwrap();
         let run = |action: &str| run_manage_command(dir.path(), &[action.to_owned()]);
-        assert!(run("status").unwrap().contains("off"));
+        // Owner devices manage by default; nothing is locked.
+        assert!(run("status").unwrap().contains("is on"));
+        assert!(crate::FileConfig::load(dir.path())
+            .unwrap()
+            .owners_may_manage());
         std::fs::write(
             dir.path().join("daemon.json"),
             r#"{"listen":"0.0.0.0:8787","tlsSans":["nas.lan"]}"#,
@@ -644,7 +653,13 @@ mod manage_tests {
         assert!(run("enable").unwrap().contains("already on"));
         assert!(run("status").unwrap().contains("on"));
         assert!(run("disable").unwrap().contains("now off"));
-        assert!(!crate::FileConfig::load(dir.path()).unwrap().remote_manage);
+        let locked = crate::FileConfig::load(dir.path()).unwrap();
+        assert!(!locked.remote_manage && locked.only_local_changes && !locked.owners_may_manage());
+        // An old file that says remoteManage:false does not lock anything.
+        std::fs::write(dir.path().join("daemon.json"), r#"{"remoteManage":false}"#).unwrap();
+        assert!(crate::FileConfig::load(dir.path())
+            .unwrap()
+            .owners_may_manage());
         assert!(run("bogus").is_err());
         assert!(run_manage_command(dir.path(), &[]).is_err());
     }

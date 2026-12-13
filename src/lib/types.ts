@@ -398,6 +398,7 @@ export interface Settings {
   playlistMirroringEnabled?: boolean;
   djXmlTargetMusicRoot?: string;
   compactPlaybackBar?: boolean;
+  compactPlaybackBarVersion?: number;
   artistLinking?: ArtistLinkingSettings;
 }
 export interface Dependency {

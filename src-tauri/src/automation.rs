@@ -1474,6 +1474,19 @@ impl AutomationService {
 const SERVERS_NOT_READY: &str = "The app is not ready";
 
 impl burrata_service::ServerLibraryHost for AutomationService {
+    fn remap_saved<'a>(
+        &'a self,
+        provider: &'a str,
+        dry_run: bool,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .remap_saved(provider, dry_run)
+                .await
+        })
+    }
+
     fn browse(
         &self,
         provider: &str,
@@ -4716,6 +4729,7 @@ impl AutomationService {
                 .this
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::LibraryBackfillHost>),
+            source_slices: None,
         }
     }
 
@@ -6650,6 +6664,11 @@ impl AutomationService {
             | "set_device_sync_access"
             | "update_paired_device"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
+            "get_server_link_status" | "link_server" | "unlink_server" => {
+                crate::remote_mode::server_link_tool(&self.data_dir, name, a)
+                    .await
+                    .map_err(ToolError::failed)?
+            }
             // Party mode (item 73c): state lives in the embedded server.
             n if burrata_daemon::party::TOOLS.contains(&n) => {
                 crate::network_share::party_tool(n, a).await?

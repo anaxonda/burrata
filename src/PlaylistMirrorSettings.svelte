@@ -93,10 +93,10 @@
   }
 </script>
 
-<dialog use:modalDialog={onClose} class="playlist-mirror-dialog" aria-label="Local playlist copy settings" aria-modal="true">
+<dialog use:modalDialog={onClose} class="playlist-mirror-dialog" aria-label="Playlist file settings" aria-modal="true">
   <header>
-    <h2>Local playlist copies</h2>
-    <button type="button" aria-label="Close local playlist copy settings" onclick={onClose}>×</button>
+    <h2>Playlist file settings</h2>
+    <button type="button" aria-label="Close playlist file settings" onclick={onClose}>×</button>
   </header>
   <label>Playlist
     <select aria-label="Playlist for local copy" bind:value={selectedCollectionId} disabled={loading || saving}>
@@ -112,11 +112,11 @@
       <span><strong>Keep a local copy of this playlist</strong><small>Include this playlist in automatic M3U8 updates.</small></span>
     </label>
     <label class="settings-option">
-      <input type="checkbox" aria-label="Include media links in this playlist copy" checked={resolved("includeMediaLinks")} onchange={(event) => setResolved("includeMediaLinks", event.currentTarget.checked)} disabled={saving} />
+      <input type="checkbox" aria-label="Include media links in this playlist file" checked={resolved("includeMediaLinks")} onchange={(event) => setResolved("includeMediaLinks", event.currentTarget.checked)} disabled={saving} />
       <span><strong>Include local and online media links</strong><small>Write media paths and links for local and online audio.</small></span>
     </label>
     <label class="settings-option">
-      <input type="checkbox" aria-label="Include yt-dlp search fallback in this playlist copy" checked={resolved("includeYtdlpSearch")} onchange={(event) => setResolved("includeYtdlpSearch", event.currentTarget.checked)} disabled={saving} />
+      <input type="checkbox" aria-label="Include yt-dlp search fallback in this playlist file" checked={resolved("includeYtdlpSearch")} onchange={(event) => setResolved("includeYtdlpSearch", event.currentTarget.checked)} disabled={saving} />
       <span><strong>Include yt-dlp search fallback</strong><small>Add a search fallback for playlist entries without an available media link.</small></span>
     </label>
     {#if draft.included && !resolved("includeMediaLinks") && !resolved("includeYtdlpSearch")}
@@ -136,7 +136,7 @@
   {#if error}<p role="alert">{error}</p>{/if}
   <footer>
     <button type="button" class="secondary" onclick={onClose}>Close</button>
-    <button type="button" class="primary" disabled={!loaded || !draft || loading || saving} onclick={() => void save()}>{saving ? "Saving…" : "Save playlist copy"}</button>
+    <button type="button" class="primary" disabled={!loaded || !draft || loading || saving} onclick={() => void save()}>{saving ? "Saving…" : "Save playlist file"}</button>
   </footer>
 </dialog>
 

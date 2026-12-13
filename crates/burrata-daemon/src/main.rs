@@ -172,7 +172,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
         .or(file_listen)
         .unwrap_or_else(|| DEFAULT_LISTEN.parse().expect("default listen"));
     config.allow_network = allow_network || (listen.is_none() && file_listen.is_some());
-    config.remote_manage = file.remote_manage || remote_manage;
+    // Owner devices manage by default; `onlyLocalChanges` is the lock. The old
+    // `remoteManage` key and `--remote-manage` are still accepted.
+    config.remote_manage = file.owners_may_manage() || remote_manage;
     let chain = file.chain();
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;

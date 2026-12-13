@@ -227,8 +227,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
-  import { downloadLink, linkCall, preferredDestination, rememberDestination, type Destination } from "./lib/download-link.svelte";
+  import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
+  import DownloadWhereSource from "./DownloadWhereSource.svelte";
+  import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
+  import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
@@ -434,6 +437,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ToolSetup from "./ToolSetup.svelte";
   import ConnectionsSetup from "./ConnectionsSetup.svelte";
   import LocalPlaylistFiles from "./LocalPlaylistFiles.svelte";
+  import MusicFolders from "./MusicFolders.svelte";
   import MetadataReview from "./MetadataReview.svelte";
   import type { ArtistCreditDraft } from "./ArtistCreditEditor.svelte";
 
@@ -950,7 +954,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     soulseekWaitForSource: false, autoPickDownloadSource: false,
     soulseekLosslessUpgrades: false,
     playlistMirroringEnabled: true,
-    compactPlaybackBar: false,
+    compactPlaybackBar: true,
     ytDlpPath: "yt-dlp",
     ffmpegPath: "ffmpeg",
     ffprobePath: "ffprobe",
@@ -1913,7 +1917,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     lastPlayingTrackDetectionAt=Date.now();
     playingTrackDetectionStatus="Listening for tracks in this recording…";
     try {
-      const result=await call<PlayingTrackDetectionView>("detect_playing_track_segment",{trackId:owner.trackId,generation:owner.generation,seekSerial:owner.seekSerial,captureId});
+      const result=await call<PlayingTrackDetectionView>("detect_playing_track_segment",{trackId:owner.trackId,generation:owner.generation,seekSerial:owner.seekSerial,captureId,...(capabilities().browserAudio?{position:Math.max(0,position)}:{})});
       if(!controller.signal.aborted&&trackDetectionOwnerIsCurrent(owner)){
         playingTrackDetectionView=result;
         playingTrackDetectionStatus=result.observations.length?"":"No tracks detected in that sample yet.";
@@ -7944,22 +7948,29 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (requestId) void call("cancel_remote_read", { requestId }).catch(() => {});
   }
 
-  let linkPrompt = $state<{ name: string; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkPrompt = $state<{ name: string; track?: Track; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkChoosing = $state(false);
+  let linkPick = $state<{ key: string } | null>(null);
   let linkChoice = $state<Destination>("device");
+  let linkSource = $state<DownloadSourceChoice>("best");
   function finishLinkChoice(choice: Destination | null) {
     linkPrompt?.resolve(choice);
     linkPrompt = null;
+    linkChoosing = false;
   }
   async function chooseLinked(items: Track[], kind: "track" | "album" | "playlist", name: string): Promise<AlbumBatchReceipt | null> {
     finishLinkChoice(null);
     linkChoice = preferredDestination();
-    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, resolve });
-    if (choice) rememberDestination(choice);
+    linkSource = preferredLinkedSource();
+    linkPick = null;
+    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, track: kind === "track" && items.length === 1 ? items[0] : undefined, resolve });
+    const pick = choice === "server" ? (linkPick as { key: string } | null) : null;
+    if (choice) { rememberDestination(choice); rememberSource(linkSource); }
     if (choice === "device") return null;
     const receipt: AlbumBatchReceipt = { status: "cancelled", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
     if (!choice) return receipt;
     try {
-      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID() });
+      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID(), sourceProvider: linkSource, ...(pick ? { pickCandidateId: pick.key } : {}) });
       receipt.status = "accepted";
       setNotice(`Downloading ${name} on ${downloadLink.profile.name}.`);
       void downloadLink.refresh();
@@ -11174,7 +11185,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <section class="settings-group" aria-labelledby="appearance-settings-title">
           <h2 id="appearance-settings-title">Appearance</h2>
           <SettingRow label="Theme"><select id="appearance-theme" bind:value={settings.theme} onchange={()=>void saveSettingsFields(["theme"],"Appearance saved.")}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></SettingRow>
-          <SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar === true} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>
+          <SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </section>
@@ -11277,6 +11288,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           />
         </SettingsAdvanced>
         {:else if settingsCategory === "library"}
+        <section class="settings-group" aria-labelledby="music-folders-settings-title">
+          <h2 id="music-folders-settings-title">Music folders</h2>
+          <MusicFolders {call} onChange={() => { directoryRootsRevision++; }} />
+        </section>
         <section class="settings-group" aria-labelledby="favorites-settings-title">
           <h2 id="favorites-settings-title">Favorites</h2>
           <PlaylistSettings part="favorites" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
@@ -11450,6 +11465,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <ToolSetup {settings} {dependencies} onChange={(value)=>(settings=value)} onCheck={()=>void refreshToolDependencies()} onSave={()=>void saveSettingsFields(["ytDlpPath","ffmpegPath","ffprobePath","jsRuntimePath"],"Tool paths saved.")} checking={busy>0} />
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
+          {#if capabilities().web}<InstallApp />{/if}
           {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing />{/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
@@ -11987,11 +12003,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                   </article>{/each}{/if}
             {/if}
             <h3>Full recording sources</h3>
-            <label
-              >Output profile<select bind:value={outputProfile}>
-                <option value="source">Preserve source audio</option>
-                <option value="mp3">Source + MP3 320 kbps export</option>
-              </select>
+            <label class="checkbox-row"
+              ><input type="checkbox" aria-label="Also save an MP3 copy" checked={outputProfile === "mp3"} onchange={(e) => (outputProfile = e.currentTarget.checked ? "mp3" : "source")} />
+              Also save an MP3 copy <small>Originals are always kept; the MP3 is an extra copy.</small>
             </label>
             <button class="full" onclick={() => void findSources()}
               >Find YouTube & SoundCloud matches</button
@@ -12194,12 +12208,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if linkPrompt}<div class="download-backdrop">
     <dialog use:activateDownloadDialog={() => finishLinkChoice(null)} class="download-dialog" aria-label="Download destination">
       <h3>Download {linkPrompt.name}</h3>
-      <fieldset>
-        <legend>Download to</legend>
-        <label><input type="radio" bind:group={linkChoice} value="device" /> This computer</label>
-        <label><input type="radio" bind:group={linkChoice} value="server" /> On {downloadLink.profile.name}</label>
-      </fieldset>
-      {#if linkChoice === "server"}<p>The server will find a Soulseek source. Follow the import in Downloads.</p>{/if}
+      <DownloadWhereSource bind:destination={linkChoice} bind:source={linkSource} serverName={downloadLink.profile.name ?? "the server"} />
+      {#if linkChoice === "server"}<p>{linkSource === "best" ? "The server picks the best source it has." : `The server looks on ${DOWNLOAD_SOURCES.find(item => item.id === linkSource)?.label}.`} Follow the import in Downloads.</p>
+        {#if linkPrompt.track}
+          <button type="button" class="choose-match" aria-expanded={linkChoosing} onclick={() => { linkChoosing = !linkChoosing; if (!linkChoosing) linkPick = null; }}>{linkChoosing ? "Let the server choose" : "Choose a match…"}</button>
+          {#if linkChoosing}<LinkedMatchPicker track={linkPrompt.track} source={linkSource} serverName={downloadLink.profile.name ?? "the server"} onPick={candidate => linkPick = candidate} />{/if}
+        {/if}
+      {/if}
       <footer><button onclick={() => finishLinkChoice(null)}>Cancel</button>
         <button class="primary" onclick={() => finishLinkChoice(linkChoice)}>{linkChoice === "device" ? "Continue" : "Download"}</button>
       </footer>
@@ -12278,9 +12293,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 <option value="">{downloadCandidate.provider === "bandcamp" ? "Bandcamp stream · MP3 · 128 kbps" : "Best available source audio"}</option>
                 {#each downloadCandidate.formats as format}<option value={format.id}>{format.codec} · {format.extension}{format.bitrate ? ` · ${Math.round(format.bitrate)} kbps` : ""}{format.sampleRate ? ` · ${format.sampleRate} Hz` : ""}{format.lossless ? " · lossless" : ""}</option>{/each}
               </select>
-            </label>
-            <label>Output profile
-              <select bind:value={outputProfile}><option value="source">Preserve source audio</option><option value="mp3">{downloadCandidate.provider === "bandcamp" ? "Source + MP3 compatibility copy" : "Source + MP3 320 kbps export"}</option></select>
             </label>
           </details>{:else if downloadCandidate}<button onclick={() => void inspectDownloadCandidate(downloadCandidate!)}>Check available audio quality</button>{/if}
         {/if}
@@ -12421,7 +12433,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   <PhoneTabs tabs={phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
-    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar === true} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections"} onMode={mode => sharing = mode} onOpen={openShareSettings} />{/if}
       {#snippet playingHeart()}

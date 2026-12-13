@@ -76,6 +76,83 @@ fn jobs(ctx: &ServiceCtx) -> Result<Arc<AnalysisJobs>, CommandError> {
     })
 }
 
+/// Removes the temporary slice when detection ends, however it ends.
+struct TempSlice(std::path::PathBuf);
+
+impl Drop for TempSlice {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Seconds of source audio one detection reads (the longest window the playback tap offers).
+const SLICE_SECONDS: f64 = 12.0;
+
+/// Detection for a client that plays the audio itself: read the slice just before `position`
+/// from the track's resolved source, recognise it and record it like the native path does.
+async fn detect_from_source(
+    ctx: &ServiceCtx,
+    id: &str,
+    key: &burrata_providers::playing_track_detections::DetectionResourceKey,
+    position: f64,
+) -> Result<Value, CommandError> {
+    let host = ctx.source_slices.clone().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::Unsupported,
+            "Track detection needs an audio source on this host",
+        )
+    })?;
+    if !burrata_providers::playing_track_detections::read(&ctx.store, key)
+        .map_err(failed)?
+        .enabled
+    {
+        return Err(CommandError::failed(
+            "Track detection is turned off for this recording",
+        ));
+    }
+    let start = (position - SLICE_SECONDS).max(0.0);
+    let path = std::env::temp_dir().join(format!("burrata-slice-{}.wav", uuid::Uuid::new_v4()));
+    let _cleanup = TempSlice(path.clone());
+    let range_start = host
+        .capture_slice(id, start, SLICE_SECONDS, &path)
+        .await
+        .map_err(failed)?;
+    let station = burrata_core::radio_types::RadioStation {
+        id: format!("playing:{}", uuid::Uuid::new_v4()),
+        name: "Currently playing audio".into(),
+        stream_url: String::new(),
+        source_url: String::new(),
+        provider: Some("playback_source".into()),
+        country: None,
+        tags: None,
+        homepage_url: None,
+        favicon_url: None,
+        bitrate_kbps: None,
+        codec: None,
+        language: None,
+        is_custom: true,
+    };
+    // Dropped with this request: the recogniser stops when the caller gives up.
+    let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+    let recognized = burrata_providers::radio::recognize_captured_sample_with_offset_cancellable(
+        &station, &path, cancelled,
+    )
+    .await
+    .map_err(failed)?;
+    if let Some(recognized) = recognized {
+        // Source-absolute time, as the native path records it, even for a chapter excerpt.
+        let _ = burrata_providers::playing_track_detections::record_if_enabled(
+            &ctx.store,
+            key,
+            &recognized.metadata,
+            Some(id),
+            start + range_start,
+            SLICE_SECONDS.min(position - start).max(1.0),
+        );
+    }
+    encode(&burrata_providers::playing_track_detections::read(&ctx.store, key).map_err(failed)?)
+}
+
 fn failed(message: String) -> CommandError {
     if message.contains("not found") {
         CommandError::new(ErrorCode::NotFound, safe_message(&message))
@@ -130,25 +207,35 @@ fn tool_paths(ctx: &ServiceCtx) -> Result<(std::path::PathBuf, std::path::PathBu
 /// A saved track and the key its detections are stored under.
 /// The desktop app names the playing source by generation and seek serial; its guard maps that
 /// to the same trackId-keyed detection key every other caller uses. `None` for every other caller.
-fn playing_key(
+async fn playing_key(
     ctx: &ServiceCtx,
     a: &Value,
 ) -> Result<Option<burrata_providers::playing_track_detections::DetectionResourceKey>, CommandError>
 {
-    let Some(guard) = ctx.local_guard.as_ref() else {
-        return Ok(None);
-    };
     let (Some(generation), Some(seek_serial)) = (
         a.get("generation").and_then(Value::as_u64),
         a.get("seekSerial").and_then(Value::as_u64),
     ) else {
         return Ok(None);
     };
+    if let Some(guard) = ctx.local_guard.as_ref() {
+        let track_id = str_arg(a, "trackId", 300)?;
+        return guard
+            .playing_detection_key(&track_id, generation, seek_serial)
+            .map(Some)
+            .map_err(CommandError::failed);
+    }
+    // A host with its own engine (the daemon, the Android app) keys detections by the audio
+    // that engine plays, exactly as the desktop does; a client playing elsewhere falls back to
+    // the saved track's identity.
+    let Some(playback) = ctx.playback.as_ref().filter(|p| p.native_enabled()) else {
+        return Ok(None);
+    };
     let track_id = str_arg(a, "trackId", 300)?;
-    guard
+    Ok(playback
         .playing_detection_key(&track_id, generation, seek_serial)
-        .map(Some)
-        .map_err(CommandError::failed)
+        .await
+        .ok())
 }
 
 fn detection_target(
@@ -525,7 +612,7 @@ pub(super) fn call<'a>(
                 Ok(value)
             }
             "detect_playing_track_segment" => {
-                let live_key = playing_key(ctx, &a)?;
+                let live_key = playing_key(ctx, &a).await?;
                 let (id, key) = match live_key.clone() {
                     Some(key) => (str_arg(&a, "trackId", 300)?, key),
                     None => detection_target(ctx, &a)?,
@@ -539,6 +626,17 @@ pub(super) fn call<'a>(
                     .and_then(Value::as_u64)
                     .ok_or_else(|| CommandError::invalid_argument("seekSerial must be a number"))?;
                 let capture_id = str_arg(&a, "captureId", 120)?;
+                // A client that plays the audio itself (browser, phone) names the position it is at;
+                // the host then reads that part of the source instead of listening to its own output.
+                if let Some(position) = a.get("position") {
+                    let position = position
+                        .as_f64()
+                        .filter(|p| p.is_finite() && *p >= 0.0 && *p <= 86_400.0)
+                        .ok_or_else(|| {
+                            CommandError::invalid_argument("position must be a number of seconds")
+                        })?;
+                    return detect_from_source(ctx, &id, &key, position).await;
+                }
                 // The host plays and listens to the audio itself; a host without its own engine cannot detect.
                 let playback = ctx
                     .playback
@@ -571,7 +669,7 @@ pub(super) fn call<'a>(
                         "Track detection is turned off for this recording",
                     ));
                 }
-                if live_key.is_some() && playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                if live_key.is_some() && playing_key(ctx, &a).await?.as_ref() != Some(&key) {
                     return Err(CommandError::failed(
                         "Playback source changed before track detection started",
                     ));
@@ -589,7 +687,7 @@ pub(super) fn call<'a>(
                     )
                     .await
                     .map_err(failed)?;
-                if live_key.is_some() && playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                if live_key.is_some() && playing_key(ctx, &a).await?.as_ref() != Some(&key) {
                     return Err(CommandError::failed(
                         "Playback source changed during track detection",
                     ));
@@ -600,10 +698,10 @@ pub(super) fn call<'a>(
                 )
             }
             "get_track_detections" => {
-                if let Some(key) = playing_key(ctx, &a)? {
+                if let Some(key) = playing_key(ctx, &a).await? {
                     let view = burrata_providers::playing_track_detections::read(&ctx.store, &key)
                         .map_err(failed)?;
-                    if playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                    if playing_key(ctx, &a).await?.as_ref() != Some(&key) {
                         return Err(CommandError::failed(
                             "Playback source changed while detection options were read",
                         ));
@@ -621,7 +719,7 @@ pub(super) fn call<'a>(
                     .get("enabled")
                     .and_then(Value::as_bool)
                     .ok_or_else(|| CommandError::invalid_argument("enabled must be a boolean"))?;
-                let live_key = playing_key(ctx, &a)?;
+                let live_key = playing_key(ctx, &a).await?;
                 let (id, key) = match live_key.clone() {
                     Some(key) => (str_arg(&a, "trackId", 300)?, key),
                     None => detection_target(ctx, &a)?,
@@ -642,7 +740,7 @@ pub(super) fn call<'a>(
                     Some(&id),
                 )
                 .map_err(failed)?;
-                if live_key.is_some() && playing_key(ctx, &a)?.as_ref() != Some(&key) {
+                if live_key.is_some() && playing_key(ctx, &a).await?.as_ref() != Some(&key) {
                     return Err(CommandError::failed(
                         "Playback source changed while detection options were updated",
                     ));

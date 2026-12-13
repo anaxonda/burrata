@@ -324,6 +324,16 @@ pub trait ServerLibraryHost: Send + Sync {
         visible: bool,
         allow_fallback: bool,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Point saved tracks and playlist entries whose server item ID is gone at the same
+    /// recording's new ID (MusicBrainz id, then artist, title, duration); reports counts of
+    /// what could not be matched. `dry_run` changes nothing.
+    fn remap_saved<'a>(
+        &'a self,
+        _provider: &'a str,
+        _dry_run: bool,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("Remapping saved tracks is unavailable on this host".to_owned()) })
+    }
     /// The cover of a server track as a data URL, if the server has one.
     fn track_artwork<'a>(
         &'a self,
@@ -337,4 +347,21 @@ pub trait ServerLibraryHost: Send + Sync {
 pub trait LibraryBackfillHost: Send + Sync {
     /// Ask for the sort-availability backfill to (re)run soon.
     fn request_sort_availability(&self);
+}
+
+/// Reads a short slice of a track's resolved source for the shared track detection.
+///
+/// Browser, phone and headless clients have no native playback tap, so the host decodes
+/// the slice itself with the same resolver, destination policy and ffmpeg limits it uses to
+/// stream the track. Hosts that play through the native engine leave it out.
+pub trait SourceSliceHost: Send + Sync {
+    /// Write `seconds` of audio starting `start` seconds into the track (or its chapter) as a
+    /// WAV at `output`. Returns the chapter's start in the source (0 for a whole track).
+    fn capture_slice<'a>(
+        &'a self,
+        track_id: &'a str,
+        start: f64,
+        seconds: f64,
+        output: &'a std::path::Path,
+    ) -> BoxFuture<'a, Result<f64, String>>;
 }

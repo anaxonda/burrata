@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder, pickAndroidLibraryFolder, addAndroidLibraryFolder } from "./android-folder";
+import { androidFolderPickerAvailable, pickAndroidFolder, requestBatteryExemptionIfNeeded, androidDownloadFolder, pickAndroidLibraryFolder, addAndroidLibraryFolder, grantAndroidMusicFolder } from "./android-folder";
 
 describe("android folder picker bridge", () => {
   it("is unavailable without the native bridge", async () => {
@@ -53,6 +53,23 @@ describe("add a library folder", () => {
     const done = await addAndroidLibraryFolder(call as never, undefined, host);
     expect(done?.imported).toBe(0);
     expect(call).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("grant a music folder as a root", () => {
+  it("returns the saf: root id without importing anything", async () => {
+    const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) };
+    const call = vi.fn(async () => ({ items: [{ id: "f1", label: "Music" }] }));
+    expect(await grantAndroidMusicFolder(call as never, host)).toEqual({ rootId: "saf:f1", label: "Music" });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+  it("does nothing when the picker is cancelled and fails when the grant is missing", async () => {
+    const host: Parameters<typeof pickAndroidLibraryFolder>[0] = {};
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.(""))) };
+    expect(await grantAndroidMusicFolder(vi.fn() as never, host)).toBeNull();
+    host.BurrataAndroid = { pickLibraryFolder: vi.fn(() => queueMicrotask(() => host.__burrataFolderPicked?.("Music"))) };
+    await expect(grantAndroidMusicFolder((async () => ({ items: [] })) as never, host)).rejects.toThrow("not granted");
   });
 });
 

@@ -8668,7 +8668,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(application_from_archive(&legacy).unwrap()).unwrap()
                 ["compactPlaybackBar"],
-            false
+            true
         );
 
         let malformed = serde_json::json!({"playlistMirroringEnabled":"false"});

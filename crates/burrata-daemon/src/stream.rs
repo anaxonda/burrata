@@ -557,11 +557,29 @@ async fn plan_for(
     let ctx = &service.ctx;
     let store = ctx.store.clone();
     let owned_id = id.to_owned();
-    let track = tokio::task::spawn_blocking(move || store.get_track(&owned_id))
-        .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())?
-        .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
+    // A radio station is not a catalog listing until a native play caches it;
+    // a browser signs `radio:<id>` directly, so rebuild it from the saved
+    // station list (the same track `play_radio_station` caches).
+    let track = tokio::task::spawn_blocking(move || {
+        if let Some(track) = store.get_track(&owned_id).map_err(|_| ())? {
+            return Ok(Some(track));
+        }
+        let Some(station_id) = owned_id.strip_prefix("radio:") else {
+            return Ok(None);
+        };
+        let stations =
+            burrata_providers::radio::get_radio_stations_saved(&store).map_err(|_| ())?;
+        Ok::<_, ()>(
+            stations
+                .iter()
+                .find(|station| station.id == station_id)
+                .map(burrata_service::support::radio_station_track),
+        )
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?
+    .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
     let mut track = track;
     if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
         return Err(resolution_error(
@@ -1333,6 +1351,92 @@ fn ffmpeg_args(
     args
 }
 
+/// Decode `seconds` of a track's resolved source, starting `start` seconds into the track
+/// (or chapter), into a stereo 44.1 kHz WAV at `output`. The source is resolved, fetched and
+/// seeked exactly as a browser stream is (same resolver, destination policy and ffmpeg limits),
+/// so track detection works for a client that plays in a browser or on a phone and has no
+/// native playback tap. Returns the chapter's start in the source (0 for a whole track) so the
+/// caller can record source-absolute times.
+pub(crate) async fn capture_slice(
+    service: &Arc<DaemonService>,
+    id: &str,
+    start: f64,
+    seconds: f64,
+    output: &FsPath,
+) -> Result<f64, String> {
+    if !start.is_finite() || start < 0.0 || !seconds.is_finite() || !(1.0..=30.0).contains(&seconds)
+    {
+        return Err("The audio position is not valid".into());
+    }
+    let limits = &service.stream;
+    let Ok(_permit) = limits.transcodes.clone().try_acquire_owned() else {
+        return Err("Too many audio conversions are running; detection will try again".into());
+    };
+    let (_track, plan) = plan_for(service, id, false)
+        .await
+        .map_err(|_| "No playable source is available for this recording".to_string())?;
+    if plan.range.is_some_and(|(from, to)| start >= to - from) {
+        return Err("The audio position is past the end of this recording".into());
+    }
+    let mut args = ffmpeg_args(
+        &plan,
+        Target::Opus,
+        start,
+        &[],
+        false,
+        "unused",
+        None,
+        false,
+    );
+    // Keep the input-side seek and replace everything after the input mapping with a bounded WAV.
+    let input = args
+        .iter()
+        .position(|a| a == "-i")
+        .ok_or("ffmpeg arguments")?;
+    if let Some(at) = args[..input].iter().position(|a| a == "-t") {
+        args.drain(at..at + 2);
+    }
+    let map = args
+        .iter()
+        .position(|a| a == "-map")
+        .ok_or("ffmpeg arguments")?;
+    args.truncate(map + 2);
+    args.extend(
+        [
+            "-t",
+            &format!("{seconds:.3}"),
+            "-ac",
+            "2",
+            "-ar",
+            "44100",
+            "-f",
+            "wav",
+        ]
+        .map(String::from),
+    );
+    args.push(output.display().to_string());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let (mut child, _pump) =
+        match tokio::time::timeout_at(deadline, start_ffmpeg(limits, &plan, args, false, false))
+            .await
+        {
+            Ok(Ok(started)) => started,
+            _ => return Err("Could not open the audio source".into()),
+        };
+    let status = tokio::time::timeout_at(deadline, child.child().wait())
+        .await
+        .map_err(|_| "Reading the audio source took too long".to_string())?
+        .map_err(|_| "Could not read the audio source".to_string())?;
+    let written = tokio::fs::metadata(output)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if !status.success() || written < 44 + 44_100 * 4 {
+        return Err("Not enough audio at this position".into());
+    }
+    Ok(plan.range.map_or(0.0, |(from, _)| from))
+}
+
 /// Move `-ss`/`-t` behind the input: on a pipe FFmpeg cannot seek, so it must
 /// decode and discard up to the offset (which is why live seeks are refused).
 fn output_side_seek(args: &mut Vec<String>) {
@@ -2029,5 +2133,34 @@ mod tests {
             Some(Container::WebmOpus)
         );
         assert_eq!(classify_hint(Some("audio/webm"), Some("vorbis")), None);
+    }
+}
+
+/// The daemon's [`burrata_service::SourceSliceHost`]: bound to its service once that exists.
+#[derive(Default)]
+pub struct SliceHost(std::sync::OnceLock<std::sync::Weak<DaemonService>>);
+
+impl SliceHost {
+    pub fn bind(&self, service: &Arc<DaemonService>) {
+        let _ = self.0.set(Arc::downgrade(service));
+    }
+}
+
+impl burrata_service::SourceSliceHost for SliceHost {
+    fn capture_slice<'a>(
+        &'a self,
+        track_id: &'a str,
+        start: f64,
+        seconds: f64,
+        output: &'a FsPath,
+    ) -> burrata_service::BoxFuture<'a, Result<f64, String>> {
+        Box::pin(async move {
+            let service = self
+                .0
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or("The audio source is not available")?;
+            capture_slice(&service, track_id, start, seconds, output).await
+        })
     }
 }

@@ -88,6 +88,8 @@ pub struct DaemonConfig {
     pub default_music_directory: Option<PathBuf>,
     /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
     pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Replaces the stream-based slice reader that browser-player detection uses (tests).
+    pub source_slice_host: Option<Arc<dyn burrata_service::SourceSliceHost>>,
     /// Android: move finished downloads from `default_music_directory` into shared storage.
     pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
@@ -151,6 +153,7 @@ impl DaemonConfig {
             own_device_label: None,
             default_music_directory: None,
             youtube_support_host: None,
+            source_slice_host: None,
             storage_exporter: None,
             share_toggle: false,
             server_library: None,
@@ -186,9 +189,16 @@ pub fn default_data_dir() -> Option<PathBuf> {
 pub struct FileConfig {
     /// Listen address; a non-loopback value enables the HTTPS network listener.
     pub listen: Option<String>,
-    /// Allow remote manage-scope calls and admin-token deletions (default false).
+    /// Old switch for remote manage-scope calls. Owner devices now manage by
+    /// default, so this is still read (old files stay valid) but no longer
+    /// restricts anything: use `onlyLocalChanges` to lock the server.
     #[serde(default)]
     pub remote_manage: bool,
+    /// Server lock "Only allow changes from this machine" (default false): paired
+    /// devices, owners included, cannot call manage-scope tools; only the
+    /// machine itself can change settings and connections.
+    #[serde(default)]
+    pub only_local_changes: bool,
     /// Extra certificate names (host names or IPs).
     #[serde(default)]
     pub tls_sans: Vec<String>,
@@ -239,6 +249,12 @@ impl Default for FileConfig {
 }
 
 impl FileConfig {
+    /// Whether paired owner devices may call manage-scope tools: always, unless
+    /// the server is locked to this machine.
+    pub fn owners_may_manage(&self) -> bool {
+        !self.only_local_changes
+    }
+
     /// The TLS chain settings of the file.
     pub fn chain(&self) -> chain::ChainConfig {
         chain::ChainConfig {
@@ -683,6 +699,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 jellyfin: jellyfin.clone(),
             }))
         });
+    let slice_host = Arc::new(stream::SliceHost::default());
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -727,6 +744,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         local_guard: None,
         server_library,
         library_backfill: None,
+        source_slices: Some(match config.source_slice_host.clone() {
+            Some(host) => host,
+            None => slice_host.clone(),
+        }),
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
@@ -736,6 +757,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
