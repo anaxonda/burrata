@@ -36,7 +36,7 @@ and the [vendored source inventory](src-tauri/vendor/SOURCES.md).
   also offers **Open in Burrata** on Spotify pages and links.
 - Save playlists and collections, manage local files, and review metadata,
   artwork, BPM, and key information.
-- In **Settings → Library → Local playlist copies**, choose which playlists to
+- In **Settings → Library → Playlist files**, choose which playlists to
   include in `Music/Playlists/Burrata iTunes Library.xml`. It preserves playlist
   order and includes available local audio. In Mixxx, right-click **iTunes** in
   the library tree and choose **Choose Library** to open the file.

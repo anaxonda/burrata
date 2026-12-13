@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addAndroidLibraryFolder } from "./lib/android-folder";
+  import { grantAndroidMusicFolder } from "./lib/android-folder";
   import { supports } from "./lib/api";
   import MenuIcon from "./MenuIcon.svelte";
   import { onDestroy, tick } from "svelte";
@@ -156,8 +156,11 @@
     try {
       // Phone: the system picker grants the folder and its music is imported straight into the library.
       if (!supports("choose_directory_browser_root")) {
-        const done = await addAndroidLibraryFolder(call as never);
-        if (done) onRootsChanged();
+        const granted = await grantAndroidMusicFolder(call as never);
+        if (!granted) return;
+        await refreshRoots();
+        onRootsChanged();
+        onSelectFolder({ rootId: granted.rootId, relativePath: "" });
         return;
       }
       const choice = await call<{ path: string } | null>("choose_directory_browser_root");

@@ -1,6 +1,6 @@
 <script module lang="ts">
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
-  import { addAndroidLibraryFolder, androidFolderPickerAvailable } from "./lib/android-folder";
+  import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   import { parseDurationBound } from "./lib/track-sort";
   export type DirectoryBrowserLocation = { rootId: string; relativePath: string };
   export type DirectoryBrowserSnapshot = { location: DirectoryBrowserLocation | null; query: string; sortField: "filename" | TrackSortField; sortDirection: SortDirection; durationMinimum: string; durationMaximum: string; loadedCount: number; scrollTop: number };
@@ -217,10 +217,13 @@
     error = "";
     try {
       if (!supports("choose_directory_browser_root")) {
-        // Phone: the system picker grants the folder and its music is imported straight into the library.
-        const done = await addAndroidLibraryFolder(call as never, (p) => { androidImportNote = `Importing ${p.label}: ${p.imported} added${p.remaining ? `, ${p.remaining} left` : ""}`; });
-        androidImportNote = done ? `Added ${done.imported} track${done.imported === 1 ? "" : "s"} from ${done.label}${done.failed ? ` (${done.failed} could not be read)` : ""}` : "";
-        if (done) onRootsChanged?.();
+        // Phone: the system picker grants the folder; it becomes a root of this list and is indexed in the background.
+        const granted = await grantAndroidMusicFolder(call as never);
+        if (!granted || destroyed) return;
+        androidImportNote = `Added ${granted.label}`;
+        onRootsChanged?.();
+        await loadRoots(granted.rootId, "");
+        void startScan();
         return;
       }
       const choice = await call<{ path: string } | null>("choose_directory_browser_root");

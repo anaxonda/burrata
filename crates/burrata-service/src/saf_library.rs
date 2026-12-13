@@ -121,6 +121,246 @@ pub fn refresh_availability(store: &burrata_store::storage::Store) -> usize {
     missing
 }
 
+/// Directory-root ids of granted folders are `saf:<folderId>`, so one root list and one browse UI serve both
+/// filesystem roots and Android grants.
+pub const ROOT_PREFIX: &str = "saf:";
+
+pub fn folder_id_of_root(root_id: &str) -> Option<&str> {
+    root_id.strip_prefix(ROOT_PREFIX)
+}
+
+fn clean_relative(relative: &str) -> Result<String, String> {
+    let parts: Vec<&str> = relative.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.iter().any(|p| *p == ".." || *p == ".") {
+        return Err("Invalid folder path".into());
+    }
+    Ok(parts.join("/"))
+}
+
+fn breadcrumbs(folder_label: &str, relative: &str) -> Vec<serde_json::Value> {
+    let mut crumbs = vec![serde_json::json!({"name": folder_label, "relativePath": ""})];
+    let mut acc = String::new();
+    for part in relative.split('/').filter(|p| !p.is_empty()) {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(part);
+        crumbs.push(serde_json::json!({"name": part, "relativePath": acc}));
+    }
+    crumbs
+}
+
+/// Immediate sub-folders of `relative` in a granted folder's listing.
+pub fn child_directories(
+    audio: &[SafAudio],
+    relative: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let relative = clean_relative(relative)?;
+    let prefix = if relative.is_empty() {
+        String::new()
+    } else {
+        format!("{relative}/")
+    };
+    let mut names: Vec<String> = audio
+        .iter()
+        .filter_map(|doc| {
+            let rest = doc.relative_path.strip_prefix(&prefix)?;
+            let (dir, _) = rest.split_once('/')?;
+            Some(dir.to_owned())
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            let rel = format!("{prefix}{name}");
+            serde_json::json!({"name": name, "relativePath": rel})
+        })
+        .collect())
+}
+
+/// One page of a folder as the shared browse UI expects it (same shape as `browse_directory` for a path root).
+/// Files already imported carry their full track; the others have `track: null` until the background index
+/// reaches them.
+pub fn browse_page(
+    store: &burrata_store::storage::Store,
+    folder: &SafFolder,
+    audio: &[SafAudio],
+    relative: &str,
+    offset: usize,
+    limit: usize,
+    query: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let relative = clean_relative(relative)?;
+    let prefix = if relative.is_empty() {
+        String::new()
+    } else {
+        format!("{relative}/")
+    };
+    let directories = child_directories(audio, &relative)?;
+    let needle = query
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
+    let mut files: Vec<(&SafAudio, String)> = audio
+        .iter()
+        .filter_map(|doc| {
+            let rest = doc.relative_path.strip_prefix(&prefix)?;
+            (!rest.contains('/')).then(|| (doc, rest.to_owned()))
+        })
+        .collect();
+    files.sort_by_key(|(_, name)| name.to_lowercase());
+    let mut rows = Vec::new();
+    for (doc, name) in files {
+        let asset = store
+            .find_asset_id_by_locator("saf", &doc.locator)?
+            .map(|id| store.get_asset_by_id(&id))
+            .transpose()?
+            .flatten();
+        if let Some(needle) = &needle {
+            let hay = match &asset {
+                Some(a) => format!(
+                    "{name} {} {} {}",
+                    a.track.title,
+                    a.track.artist,
+                    a.track.album.as_deref().unwrap_or("")
+                ),
+                None => name.clone(),
+            }
+            .to_lowercase();
+            if !needle.split_whitespace().all(|w| hay.contains(w)) {
+                continue;
+            }
+        }
+        rows.push((doc, name, asset));
+    }
+    let total = rows.len();
+    let page: Vec<serde_json::Value> = rows
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(doc, name, asset)| {
+            serde_json::json!({
+                "path": "",
+                "name": name,
+                "relativePath": doc.relative_path,
+                "assetId": asset.as_ref().map(|a| a.id.clone()),
+                "track": asset.as_ref().map(|a| &a.track),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "rootId": format!("{ROOT_PREFIX}{}", folder.id),
+        "path": "",
+        "relativePath": relative,
+        "breadcrumbs": breadcrumbs(&folder.label, &relative),
+        "directories": directories,
+        "files": page,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }))
+}
+
+/// Progress of a granted folder's background index (same fields as a path root's `DirectoryScan`).
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatus {
+    pub job_id: String,
+    pub root_id: String,
+    pub state: &'static str,
+    pub completed: usize,
+    pub indexed: usize,
+    pub reused: usize,
+    pub inspected: usize,
+    pub failed: usize,
+    pub failures: Vec<serde_json::Value>,
+    pub total: Option<usize>,
+    pub error: Option<String>,
+}
+
+static JOBS: std::sync::Mutex<Vec<ScanStatus>> = std::sync::Mutex::new(Vec::new());
+
+pub fn scan_status(job_id: &str) -> Option<ScanStatus> {
+    JOBS.lock()
+        .ok()?
+        .iter()
+        .find(|j| j.job_id == job_id)
+        .cloned()
+}
+
+fn update_job(job_id: &str, change: impl FnOnce(&mut ScanStatus)) {
+    if let Ok(mut jobs) = JOBS.lock() {
+        if let Some(job) = jobs.iter_mut().find(|j| j.job_id == job_id) {
+            change(job);
+        }
+    }
+}
+
+/// Index a granted folder in the background in batches (tags, duration, artwork through the open documents)
+/// until nothing more can be imported. Returns the job to poll with `scan_status`.
+pub fn start_index(
+    store: Arc<burrata_store::storage::Store>,
+    host: Arc<dyn SafLibraryHost>,
+    folder: SafFolder,
+    mutations: Arc<tokio::sync::Mutex<()>>,
+) -> ScanStatus {
+    let job = ScanStatus {
+        job_id: uuid::Uuid::new_v4().to_string(),
+        root_id: format!("{ROOT_PREFIX}{}", folder.id),
+        state: "running",
+        completed: 0,
+        indexed: 0,
+        reused: 0,
+        inspected: 0,
+        failed: 0,
+        failures: Vec::new(),
+        total: None,
+        error: None,
+    };
+    if let Ok(mut jobs) = JOBS.lock() {
+        jobs.push(job.clone());
+        let extra = jobs.len().saturating_sub(32);
+        jobs.drain(..extra);
+    }
+    let id = job.job_id.clone();
+    tokio::spawn(async move {
+        loop {
+            let result = {
+                let _guard = mutations.lock().await;
+                import_folder(&store, host.clone(), &folder, 50).await
+            };
+            match result {
+                Ok(batch) => {
+                    update_job(&id, |j| {
+                        j.indexed += batch.imported;
+                        j.reused = batch.already_imported;
+                        j.failed = batch.failed;
+                        j.inspected = j.indexed + j.failed;
+                        j.completed = j.indexed + j.reused;
+                        j.total =
+                            Some(j.completed + batch.remaining + batch.failed.min(batch.remaining));
+                    });
+                    if batch.imported == 0 || batch.remaining == 0 {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    update_job(&id, |j| {
+                        j.state = "failed";
+                        j.error = Some(error);
+                    });
+                    return;
+                }
+            }
+        }
+        let store2 = store.clone();
+        let _ = tokio::task::spawn_blocking(move || refresh_availability(&store2)).await;
+        update_job(&id, |j| j.state = "completed");
+    });
+    job
+}
+
 /// Result of one import batch.
 #[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ImportSummary {
@@ -420,6 +660,56 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(back.imported, 1);
+    }
+
+    #[test]
+    fn browse_page_lists_folders_then_files_with_breadcrumbs_and_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = burrata_store::storage::Store::open(
+            &dir.path().join("library.db"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let doc = |rel: &str| SafAudio {
+            locator: format!("doc:{rel}"),
+            relative_path: rel.into(),
+            size: 1,
+            modified_ms: 1,
+            mime: "audio/flac".into(),
+        };
+        let audio = vec![
+            doc("Beta/Album/02 b.flac"),
+            doc("alpha/01 a.flac"),
+            doc("root.flac"),
+            doc("Beta/Album/01 a.flac"),
+        ];
+        let folder = SafFolder {
+            id: "f1".into(),
+            label: "Music".into(),
+        };
+        let top = browse_page(&store, &folder, &audio, "", 0, 50, None).unwrap();
+        assert_eq!(top["rootId"], "saf:f1");
+        let names: Vec<_> = top["directories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["alpha", "Beta"]);
+        assert_eq!(top["total"], 1);
+        assert_eq!(top["files"][0]["name"], "root.flac");
+        assert!(top["files"][0]["track"].is_null());
+        let inner = browse_page(&store, &folder, &audio, "Beta/Album", 0, 1, None).unwrap();
+        assert_eq!(inner["total"], 2);
+        assert_eq!(inner["files"].as_array().unwrap().len(), 1);
+        assert_eq!(inner["files"][0]["name"], "01 a.flac");
+        assert_eq!(inner["breadcrumbs"].as_array().unwrap().len(), 3);
+        assert_eq!(inner["breadcrumbs"][2]["relativePath"], "Beta/Album");
+        let hit = browse_page(&store, &folder, &audio, "Beta/Album", 0, 50, Some("02")).unwrap();
+        assert_eq!(hit["total"], 1);
+        assert!(browse_page(&store, &folder, &audio, "../x", 0, 50, None).is_err());
+        assert_eq!(folder_id_of_root("saf:f1"), Some("f1"));
+        assert_eq!(folder_id_of_root("abc"), None);
     }
 
     #[test]

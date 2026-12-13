@@ -433,6 +433,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ToolSetup from "./ToolSetup.svelte";
   import ConnectionsSetup from "./ConnectionsSetup.svelte";
   import LocalPlaylistFiles from "./LocalPlaylistFiles.svelte";
+  import MusicFolders from "./MusicFolders.svelte";
   import MetadataReview from "./MetadataReview.svelte";
   import type { ArtistCreditDraft } from "./ArtistCreditEditor.svelte";
 
@@ -11236,6 +11237,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           />
         </SettingsAdvanced>
         {:else if settingsCategory === "library"}
+        <section class="settings-group" aria-labelledby="music-folders-settings-title">
+          <h2 id="music-folders-settings-title">Music folders</h2>
+          <MusicFolders {call} onChange={() => { directoryRootsRevision++; }} />
+        </section>
         <section class="settings-group" aria-labelledby="favorites-settings-title">
           <h2 id="favorites-settings-title">Favorites</h2>
           <PlaylistSettings part="favorites" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
