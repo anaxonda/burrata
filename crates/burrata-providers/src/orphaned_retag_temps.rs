@@ -465,7 +465,9 @@ fn chapter_cache_files(settings: &Settings, now: SystemTime) -> Vec<(PathBuf, u6
         .flatten()
         .filter_map(|entry| {
             let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            let age = now.duration_since(meta.modified().ok()?).unwrap_or_default();
+            let age = now
+                .duration_since(meta.modified().ok()?)
+                .unwrap_or_default();
             (meta.is_file() && age >= MIN_AGE).then(|| (entry.path(), meta.len()))
         })
         .collect()
