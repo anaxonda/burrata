@@ -470,8 +470,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .player-scrubber .seek-control,
 .app-shell.phone.phone-np > footer.player .player-scrubber .seek,
 .app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"] { min-height: 44px; touch-action: none; }
-.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-webkit-slider-thumb { width: 22px; height: 22px; }
-.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]::-moz-range-thumb { width: 22px; height: 22px; }
+/* The plain seek bar gets a big thumb. The waveform lane keeps its own 3px playhead: a 22px thumb there is a white square. */
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]:not(.waveform-range)::-webkit-slider-thumb { width: 22px; height: 22px; }
+.app-shell.phone.phone-np > footer.player .player-scrubber input[type="range"]:not(.waveform-range)::-moz-range-thumb { width: 22px; height: 22px; }
 
 .app-shell.phone.phone-np.np-expanded {
   --np-stage: calc(env(safe-area-inset-top, 0px) + 60px);
