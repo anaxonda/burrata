@@ -97,7 +97,7 @@ pub(super) fn call<'a>(
                 .map_err(|_| CommandError::failed("The operation did not finish"))?
                 .map_err(failed)?;
                 let mut value = encode(ctx, &track)?;
-                crate::tracks::strip_file_fields(&mut value);
+                crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
                 Ok(value)
             }
             "get_playlist_preferences" => encode(

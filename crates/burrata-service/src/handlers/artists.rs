@@ -2,7 +2,7 @@
 use crate::{
     args::{artist_arg, cursor_arg, optional_str_arg, release_arg},
     artist_support::{artist_credentials, search_artist_payload},
-    tracks::safe_track,
+    tracks::track_for,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::artists::ArtistCredentials;
@@ -72,7 +72,10 @@ pub(super) fn call<'a>(
                 )
                 .await
                 .map_err(CommandError::failed)?;
-                let saved: Vec<_> = tracks.into_iter().map(safe_track).collect();
+                let saved: Vec<_> = tracks
+                    .into_iter()
+                    .map(|t| track_for(ctx.caller, t))
+                    .collect();
                 let total = saved.len();
                 json!({"tracks":saved,"total":total})
             }
@@ -93,7 +96,7 @@ pub(super) fn call<'a>(
                     match ctx.store.cache_track(&track) {
                         Ok(value) => {
                             track = value;
-                            saved.push(safe_track(track));
+                            saved.push(track_for(ctx.caller, track));
                         }
                         Err(e) => page
                             .warnings
@@ -113,17 +116,20 @@ pub(super) fn call<'a>(
             }
             "get_artist_profile" => {
                 let artist = artist_arg(&a)?;
-                let mut profile = ctx
-                    .artists
-                    .get_artist_profile(&artist, &credentials(ctx).await?)
-                    .await
-                    .map_err(CommandError::failed)?;
+                let credentials = credentials(ctx).await?;
+                let request_id = optional_str_arg(&a, "requestId", 64)?;
+                let read = || async { ctx.artists.get_artist_profile(&artist, &credentials).await };
+                let mut profile = match (&ctx.provider_reads, request_id) {
+                    (Some(reads), Some(id)) => reads.run(Some(id), read).await,
+                    _ => read().await,
+                }
+                .map_err(CommandError::failed)?;
                 let mut saved = Vec::new();
                 for mut track in profile.top_tracks.drain(..) {
                     match ctx.store.cache_track(&track) {
                         Ok(value) => {
                             track = value;
-                            saved.push(safe_track(track));
+                            saved.push(track_for(ctx.caller, track));
                         }
                         Err(e) => profile
                             .warnings

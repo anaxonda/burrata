@@ -1976,35 +1976,12 @@ async fn get_radio_song_track(
     station_id: String,
     metadata: radio::RadioTrackMetadata,
 ) -> Result<Track> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        let station = radio::get_radio_stations_saved(&store)?
-            .into_iter()
-            .find(|s| s.id == station_id)
-            .ok_or("Radio station not found")?;
-        if metadata.station_id != station.id {
-            return Err("Station metadata does not match".into());
-        }
-        let mut track = playback_history::radio_song_track(&station, &metadata);
-        if let Some(saved) = store.get_track(&track.id)? {
-            track.favorite = saved.favorite;
-            track.local_path = saved.local_path;
-            track.local_availability = saved.local_availability;
-            track.asset_id = saved.asset_id;
-            track.duration_seconds = saved.duration_seconds;
-            if track.isrc.is_none() {
-                track.isrc = saved.isrc;
-            }
-            track.bpm = saved.bpm;
-            track.key = saved.key;
-            if track.artwork_url.is_none() {
-                track.artwork_url = saved.artwork_url;
-            }
-        }
-        Ok(track)
-    })
+    service_typed(
+        &state,
+        "get_radio_song_track",
+        serde_json::json!({"stationId": station_id, "metadata": metadata}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_radio_history_setting(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -2064,12 +2041,12 @@ async fn search_playback_history(
     state: State<'_, AppState>,
     options: playback_history::PlaybackHistorySearchOptions,
 ) -> Result<playback_history::PlaybackHistoryPage> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    let history = state.history.clone();
-    tokio::task::spawn_blocking(move || history.search(&store, options))
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(
+        &state,
+        "search_playback_history",
+        serde_json::to_value(options).map_err(|error| error.to_string())?,
+    )
+    .await
 }
 #[tauri::command]
 async fn get_track_library_summary(
@@ -2648,19 +2625,13 @@ async fn get_artist_profile(
     artist: artists::ArtistRef,
     request_id: Option<String>,
 ) -> std::result::Result<artists::ArtistProfile, ArtistProfileError> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .artists
-                .get_artist_profile(
-                    &artist,
-                    &artist_catalog_credentials(&state, &artist.provider).await?,
-                )
-                .await
-        })
-        .await
-        .map_err(|message| artist_profile_error(&artist.provider, message))
+    service_typed(
+        &state,
+        "get_artist_profile",
+        serde_json::json!({"artist": artist, "requestId": request_id}),
+    )
+    .await
+    .map_err(|message| artist_profile_error(&artist.provider, message))
 }
 #[tauri::command]
 async fn resolve_artist_biography_entities(
@@ -2964,7 +2935,12 @@ async fn get_artist_top_tracks(
     artist: artists::ArtistRef,
     cursor: Option<String>,
 ) -> Result<artists::ArtistTrackPage> {
-    youtube_music::catalog::artist_top_tracks(&state.store, &artist, cursor.as_deref()).await
+    service_typed(
+        &state,
+        "get_artist_top_tracks",
+        serde_json::json!({"artist": artist, "cursor": cursor}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2974,20 +2950,12 @@ async fn get_artist_tracks(
     cursor: Option<String>,
     query: Option<String>,
 ) -> Result<artists::ArtistTrackPage> {
-    if let Some(query) = query {
-        return state
-            .artists
-            .search_artist_tracks(&artist, cursor.as_deref(), &query)
-            .await;
-    }
-    state
-        .artists
-        .get_artist_tracks(
-            &artist,
-            cursor.as_deref(),
-            &artist_catalog_credentials(&state, &artist.provider).await?,
-        )
-        .await
+    service_typed(
+        &state,
+        "get_artist_tracks",
+        serde_json::json!({"artist": artist, "cursor": cursor, "query": query}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_artist_collaborations(
@@ -3926,30 +3894,16 @@ async fn search_source(
     exact_video_url: Option<bool>,
     uploaded: Option<String>,
 ) -> Result<discovery::DiscoveryPage> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            let mut page = discovery::search_source(
-                &state.discovery,
-                query,
-                source_ids,
-                kinds,
-                cursor,
-                limit,
-                isrc,
-                search_id,
-                exact_video_url.unwrap_or_default(),
-                uploaded,
-            )
-            .await?;
-            for result in &mut page.results {
-                if let Some(track) = &result.track {
-                    result.track = Some(state.store.cache_track(track)?);
-                }
-            }
-            Ok(page)
-        })
-        .await
+    service_typed(
+        &state,
+        "search_source",
+        serde_json::json!({
+            "query": query, "sourceIds": source_ids, "kinds": kinds, "cursor": cursor,
+            "limit": limit, "isrc": isrc, "searchId": search_id, "requestId": request_id,
+            "exactVideoUrl": exact_video_url, "uploaded": uploaded
+        }),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_search_sources(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -4967,11 +4921,12 @@ async fn list_snapshots(
     provider_id: String,
     url: String,
 ) -> Result<Vec<Chart>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.list_snapshots(&provider_id, &url))
-        .await
-        .map_err(|error| error.to_string())?
+    service_typed(
+        &state,
+        "list_snapshots",
+        serde_json::json!({"providerId": provider_id, "url": url}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_chart_memberships(
