@@ -88,7 +88,14 @@ describe("accent backgrounds always use the accent ink", () => {
     ...Object.entries(css).map(([name, text]) => [name, strip(text)] as [string, string]),
     ...Object.entries(svelte).map(([name, text]) => [name, [...text.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m => strip(m[1]!)).join("\n")] as [string, string]),
   ];
-  it("every rule with a solid accent fill and a text colour uses --accent-ink", () => {
+  // Accent fills that carry no text (dots, bars, badges without glyphs, switch tracks). Anything else with an accent fill
+  // must set color: var(--accent-ink), because inheriting --text on the accent is 1.13:1 in the dark theme.
+  const textless = [
+    ".live-dot", "radio-live::before", ".dot", ".status-dot", "setting-switch:checked", ".phone-tab-badge", ".nav-badge",
+    ".settings-badge", ".mini-progress", "progress::-webkit-progress-value", "progress::-moz-progress-bar", ".np-indicator",
+    ".bookmark-marker", ".waveform-elapsed-rail", ".queue-panel-resize", ".player-live-pill",
+  ];
+  it("every rule with an accent fill (>=40% accent) sets --accent-ink, unless it is a listed text-less mark", () => {
     const offenders: string[] = [];
     for (const [name, text] of sources) {
       for (const match of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
@@ -97,11 +104,12 @@ describe("accent backgrounds always use the accent ink", () => {
         if (!fill) continue;
         const solid = /^var\(--accent(?:,[^)]*)?\)/.test(fill[1]!.trim()) || (() => {
           const mix = fill[1]!.trim().match(/^color-mix\(in srgb,\s*var\(--accent\)\s*(\d+)%/);
-          return Boolean(mix && Number(mix[1]) >= 55);
+          return Boolean(mix && Number(mix[1]) >= 40);
         })();
         if (!solid) continue;
         const color = body.match(/(?:^|;)\s*color\s*:\s*([^;]+)/);
-        if (color && !/accent-ink/.test(color[1]!)) offenders.push(`${name}: ${match[1]!.trim().replace(/\s+/g, " ").slice(0, 80)} -> color ${color[1]!.trim()}`);
+        const selector = match[1]!.trim().replace(/\s+/g, " ");
+        if (color ? !/accent-ink/.test(color[1]!) : !textless.some(part => selector.includes(part))) offenders.push(`${name}: ${selector.slice(0, 80)} -> color ${color ? color[1]!.trim() : "(inherited)"}`);
       }
     }
     expect(offenders).toEqual([]);
