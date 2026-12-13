@@ -96,6 +96,17 @@ jobs:
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/burrata-release.jks"
+      - name: Verify the APK signature
+        run: |
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          apk="$(find src-tauri/target/android-gradle -name '*.apk' -path '*universal*' | head -1)"
+          # Only the public certificate digest is printed.
+          "$APKSIGNER" verify --print-certs "$apk" | grep -E "Signer #1 certificate SHA-256" | tee "$RUNNER_TEMP/signer.txt"
+          if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
+            digest="$(sed 's/.*: //' "$RUNNER_TEMP/signer.txt" | tr 'a-f' 'A-F')"
+            echo "release signer digest begins ${digest:0:8}"
+            case "$digest" in 6579F625*) ;; *) echo "unexpected release signing certificate"; exit 1;; esac
+          fi
       - name: Collect APK
         run: |
           mkdir -p out

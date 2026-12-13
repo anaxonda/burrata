@@ -44,7 +44,12 @@ on:
         required: false
         default: false
       android:
-        description: Also build the Android APK (aarch64, debug-signed) via android.yml
+        description: Also build the Android APK (aarch64) via android.yml
+        type: boolean
+        required: false
+        default: false
+      android_release:
+        description: With android, build the release variant (signed only when the keystore secrets exist)
         type: boolean
         required: false
         default: false
@@ -63,7 +68,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.android
     uses: ./.github/workflows/android.yml
     with:
-      release: false
+      release: ${{ inputs.android_release || false }}
+    secrets: inherit
 
   changes:
     name: Select CI coverage
