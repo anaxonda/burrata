@@ -716,10 +716,13 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   /* With a panel open the left column keeps the artwork and a compact mini bar; the right column is the panel. */
   .app-shell.phone.phone-np.np-expanded {
     --np-art: max(72px, min(32vw, 100dvh - 200px));
-    --np-left: calc(var(--np-art) + 24px + env(safe-area-inset-left, 0px));
+    /* The compact controls column must fit device, previous, next and More side by side (4 x 44px + padding), whatever the art size. */
+    --np-left: calc(max(var(--np-art) + 24px, 196px) + env(safe-area-inset-left, 0px));
     --np-stage: calc(env(safe-area-inset-top, 0px) + var(--np-art) + 16px);
     --np-tabs: auto;
   }
+  .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  .app-shell.phone.phone-np.np-expanded > footer.player .player-transport { min-width: 0; }
   .app-shell.phone.phone-np.np-expanded .now-playing-view { visibility: visible; height: auto; }
   .app-shell.phone.phone-np.np-expanded .now-playing-view .artwork-stage { height: auto; padding: 8px 12px 4px calc(12px + env(safe-area-inset-left, 0px)); }
   .app-shell.phone.phone-np.np-expanded > footer.player { grid-template-rows: auto auto auto; padding: 0 8px env(safe-area-inset-bottom, 0px); }

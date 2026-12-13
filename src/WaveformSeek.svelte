@@ -7,6 +7,7 @@
   import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
   import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
+  import SeekDragBubble from "./SeekDragBubble.svelte";
   import type { NoteAnchor } from "./lib/notes";
   import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
 
@@ -150,11 +151,12 @@
       <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${timeLabel(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
     {/each}
     <SeekNoteAnchors anchors={noteAnchors} {duration} {disabled} {onSeek} />
-    {#if previewPosition !== null && !disabled}
+    {#if previewPosition !== null && !disabled && gesture.target === null}
       <span class="waveform-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>
       <span class="waveform-hover-time" style={`left:clamp(32px, ${100 * previewPosition / duration}%, calc(100% - 32px))`} aria-hidden="true">{timeLabel(previewPosition)}</span>
     {/if}
   </div>
+  {#if gesture.target !== null && !disabled}<SeekDragBubble position={safePosition} target={gesture.target} {duration} />{/if}
   <span class="waveform-status sr-only" id={waveformId}>{status}</span>
 </div>
 {/if}

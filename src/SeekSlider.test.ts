@@ -23,6 +23,21 @@ it("commits only the final pointer target", async () => {
   input.dispatchEvent(new Event("pointerup", {bubbles:true}));
   expect(onSeek).toHaveBeenCalledExactlyOnceWith(30);
 });
+it("while dragging shows a bubble with the target time and current to target, and seeks once on release", async () => {
+  const {input,onSeek} = render();
+  expect(document.querySelector("[data-testid=seek-drag-bubble]")).toBeNull();
+  input.dispatchEvent(new Event("pointerdown", {bubbles:true}));
+  input.value="75"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  const bubble = document.querySelector("[data-testid=seek-drag-bubble]")!;
+  expect(bubble.querySelector("strong")?.textContent).toBe("1:15");
+  expect(bubble.querySelector("small")?.textContent).toBe("0:00 → 1:15 · +1:15");
+  input.value="30"; input.dispatchEvent(new Event("input", {bubbles:true})); await tick();
+  expect(document.querySelector("[data-testid=seek-drag-bubble] strong")?.textContent).toBe("0:30");
+  expect(onSeek).not.toHaveBeenCalled();
+  input.dispatchEvent(new Event("pointerup", {bubbles:true})); await tick();
+  expect(onSeek).toHaveBeenCalledExactlyOnceWith(30);
+  expect(document.querySelector("[data-testid=seek-drag-bubble]")).toBeNull();
+});
 it("shows the hovered time without changing playback", async () => {
   const {input,onSeek} = render();
   vi.spyOn(input, "getBoundingClientRect").mockReturnValue({left:10,width:200} as DOMRect);

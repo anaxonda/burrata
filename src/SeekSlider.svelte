@@ -5,6 +5,7 @@
   import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
   import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
+  import SeekDragBubble from "./SeekDragBubble.svelte";
   import type { NoteAnchor } from "./lib/notes";
   import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
   let { position, duration, disabled, onSeek, onSeekActive, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {onSeekActive?:(active:boolean)=>void;noteAnchors?:NoteAnchor[];position:number;duration:number;disabled:boolean;onSeek:(value:number)=>void;detections?:DetectedTrackObservation[];detectionSourceOffset?:number;playing?:boolean;playbackIdentity?:unknown;seekIdentity?:unknown;bookmarks?:SeekBookmarkMarker[];onBookmarkRequest?:(request:SeekBookmarkRequest)=>void} = $props();
@@ -48,7 +49,9 @@
   onlostpointercapture={gesture.pointerUp}
   onpointercancel={gesture.pointerCancel}
   onblur={gesture.commit} />
-{#if previewPosition !== null && !disabled && duration > 0}
+{#if gesture.target !== null && !disabled && duration > 0}
+  <SeekDragBubble {position} target={gesture.target} {duration} />
+{:else if previewPosition !== null && !disabled && duration > 0}
   <span class="seek-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>
   <span class="seek-hover-time" style={`left:clamp(32px, ${100 * previewPosition / duration}%, calc(100% - 32px))`} aria-hidden="true">{formatSeekTime(previewPosition)}</span>
 {/if}
