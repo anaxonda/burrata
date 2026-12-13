@@ -23,4 +23,11 @@ describe("groupPlaylistsBySource", () => {
     expect(all).not.toContain("dl");
     expect(all).not.toContain("fav");
   });
+
+  it("keeps the sidebar's order: the collection order, never re-sorted, within every group", () => {
+    const collections = [{ id: "z" }, { id: "b", sourceProvider: "spotify" }, { id: "a" }, { id: "y", sourceProvider: "spotify" }, { id: "m" }];
+    const { groups, personal } = groupPlaylistsBySource({ ...base, assignments: {}, collections, browserImports: [], localPlaylistIds: [] });
+    expect(personal.map(item => item.id)).toEqual(["z", "b", "a", "y", "m"]);
+    expect(groups.find(group => group.id === "spotify")!.collections.map(item => item.id)).toEqual(["b", "y"]);
+  });
 });
