@@ -62,6 +62,13 @@ describe("share status helpers", () => {
 });
 
 describe("ShareIndicator", () => {
+  it("is hidden while Devices and Sharing is already open", async () => {
+    handlers = { get_network_share: () => running };
+    const target = render(ShareIndicator, { here: true });
+    await settle();
+    expect(target.querySelector(".share-indicator-button")).toBeNull();
+  });
+
   it("is hidden while nothing is shared", async () => {
     handlers = { get_network_share: () => ({ running: false }) };
     const target = render(ShareIndicator);
@@ -162,7 +169,7 @@ describe("ShareIndicator party mode", () => {
     expect(document.body.querySelector("[data-testid=share-link]")!.textContent).toContain("#party=");
     expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
     const kiosk = target.querySelector<HTMLButtonElement>("[data-testid=party-kiosk]")!;
-    expect(kiosk.textContent).toBe("Show on a screen");
+    expect(kiosk.textContent).toBe("Show party screen (QR + now playing for a TV)");
     // Opening the screen must not change the URL: a new history entry reads as Back on the phone.
     const opened = vi.fn();
     window.addEventListener("burrata:open-kiosk", opened);
@@ -475,7 +482,7 @@ describe("Share on network settings", () => {
     expect([...target.querySelectorAll("details")].filter((node) => node !== advanced && !advanced.contains(node))).toHaveLength(0);
     expect(advanced.open).toBe(false);
     const outside = (selector: string) => [...target.querySelectorAll(selector)].filter((node) => !advanced.contains(node));
-    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["⋯", "+ Add a device", "Guest QR & link", "Show on a screen", "End party"]);
+    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["⋯", "+ Add a device", "Guest QR & link", "Show party screen (QR + now playing for a TV)", "End party"]);
     expect(outside("input")).toHaveLength(1);
     expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
     expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();

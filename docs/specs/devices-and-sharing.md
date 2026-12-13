@@ -20,9 +20,9 @@ Layout, top to bottom:
 3. **+ Add a device**: turns sharing on first, then shows the QR and the number together (`create_share_invite`) and a field
    for a number typed from another device (`start_device_sync` `pairPeer` with `code`). When a new device appears, one short
    question follows (sync library and connections, allow control; both on by default) and applies the answers.
-4. **Party**: Start a party (turns sharing on first) / Guest QR and link / Show on a screen / End party.
+4. **Party**: Start a party (turns sharing on first) / Guest QR and link / Show party screen (QR and now playing, for a TV) / End party.
 5. **Advanced** (collapsed): port, plain-HTTP guest links, address, fingerprint, status, guest limits and share library
-   (party), connection results, sync trash, and pairing by address (Android also: a pairing link).
+   (party), connection results, sync trash, and adding by address.
 
 ## `update_paired_device`
 
@@ -32,3 +32,10 @@ ends its sync access). Guests, downloads-only, manage and admin devices keep the
 control. The name is stored in the host's pairing record and is what every list shows; it is not copied to other devices.
 
 Not offered: "Play on this device" (there is no tool that targets playback at another paired device).
+
+## Indicator and entry points
+
+While sharing or a party is on, a small "Sharing" or "Party · N" chip shows in the header (desktop, web owner, Android). Tapping
+it opens Settings, Connections, Devices and Sharing; it is hidden while that page is open. There is exactly one way to add a
+device ("+ Add a device"); sync is a per-device switch in the device's menu and in the question after adding. No separate
+"Pair" or "Sync with another device" entry exists.

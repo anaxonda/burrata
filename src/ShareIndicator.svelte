@@ -3,8 +3,8 @@
   import { indicatorLabel, indicatorState, type ShareStatus } from "./lib/network-share";
   import { partyTool, type PartyHostState } from "./lib/party";
 
-  /** Display-only status icon: shows that sharing or a party is on and opens Settings → Devices and Sharing. No controls here. */
-  let { intervalMs = 15000, onMode, onOpen }: { intervalMs?: number; onMode?: (mode: ReturnType<typeof indicatorState>) => void; onOpen?: () => void } = $props();
+  /** Small status chip: shows that sharing or a party is on and opens Settings → Connections → Devices and Sharing (hidden while already there). No controls here. */
+  let { intervalMs = 15000, onMode, onOpen, here = false }: { intervalMs?: number; here?: boolean; onMode?: (mode: ReturnType<typeof indicatorState>) => void; onOpen?: () => void } = $props();
 
   let status = $state<ShareStatus | null>(null);
   let party = $state<PartyHostState | null>(null);
@@ -62,9 +62,10 @@
   });
 </script>
 
-{#if mode !== "off" && status}
+{#if mode !== "off" && status && !here}
   <button type="button" class="share-indicator-button" data-state={mode} aria-label={label} title={label} onclick={() => onOpen?.()}>
-    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M4 4a5.7 5.7 0 0 0 0 8M12 4a5.7 5.7 0 0 1 0 8M1.8 1.8a8.8 8.8 0 0 0 0 12.4M14.2 1.8a8.8 8.8 0 0 1 0 12.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+    <span class="share-dot" aria-hidden="true"></span>
+    <span class="share-indicator-text">{mode === "party" ? "Party" : "Sharing"}</span>
     {#if mode === "party"}<span class="share-indicator-count">{connectedCount}</span>{/if}
   </button>
 {/if}
@@ -77,6 +78,8 @@
 <style>
   .share-indicator-button { --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
+  .share-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--share-colour); }
+  .share-indicator-text { font-size: 0.75rem; }
   .share-indicator-button:hover { opacity: 1; }
   .party-toasts { position: fixed; right: 1rem; bottom: 1rem; z-index: 300; display: grid; gap: 0.4rem; }
   .party-toast { padding: 0.5rem 0.8rem; border-radius: 8px; background: var(--panel, #1c1c1c); color: var(--text, #eee); border: 1px solid #e879f9; font-size: 0.85rem; box-shadow: 0 6px 20px rgba(0,0,0,.4); }

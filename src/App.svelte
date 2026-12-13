@@ -10569,8 +10569,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function openShareSettings() {
     if (showFullNowPlaying) closePhonePlayer();
     if (capabilities().tauri || inAndroidApp()) {
-      if (phone) void phoneSettings("general", "network-share-toggle");
-      else void navigate("settings").then(() => openSettingsCategory("general", "network-share-toggle"));
+      if (phone) void phoneSettings("connections", "devices-sharing-title");
+      else void navigate("settings").then(() => openSettingsCategory("connections", "devices-sharing-title"));
     } else setNotice("Turn on Visible on your network in Burrata on the host to share or start a party.");
   }
   const phoneSharing = (_startParty = false) => openShareSettings();
@@ -10893,7 +10893,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
-        {#if capabilities().tauri || (capabilities().web && !capabilities().guest)}<ShareIndicator onMode={mode => sharing = mode} onOpen={openShareSettings} />
+        {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections"} onMode={mode => sharing = mode} onOpen={openShareSettings} />
         {/if}
         {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}

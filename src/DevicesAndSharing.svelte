@@ -509,11 +509,11 @@
     {/if}
     <p class="settings-group-hint">YouTube sign-in is never copied: sign in to YouTube on each device.</p>
     <details data-testid="pair-advanced">
-      <summary>Pair by address</summary>
+      <summary>Add by address</summary>
       <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>
       <input aria-label="Other device address" placeholder="https://192.168.1.5:7878" bind:value={pairAddress} autocomplete="off" spellcheck="false" />
       <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
-      <button type="button" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pairAdvanced()}>Pair</button>
+      <button type="button" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pairAdvanced()}>Add device</button>
     </details>
   </details>
 </section>

@@ -43,13 +43,14 @@
       {#if party?.active}
         <span class="party-actions">
           <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Guest QR &amp; link</button>
-          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show on a screen</button>
+          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show party screen (QR + now playing for a TV)</button>
           <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
       {:else}
         <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start party</button>
       {/if}
     </div>
+    <p class="settings-group-hint">Start a party to let guests add songs from their phones. The party screen is a full-screen page with the join QR and what is playing, for a TV or tablet.</p>
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
 {/if}
