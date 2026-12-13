@@ -1424,6 +1424,10 @@
       "reason": "",
       "status": "supported"
     },
+    "update_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_device_sync_access": {
       "reason": "",
       "status": "supported"

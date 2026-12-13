@@ -361,8 +361,16 @@ pub async fn register_chapter_track(store: &Store, track: Track) -> Result<Track
 /// answer is the address and the certificate fingerprint to pin; the caller
 /// then pairs with the number over that pinned connection. The desktop's Tauri
 /// command, the web/Android transports and the device-sync pairing share this.
-pub async fn discover_pairing_host(code: &str) -> Result<serde_json::Value, String> {
-    let found = burrata_remote::discover::find(code.to_owned()).await?;
+pub async fn discover_pairing_host(
+    code: &str,
+    hosts: &[String],
+) -> Result<serde_json::Value, String> {
+    // Besides the local network, tailnet peers, servers seen before and these known hosts are asked.
+    let hosts = hosts
+        .iter()
+        .filter_map(|h| h.trim().trim_matches(['[', ']']).parse().ok())
+        .collect();
+    let found = burrata_remote::discover::find_with_hosts(code.to_owned(), hosts).await?;
     Ok(serde_json::json!({
         "addresses": [found.address],
         "fingerprint": found.fingerprint.to_string(),

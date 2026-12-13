@@ -1,0 +1,241 @@
+// @vitest-environment jsdom
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error Match the browser runtime used by the direct import above.
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+
+const calls: { command: string; args?: Record<string, unknown> }[] = [];
+let handlers: Record<string, (args?: Record<string, unknown>) => unknown> = {};
+vi.mock("./lib/api", () => ({
+  capabilities: () => ({ tauri: true, remoteServer: true }),
+  call: async (command: string, args?: Record<string, unknown>) => {
+    calls.push({ command, args });
+    const handler = handlers[command];
+    if (!handler) throw new Error(`unexpected ${command}`);
+    return handler(args);
+  },
+}));
+import DevicesAndSharing from "./DevicesAndSharing.svelte";
+
+let destroy: (() => void) | undefined;
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
+async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
+function render() {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(DevicesAndSharing, { target, props: {} });
+  destroy = () => unmount(instance);
+  return target;
+}
+const click = (el: Element | null) => (el as HTMLElement).click();
+const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, " ").trim();
+const base = { running: true, enabled: true, acknowledged: true, port: 8787, url: "https://192.168.1.5:8787", fingerprint: "SHA256:AB", tls: { state: "ready" } };
+const phone = { id: "1", name: "Phone", tier: "control", guest: false, lastUsedAt: 1, connected: true, syncAllowed: true };
+const tablet = { id: "2", name: "Tablet", tier: "read", guest: false, lastUsedAt: 1, connected: false };
+const syncStatus = { peers: [{ peerId: "p1", name: "Studio server", state: "active", categories: ["library"], hub: true }], incoming: [], outgoing: [] };
+
+function standard(extra: Record<string, (args?: Record<string, unknown>) => unknown> = {}) {
+  handlers = {
+    get_network_share: () => ({ ...base, clients: [phone, tablet] }),
+    get_device_sync_status: () => syncStatus,
+    get_party: () => ({ active: false, settings: {} }),
+    remote_status: () => ({ paired: true, enabled: false, name: "Studio", address: "https://100.64.0.2:7878", tier: "read" }),
+    remote_forget: () => ({ paired: false, enabled: false }),
+    update_paired_device: () => ({ set: {} }),
+    set_device_sync_access: () => ({ set: {} }),
+    revoke_paired_device: () => ({ revoked: true }),
+    stop_device_sync: () => ({}),
+    ...extra,
+  };
+}
+const rowOf = (target: Element, name: string) => [...target.querySelectorAll("[data-testid=device-row]")].find((row) => row.textContent?.includes(name))!;
+const menuItem = (row: Element, label: string) => [...row.querySelectorAll("label, button")].find((el) => el.textContent?.includes(label))!;
+
+describe("Devices and Sharing", () => {
+  it("replaces three sections with one: this computer, Your devices, Add a device, Party, Advanced", async () => {
+    standard();
+    const target = render();
+    await settle();
+    expect(target.querySelectorAll("h2")).toHaveLength(1);
+    expect(target.querySelector("h2")!.textContent).toBe("Devices and Sharing");
+    expect(text(target.querySelector(".setting-row"))).toContain("This computer · Visible on your network");
+    expect(target.querySelector<HTMLInputElement>("#network-share-toggle")!.checked).toBe(true);
+    expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("+ Add a device");
+    expect(target.querySelector("[data-testid=party-start]")).not.toBeNull();
+    expect(target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!.open).toBe(false);
+    for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
+  });
+
+  it("lists paired and synced devices in one list with a status line each", async () => {
+    standard();
+    const target = render();
+    await settle();
+    const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
+    expect(rows).toEqual([
+      ["Phone", "Syncing · Can control this"],
+      ["Tablet", "Paired"],
+      ["Studio server", "Remote · Syncing"],
+      ["Studio", "Remote library · Linked"],
+    ]);
+  });
+
+  it("the menu switches sync and control through the shared tools", async () => {
+    standard();
+    const target = render();
+    await settle();
+    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Tablet"), "Allow it to control playback here").querySelector("input"));
+    await settle();
+    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", control: true });
+    // A read-only device cannot be given sync; a control one can be switched off.
+    expect(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input")!.disabled).toBe(true);
+    click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Phone"), "Sync library").querySelector("input"));
+    await settle();
+    expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "1", allowed: false });
+  });
+
+  it("renames a device through the shared tool", async () => {
+    standard();
+    const target = render();
+    await settle();
+    click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Phone"), "Rename"));
+    await settle();
+    const input = target.querySelector<HTMLInputElement>("input[aria-label='Device name']")!;
+    input.value = "Kitchen phone";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    click([...target.querySelectorAll("button")].find((b) => b.textContent === "Save")!);
+    await settle();
+    expect(calls.find((c) => c.command === "update_paired_device" && c.args?.name)!.args).toEqual({ deviceId: "1", name: "Kitchen phone" });
+  });
+
+  it("removing asks first, then revokes the paired device", async () => {
+    standard();
+    const target = render();
+    await settle();
+    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Tablet"), "Remove"));
+    await settle();
+    expect(calls.some((c) => c.command === "revoke_paired_device")).toBe(false);
+    click([...rowOf(target, "Tablet").querySelectorAll("button")].find((b) => b.textContent === "Remove" && b.classList.contains("danger"))!);
+    await settle();
+    expect(calls.find((c) => c.command === "revoke_paired_device")!.args).toEqual({ deviceId: "2" });
+  });
+
+  it("Add a device turns sharing on first (after the one-time question), then shows the QR and the number together", async () => {
+    let on = false;
+    handlers = {
+      get_network_share: () => (on ? { ...base, clients: [] } : { running: false, enabled: false, acknowledged: false }),
+      get_device_sync_status: () => ({ peers: [], incoming: [], outgoing: [] }),
+      get_party: () => ({ active: false, settings: {} }),
+      set_network_share: () => { on = true; return { ...base, clients: [] }; },
+      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg id=\"q\"></svg>", appQrSvg: null }),
+    };
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    expect(target.querySelector("[role=alertdialog]")).not.toBeNull();
+    click([...target.querySelectorAll("button")].find((b) => b.textContent === "Start sharing")!);
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toMatchObject({ enabled: true, acknowledged: true });
+    expect(document.querySelector("#share-qr-title")!.textContent).toBe("Add a device");
+    expect(document.querySelector("svg#q")).not.toBeNull();
+    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5678");
+    expect(document.querySelector("input[inputmode=numeric]")).not.toBeNull();
+  });
+
+  it("a device that joins gets one short question with sync and control on, then applies the answers", async () => {
+    let clients: unknown[] = [];
+    standard({
+      get_network_share: () => ({ ...base, clients }),
+      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }),
+    });
+    handlers.get_device_sync_status = () => ({ peers: [], incoming: [], outgoing: [] });
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    clients = [{ id: "9", name: "Laptop", tier: "read", guest: false, lastUsedAt: 1, connected: true }];
+    for (let i = 0; i < 3 && !document.querySelector("[data-testid=device-added]"); i++) { await new Promise((r) => setTimeout(r, 1100)); await settle(); }
+    const question = document.querySelector("[data-testid=device-added]")!;
+    expect(question).not.toBeNull();
+    const [sync, control] = [...question.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect([sync.checked, control.checked]).toEqual([true, true]);
+    click(question.querySelector("button"));
+    await settle();
+    // Control defaults to on: the read-only device is switched to control.
+    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", control: true });
+  });
+
+  it("after pairing, Add another device shows a fresh code", async () => {
+    let clients: unknown[] = [];
+    let n = 0;
+    standard({
+      get_network_share: () => ({ ...base, clients }),
+      create_share_invite: () => { n += 1; return { role: "owner", code: `1234567${n}`, display: `1234 567${n}`, expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }; },
+    });
+    handlers.get_device_sync_status = () => ({ peers: [], incoming: [], outgoing: [] });
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5671");
+    clients = [{ id: "9", name: "Laptop", tier: "control", guest: false, lastUsedAt: 1, connected: true, syncAllowed: true }];
+    for (let i = 0; i < 3 && !document.querySelector("[data-testid=add-another]"); i++) { await new Promise((r) => setTimeout(r, 1100)); await settle(); }
+    click(document.querySelector("[data-testid=add-another]"));
+    await settle();
+    expect(document.querySelector("[data-testid=share-code]")!.textContent).toBe("1234 5672");
+    expect(document.querySelector("[data-testid=device-added]")).toBeNull();
+  });
+
+  it("starting a party turns sharing on first", async () => {
+    let on = false;
+    handlers = {
+      get_network_share: () => (on ? { ...base, clients: [] } : { running: false, enabled: false, acknowledged: true }),
+      get_device_sync_status: () => ({ peers: [], incoming: [], outgoing: [] }),
+      get_party: () => ({ active: false, settings: {} }),
+      set_network_share: () => { on = true; return { ...base, clients: [] }; },
+      party_start: () => ({ active: true, settings: {}, guests: [], link: { code: "c", display: "d", url: "https://x", link: "https://x/#party=1", expiresAt: 9999999999, qrSvg: "<svg></svg>" } }),
+    };
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=party-start]"));
+    await settle();
+    const order = calls.map((c) => c.command).filter((c) => c === "set_network_share" || c === "party_start");
+    expect(order[0]).toBe("set_network_share");
+    expect(order).toContain("party_start");
+  });
+
+  it("linked servers sit in the same list and the Add panel shows a paste-a-link field directly, with a role choice", async () => {
+    standard({
+      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }),
+      remote_parse_pairing: () => ({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" }),
+      remote_pair: () => ({ paired: true, enabled: false }),
+    });
+    const target = render();
+    await settle();
+    expect(rowOf(target, "Studio").querySelector("[aria-haspopup=true]")).not.toBeNull();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    const paste = document.querySelector("[data-testid=paste-link]")!;
+    expect(paste).not.toBeNull();
+    expect(paste.closest("details")).toBeNull();
+    const role = document.querySelector<HTMLSelectElement>("select[aria-label='Add it as']")!;
+    role.value = "remote";
+    role.dispatchEvent(new Event("change", { bubbles: true }));
+    const input = paste.querySelector("input")!;
+    input.value = "https://100.64.0.9:7878/#pair=12345678&fp=SHA256:CD";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    click([...document.querySelectorAll("button")].find((b) => b.textContent === "Connect")!);
+    await settle();
+    expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" });
+  });
+});

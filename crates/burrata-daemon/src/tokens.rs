@@ -498,6 +498,69 @@ impl TokenStore {
         Ok(info)
     }
 
+    /// The owner renames one paired device and/or switches its control: `control`
+    /// true gives the control tier, false the read-only tier. Only Read and
+    /// Control devices can be switched; guests, downloads-only, manage and admin
+    /// devices keep their tier. Names stay unique and never look like a guest.
+    pub fn update(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        control: Option<bool>,
+    ) -> Result<TokenInfo, String> {
+        let name = name.map(str::trim);
+        if let Some(name) = name {
+            if name.is_empty()
+                || name.chars().count() > MAX_NAME
+                || name.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "The name must be 1-{MAX_NAME} characters without control characters"
+                ));
+            }
+            if guest_name(name) {
+                return Err("That name is reserved".into());
+            }
+        }
+        let mut state = self.lock()?;
+        if let Some(name) = name {
+            if state
+                .file
+                .tokens
+                .iter()
+                .any(|record| record.id != id && record.name.eq_ignore_ascii_case(name))
+            {
+                return Err(format!("A device named {name:?} already exists"));
+            }
+        }
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such paired device")?;
+        if guest_name(&record.name) {
+            return Err("A guest session cannot be changed".into());
+        }
+        if let Some(control) = control {
+            if !matches!(record.tier, Tier::Read | Tier::Control) {
+                return Err("This device's access cannot be changed here".into());
+            }
+            record.tier = if control { Tier::Control } else { Tier::Read };
+            if !control {
+                // Sync needs at least the control tier.
+                record.sync_allowed = false;
+                record.sync_requested = false;
+            }
+        }
+        if let Some(name) = name {
+            record.name = name.to_owned();
+        }
+        let info = TokenInfo::from(&*record);
+        self.persist(&mut state)?;
+        Ok(info)
+    }
+
     /// Write pending last-used times.
     pub fn flush(&self) {
         if let Ok(mut state) = self.state.lock() {
@@ -511,6 +574,41 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_renames_and_switches_control_only_for_read_and_control_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::open(dir.path()).unwrap();
+        let (phone, _) = store.create("Phone", Tier::Control).unwrap();
+        let (tablet, _) = store.create("Tablet", Tier::Read).unwrap();
+        let (manager, _) = store.create("Manager", Tier::Manage).unwrap();
+        let (guest, _) = store
+            .create(&format!("{GUEST_PREFIX}abc"), Tier::Read)
+            .unwrap();
+        let renamed = store
+            .update(&phone.id, Some("  Kitchen phone "), None)
+            .unwrap();
+        assert_eq!(renamed.name, "Kitchen phone");
+        assert!(store
+            .update(&tablet.id, Some("kitchen PHONE"), None)
+            .is_err());
+        assert!(store.update(&tablet.id, Some("guest-x"), None).is_err());
+        assert!(store.update(&tablet.id, Some(""), None).is_err());
+        assert_eq!(
+            store.update(&tablet.id, None, Some(true)).unwrap().tier,
+            Tier::Control
+        );
+        store.set_sync(&tablet.id, true).unwrap();
+        let read_only = store.update(&tablet.id, None, Some(false)).unwrap();
+        assert_eq!(read_only.tier, Tier::Read);
+        assert!(
+            !read_only.sync_allowed,
+            "losing control also ends sync access"
+        );
+        assert!(store.update(&manager.id, None, Some(false)).is_err());
+        assert!(store.update(&guest.id, Some("Mine"), None).is_err());
+        assert!(store.update("nope", Some("X"), None).is_err());
+    }
 
     #[test]
     fn sync_access_is_per_device_and_never_for_guests_or_downloads_only_devices() {

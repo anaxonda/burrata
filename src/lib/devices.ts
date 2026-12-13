@@ -1,0 +1,121 @@
+/** View model for Settings → Devices and Sharing: one list of every paired, linked or synced device. */
+import type { ShareClient } from "./network-share";
+import type { DeviceSyncStatus, SyncPeerRow } from "./device-sync";
+
+export interface DeviceRow {
+  /** Stable key for the list. */
+  key: string;
+  name: string;
+  /** The paired-device record on this computer (it can be renamed, switched and revoked). */
+  client: ShareClient | null;
+  /** The device-sync link. */
+  peer: SyncPeerRow | null;
+  syncing: boolean;
+  /** The device may control playback here (control tier or above). */
+  control: boolean;
+  /** Control can be switched (read-only and control devices only). */
+  controlSwitchable: boolean;
+  /** Sync can be switched on from here (a paired device that may hold it). */
+  syncSwitchable: boolean;
+  offline: boolean;
+  status: string;
+  /** A linked Burrata server (not a sync device): the library to use, or the place downloads go. */
+  server?: { role: "remote" | "download"; enabled: boolean; address?: string; tier?: string };
+}
+
+export interface LinkedServer {
+  role: "remote" | "download";
+  paired: boolean;
+  enabled: boolean;
+  name?: string;
+  address?: string;
+  tier?: string;
+  /** Downloads are sent here by default. */
+  defaultDestination?: boolean;
+}
+
+const roleLabel = { remote: "Remote library", download: "Download server" } as const;
+
+/** One row per linked server: "Remote library · In use", "Download server · Default for downloads". */
+export function serverRows(servers: LinkedServer[]): DeviceRow[] {
+  return servers.filter((server) => server.paired).map((server) => {
+    const detail = server.role === "remote" ? (server.enabled ? "In use" : "Linked") : server.defaultDestination ? "Default for downloads" : "Linked";
+    return {
+      key: `server:${server.role}`,
+      name: server.name || server.address || roleLabel[server.role],
+      client: null,
+      peer: null,
+      syncing: false,
+      control: false,
+      controlSwitchable: false,
+      syncSwitchable: false,
+      offline: false,
+      status: `${roleLabel[server.role]} · ${detail}`,
+      server: { role: server.role, enabled: server.enabled, address: server.address, tier: server.tier },
+    };
+  });
+}
+
+const norm = (name: string) => name.trim().toLowerCase();
+
+/** Tiers that may control playback. */
+export const controlTier = (tier: string) => tier === "control" || tier === "manage" || tier === "admin";
+
+/** A device is "offline" when it is not connected now and its sync link, if any, reports offline. */
+function statusLine(row: Omit<DeviceRow, "status">): string {
+  const parts: string[] = [];
+  if (!row.client) parts.push("Remote");
+  if (row.offline) parts.push("Offline");
+  else {
+    if (row.syncing) parts.push("Syncing");
+    if (row.control) parts.push("Can control this");
+    if (!row.syncing && !row.control && row.client) parts.push(row.client.connected ? "Connected" : "Paired");
+    if (!row.syncing && !row.control && !row.client) parts.push("Not syncing");
+  }
+  return parts.join(" · ");
+}
+
+/** Merge paired devices and sync links (matched by name) into one list; guests are never listed. */
+export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus | null): DeviceRow[] {
+  const peers = new Map((sync?.peers ?? []).map((peer) => [norm(peer.name), peer]));
+  const used = new Set<string>();
+  const rows: DeviceRow[] = [];
+  for (const client of clients.filter((c) => !c.guest)) {
+    const peer = peers.get(norm(client.name)) ?? null;
+    if (peer) used.add(norm(client.name));
+    const syncing = Boolean(client.syncAllowed) || (peer !== null && peer.state !== "stopped");
+    const base = {
+      key: `client:${client.id}`,
+      name: client.name,
+      client,
+      peer,
+      syncing,
+      control: controlTier(client.tier),
+      controlSwitchable: client.tier === "read" || client.tier === "control",
+      syncSwitchable: controlTier(client.tier),
+      offline: !client.connected && peer?.state === "offline",
+    };
+    rows.push({ ...base, status: statusLine(base) });
+  }
+  for (const peer of sync?.peers ?? []) {
+    if (used.has(norm(peer.name))) continue;
+    const base = {
+      key: `peer:${peer.peerId}`,
+      name: peer.name,
+      client: null,
+      peer,
+      syncing: peer.state !== "stopped" && peer.state !== "offline",
+      control: false,
+      controlSwitchable: false,
+      syncSwitchable: false,
+      offline: peer.state === "offline",
+    };
+    rows.push({ ...base, status: statusLine(base) });
+  }
+  return rows;
+}
+
+/** Ids of the paired devices and sync peers, to notice a device that joined while the Add panel was open. */
+export function deviceKeys(rows: DeviceRow[]): Set<string> {
+  return new Set(rows.map((row) => row.key));
+}

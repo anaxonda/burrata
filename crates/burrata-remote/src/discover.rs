@@ -236,6 +236,80 @@ pub fn default_targets() -> Vec<SocketAddr> {
     targets
 }
 
+/// IPv4 addresses of this machine's Tailscale peers (`tailscale status --json`), so a server that is
+/// reachable only over a tailnet is searched too. Empty when Tailscale is absent or slow.
+pub fn tailnet_peers() -> Vec<Ipv4Addr> {
+    let mut child = match std::process::Command::new("tailscale")
+        .args(["status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return Vec::new(),
+    };
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
+        }
+    }
+    let mut text = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = std::io::Read::read_to_string(&mut out, &mut text);
+    }
+    parse_tailnet_peers(&text)
+}
+
+/// The IPv4 `TailscaleIPs` of every peer in `tailscale status --json` output.
+pub fn parse_tailnet_peers(json: &str) -> Vec<Ipv4Addr> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    if let Some(peers) = value.get("Peer").and_then(|p| p.as_object()) {
+        for peer in peers.values() {
+            for ip in peer
+                .get("TailscaleIPs")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(Ok(v4)) = ip.as_str().map(str::parse::<Ipv4Addr>) {
+                    found.push(v4);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Servers that answered before (this run), tried first by unicast.
+static SEEN: std::sync::Mutex<Vec<IpAddr>> = std::sync::Mutex::new(Vec::new());
+
+/// Targets for a search beyond the local network: tailnet peers, previously seen servers and any
+/// extra hosts the caller knows (for example a linked server's address).
+pub fn extended_targets(extra_hosts: &[IpAddr]) -> Vec<SocketAddr> {
+    let mut targets = default_targets();
+    let mut hosts: Vec<IpAddr> = SEEN.lock().map(|seen| seen.clone()).unwrap_or_default();
+    hosts.extend(extra_hosts.iter().copied());
+    hosts.extend(tailnet_peers().into_iter().map(IpAddr::V4));
+    for host in hosts {
+        let target = SocketAddr::new(host, DISCOVERY_PORT);
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
 /// Look for the host offering `code`. Blocking; call from a worker thread.
 pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<Found, String> {
     let digits = digits_only(code)?;
@@ -258,7 +332,7 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Err("No device on this network is showing that code. Check the number and that both are on the same network.".into());
+            return Err("No device on this network or tailnet is showing that code. Check the number, or paste the other device's link.".into());
         }
         // Broadcasts are not guaranteed: send the same probe again once or twice.
         if now >= resend {
@@ -278,6 +352,11 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
                         IpAddr::V4(ip) => ip.to_string(),
                         IpAddr::V6(ip) => format!("[{ip}]"),
                     };
+                    if let Ok(mut seen) = SEEN.lock() {
+                        if !seen.contains(&from.ip()) {
+                            seen.push(from.ip());
+                        }
+                    }
                     return Ok(Found {
                         address: format!("https://{host}:{port}"),
                         fingerprint,
@@ -296,7 +375,12 @@ pub fn find_at(code: &str, targets: &[SocketAddr], timeout: Duration) -> Result<
 
 /// [`find_at`] on the default targets, off the async runtime.
 pub async fn find(code: String) -> Result<Found, String> {
-    tokio::task::spawn_blocking(move || find_at(&code, &default_targets(), FIND_TIMEOUT))
+    find_with_hosts(code, Vec::new()).await
+}
+
+/// [`find`] that also asks tailnet peers, previously seen servers and `hosts` directly.
+pub async fn find_with_hosts(code: String, hosts: Vec<IpAddr>) -> Result<Found, String> {
+    tokio::task::spawn_blocking(move || find_at(&code, &extended_targets(&hosts), FIND_TIMEOUT))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -431,6 +515,18 @@ pub fn default_bind() -> SocketAddr {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tailnet_peer_addresses_are_read_from_tailscale_status() {
+        let json = r#"{"Self":{"TailscaleIPs":["100.64.0.1"]},"Peer":{"k1":{"TailscaleIPs":["100.64.0.2","fd7a::2"]},"k2":{"TailscaleIPs":["100.64.0.3"]}}}"#;
+        let mut peers = parse_tailnet_peers(json);
+        peers.sort();
+        assert_eq!(
+            peers,
+            vec![Ipv4Addr::new(100, 64, 0, 2), Ipv4Addr::new(100, 64, 0, 3)]
+        );
+        assert!(parse_tailnet_peers("not json").is_empty());
+    }
+
     use super::*;
 
     const FP: &str = "SHA256:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99";
