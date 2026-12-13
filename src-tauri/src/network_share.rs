@@ -294,7 +294,7 @@ impl NetworkShare {
         let host = slot
             .as_ref()
             .ok_or("Share on network is off. Turn it on first")?;
-        embedded::share_tool(Some(host.control()), name, arguments).map_err(|error| error.message)
+        embedded::share_tool(Some(&host.control()), name, arguments).map_err(|error| error.message)
     }
 
     pub async fn invite(
