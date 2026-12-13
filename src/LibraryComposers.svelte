@@ -499,7 +499,7 @@
   /* One row like the Artists/Albums controls: the filter shrinks before the
      selects and the sort-direction button wrap. */
   .controls{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-  .controls input{flex:1 1 9rem;min-width:8rem;max-width:18rem}
+  .controls :global(.list-filter){flex:1 1 9rem;min-width:8rem;max-width:18rem}
   .controls select,.controls button{flex:none;white-space:nowrap}
   /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
   .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}
