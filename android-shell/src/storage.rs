@@ -12,7 +12,7 @@ fn call(method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
 }
 
 #[cfg(target_os = "android")]
-fn call_class(class_name: &str, method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn call_class(class_name: &str, method: &str, sig: &str, args: &[&str]) -> Result<String, String> {
     use jni::objects::{JObject, JString, JValue};
     let ctx = ndk_context::android_context();
     let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;

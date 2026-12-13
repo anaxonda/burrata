@@ -22,6 +22,7 @@ path = "src/main.rs"
 burrata-core.workspace = true
 burrata-store.workspace = true
 burrata-providers.workspace = true
+burrata-provider-session.workspace = true
 burrata-engine.workspace = true
 burrata-service.workspace = true
 burrata-remote.workspace = true

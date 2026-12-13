@@ -13,5 +13,8 @@
         <receiver android:name=".DebugSafReceiver" android:exported="true">
           <intent-filter><action android:name="org.burrata.discovery.DEBUG_ADD_TEST_FOLDER" /></intent-filter>
         </receiver>
+        <receiver android:name=".DebugLoginReceiver" android:exported="true">
+          <intent-filter><action android:name="org.burrata.discovery.DEBUG_LOGIN_PROBE" /></intent-filter>
+        </receiver>
     </application>
 </manifest>
