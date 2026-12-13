@@ -10717,7 +10717,33 @@ fn hydrate_track_chunk(
             .collect::<std::result::Result<HashMap<_, _>, _>>()
             .map_err(err)?;
     }
-    tracks
+    // A page of tracks without a usable file each searches the assets for a reusable
+    // one; key the assets once instead of re-reading every payload per track.
+    let needs_match = |selected: &Option<SelectedHydrationAsset>| {
+        (include_cross_recording_matches || selected.is_some())
+            && selected
+                .as_ref()
+                .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
+    };
+    let mut keyed = false;
+    if include_cross_recording_matches && tracks.len() >= 4 {
+        let waiting = tracks
+            .iter()
+            .filter(|(track, _)| {
+                let selected = recording_for_id
+                    .get(&track.id)
+                    .and_then(|recording| selected.get(recording))
+                    .and_then(Option::as_ref)
+                    .map(|row| (row.clone(), None, false));
+                needs_match(&selected)
+            })
+            .count();
+        if waiting >= 4 {
+            local_matches::prepare_asset_keys(conn)?;
+            keyed = true;
+        }
+    }
+    let hydrated = tracks
         .into_iter()
         .map(|(track, manual)| {
             let selected = recording_for_id
@@ -10733,13 +10759,18 @@ fn hydrate_track_chunk(
                     .as_ref()
                     .is_none_or(|(row, _, _)| !Path::new(&row.1).is_file())
             {
-                local_matches::selected(hooks, conn, &track, &matching_settings)?.or(selected)
+                local_matches::selected_with_keys(hooks, conn, &track, &matching_settings, keyed)?
+                    .or(selected)
             } else {
                 selected
             };
             finish_hydration(hooks, track, manual, selected)
         })
-        .collect()
+        .collect();
+    if keyed {
+        local_matches::drop_asset_keys(conn);
+    }
+    hydrated
 }
 
 type RecordingHydration = (bool, Option<String>, String);
@@ -12560,6 +12591,126 @@ mod tests {
                     "PAGE query={query:?} limit={limit} total={total} ms={}",
                     started.elapsed().as_millis()
                 );
+            }
+        }
+    }
+
+    /// A library of `rows` tracks, four in five with a local file, built the way a
+    /// real one is: listing metadata with provenance, a recording per track, a
+    /// local asset carrying the track's tags.
+    fn seed_realistic_library(rows: usize) -> (tempfile::TempDir, Store) {
+        let (directory, store) = db();
+        {
+            let mut connection = store.connection.lock().unwrap();
+            let transaction = connection.transaction().unwrap();
+            {
+                let mut work = transaction
+                    .prepare("INSERT INTO works(id,title,artist) VALUES(?1,?2,?3)")
+                    .unwrap();
+                let mut recording = transaction
+                    .prepare("INSERT INTO recordings(id,work_id,version) VALUES(?1,?2,NULL)")
+                    .unwrap();
+                let mut listing = transaction
+                    .prepare("INSERT INTO catalog_listings(id,provider,provider_id,recording_id,source_url,metadata,updated_at) VALUES(?1,'fixture',?2,?1,'',?3,'2026-01-01T00:00:00Z')")
+                    .unwrap();
+                let mut asset_insert = transaction
+                    .prepare("INSERT INTO local_assets(id,recording_id,path,hash,payload) VALUES(?1,?2,?3,?4,?5)")
+                    .unwrap();
+                for index in 0..rows {
+                    let id = format!("fixture:{index:06}");
+                    let track = Track {
+                        id: id.clone(),
+                        provider: "fixture".into(),
+                        provider_id: format!("{index:06}"),
+                        artist: format!("Artist {}", index % 997),
+                        title: format!("Song {index}"),
+                        album: Some(format!("Album {}", index % 1_811)),
+                        duration_seconds: Some(120.0 + (index % 300) as f64),
+                        bpm: Some(80.0 + (index % 100) as f64),
+                        key: Some("8A".into()),
+                        provenance: serde_json::json!({
+                            "dateAdded": "2025-01-02",
+                            "artistCredits": [{"name": format!("Artist {}", index % 997), "id": format!("credit-{index}")}],
+                            "padding": "x".repeat(600),
+                        }),
+                        ..Track::default()
+                    };
+                    let work_id = format!("work:{id}");
+                    work.execute(rusqlite::params![
+                        work_id,
+                        track.title.as_str(),
+                        track.artist.as_str()
+                    ])
+                    .unwrap();
+                    recording.execute(rusqlite::params![id, work_id]).unwrap();
+                    listing
+                        .execute(rusqlite::params![
+                            id,
+                            format!("{index:06}"),
+                            encode(&track).unwrap()
+                        ])
+                        .unwrap();
+                    if index % 5 != 4 {
+                        let path = directory.path().join(format!("asset-{index:06}.flac"));
+                        let asset = LocalAsset {
+                            id: format!("asset:{index:06}"),
+                            recording_id: id.clone(),
+                            path: path.to_string_lossy().into_owned(),
+                            hash: format!("hash-{index:06}"),
+                            source_codec: "flac".into(),
+                            final_codec: "flac".into(),
+                            source_bitrate: None,
+                            final_bitrate: None,
+                            sample_rate: Some(44_100),
+                            channels: Some(2),
+                            bit_depth: Some(16),
+                            duration_seconds: track.duration_seconds,
+                            size_bytes: Some(1),
+                            bitrate_origin: None,
+                            processing: "complete".into(),
+                            track,
+                        };
+                        asset_insert
+                            .execute(rusqlite::params![
+                                asset.id,
+                                id,
+                                asset.path,
+                                asset.hash,
+                                encode(&asset).unwrap()
+                            ])
+                            .unwrap();
+                    }
+                }
+            }
+            transaction.commit().unwrap();
+        }
+        while store.backfill_sort_availability_batch(500).unwrap() != 0 {}
+        (directory, store)
+    }
+
+    /// The Library's first page must not scale with the size of the library.
+    /// Prints the timings; the bound is loose enough for a loaded CI runner and
+    /// tight enough to catch a whole-library scan on every first page.
+    #[test]
+    fn first_library_page_does_not_scan_the_whole_library() {
+        let (_directory, store) = seed_realistic_library(20_000);
+        for round in ["cold", "warm"] {
+            let started = std::time::Instant::now();
+            let (rows, total, _, _) = store
+                .list_tracks_page_filtered(
+                    "library", None, 100, 0, None, None, None, None, None, None, None, None, false,
+                )
+                .unwrap();
+            let elapsed = started.elapsed();
+            eprintln!(
+                "FIRST_PAGE {round} rows={} total={total} ms={}",
+                rows.len(),
+                elapsed.as_millis()
+            );
+            assert_eq!(rows.len(), 100);
+            assert_eq!(total, 20_000);
+            if round == "warm" {
+                assert!(elapsed.as_millis() < 1_500, "first page took {elapsed:?}");
             }
         }
     }

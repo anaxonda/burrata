@@ -21,6 +21,17 @@ WHERE json_valid(a.payload)
 ORDER BY a.rowid LIMIT ?4
 "#;
 
+/// The same candidates as [`CANDIDATE_SQL`], read from the per-page key table built by
+/// [`prepare_asset_keys`] instead of re-parsing every asset's JSON for each request.
+const KEYED_CANDIDATE_SQL: &str = r#"
+SELECT a.id,a.path,a.hash,a.payload FROM page_asset_match_keys k
+JOIN local_assets a ON a.id=k.asset_id
+WHERE k.duration BETWEEN ?1 AND ?2
+  AND k.artist_key IN (SELECT artist_key FROM request_local_match_artist_keys)
+  AND k.title_key=?3
+ORDER BY a.rowid LIMIT ?4
+"#;
+
 const LISTING_SQL: &str = r#"
 SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata
 FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
@@ -247,6 +258,43 @@ pub(super) fn find(
     request: &Track,
     settings: &Settings,
 ) -> Result<Option<AssetHydrationRow>> {
+    find_with_keys(hooks, conn, request, settings, false)
+}
+
+/// One scan of the asset table into a temporary keyed relation (same filters and key
+/// expressions as [`CANDIDATE_SQL`]), so a page of tracks needing file reuse matching
+/// does one scan instead of one per track. Valid until the assets or recordings change.
+pub(super) fn prepare_asset_keys(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS page_asset_match_keys(
+            asset_id TEXT PRIMARY KEY, artist_key TEXT, title_key TEXT, duration REAL);
+         CREATE INDEX IF NOT EXISTS page_asset_match_keys_title_runtime
+            ON page_asset_match_keys(title_key,duration);
+         DELETE FROM page_asset_match_keys;
+         INSERT INTO page_asset_match_keys(asset_id,artist_key,title_key,duration)
+         SELECT a.id,
+            artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),
+                json_extract(a.payload,'$.track.artist'))),
+            local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),
+                json_extract(a.payload,'$.track.title'))),
+            CAST(json_extract(a.payload,'$.durationSeconds') AS REAL)
+         FROM local_assets a JOIN recordings r ON r.id=a.recording_id
+         WHERE json_valid(a.payload) AND length(a.payload)<=262144;",
+    )
+    .map_err(err)
+}
+
+pub(super) fn drop_asset_keys(conn: &Connection) {
+    let _ = conn.execute_batch("DELETE FROM page_asset_match_keys");
+}
+
+pub(super) fn find_with_keys(
+    hooks: &dyn crate::hooks::StoreHooks,
+    conn: &Connection,
+    request: &Track,
+    settings: &Settings,
+    keyed: bool,
+) -> Result<Option<AssetHydrationRow>> {
     if title_key(&request.title).is_none() {
         return Ok(None);
     }
@@ -271,7 +319,13 @@ pub(super) fn find(
     let (min, max) = runtime_window(duration);
     let aliases = hooks.cached_local_playback_artist_aliases(conn, request);
     install_artist_keys(conn, &artist_keys(request, aliases.tracks()))?;
-    let mut stmt = conn.prepare_cached(CANDIDATE_SQL).map_err(err)?;
+    let mut stmt = conn
+        .prepare_cached(if keyed {
+            KEYED_CANDIDATE_SQL
+        } else {
+            CANDIDATE_SQL
+        })
+        .map_err(err)?;
     let rows = stmt
         .query_map(
             params![
@@ -314,7 +368,17 @@ pub(super) fn selected(
     request: &Track,
     settings: &Settings,
 ) -> Result<Option<SelectedHydrationAsset>> {
-    let Some(row) = find(hooks, conn, request, settings)? else {
+    selected_with_keys(hooks, conn, request, settings, false)
+}
+
+pub(super) fn selected_with_keys(
+    hooks: &dyn crate::hooks::StoreHooks,
+    conn: &Connection,
+    request: &Track,
+    settings: &Settings,
+    keyed: bool,
+) -> Result<Option<SelectedHydrationAsset>> {
+    let Some(row) = find_with_keys(hooks, conn, request, settings, keyed)? else {
         return Ok(None);
     };
     // File reuse only supplies a path/badge. Keep catalog metadata and its sort
