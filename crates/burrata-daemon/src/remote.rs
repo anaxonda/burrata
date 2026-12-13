@@ -869,6 +869,7 @@ mod tests {
         "count_assets",
         "discover_music",
         "get_app_status",
+        "get_my_permissions",
         "get_artist_artwork",
         "get_artist_collaborations",
         "get_artist_discography",
