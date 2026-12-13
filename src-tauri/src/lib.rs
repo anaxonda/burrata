@@ -4575,7 +4575,7 @@ async fn import_collection_url(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<browser_bridge::BrowserImportResult> {
-    let snapshot = read_collection_snapshot(&url, &state.connections).await?;
+    let snapshot = collection_imports::read_collection_snapshot(&url, &state.connections).await?;
     let mut chart = browser_bridge::validate_snapshot(&snapshot)?;
     for track in &mut chart.tracks {
         track.provenance["browserImport"] = serde_json::json!(false);
