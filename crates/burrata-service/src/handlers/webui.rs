@@ -225,6 +225,23 @@ fn safe_json<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
     Ok(value)
 }
 
+/// A discovery page keeps every field the result rows carry (a Soulseek row's `directory` and
+/// `source.filename` name files on the remote peer, not on this machine); only the host paths on
+/// each row's embedded `track` are removed.
+pub(crate) fn discovery_page_json(
+    page: burrata_providers::discovery::DiscoveryPage,
+) -> Result<Value, CommandError> {
+    let mut value = to_json(page)?;
+    if let Some(rows) = value.get_mut("results").and_then(Value::as_array_mut) {
+        for row in rows {
+            if let Some(track) = row.get_mut("track") {
+                strip_file_fields(track);
+            }
+        }
+    }
+    Ok(value)
+}
+
 fn tracks_json(tracks: Vec<Track>) -> Value {
     Value::Array(tracks.into_iter().map(safe_track).collect())
 }
@@ -853,7 +870,7 @@ pub(super) fn call<'a>(
             "poll_search_source" => {
                 let search_id = crate::args::str_arg(&a, "searchId", 300)?;
                 let source_id = crate::args::str_arg(&a, "sourceId", 80)?;
-                safe_json(
+                discovery_page_json(
                     burrata_providers::discovery::poll_search_source(
                         &discovery(ctx),
                         &search_id,
@@ -1032,5 +1049,42 @@ mod handoff_tests {
         assert!(withdraw_offer(&mut entries, "a", "new"));
         assert!(!live_offer(&entries[0], None, now));
         assert_eq!(entries[0]["session"]["queue"][0]["id"], "track");
+    }
+}
+
+#[cfg(test)]
+mod discovery_shape_tests {
+    use super::*;
+    use burrata_providers::discovery::{DiscoveryPage, DiscoveryResult};
+
+    fn page() -> DiscoveryPage {
+        DiscoveryPage {
+            source_id: "soulseek".into(),
+            results: vec![DiscoveryResult {
+                id: "r1".into(),
+                kind: "track".into(),
+                source_id: "soulseek".into(),
+                title: "Song".into(),
+                subtitle: None,
+                url: None,
+                artwork_url: None,
+                track: None,
+                data: json!({
+                    "peer": "someone",
+                    "directory": "Music/Artist/Album",
+                    "source": {"kind": "soulseek", "username": "someone", "filename": "01 Song.flac"},
+                }),
+            }],
+            next_cursor: None,
+            complete: true,
+            progress: None,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn discovery_pages_keep_remote_file_names_like_the_typed_result() {
+        let typed = serde_json::to_value(page()).unwrap();
+        assert_eq!(discovery_page_json(page()).unwrap(), typed);
     }
 }
