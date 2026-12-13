@@ -93,7 +93,7 @@ pub struct UnsortedLibraryPreview {
     pub offset: usize,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryEntrySelection {
     pub id: String,

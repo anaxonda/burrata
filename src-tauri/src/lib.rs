@@ -65,7 +65,6 @@ pub use burrata_providers::import_metadata;
 pub mod install_integration;
 pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
-mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
 pub use burrata_providers::library_files;
 pub use burrata_providers::lidarr_metadata;
@@ -1589,13 +1588,13 @@ async fn save_connections(
 async fn import_onetagger_discogs(
     state: State<'_, AppState>,
     session_only: Option<bool>,
-) -> Result<connections::ConnectionStatus> {
-    let manager = state.connections.clone();
-    tokio::task::spawn_blocking(move || {
-        connections::import_onetagger_discogs(&manager, session_only.unwrap_or(false))
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "import_onetagger_discogs",
+        serde_json::json!({"sessionOnly": session_only}),
+    )
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1669,42 +1668,32 @@ async fn start_directory_browser_sort_availability(
     query: Option<String>,
     duration_min: Option<f64>,
     duration_max: Option<f64>,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tauri::async_runtime::spawn(async move {
-        manager.start_sort_availability(
-            &root_id,
-            &relative_path,
-            directory_browser::DirectoryBrowseOptions {
-                query,
-                duration_min,
-                duration_max,
-                ..Default::default()
-            },
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(&state, "start_directory_sort_availability", serde_json::json!({"rootId": root_id, "relativePath": relative_path, "query": query, "durationMin": duration_min, "durationMax": duration_max})).await
 }
 #[tauri::command]
 async fn get_directory_browser_sort_availability(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.get_sort_availability(&job_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_directory_sort_availability",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn cancel_directory_browser_sort_availability(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.cancel_sort_availability(&job_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "cancel_directory_sort_availability",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn browse_directory_browser(
@@ -4870,12 +4859,8 @@ async fn list_browser_imports(state: State<'_, AppState>) -> Result<serde_json::
     service_tool(&state, "list_browser_imports", serde_json::json!({})).await
 }
 #[tauri::command]
-async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<Chart> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.load_browser_import(&id))
-        .await
-        .map_err(|error| error.to_string())?
+async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<serde_json::Value> {
+    service_tool(&state, "load_browser_import", serde_json::json!({"id": id})).await
 }
 #[tauri::command]
 fn import_browser_snapshot(
@@ -6145,11 +6130,13 @@ async fn list_tracks(
 async fn check_downloads_page(
     state: State<'_, AppState>,
     track_ids: Vec<String>,
-) -> Result<Vec<storage::downloads_playlist::DownloadPageAvailability>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.check_downloads_page(&track_ids))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "check_downloads_page",
+        serde_json::json!({"trackIds": track_ids}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -7300,23 +7287,25 @@ async fn preview_unsorted_library_entries(
     state: State<'_, AppState>,
     limit: usize,
     offset: usize,
-) -> Result<storage::UnsortedLibraryPreview> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        store.preview_unsorted_library_entries(limit, offset)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_unsorted_library_entries",
+        serde_json::json!({"limit": limit, "offset": offset}),
+    )
     .await
-    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn remove_unsorted_library_entries(
     state: State<'_, AppState>,
     selections: Vec<storage::LibraryEntrySelection>,
-) -> Result<storage::UnsortedLibraryRemovalResult> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || store.remove_unsorted_library_entries(&selections))
-        .await
-        .map_err(|e| e.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "remove_unsorted_library_entries",
+        serde_json::json!({"selections": selections}),
+    )
+    .await
 }
 #[tauri::command]
 async fn update_track(
@@ -7335,6 +7324,18 @@ async fn update_track(
         .store
         .get_track(&track.id)?
         .ok_or_else(|| "Track was not found".to_string())
+}
+#[tauri::command]
+async fn redownload_legacy_chapters(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "redownload_legacy_chapters",
+        serde_json::json!({"collectionId": collection_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
@@ -7468,8 +7469,17 @@ fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Resu
         .collect()
 }
 #[tauri::command]
-fn preview_import_tracks(text: String, kind: String) -> Result<Vec<Track>> {
-    imports::parse(&text, &kind)
+async fn preview_import_tracks(
+    state: State<'_, AppState>,
+    text: String,
+    kind: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_import_tracks",
+        serde_json::json!({"text": text, "kind": kind}),
+    )
+    .await
 }
 #[tauri::command]
 async fn pick_import_audio_sources(
@@ -8979,15 +8989,25 @@ async fn remote_playlist_connection_status(
 async fn connect_remote_playlist_provider(
     state: State<'_, AppState>,
     provider: String,
-) -> Result<remote_playlists::RemoteProviderStatus> {
-    state.remote_playlists.connect(&provider).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_remote_playlist_provider",
+        serde_json::json!({"provider": provider}),
+    )
+    .await
 }
 #[tauri::command]
-fn disconnect_remote_playlist_provider(
+async fn disconnect_remote_playlist_provider(
     state: State<'_, AppState>,
     provider: String,
-) -> Result<remote_playlists::RemoteProviderStatus> {
-    state.remote_playlists.disconnect(&provider)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "disconnect_remote_playlist_provider",
+        serde_json::json!({"provider": provider}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_remote_playlists(
@@ -10742,7 +10762,7 @@ pub fn run() {
             media::organize::start_organize_downloads,
             media::organize::get_organize_downloads,
             media::organize::cancel_organize_downloads,
-            legacy_chapter_playlist::redownload_legacy_chapters,
+            redownload_legacy_chapters,
             get_asset_by_id,
             list_assets_for_paths,
             list_asset_presence_for_paths,
