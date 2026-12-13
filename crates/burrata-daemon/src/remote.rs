@@ -237,6 +237,7 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "get_server_link_status",
     "preview_import_tracks",
     "load_browser_import",
     "check_downloads_page",
