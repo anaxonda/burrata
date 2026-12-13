@@ -354,6 +354,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   translate_current_track_lyrics: adapted("translate_lyrics", (a) => ({
     ...visibleTrack(a),
     sourceHash: a.sourceHash,
+    lines: a.lines,
     lineStart: a.lineStart,
     lineEnd: a.lineEnd,
     useFallback: a.useFallback,

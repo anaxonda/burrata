@@ -668,6 +668,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         backups: Some(backup_service),
         playback,
         playback_frontend,
+        local_guard: None,
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or

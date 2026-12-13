@@ -1454,6 +1454,22 @@ impl From<burrata_service::CommandError> for ToolError {
     }
 }
 
+impl burrata_service::LocalPlaybackGuard for AutomationService {
+    fn lyrics_snapshot(&self) -> Value {
+        self.state_with(|state| crate::current_lyrics_snapshot(state))
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
+    fn authorize_lyrics(
+        &self,
+        snapshot: &Value,
+        visible: Option<crate::lyrics::LyricsRequestInput>,
+    ) -> Result<Option<crate::lyrics::LyricsRequestInput>, String> {
+        self.state_with(|state| crate::authorize_detected_lyrics_input(state, snapshot, visible))
+            .unwrap_or_else(|| Err("The app is not ready".into()))
+    }
+}
+
 type HostFuture<'a> = burrata_service::BoxFuture<'a, Result<Value, burrata_service::CommandError>>;
 
 impl burrata_service::ArtistLinkHost for AutomationService {
@@ -4423,6 +4439,10 @@ impl AutomationService {
     pub(crate) fn service_ctx_local(&self) -> burrata_service::ServiceCtx {
         let mut ctx = self.service_ctx();
         ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
+        ctx.local_guard = self
+            .this
+            .upgrade()
+            .map(|service| service as Arc<dyn burrata_service::LocalPlaybackGuard>);
         ctx
     }
 
@@ -4497,6 +4517,7 @@ impl AutomationService {
                 .upgrade()
                 .map(|service| service as Arc<dyn burrata_service::PlaybackFrontend>),
             device_sync: self.device_sync.get().cloned(),
+            local_guard: None,
         }
     }
 

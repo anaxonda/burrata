@@ -3023,27 +3023,41 @@ async fn get_analysis_status(state: State<'_, AppState>) -> Result<Vec<serde_jso
 }
 
 #[tauri::command]
-fn start_selected_asset_analysis(
+async fn start_selected_asset_analysis(
     state: State<'_, AppState>,
     asset_ids: Vec<String>,
     fields: std::collections::BTreeSet<stream_analysis::AnalysisMetric>,
-) -> Result<analysis_selection::SelectedAssetAnalysisJob> {
-    state
-        .analysis_selection_jobs
-        .start(state.store.clone(), asset_ids, fields)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "start_selected_analysis",
+        serde_json::json!({"kind": "asset", "ids": asset_ids, "fields": fields}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_selected_asset_analysis(
+async fn get_selected_asset_analysis(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<analysis_selection::SelectedAssetAnalysisJob> {
-    state.analysis_selection_jobs.get(&job_id)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_selected_analysis",
+        serde_json::json!({"kind": "asset", "jobId": job_id}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn cancel_selected_asset_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.analysis_selection_jobs.cancel(&job_id)
+async fn cancel_selected_asset_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    service_tool(
+        &state,
+        "cancel_selected_analysis",
+        serde_json::json!({"kind": "asset", "jobId": job_id}),
+    )
+    .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -3061,18 +3075,17 @@ async fn apply_selected_asset_analysis(
 }
 
 #[tauri::command]
-fn start_selected_stream_analysis(
+async fn start_selected_stream_analysis(
     state: State<'_, AppState>,
     track_ids: Vec<String>,
     fields: std::collections::BTreeSet<stream_analysis::AnalysisMetric>,
-) -> Result<analysis_stream_selection::SelectedStreamAnalysisJob> {
-    state.stream_analysis_selection_jobs.start(
-        state.store.clone(),
-        state.acquisition.clone(),
-        state.playback.observed_analysis_manager(),
-        track_ids,
-        fields,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "start_selected_analysis",
+        serde_json::json!({"kind": "stream", "ids": track_ids, "fields": fields}),
     )
+    .await
 }
 
 #[tauri::command]
@@ -3151,16 +3164,27 @@ fn get_cached_stream_media_analysis(
 }
 
 #[tauri::command]
-fn get_selected_stream_analysis(
+async fn get_selected_stream_analysis(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<analysis_stream_selection::SelectedStreamAnalysisJob> {
-    state.stream_analysis_selection_jobs.get(&job_id)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_selected_analysis",
+        serde_json::json!({"kind": "stream", "jobId": job_id}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn cancel_selected_stream_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.stream_analysis_selection_jobs.cancel(&job_id)
+async fn cancel_selected_stream_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
+    service_tool(
+        &state,
+        "cancel_selected_analysis",
+        serde_json::json!({"kind": "stream", "jobId": job_id}),
+    )
+    .await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -8402,33 +8426,40 @@ async fn get_current_youtube_transcript(
 #[tauri::command]
 async fn get_current_track_lyrics(
     state: State<'_, AppState>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
-) -> Result<lyrics_discovery::Document> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    Ok(lyrics_discovery::current(&snapshot, visible_track, &state.store, &state.artists).await)
+    visible_track: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_lyrics",
+        serde_json::json!({"visibleTrack": visible_track}),
+    )
+    .await
 }
 #[tauri::command]
 async fn search_current_track_lyric_candidates(
     state: State<'_, AppState>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
-) -> Result<lyrics_discovery::Page> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    Ok(lyrics_discovery::search(&snapshot, visible_track, &state.store, &state.artists).await)
+    visible_track: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "search_lyric_candidates",
+        serde_json::json!({"visibleTrack": visible_track}),
+    )
+    .await
 }
 #[tauri::command]
-fn select_current_track_lyric_candidate(
+async fn select_current_track_lyric_candidate(
     state: State<'_, AppState>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
+    visible_track: Option<serde_json::Value>,
     scope_id: String,
     candidate_id: String,
-) -> Result<lyrics_discovery::Document> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    let result = lyrics_discovery::choose(&snapshot, visible_track, &scope_id, &candidate_id)?;
-    lyrics_discovery::remember(&state.store, &scope_id, &candidate_id)?;
-    Ok(result)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "select_lyric_candidate",
+        serde_json::json!({"visibleTrack": visible_track, "scopeId": scope_id, "candidateId": candidate_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn export_current_track_lyrics_text(
@@ -8544,63 +8575,20 @@ async fn translate_current_track_lyrics(
     state: State<'_, AppState>,
     source_hash: String,
     lines: Vec<lyrics::LyricsLine>,
-    visible_track: Option<lyrics::LyricsRequestInput>,
+    visible_track: Option<serde_json::Value>,
     line_start: Option<usize>,
     line_end: Option<usize>,
     use_fallback: Option<bool>,
 ) -> Result<lyrics_translation::LyricsTranslationResponse> {
-    let snapshot = current_lyrics_snapshot(&state);
-    let visible_track = authorize_detected_lyrics_input(&state, &snapshot, visible_track)?;
-    let selected = lyrics_discovery::selected(&snapshot, visible_track.clone())
-        .or_else(|| lyrics_discovery::remembered(&state.store, &snapshot, visible_track.clone()));
-    let current = if let Some(selected) = selected {
-        selected.document
-    } else {
-        lyrics::get_current_track_lyrics_with_catalog(
-            &snapshot,
-            visible_track,
-            &state.store,
-            &state.artists,
-        )
-        .await
-    };
-    if !matches!(current.status.as_str(), "synced" | "unsynced") {
-        return Err("Current playback does not have available lyrics to translate".into());
-    }
-    if !lyrics::displayed_document_matches(&current, &source_hash, &lines) {
-        return Err("Current lyrics changed; reload them before translating".into());
-    }
-    let current_lines = current
-        .lines
-        .ok_or("Current playback does not have translatable lyrics")?;
-    let manager = state.connections.clone();
-    let connection = tokio::task::spawn_blocking(move || {
-        if use_fallback.unwrap_or(false) {
-            manager.lyrics_translation_using_fallback()
-        } else {
-            manager.lyrics_translation()
-        }
-    })
+    service_typed(
+        &state,
+        "translate_lyrics",
+        serde_json::json!({
+            "sourceHash": source_hash, "lines": lines, "visibleTrack": visible_track,
+            "lineStart": line_start, "lineEnd": line_end, "useFallback": use_fallback
+        }),
+    )
     .await
-    .map_err(|error| error.to_string())??
-    .ok_or("Lyrics translation is disabled in Connections")?;
-    match (line_start, line_end) {
-        (None, None) => {
-            lyrics_translation::translate_current_document(connection, source_hash, current_lines)
-                .await
-        }
-        (Some(start), Some(end)) => {
-            lyrics_translation::translate_current_chunk(
-                connection,
-                source_hash,
-                current_lines,
-                start,
-                end,
-            )
-            .await
-        }
-        _ => Err("Incomplete lyric translation batch".into()),
-    }
 }
 
 #[tauri::command]
@@ -8745,12 +8733,17 @@ async fn get_playback_waveform(
     .await
 }
 #[tauri::command]
-fn get_cached_stream_analysis(
+async fn get_cached_stream_analysis(
     state: State<'_, AppState>,
     track_id: String,
     generation: u64,
-) -> Option<stream_analysis::WholeTrackAnalysis> {
-    state.playback.cached_stream_analysis(&track_id, generation)
+) -> Result<Option<stream_analysis::WholeTrackAnalysis>> {
+    service_typed(
+        &state,
+        "get_cached_stream_analysis",
+        serde_json::json!({"trackId": track_id, "generation": generation}),
+    )
+    .await
 }
 
 #[tauri::command]

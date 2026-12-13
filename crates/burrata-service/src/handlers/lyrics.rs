@@ -46,6 +46,10 @@ fn lyric_scope(
     ctx: &ServiceCtx,
     a: &Value,
 ) -> Result<(Value, Option<lyrics::LyricsRequestInput>), CommandError> {
+    // The desktop app's own calls keep its local path and detection claim, and its live-playback checks decide.
+    if let Some(guard) = ctx.local_guard.as_ref() {
+        return scope_with_guard(guard.as_ref(), a);
+    }
     let Some(visible) = a.get("visibleTrack").filter(|v| !v.is_null()) else {
         return Ok((playing_snapshot(ctx)?, None));
     };
@@ -62,6 +66,26 @@ fn lyric_scope(
         input.local_path = track.local_path;
     }
     Ok((json!({}), Some(input)))
+}
+
+/// The desktop app names its own local path and detection claim; its guard checks them against live playback.
+fn scope_with_guard(
+    guard: &dyn crate::LocalPlaybackGuard,
+    a: &Value,
+) -> Result<(Value, Option<lyrics::LyricsRequestInput>), CommandError> {
+    let snapshot = guard.lyrics_snapshot();
+    let input = a
+        .get("visibleTrack")
+        .filter(|v| !v.is_null())
+        .map(|visible| {
+            serde_json::from_value::<lyrics::LyricsRequestInput>(visible.clone())
+                .map_err(|e| CommandError::invalid_argument(format!("Invalid visibleTrack: {e}")))
+        })
+        .transpose()?;
+    let input = guard
+        .authorize_lyrics(&snapshot, input)
+        .map_err(CommandError::failed)?;
+    Ok((snapshot, input))
 }
 
 fn encode<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
@@ -149,6 +173,18 @@ pub(super) fn call<'a>(
                     return Err(CommandError::failed(
                         "Current lyrics changed; call get_lyrics again before translating",
                     ));
+                }
+                // A client that names the lines it displays has them checked against the current document.
+                if let Some(shown) = a.get("lines").filter(|v| !v.is_null()) {
+                    let shown: Vec<lyrics::LyricsLine> = serde_json::from_value(shown.clone())
+                        .map_err(|e| {
+                            CommandError::invalid_argument(format!("Invalid lines: {e}"))
+                        })?;
+                    if !lyrics::displayed_document_matches(&current, &source_hash, &shown) {
+                        return Err(CommandError::failed(
+                            "Current lyrics changed; reload them before translating",
+                        ));
+                    }
                 }
                 let lines = current.lines.ok_or_else(|| {
                     CommandError::failed("Current playback does not have translatable lyrics")
@@ -357,4 +393,65 @@ async fn export(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
     }
     ctx.notify_library();
     Ok(json!({"saved":true,"assetId":updated.id}))
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    struct Guard {
+        refuse: bool,
+    }
+    impl crate::LocalPlaybackGuard for Guard {
+        fn lyrics_snapshot(&self) -> Value {
+            json!({"status":"playing"})
+        }
+        fn authorize_lyrics(
+            &self,
+            _snapshot: &Value,
+            visible: Option<lyrics::LyricsRequestInput>,
+        ) -> Result<Option<lyrics::LyricsRequestInput>, String> {
+            if self.refuse && visible.as_ref().is_some_and(|v| v.detection.is_some()) {
+                return Err("Playback changed before detection options were read".into());
+            }
+            Ok(visible)
+        }
+    }
+
+    fn visible(detection: bool) -> Value {
+        let mut value = json!({
+            "trackId":"t1","trackName":"Song","artistName":"Artist","albumName":null,
+            "durationSeconds":200.0,"localPath":"/music/song.flac"
+        });
+        if detection {
+            value["detection"] = json!({
+                "trackId":"t1","generation":4,"seekSerial":2,
+                "resourceKey":"k","detectedAtSeconds":10.0
+            });
+        }
+        value
+    }
+
+    #[test]
+    fn a_stale_detection_claim_is_refused_by_the_guard() {
+        let refusing = Guard { refuse: true };
+        let error = scope_with_guard(&refusing, &json!({"visibleTrack": visible(true)}))
+            .err()
+            .expect("stale claim is refused");
+        assert!(error.message.contains("Playback changed"));
+    }
+
+    #[test]
+    fn the_app_keeps_its_local_path_and_the_snapshot_is_the_guards() {
+        let guard = Guard { refuse: true };
+        let (snapshot, input) =
+            scope_with_guard(&guard, &json!({"visibleTrack": visible(false)})).unwrap();
+        assert_eq!(snapshot["status"], "playing");
+        assert_eq!(
+            input.unwrap().local_path.as_deref(),
+            Some("/music/song.flac")
+        );
+        let (_, none) = scope_with_guard(&guard, &json!({})).unwrap();
+        assert!(none.is_none());
+    }
 }

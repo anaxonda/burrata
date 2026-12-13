@@ -232,3 +232,18 @@ pub trait UiBridge: Send + Sync {
         arguments: &'a Value,
     ) -> BoxFuture<'a, Result<Value, crate::CommandError>>;
 }
+
+/// Checks that tie a tool call to the desktop app's own live playback: the webview
+/// player's generation, seek serial and detection claims, and local file paths the
+/// app (not a network client) names. Only the app's in-process context carries one;
+/// every remote caller leaves it out and gets the strict behaviour.
+pub trait LocalPlaybackGuard: Send + Sync {
+    /// The playback snapshot the lyrics tools match against, with saved metadata merged in.
+    fn lyrics_snapshot(&self) -> Value;
+    /// Accept or refuse the visible track the app names (its local path and detection claim).
+    fn authorize_lyrics(
+        &self,
+        snapshot: &Value,
+        visible: Option<burrata_providers::lyrics::LyricsRequestInput>,
+    ) -> Result<Option<burrata_providers::lyrics::LyricsRequestInput>, String>;
+}
