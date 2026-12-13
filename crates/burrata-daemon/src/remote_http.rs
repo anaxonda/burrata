@@ -295,7 +295,20 @@ async fn gated_call(
     let spec = catalog::registry().lookup(&call.name);
     let mut preview_needed = false;
     if let Some(spec) = spec {
-        let verdict = state.policy.check_device(device, spec)?;
+        let verdict = match state.policy.check_device(device, spec) {
+            // An owner's own browser session (cookie) on a daemon that allows remote management takes the same
+            // two-step as an admin token: preview, then confirm. Bearer tokens and guests keep the plain refusal.
+            Err(error)
+                if local
+                    && error.code == ErrorCode::TokenScopeDenied
+                    && device.tier >= Tier::Manage
+                    && !device.is_guest()
+                    && crate::remote::classify(spec) == crate::remote::Class::Deletion =>
+            {
+                Verdict::NeedsConfirmation
+            }
+            other => other?,
+        };
         // A party guest sees the host's library only when the host shares it.
         if device.is_party_guest() && crate::party::is_library_read_tool(&spec.name) {
             crate::party::check_library_access(
