@@ -13,6 +13,7 @@
   import ShareQrView from "./ShareQrView.svelte";
   import PartySection from "./PartySection.svelte";
   import PartyPanel from "./PartyPanel.svelte";
+  import ServerVisibility from "./ServerVisibility.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
   let { intervalMs = 3000 }: { intervalMs?: number } = $props();
@@ -344,6 +345,7 @@
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices and Sharing</h2>
+  <ServerVisibility />
   <div class="setting-row">
     <label for="network-share-toggle"><strong>This computer</strong> · {status.running ? "Visible on your network" : "Not visible on your network"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />

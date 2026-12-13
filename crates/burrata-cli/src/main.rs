@@ -2919,6 +2919,9 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
+        "server" | "servers" if rest.first().map(String::as_str) == Some("visibility") => {
+            parse_server_visibility(&rest[1..])?
+        }
         "server" | "servers" => parse_server_link(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
@@ -3107,6 +3110,56 @@ fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
         return Err(format!("{what} is empty"));
     }
     Ok(line)
+}
+
+/// `server visibility [--tailscale on|off] [--local-network on|off] [--guest-page on|off]
+/// [--guest-port N]`: where a headless server is reachable from (owner devices only).
+fn parse_server_visibility(rest: &[String]) -> Result<Action, String> {
+    let o = parse_opts(
+        rest,
+        &[
+            "--tailscale",
+            "--local-network",
+            "--guest-page",
+            "--guest-port",
+        ],
+        &[],
+    )?;
+    let flag = |name: &str| -> Result<Option<bool>, String> {
+        match o.val(name) {
+            None => Ok(None),
+            Some("on" | "true" | "yes") => Ok(Some(true)),
+            Some("off" | "false" | "no") => Ok(Some(false)),
+            Some(_) => Err(format!("{name} takes on or off")),
+        }
+    };
+    let mut args = Map::new();
+    for (name, key) in [
+        ("--tailscale", "tailscale"),
+        ("--local-network", "localNetwork"),
+        ("--guest-page", "guestHttp"),
+    ] {
+        if let Some(value) = flag(name)? {
+            args.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(port) = o.val("--guest-port") {
+        let port: u16 = port
+            .parse()
+            .map_err(|_| "--guest-port takes a port number")?;
+        args.insert("guestPort".into(), json!(port));
+    }
+    if args.is_empty() {
+        Ok(query(
+            "get_server_visibility",
+            args,
+            Shape::Record,
+            false,
+            None,
+        ))
+    } else {
+        Ok(mutating("set_server_visibility", Value::Object(args)))
+    }
 }
 
 /// `servers [status|list [library|downloads|device]] | servers link <library|downloads|device>
@@ -3496,6 +3549,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_selected_analysis",
     "get_settings",
     "get_server_link_status",
+    "get_server_visibility",
     "get_sidebar_layout",
     "get_slskd_search",
     "get_slskd_shares",

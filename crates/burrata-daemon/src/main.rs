@@ -175,6 +175,43 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     // Owner devices manage by default; `onlyLocalChanges` is the lock. The old
     // `remoteManage` key and `--remote-manage` are still accepted.
     config.remote_manage = file.owners_may_manage() || remote_manage;
+    // Where the server is visible from (Tailscale, local network) decides the addresses it
+    // listens on, whatever `--listen` or `listen` named; the port is theirs.
+    {
+        use burrata_daemon::visibility;
+        let port = match config.listen.port() {
+            0 => visibility::DEFAULT_PORT,
+            port => port,
+        };
+        let tailscale_ip = if file.disable_tailscale {
+            None
+        } else {
+            burrata_daemon::tailscale::own_ipv4()
+        };
+        let lan_ip = visibility::local_network_ip();
+        config.visibility = visibility::Running {
+            tailscale_ip,
+            lan_ip,
+            port,
+            ..Default::default()
+        };
+        if let Some(visible) = file.visible_on {
+            let binds = visibility::resolve(visible, file.guest_http, port, tailscale_ip, lan_ip);
+            match binds.https.split_first() {
+                Some((first, rest)) => {
+                    config.listen = *first;
+                    config.extra_listen = rest.to_vec();
+                    config.allow_network = true;
+                    tls_sans.extend(binds.https.iter().map(|a| a.ip().to_string()));
+                }
+                None => {
+                    config.listen = DEFAULT_LISTEN.parse().expect("default listen");
+                    config.allow_network = false;
+                }
+            }
+            config.guest_http = binds.guest;
+        }
+    }
     let chain = file.chain();
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;

@@ -44,6 +44,24 @@ pub fn parse_status(json: &str) -> Option<TailscaleInfo> {
     })
 }
 
+/// This machine's Tailscale IPv4 address (`tailscale ip -4`), when Tailscale runs.
+pub fn own_ipv4() -> Option<std::net::IpAddr> {
+    let output = std::process::Command::new("tailscale")
+        .args(["ip", "-4"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 /// The real `tailscale` command line.
 pub struct TailscaleCli;
 

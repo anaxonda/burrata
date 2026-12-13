@@ -39,6 +39,10 @@ pub struct DaemonService {
     pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
     /// The paired-device tools on a daemon without an embedded share host.
     pub device_tools: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
+    /// Where the server listens now (for `get_server_visibility`) and how to restart it.
+    pub visibility: std::sync::OnceLock<crate::visibility::Running>,
+    pub restart_signal: std::sync::OnceLock<Arc<crate::backups::RestartSignal>>,
+    data_dir: std::path::PathBuf,
     /// Party mode (item 73c): state and tools of the shared party.
     pub party: Arc<crate::party::Party>,
 }
@@ -64,6 +68,9 @@ impl DaemonService {
             share: std::sync::OnceLock::new(),
             share_manager: std::sync::OnceLock::new(),
             device_tools: std::sync::OnceLock::new(),
+            visibility: std::sync::OnceLock::new(),
+            restart_signal: std::sync::OnceLock::new(),
+            data_dir: data_dir.to_path_buf(),
             party: crate::party::Party::new(),
         })
     }
@@ -245,6 +252,35 @@ impl Handler for DaemonService {
                 }
                 "set_network_share" if self.share_manager.get().is_some() => {
                     self.share_manager.get().unwrap().set(&arguments).await
+                }
+                "get_server_visibility" | "set_server_visibility"
+                    if self.share_manager.get().is_some() =>
+                {
+                    Err(CommandError::new(
+                        ErrorCode::Unsupported,
+                        "This device has its own Share on network switch; use that".to_owned(),
+                    ))
+                }
+                "get_server_visibility" => {
+                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    crate::visibility::status(&self.data_dir, &running).map_err(CommandError::failed)
+                }
+                "set_server_visibility" => {
+                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    let tier = crate::party::CALLER.try_with(|device| device.tier).ok();
+                    let (result, restart) =
+                        crate::visibility::set(&self.data_dir, &running, &arguments, tier)
+                            .map_err(CommandError::invalid_argument)?;
+                    if restart {
+                        if let Some(signal) = self.restart_signal.get().cloned() {
+                            // After this answer has left, so the page sees it.
+                            tokio::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                                signal.request();
+                            });
+                        }
+                    }
+                    Ok(result)
                 }
                 "request_device_sync_access" if arguments["peer"].is_string() => {
                     self.ctx

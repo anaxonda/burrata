@@ -720,6 +720,10 @@
       "reason": "Linking servers is only available in the desktop app",
       "status": "unsupported"
     },
+    "get_server_visibility": {
+      "reason": "Android has its own Share on network switch",
+      "status": "unsupported"
+    },
     "get_settings": {
       "reason": "",
       "status": "supported"
@@ -1718,6 +1722,10 @@
     },
     "set_search_continuation": {
       "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
+      "status": "unsupported"
+    },
+    "set_server_visibility": {
+      "reason": "Android has its own Share on network switch",
       "status": "unsupported"
     },
     "set_subsonic_preferences": {

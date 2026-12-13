@@ -6673,6 +6673,12 @@ impl AutomationService {
             | "set_device_sync_access"
             | "update_paired_device"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
+            "get_server_visibility" | "set_server_visibility" => {
+                return Err(ToolError {
+                    code: "UNSUPPORTED",
+                    message: "This is a server setting. On this computer use Settings, Devices and sharing, Share on network".into(),
+                });
+            }
             "get_server_link_status" | "link_server" | "unlink_server" => {
                 if a["kind"].as_str() == Some("device") {
                     let sync = self

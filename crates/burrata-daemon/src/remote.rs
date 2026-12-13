@@ -245,6 +245,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "browse_subsonic",
     "preview_orphaned_retag_temps",
     "get_server_link_status",
+    "get_server_visibility",
     "preview_import_tracks",
     "load_browser_import",
     "check_downloads_page",
