@@ -12,6 +12,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [pairing] A desktop could not sync with a server unless its own Share on network was on: start_device_sync needed a linked device, and request_device_sync_access only reached this device own server → link_server/unlink_server/get_server_link_status take kind device (returns the peer id start_device_sync takes), request_device_sync_access takes peer, CLI `servers link device|unlink device|access|list` (found by the live desktop-junco test, 2026-12-13)
 - [media-server] Saved Jellyfin/Subsonic items went stale after a server re-index → added remap_saved_server_tracks (dry-run capable; also run by refresh_*): MusicBrainz id, then artist/title/duration; reports unresolved counts, never deletes (found by claude-s12, 2026-12-13)
 - [party] A delayed party_vote_skip request cannot identify the queue occurrence the guest saw → accept an optional expectedEntryId and reject a vote if playback changed before the request reached the host (found by codex party-fixes, 2026-12-11)
 - [radio] Station history can mask a failed now-playing read in the API → expose a typed station read status alongside history so clients can distinguish failure from an empty tag (found by codex metadata-fixes, 2026-12-11)

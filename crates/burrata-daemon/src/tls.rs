@@ -437,6 +437,20 @@ mod tests {
         );
         assert_eq!(identity.served_fingerprint(None), identity.fingerprint);
         assert_eq!(identity.fingerprint, read_fingerprint(dir.path()).unwrap());
+        // What a client verifies: the pin a link carries for a name matches the chain
+        // leaf (its key hash, not the certificate hash `openssl x509 -fingerprint`
+        // prints, which is a third value for the same certificate), the pin for an
+        // IP address matches the pinned certificate, and neither pin fits the
+        // other connection.
+        use burrata_remote::Fingerprint;
+        let by_name = Fingerprint::parse(&identity.served_fingerprint(Some("nas.lan"))).unwrap();
+        let by_ip = Fingerprint::parse(&identity.served_fingerprint(None)).unwrap();
+        let pinned_der = pinned.cert.first().unwrap();
+        assert!(by_name.matches_certificate(leaf.as_ref()));
+        assert!(Fingerprint::of_certificate(leaf.as_ref()).matches_certificate(leaf.as_ref()));
+        assert!(by_ip.matches_certificate(pinned_der.as_ref()));
+        assert!(!by_name.matches_certificate(pinned_der.as_ref()));
+        assert!(!by_ip.matches_certificate(leaf.as_ref()));
         assert!(identity
             .install_chain(vec!["x".into()], &issued.chain_pem, &ca.cert_pem)
             .is_err());
