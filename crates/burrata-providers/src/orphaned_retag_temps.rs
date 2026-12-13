@@ -130,7 +130,9 @@ fn find_temps(roots: &BTreeSet<PathBuf>) -> (BTreeSet<PathBuf>, bool) {
                 continue;
             };
             for entry in entries.flatten() {
-                let Ok(kind) = entry.file_type() else { continue };
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
                 if kind.is_symlink() {
                     continue;
                 }
@@ -387,7 +389,9 @@ fn staging_dirs(store: &Store, settings: &Settings, now: SystemTime) -> Vec<Stag
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if !kind.is_dir() || kind.is_symlink() || uuid::Uuid::parse_str(&name).is_err() {
             continue;
         }
@@ -421,9 +425,8 @@ fn staging_dirs(store: &Store, settings: &Settings, now: SystemTime) -> Vec<Stag
         }
         let age = now.duration_since(newest).unwrap_or_default();
         let state = states.get(&name).cloned();
-        let in_flight = unacknowledged
-            || age < MIN_AGE
-            || state.as_deref().is_some_and(|s| !terminal(s));
+        let in_flight =
+            unacknowledged || age < MIN_AGE || state.as_deref().is_some_and(|s| !terminal(s));
         out.push(StagingDir {
             job_id: name,
             path: entry.path(),
@@ -581,7 +584,9 @@ mod tests {
             format!(r#"{{"temporary_path":"{}"}}"#, journaled.display()),
         )
         .unwrap();
-        let stale = music.join(".burrata-staging").join(uuid::Uuid::new_v4().to_string());
+        let stale = music
+            .join(".burrata-staging")
+            .join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&stale).unwrap();
         fs::write(stale.join("source.flac"), b"staged").unwrap();
 
@@ -599,7 +604,10 @@ mod tests {
         assert_eq!(preview.in_flight_count, 1, "journaled copy");
         assert_eq!(preview.removable_count, 2);
         assert_eq!(preview.staging.total_count, 1);
-        assert_eq!(preview.staging.removable_count, 0, "unknown job needs opt-in");
+        assert_eq!(
+            preview.staging.removable_count, 0,
+            "unknown job needs opt-in"
+        );
 
         let result = remove_at(&store, false, later).unwrap();
         assert_eq!(result.removed_count, 2);
