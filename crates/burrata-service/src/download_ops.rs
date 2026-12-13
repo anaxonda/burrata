@@ -54,6 +54,25 @@ const MAX_TRACKS: usize = 500;
 const MAX_OPERATIONS: usize = 50;
 const MAX_RUNNING: usize = 8;
 const NOTIFIED_MEMORY: usize = 4096;
+/// Extra matching passes for tracks skipped because slskd was off the Soulseek
+/// server, and the pause before each (3 x 5 min covers a 15 minute outage).
+const SESSION_RETRY_PASSES: u32 = 3;
+#[cfg(not(test))]
+const SESSION_RETRY_DELAY: Duration = Duration::from_secs(300);
+#[cfg(test)]
+const SESSION_RETRY_DELAY: Duration = Duration::from_millis(20);
+
+fn is_soulseek_down_reason(reason: &str) -> bool {
+    let r = reason.to_lowercase();
+    r.contains("not connected to the soulseek server") || r.contains("http 409")
+}
+
+/// Whether a track skipped with `reason` should be matched again once slskd
+/// is back on the Soulseek server.
+fn rematch_after_session_loss(state: &str, reason: Option<&str>) -> bool {
+    state == track_state::SKIPPED && reason.is_some_and(is_soulseek_down_reason)
+}
+
 const WEB_SEARCH_BUDGET: Duration = Duration::from_secs(22);
 const MONITOR_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -687,139 +706,182 @@ impl DownloadService {
             }
         }
 
-        for &index in &indices {
-            if *cancel.borrow() {
-                break;
-            }
-            let (track, pick) = {
-                let Ok(mut inner) = op.inner.lock() else {
-                    return;
+        let mut todo = indices.clone();
+        let mut pass = 0;
+        'passes: loop {
+            for &index in &todo {
+                if *cancel.borrow() {
+                    break 'passes;
+                }
+                let (track, pick) = {
+                    let Ok(mut inner) = op.inner.lock() else {
+                        return;
+                    };
+                    let entry = &mut inner.tracks[index];
+                    if entry.state != track_state::PENDING {
+                        continue;
+                    }
+                    entry.state = track_state::MATCHING;
+                    (entry.track.clone(), entry.pick.clone())
                 };
-                let entry = &mut inner.tracks[index];
-                if entry.state != track_state::PENDING {
-                    continue;
-                }
-                entry.state = track_state::MATCHING;
-                (entry.track.clone(), entry.pick.clone())
-            };
-            self.emit(&ctx, &op, Some(index));
+                self.emit(&ctx, &op, Some(index));
 
-            let outcome = match pick {
-                Some(candidate) => Ok((candidate, true)),
-                None if !op.params.auto => Err(Outcome::Skipped(
-                    "A source choice is required for this track".into(),
-                )),
-                None => {
-                    // Artist aliases make the match policy as tolerant as the
-                    // app's; an unreachable lookup only means fewer aliases.
-                    let _ = prepare_identity(&ctx, &track, cancel.clone()).await;
-                    let resolution = download_pick::resolve_source(
-                        &ops,
-                        &track,
-                        &providers,
-                        linked_source(&track),
-                        album_assignments.get(&track.id).cloned(),
-                        settings.soulseek_wait_for_source,
-                    )
-                    .await;
-                    match resolution.candidate {
-                        Some(candidate) => Ok((candidate, false)),
-                        None if resolution.waiting_for_soulseek => Err(Outcome::Waiting),
-                        None => Err(Outcome::Skipped(skip_reason(&resolution.failures))),
-                    }
-                }
-            };
-            if *cancel.borrow() {
-                break;
-            }
-            let result = match outcome {
-                Ok((candidate, explicit)) => {
-                    let provider = candidate.provider.clone();
-                    match enqueue_job(
-                        &ctx,
-                        &settings,
-                        track.clone(),
-                        candidate,
-                        explicit,
-                        EnqueueOptions {
-                            destination: op.destination,
-                            operation_id: Some(&op.id),
-                            output_profile: &op.params.output_profile,
-                            playlist_context: op.params.playlist_context.clone(),
-                            ..EnqueueOptions::default()
-                        },
-                    )
-                    .await
-                    {
-                        Ok(job) => (
-                            track_state::QUEUED,
-                            Some(job.id),
-                            None,
-                            Some(provider),
-                            None,
-                        ),
-                        Err(error) => (track_state::FAILED, None, Some(error), None, None),
-                    }
-                }
-                Err(Outcome::Waiting) => {
-                    let watch = ctx
-                        .acquisition
-                        .subscribe_download_watch(
-                            DownloadWatchRequest {
-                                track: track.clone(),
-                                output_profile: op.params.output_profile.clone(),
-                                playlist_context: op.params.playlist_context.clone(),
-                                requires_lossless: false,
-                            },
-                            &settings,
-                            &op.id,
+                let outcome = match pick {
+                    Some(candidate) => Ok((candidate, true)),
+                    None if !op.params.auto => Err(Outcome::Skipped(
+                        "A source choice is required for this track".into(),
+                    )),
+                    None => {
+                        // Artist aliases make the match policy as tolerant as the
+                        // app's; an unreachable lookup only means fewer aliases.
+                        let _ = prepare_identity(&ctx, &track, cancel.clone()).await;
+                        let resolution = download_pick::resolve_source(
+                            &ops,
+                            &track,
+                            &providers,
+                            linked_source(&track),
+                            album_assignments.get(&track.id).cloned(),
+                            settings.soulseek_wait_for_source,
                         )
                         .await;
-                    match watch {
-                        Ok(watch) => (
-                            track_state::WATCHING,
-                            None,
-                            Some("Waiting for a Soulseek source".to_owned()),
-                            None,
-                            Some(watch.id),
-                        ),
-                        Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                        match resolution.candidate {
+                            Some(candidate) => Ok((candidate, false)),
+                            None if resolution.waiting_for_soulseek => Err(Outcome::Waiting),
+                            None => Err(Outcome::Skipped(skip_reason(&resolution.failures))),
+                        }
                     }
+                };
+                if *cancel.borrow() {
+                    break 'passes;
                 }
-                Err(Outcome::Skipped(reason)) => {
-                    (track_state::SKIPPED, None, Some(reason), None, None)
-                }
-            };
-            // The cancellation snapshot and this assignment share the lock.
-            // Whichever loses the race is responsible for a late job/watch.
-            let late = if let Ok(mut inner) = op.inner.lock() {
-                if inner.cancelled {
-                    true
+                let result = match outcome {
+                    Ok((candidate, explicit)) => {
+                        let provider = candidate.provider.clone();
+                        match enqueue_job(
+                            &ctx,
+                            &settings,
+                            track.clone(),
+                            candidate,
+                            explicit,
+                            EnqueueOptions {
+                                destination: op.destination,
+                                operation_id: Some(&op.id),
+                                output_profile: &op.params.output_profile,
+                                playlist_context: op.params.playlist_context.clone(),
+                                ..EnqueueOptions::default()
+                            },
+                        )
+                        .await
+                        {
+                            Ok(job) => (
+                                track_state::QUEUED,
+                                Some(job.id),
+                                None,
+                                Some(provider),
+                                None,
+                            ),
+                            Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                        }
+                    }
+                    Err(Outcome::Waiting) => {
+                        let watch = ctx
+                            .acquisition
+                            .subscribe_download_watch(
+                                DownloadWatchRequest {
+                                    track: track.clone(),
+                                    output_profile: op.params.output_profile.clone(),
+                                    playlist_context: op.params.playlist_context.clone(),
+                                    requires_lossless: false,
+                                },
+                                &settings,
+                                &op.id,
+                            )
+                            .await;
+                        match watch {
+                            Ok(watch) => (
+                                track_state::WATCHING,
+                                None,
+                                Some("Waiting for a Soulseek source".to_owned()),
+                                None,
+                                Some(watch.id),
+                            ),
+                            Err(error) => (track_state::FAILED, None, Some(error), None, None),
+                        }
+                    }
+                    Err(Outcome::Skipped(reason)) => {
+                        (track_state::SKIPPED, None, Some(reason), None, None)
+                    }
+                };
+                // The cancellation snapshot and this assignment share the lock.
+                // Whichever loses the race is responsible for a late job/watch.
+                let late = if let Ok(mut inner) = op.inner.lock() {
+                    if inner.cancelled {
+                        true
+                    } else {
+                        let entry = &mut inner.tracks[index];
+                        entry.state = result.0;
+                        entry.job_id = result.1.clone();
+                        entry.reason = result.2;
+                        entry.provider = result.3;
+                        entry.watch_id = result.4.clone();
+                        false
+                    }
                 } else {
-                    let entry = &mut inner.tracks[index];
-                    entry.state = result.0;
-                    entry.job_id = result.1.clone();
-                    entry.reason = result.2;
-                    entry.provider = result.3;
-                    entry.watch_id = result.4.clone();
-                    false
+                    true
+                };
+                if late {
+                    if let Some(id) = result.1 {
+                        let _ = ctx.acquisition.cancel(&id).await;
+                    }
+                    if let Some(id) = result.4 {
+                        let _ = ctx
+                            .acquisition
+                            .unsubscribe_download_watch(&id, &op.id)
+                            .await;
+                    }
+                    break 'passes;
                 }
-            } else {
-                true
-            };
-            if late {
-                if let Some(id) = result.1 {
-                    let _ = ctx.acquisition.cancel(&id).await;
-                }
-                if let Some(id) = result.4 {
-                    let _ = ctx
-                        .acquisition
-                        .unsubscribe_download_watch(&id, &op.id)
-                        .await;
-                }
+                self.emit(&ctx, &op, Some(index));
+            }
+            // slskd loses its Soulseek session now and then (a VPN blip). Tracks
+            // skipped for that reason are matched again, a bounded number of times.
+            if pass >= SESSION_RETRY_PASSES || *cancel.borrow() {
                 break;
             }
-            self.emit(&ctx, &op, Some(index));
+            let again: Vec<usize> = op
+                .inner
+                .lock()
+                .map(|inner| {
+                    todo.iter()
+                        .copied()
+                        .filter(|&i| {
+                            rematch_after_session_loss(
+                                inner.tracks[i].state,
+                                inner.tracks[i].reason.as_deref(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if again.is_empty() {
+                break;
+            }
+            pass += 1;
+            let mut waiting = cancel.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(SESSION_RETRY_DELAY) => {}
+                _ = waiting.changed() => {}
+            }
+            if *cancel.borrow() {
+                break;
+            }
+            if let Ok(mut inner) = op.inner.lock() {
+                for &i in &again {
+                    inner.tracks[i].state = track_state::PENDING;
+                    inner.tracks[i].reason = None;
+                }
+            }
+            todo = again;
         }
 
         let cancelled = *cancel.borrow();
@@ -1967,7 +2029,7 @@ mod destination_tests {
 /// The small vocabulary of failure reasons a linked client may be told.
 fn linked_reason_code(reason_lowercase: &str) -> Option<&'static str> {
     let r = reason_lowercase;
-    if r.contains("not connected to the soulseek server") || r.contains("http 409") {
+    if is_soulseek_down_reason(r) {
         Some("soulseekDown")
     } else if r.contains("no suitable source") {
         Some("noSource")
@@ -1998,5 +2060,28 @@ mod linked_reason_tests {
         );
         assert_eq!(linked_reason_code("the wait timed out"), Some("timeout"));
         assert_eq!(linked_reason_code("/home/x/secret path failed"), None);
+    }
+}
+
+#[cfg(test)]
+mod session_retry_tests {
+    use super::*;
+
+    #[test]
+    fn only_tracks_skipped_for_a_lost_soulseek_session_are_matched_again() {
+        let down =
+            "slskd: slskd is not connected to the Soulseek server right now; try again shortly";
+        let conflict = "slskd: slskd returned HTTP 409 Conflict for POST /api/v0/searches";
+        assert!(rematch_after_session_loss(track_state::SKIPPED, Some(down)));
+        assert!(rematch_after_session_loss(
+            track_state::SKIPPED,
+            Some(conflict)
+        ));
+        assert!(!rematch_after_session_loss(
+            track_state::SKIPPED,
+            Some("slskd: no suitable source found")
+        ));
+        assert!(!rematch_after_session_loss(track_state::QUEUED, Some(down)));
+        assert!(!rematch_after_session_loss(track_state::SKIPPED, None));
     }
 }
