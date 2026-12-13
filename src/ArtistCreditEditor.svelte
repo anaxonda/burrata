@@ -116,7 +116,7 @@
   input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   button{min-height:34px;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
   button:disabled{opacity:.5;cursor:not-allowed}
-  button.primary{background:var(--accent);color:var(--on-accent,#111)}
+  button.primary{background:var(--accent);color: var(--accent-ink)}
   .actions{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
   .save-actions{display:flex;gap:8px;flex-wrap:wrap}
   .validation,.error{color:var(--danger,#c64b4b)}

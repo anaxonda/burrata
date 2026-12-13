@@ -399,7 +399,7 @@
 .app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; border-radius: 24px; }
 .app-shell.phone .phone-filters-badge {
   display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
-  border-radius: 10px; background: var(--accent); color: var(--on-accent, #0b120b); font-size: 12px; font-weight: 700;
+  border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700;
 }
 .app-shell.phone .phone-recent-searches { display: block; padding: 4px 12px 12px; }
 .app-shell.phone .phone-recent-searches-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
@@ -490,7 +490,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .np-return :is(strong, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-shell.phone.phone-np > footer.player .now-playing .play-button {
   position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
-  background: var(--accent); color: var(--base); border: none; border-radius: 50%;
+  background: var(--accent); color: var(--accent-ink); border: none; border-radius: 50%;
 }
 .app-shell.phone.phone-np .now-playing-view { overflow: hidden; }
 .app-shell.phone.phone-np .now-playing-view .content { display: none; }
