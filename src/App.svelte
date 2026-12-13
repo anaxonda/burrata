@@ -227,7 +227,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
-  import { downloadLink, linkCall, preferredDestination, rememberDestination, type Destination } from "./lib/download-link.svelte";
+  import { DOWNLOAD_SOURCES, downloadLink, linkCall, preferredDestination, preferredSource as preferredLinkedSource, rememberDestination, rememberSource, type Destination, type DownloadSourceChoice } from "./lib/download-link.svelte";
+  import DownloadWhereSource from "./DownloadWhereSource.svelte";
+  import LinkedMatchPicker from "./LinkedMatchPicker.svelte";
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
   import { inAndroidApp } from "./lib/android-app";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -7904,22 +7906,29 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (requestId) void call("cancel_remote_read", { requestId }).catch(() => {});
   }
 
-  let linkPrompt = $state<{ name: string; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkPrompt = $state<{ name: string; track?: Track; resolve: (choice: Destination | null) => void } | null>(null);
+  let linkChoosing = $state(false);
+  let linkPick = $state<{ key: string } | null>(null);
   let linkChoice = $state<Destination>("device");
+  let linkSource = $state<DownloadSourceChoice>("best");
   function finishLinkChoice(choice: Destination | null) {
     linkPrompt?.resolve(choice);
     linkPrompt = null;
+    linkChoosing = false;
   }
   async function chooseLinked(items: Track[], kind: "track" | "album" | "playlist", name: string): Promise<AlbumBatchReceipt | null> {
     finishLinkChoice(null);
     linkChoice = preferredDestination();
-    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, resolve });
-    if (choice) rememberDestination(choice);
+    linkSource = preferredLinkedSource();
+    linkPick = null;
+    const choice = await new Promise<Destination | null>(resolve => linkPrompt = { name, track: kind === "track" && items.length === 1 ? items[0] : undefined, resolve });
+    const pick = choice === "server" ? (linkPick as { key: string } | null) : null;
+    if (choice) { rememberDestination(choice); rememberSource(linkSource); }
     if (choice === "device") return null;
     const receipt: AlbumBatchReceipt = { status: "cancelled", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
     if (!choice) return receipt;
     try {
-      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID() });
+      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID(), sourceProvider: linkSource, ...(pick ? { pickCandidateId: pick.key } : {}) });
       receipt.status = "accepted";
       setNotice(`Downloading ${name} on ${downloadLink.profile.name}.`);
       void downloadLink.refresh();
@@ -11936,11 +11945,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                   </article>{/each}{/if}
             {/if}
             <h3>Full recording sources</h3>
-            <label
-              >Output profile<select bind:value={outputProfile}>
-                <option value="source">Preserve source audio</option>
-                <option value="mp3">Source + MP3 320 kbps export</option>
-              </select>
+            <label class="checkbox-row"
+              ><input type="checkbox" aria-label="Also save an MP3 copy" checked={outputProfile === "mp3"} onchange={(e) => (outputProfile = e.currentTarget.checked ? "mp3" : "source")} />
+              Also save an MP3 copy <small>Originals are always kept; the MP3 is an extra copy.</small>
             </label>
             <button class="full" onclick={() => void findSources()}
               >Find YouTube & SoundCloud matches</button
@@ -12143,12 +12150,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if linkPrompt}<div class="download-backdrop">
     <dialog use:activateDownloadDialog={() => finishLinkChoice(null)} class="download-dialog" aria-label="Download destination">
       <h3>Download {linkPrompt.name}</h3>
-      <fieldset>
-        <legend>Download to</legend>
-        <label><input type="radio" bind:group={linkChoice} value="device" /> This computer</label>
-        <label><input type="radio" bind:group={linkChoice} value="server" /> On {downloadLink.profile.name}</label>
-      </fieldset>
-      {#if linkChoice === "server"}<p>The server will find a Soulseek source. Follow the import in Downloads.</p>{/if}
+      <DownloadWhereSource bind:destination={linkChoice} bind:source={linkSource} serverName={downloadLink.profile.name ?? "the server"} />
+      {#if linkChoice === "server"}<p>{linkSource === "best" ? "The server picks the best source it has." : `The server looks on ${DOWNLOAD_SOURCES.find(item => item.id === linkSource)?.label}.`} Follow the import in Downloads.</p>
+        {#if linkPrompt.track}
+          <button type="button" class="choose-match" aria-expanded={linkChoosing} onclick={() => { linkChoosing = !linkChoosing; if (!linkChoosing) linkPick = null; }}>{linkChoosing ? "Let the server choose" : "Choose a match…"}</button>
+          {#if linkChoosing}<LinkedMatchPicker track={linkPrompt.track} source={linkSource} serverName={downloadLink.profile.name ?? "the server"} onPick={candidate => linkPick = candidate} />{/if}
+        {/if}
+      {/if}
       <footer><button onclick={() => finishLinkChoice(null)}>Cancel</button>
         <button class="primary" onclick={() => finishLinkChoice(linkChoice)}>{linkChoice === "device" ? "Continue" : "Download"}</button>
       </footer>
@@ -12227,9 +12235,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 <option value="">{downloadCandidate.provider === "bandcamp" ? "Bandcamp stream · MP3 · 128 kbps" : "Best available source audio"}</option>
                 {#each downloadCandidate.formats as format}<option value={format.id}>{format.codec} · {format.extension}{format.bitrate ? ` · ${Math.round(format.bitrate)} kbps` : ""}{format.sampleRate ? ` · ${format.sampleRate} Hz` : ""}{format.lossless ? " · lossless" : ""}</option>{/each}
               </select>
-            </label>
-            <label>Output profile
-              <select bind:value={outputProfile}><option value="source">Preserve source audio</option><option value="mp3">{downloadCandidate.provider === "bandcamp" ? "Source + MP3 compatibility copy" : "Source + MP3 320 kbps export"}</option></select>
             </label>
           </details>{:else if downloadCandidate}<button onclick={() => void inspectDownloadCandidate(downloadCandidate!)}>Check available audio quality</button>{/if}
         {/if}

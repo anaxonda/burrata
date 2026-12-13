@@ -408,6 +408,10 @@
       "reason": "",
       "status": "supported"
     },
+    "find_server_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
     "find_soulseek_album_candidates": {
       "reason": "",
       "status": "supported"

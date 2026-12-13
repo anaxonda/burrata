@@ -17,6 +17,7 @@ pub(super) const NAMES: &[&str] = &[
     "find_download_candidates",
     "enqueue_download",
     "download_on_server",
+    "find_server_candidates",
     "download_album",
     "download_playlist",
     "list_download_operations",
@@ -43,12 +44,14 @@ fn output_profile(a: &Value) -> Result<String, CommandError> {
 
 fn source_provider(a: &Value) -> Result<Option<String>, CommandError> {
     let provider = optional_str_arg(a, "sourceProvider", 32)?;
+    // "best" is the user's choice to let the host pick from its source order.
+    let provider = provider.filter(|p| p != "best");
     if let Some(provider) = &provider {
         if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
             .contains(&provider.as_str())
         {
             return Err(CommandError::invalid_argument(
-                "sourceProvider must be monochrome, slskd, youtube, soundcloud or bandcamp",
+                "sourceProvider must be best, monochrome, slskd, youtube, soundcloud or bandcamp",
             ));
         }
     }
@@ -235,11 +238,137 @@ pub fn linked_metadata(a: &Value) -> Result<Value, CommandError> {
             .take(200)
             .collect()
     });
-    let mut args = json!({"tracks":tracks,"kind":kind,"name":name,"destination":"server","sourceProvider":"slskd"});
+    // The sheet's Source choice travels as given (best means the server's own
+    // order); an older client that sends none gets Soulseek, as before.
+    let mut args = json!({"tracks":tracks,"kind":kind,"name":name,"destination":"server"});
+    match source_provider(a)? {
+        Some(provider) => args["sourceProvider"] = json!(provider),
+        None if a.get("sourceProvider").is_none_or(Value::is_null) => {
+            args["sourceProvider"] = json!("slskd")
+        }
+        None => {}
+    }
     if let Some(id) = operation_id(a)? {
         args["operationId"] = json!(id);
     }
+    if let Some(pick) = optional_str_arg(a, "pickCandidateId", 200)? {
+        if kind != "track" {
+            return Err(CommandError::invalid_argument(
+                "A chosen match applies to one track",
+            ));
+        }
+        args["pickCandidateId"] = json!(pick);
+    }
     Ok(args)
+}
+
+/// Candidates this server offered to a linked client, kept briefly so a pick
+/// travels as an id and never as a URL or file the server would then fetch.
+static OFFERED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::VecDeque<(std::time::Instant, Candidate)>>,
+> = std::sync::LazyLock::new(Default::default);
+const OFFER_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+const OFFER_LIMIT: usize = 400;
+
+fn offer_key(candidate: &Candidate) -> String {
+    format!("{}:{}", candidate.provider, candidate.id)
+}
+
+fn remember_offers(candidates: &[Candidate]) {
+    let mut offered = OFFERED.lock().unwrap_or_else(|e| e.into_inner());
+    offered.retain(|(at, _)| at.elapsed() < OFFER_TTL);
+    for candidate in candidates {
+        let key = offer_key(candidate);
+        offered.retain(|(_, old)| offer_key(old) != key);
+        offered.push_back((std::time::Instant::now(), candidate.clone()));
+    }
+    while offered.len() > OFFER_LIMIT {
+        offered.pop_front();
+    }
+}
+
+fn offered_candidate(key: &str) -> Option<Candidate> {
+    let offered = OFFERED.lock().unwrap_or_else(|e| e.into_inner());
+    offered
+        .iter()
+        .find(|(at, c)| at.elapsed() < OFFER_TTL && offer_key(c) == key)
+        .map(|(_, c)| c.clone())
+}
+
+/// What a linked client may see of a candidate: display facts only.
+fn candidate_view(rank: usize, candidate: &Candidate) -> Value {
+    let cut = |s: &str, n: usize| s.chars().take(n).collect::<String>();
+    let formats: Vec<Value> = candidate
+        .formats
+        .iter()
+        .take(12)
+        .map(|f| {
+            json!({"id": cut(&f.id, 100), "codec": cut(&f.codec, 24), "extension": cut(&f.extension, 12),
+                "bitrate": f.bitrate, "sampleRate": f.sample_rate, "sizeBytes": f.size_bytes, "lossless": f.lossless})
+        })
+        .collect();
+    let mut view = json!({
+        "rank": rank,
+        "key": offer_key(candidate),
+        "id": cut(&candidate.id, 200),
+        "provider": candidate.provider,
+        "title": cut(&candidate.title, 300),
+        "uploader": candidate.uploader.as_deref().map(|u| cut(u, 120)),
+        "durationSeconds": candidate.duration_seconds,
+        "permission": cut(&candidate.permission, 24),
+        "confidence": cut(&candidate.confidence, 24),
+        "score": candidate.score,
+        "official": candidate.official,
+        "reasons": candidate.reasons.iter().take(8).map(|r| cut(r, 200)).collect::<Vec<_>>(),
+        "formats": formats,
+        "url": if candidate.url.starts_with("https://") { cut(&candidate.url, 500) } else { String::new() },
+    });
+    if let Some(burrata_core::models::CandidateSource::Soulseek {
+        username,
+        filename,
+        size_bytes,
+        bitrate_kbps,
+        ..
+    }) = &candidate.source
+    {
+        let base = filename.rsplit(['\\', '/']).next().unwrap_or("");
+        view["source"] = json!({"kind": "soulseek", "username": cut(username, 80),
+            "filename": cut(base, 300), "size_bytes": size_bytes, "bitrate_kbps": bitrate_kbps});
+    }
+    view
+}
+
+/// The server's own recording rows for an allowlisted linked payload.
+fn linked_tracks(args: &Value) -> Result<Vec<Track>, CommandError> {
+    let mut tracks = vec![];
+    for row in args["tracks"].as_array().unwrap() {
+        use sha2::{Digest, Sha256};
+        let key = format!("{:x}", Sha256::digest(crate::canonical(row).as_bytes()));
+        let mut t = json!(Track::default());
+        for field in [
+            "artist",
+            "title",
+            "version",
+            "album",
+            "albumArtist",
+            "isrc",
+            "trackNumber",
+            "discNumber",
+            "durationSeconds",
+            "releaseDate",
+        ] {
+            t[field] = row[field].clone();
+        }
+        t["provider"] = json!("linked-recording");
+        t["providerId"] = json!(key);
+        t["id"] = json!(format!("linked-recording:{key}"));
+        t["provenance"] = json!({"recordingId":row["recordingId"],"musicbrainzReleaseGroupId":row["musicbrainzReleaseGroupId"]});
+        tracks.push(
+            serde_json::from_value(t)
+                .map_err(|_| CommandError::invalid_argument("Invalid recording metadata"))?,
+        );
+    }
+    Ok(tracks)
 }
 
 async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandError> {
@@ -278,33 +407,17 @@ async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandEr
     }
     let mut args = linked_metadata(&a)?;
     args["dryRun"] = json!(dry_run_requested(&a)?);
-    let mut tracks = vec![];
-    for row in args["tracks"].as_array().unwrap() {
-        use sha2::{Digest, Sha256};
-        let key = format!("{:x}", Sha256::digest(crate::canonical(row).as_bytes()));
-        let mut t = json!(Track::default());
-        for field in [
-            "artist",
-            "title",
-            "version",
-            "album",
-            "albumArtist",
-            "isrc",
-            "trackNumber",
-            "discNumber",
-            "durationSeconds",
-            "releaseDate",
-        ] {
-            t[field] = row[field].clone();
-        }
-        t["provider"] = json!("linked-recording");
-        t["providerId"] = json!(key);
-        t["id"] = json!(format!("linked-recording:{key}"));
-        t["provenance"] = json!({"recordingId":row["recordingId"],"musicbrainzReleaseGroupId":row["musicbrainzReleaseGroupId"]});
-        tracks.push(
-            serde_json::from_value(t)
-                .map_err(|_| CommandError::invalid_argument("Invalid recording metadata"))?,
-        );
+    let tracks = linked_tracks(&args)?;
+    if let Some(key) = args.get("pickCandidateId").and_then(Value::as_str) {
+        let candidate = offered_candidate(key).ok_or_else(|| {
+            CommandError::invalid_argument("That match expired; choose a source again")
+        })?;
+        let [only] = tracks.as_slice() else {
+            return Err(CommandError::invalid_argument(
+                "A chosen match applies to one track",
+            ));
+        };
+        args["picks"] = json!([{"trackId": only.id, "candidate": candidate}]);
     }
     let kind = match args["kind"].as_str() {
         Some("album") => "album",
@@ -321,6 +434,17 @@ fn linked_payload_is_bounded_and_metadata_only() {
     assert_eq!(v["tracks"][0], json!({"artist":"A","title":"T"}));
     assert_eq!(v["sourceProvider"], "slskd");
     assert!(linked_metadata(&json!({"kind":"track","tracks":[]})).is_err());
+    // The sheet's Source choice is honoured; "best" leaves the choice to the server.
+    let row = json!([{"artist":"A","title":"T"}]);
+    let with = |source: Value| {
+        linked_metadata(&json!({"kind":"track","tracks":row,"sourceProvider":source})).unwrap()
+    };
+    assert_eq!(with(json!("youtube"))["sourceProvider"], "youtube");
+    assert_eq!(with(json!("bandcamp"))["sourceProvider"], "bandcamp");
+    assert!(with(json!("best")).get("sourceProvider").is_none());
+    assert!(
+        linked_metadata(&json!({"kind":"track","tracks":row,"sourceProvider":"napster"})).is_err()
+    );
 }
 
 pub(super) fn call<'a>(
@@ -579,6 +703,45 @@ pub(super) fn call<'a>(
                 Ok(json!({"job": job_json(job), "destination": destination, "pickedBy": picked_by}))
             }
             "download_on_server" => linked_start(ctx, a).await,
+            "find_server_candidates" => {
+                let provider = str_arg(&a, "providerId", 32)?;
+                if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
+                    .contains(&provider.as_str())
+                {
+                    return Err(CommandError::invalid_argument(format!(
+                        "{provider} is not a download source"
+                    )));
+                }
+                let row = a
+                    .get("track")
+                    .cloned()
+                    .ok_or_else(|| CommandError::invalid_argument("Give a track"))?;
+                let metadata = linked_metadata(&json!({"kind": "track", "tracks": [row]}))?;
+                let track = serde_json::to_value(
+                    linked_tracks(&metadata)?
+                        .into_iter()
+                        .next()
+                        .ok_or_else(|| CommandError::invalid_argument("Give a track"))?,
+                )
+                .map_err(|e| CommandError::failed(e.to_string()))?;
+                let mut find = json!({"providerId": provider, "track": track});
+                if let Some(id) = optional_str_arg(&a, "requestId", 64)? {
+                    find["requestId"] = json!(id);
+                }
+                let found = call(ctx, "find_download_candidates", find).await?;
+                let mut candidates = Vec::new();
+                for item in found["items"].as_array().into_iter().flatten() {
+                    if let Ok(c) = serde_json::from_value::<Candidate>(item["candidate"].clone()) {
+                        candidates.push(c);
+                    }
+                }
+                remember_offers(&candidates);
+                Ok(json!({"items": candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| candidate_view(i + 1, c))
+                    .collect::<Vec<_>>()}))
+            }
             "download_album" => {
                 let ids = string_array(&a, "trackIds", 500)?;
                 let mut tracks = Vec::with_capacity(ids.len());
@@ -655,4 +818,46 @@ pub(super) fn call<'a>(
             )),
         }
     })
+}
+
+#[test]
+fn a_linked_pick_is_an_offered_id_and_the_view_is_display_only() {
+    let mut candidate = Candidate {
+        id: "slskd:abc".into(),
+        provider: "slskd".into(),
+        url: "file:///home/me/secret.flac".into(),
+        title: "Song".into(),
+        reasons: vec!["availability:free-upload-slot".into()],
+        source: Some(burrata_core::models::CandidateSource::Soulseek {
+            username: "peer".into(),
+            filename: "C:\\Music\\Album\\01 Song.flac".into(),
+            size_bytes: 123,
+            bitrate_kbps: None,
+            search_id: Some("search".into()),
+            batch_id: None,
+            transfer_id: Some("transfer".into()),
+        }),
+        ..Default::default()
+    };
+    let view = candidate_view(1, &candidate);
+    assert_eq!(view["url"], "");
+    assert_eq!(view["source"]["filename"], "01 Song.flac");
+    assert!(view["source"].get("search_id").is_none());
+    assert!(view["source"].get("transfer_id").is_none());
+    remember_offers(std::slice::from_ref(&candidate));
+    let found = offered_candidate(&view["key"].as_str().unwrap().to_string()).unwrap();
+    assert_eq!(found.id, "slskd:abc");
+    assert!(offered_candidate("slskd:never-offered").is_none());
+    candidate.provider = "youtube".into();
+    assert!(offered_candidate(&offer_key(&candidate)).is_none());
+    let row = json!({"artist":"A","title":"T"});
+    let args = linked_metadata(
+        &json!({"kind":"track","tracks":[row.clone()],"pickCandidateId":"slskd:slskd:abc"}),
+    )
+    .unwrap();
+    assert_eq!(args["pickCandidateId"], "slskd:slskd:abc");
+    assert!(linked_metadata(
+        &json!({"kind":"album","tracks":[row.clone(), row],"pickCandidateId":"x"})
+    )
+    .is_err());
 }

@@ -97,3 +97,37 @@ export function formatSourceSize(bytes?: number | null) {
   if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
 }
+
+export type CandidateFilters = { losslessOnly?: boolean; minBitrate?: string; maxSizeMb?: string; user?: string; freeSlotOnly?: boolean; maxQueue?: string };
+
+const toNumber = (value?: string) => {
+  const parsed = Number(String(value ?? "").trim());
+  return value && String(value).trim() !== "" && Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+};
+
+/** Soulseek availability facts the server reports as reason codes. */
+export function peerAvailability(candidate: Candidate): { freeSlot: boolean | null; queue: number | null } {
+  const reasons = candidate.reasons ?? [];
+  const freeSlot = reasons.includes("availability:free-upload-slot") ? true : reasons.includes("availability:queued-remotely") ? false : null;
+  const queue = reasons.map(reason => /^availability:queue-length:(\d+)$/.exec(reason)?.[1]).find(Boolean);
+  return { freeSlot, queue: queue === undefined ? null : Number(queue) };
+}
+
+/** Narrow a candidate list by format, bitrate, size, uploader, free slot and queue length. */
+export function filterCandidates(candidates: Candidate[], filters: CandidateFilters): Candidate[] {
+  const minBitrate = toNumber(filters.minBitrate), maxSize = toNumber(filters.maxSizeMb), maxQueue = toNumber(filters.maxQueue);
+  const user = (filters.user ?? "").trim().toLowerCase();
+  return candidates.filter(candidate => {
+    if (filters.losslessOnly && !advertisedLossless(candidate)) return false;
+    if (minBitrate !== null && !advertisedLossless(candidate) && !((bitrate(candidate) ?? 0) >= minBitrate)) return false;
+    if (maxSize !== null) {
+      const bytes = size(candidate);
+      if (bytes > 0 && bytes > maxSize * 1_048_576) return false;
+    }
+    if (user && !`${candidate.uploader ?? ""} ${candidate.source?.username ?? ""}`.toLowerCase().includes(user)) return false;
+    const peer = peerAvailability(candidate);
+    if (filters.freeSlotOnly && peer.freeSlot === false) return false;
+    if (maxQueue !== null && peer.queue !== null && peer.queue > maxQueue) return false;
+    return true;
+  });
+}

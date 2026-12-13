@@ -1227,6 +1227,29 @@ describe("SearchPanel", () => {
     expect(target.querySelector('[aria-label="Artist suggestions"]')).toBeNull();
   });
 
+  it("does not offer Play for a Soulseek result that was never downloaded", async () => {
+    const remote = { id: "slsk:remote", provider: "slskd", providerId: "peer/remote.flac", sourceUrl: "", title: "Remote file", artist: "Peer Artist", favorite: false, provenance: {} };
+    const local = { ...remote, id: "slsk:local", providerId: "peer/local.flac", title: "Downloaded file", localPath: "/music/local.flac", localAvailability: "available" };
+    const onDownload = vi.fn();
+    const target = render({
+      initialSources: ["soulseek"],
+      availableSources: [{ id: "soulseek", name: "Soulseek", enabled: true, kinds: ["track"] }],
+      searchSource: async () => ({ sourceId: "soulseek", complete: true, results: [
+        { id: "r1", kind: "track", sourceId: "soulseek", title: remote.title, track: remote },
+        { id: "r2", kind: "track", sourceId: "soulseek", title: local.title, track: local },
+      ] }),
+      onDownload, onPlay: vi.fn(),
+    });
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "peer"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector<HTMLFormElement>(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(target.querySelector('button[aria-label="Play Remote file"]')).toBeNull();
+    expect(target.querySelector('.icon-action.play[aria-label*="Remote file"]')).toBeNull();
+    expect(target.querySelector('button[aria-label="Download Remote file"]')).not.toBeNull();
+    expect(target.querySelector('button[aria-label="Play Downloaded file"]')).not.toBeNull();
+  });
+
   it("labels a Soulseek peer folder as unverified and uses the browsed exact tracks for batch actions", async () => {
     const track = { id: "slsk-file-a", provider: "youtube", providerId: "candidate-a", sourceUrl: "https://youtube.test/watch?v=candidate-a", title: "Folder Song", artist: "Folder Artist", favorite: false, provenance: { audioCandidate: { id: "youtube:candidate-a", provider: "youtube", url: "https://youtube.test/watch?v=candidate-a" } } };
     const onDownloadTracks = vi.fn();

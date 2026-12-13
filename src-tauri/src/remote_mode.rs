@@ -339,7 +339,10 @@ fn download_link(dir: &std::path::Path) -> RemoteMode {
 }
 
 pub async fn linked_call(dir: &std::path::Path, tool: &str, args: Value) -> Result<Value, String> {
-    if !matches!(tool, "download_on_server" | "list_download_operations") {
+    if !matches!(
+        tool,
+        "download_on_server" | "list_download_operations" | "find_server_candidates"
+    ) {
         return Err("Unsupported download action".into());
     }
     let link = download_link(dir);
@@ -400,6 +403,15 @@ pub async fn remote_download(
             let args = burrata_service::handlers::linked_metadata(&args)
                 .map_err(|_| "Choose 1 to 500 tracks with artists and titles.")?;
             linked_call(&state.dir, "download_on_server", args).await
+        }
+        "candidates" => {
+            let provider = args["providerId"].as_str().unwrap_or_default();
+            let row = args["track"].clone();
+            let mut call = json!({"track": row, "providerId": provider});
+            if let Some(id) = args["requestId"].as_str().filter(|id| id.len() <= 64) {
+                call["requestId"] = json!(id);
+            }
+            linked_call(&state.dir, "find_server_candidates", call).await
         }
         "resolve" => {
             let id = args["operationId"]
