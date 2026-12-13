@@ -1,9 +1,11 @@
 <script lang="ts">
-  let { name }: { name: "plus" | "heart" | "queue" | "play" | "radio" | "external" | "download" | "info" | "window" | "search" | "select" | "remove" | "edit" | "refresh" | "copy" | "export" | "arrow-up" | "arrow-down" | "album" | "folder" | "folder-open" } = $props();
+  let { name }: { name: "bookmark" | "plus" | "heart" | "queue" | "play" | "radio" | "external" | "download" | "info" | "window" | "search" | "select" | "remove" | "edit" | "refresh" | "copy" | "export" | "arrow-up" | "arrow-down" | "album" | "folder" | "folder-open" } = $props();
 </script>
 
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-  {#if name === "plus"}
+  {#if name === "bookmark"}
+    <path d="M6 4h12v17l-6-4-6 4Z" />
+  {:else if name === "plus"}
     <path d="M12 5v14M5 12h14" />
   {:else if name === "heart"}
     <path d="M20.8 8.7c0 5-8.8 10-8.8 10s-8.8-5-8.8-10a4.5 4.5 0 0 1 8.8-1.2 4.5 4.5 0 0 1 8.8 1.2Z" />

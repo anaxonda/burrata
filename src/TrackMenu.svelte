@@ -1,7 +1,8 @@
 <script lang="ts">
   import { inAndroidApp } from "./lib/android-app";
   import HeartIcon from "./HeartIcon.svelte";
-  import { getContext } from "svelte";
+  import { getContext, onMount } from "svelte";
+  import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import ActionMenu from "./ActionMenu.svelte";
   import SourceLink from "./SourceLink.svelte";
@@ -33,6 +34,12 @@
   const favoriteMembership = getContext<FavoriteMembership | undefined>(FAVORITE_MEMBERSHIP);
   const favorite = $derived(favoriteMembership?.(track) ?? track.favorite);
   function action(callback: () => void) { callback(); onClose(); }
+  const bookmarksContext = getContext<TrackBookmarksContext | undefined>(TRACK_BOOKMARKS);
+  let bookmarkCount = $state<number | null>(null);
+  onMount(() => {
+    if (!bookmarksContext || queueOnly || group || track.provider === "radio") return;
+    void bookmarksContext.count(track).then(count => { bookmarkCount = count; }).catch(() => {});
+  });
 </script>
 {#if showDescription && description}<VideoDescriptionDialog title={track.title} text={description} {onClose} />{:else}
 <ActionMenu class="track-menu" label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {playerHeight} {onClose}>
@@ -64,6 +71,7 @@
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{track.localAvailability === "missing" ? "Re-download…" : "Download options…"}</span></button>{/if}
   {#if webDevice.active && !queueOnly && !group && !inAndroidApp()}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
+  {#if bookmarksContext && bookmarkCount}<button onclick={() => action(() => bookmarksContext.open(track))}><MenuIcon name="bookmark"/><span>Bookmarks ({bookmarkCount})</span></button>{/if}
   {#if description}<button type="button" onclick={() => showDescription = true}><MenuIcon name="info"/><span>Video description</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
   {#if onAddNote}<button onclick={() => action(onAddNote!)}><MenuIcon name="info"/><span>Add note…</span></button>{/if}
