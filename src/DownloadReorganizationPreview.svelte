@@ -1,8 +1,8 @@
 <script lang="ts" module>
   export type MoveStatus = "ready" | "alreadyOrganized" | "missingSource" | "missingOrUnsafeSource" | "fileSizeChanged" | "unsupportedAudio" | "unsafeDestination" | "destinationOccupied" | "destinationRegistered" | "downloadActive" | "playing";
-  export type MovePreview = { assetId: string; sourcePath: string; destinationPath: string | null; status: MoveStatus };
-  export type MoveRequest = { assetId: string; sourcePath: string; destinationPath: string };
-  export type OrganizePreview = { rows: MovePreview[]; undoRows: MovePreview[] };
+  // Paths are relative to the music folder: a client never holds the host's absolute paths.
+  export type MovePreview = { assetId: string; from: string | null; to: string | null; status: MoveStatus };
+  export type OrganizePreview = { previewId: string; movable: number; rows: MovePreview[]; undoRows: MovePreview[] };
   export type OrganizeProgress = { id: string; undo: boolean; running: boolean; cancelled: boolean; total: number; moved: number; skipped: number; issues: string[] };
 </script>
 
@@ -11,7 +11,7 @@
 
   let { preview, start, status, cancel, onchange }: {
     preview: () => Promise<OrganizePreview>;
-    start: (undo: boolean, selection: MoveRequest[] | null) => Promise<OrganizeProgress>;
+    start: (undo: boolean, previewId: string | null) => Promise<OrganizeProgress>;
     status: () => Promise<OrganizeProgress | null>;
     cancel: (id: string) => Promise<void>;
     onchange: () => Promise<unknown>;
@@ -101,12 +101,8 @@
     confirmUndo = false;
     cancellationRequested = false;
     try {
-      const selection = undo ? null : (plan?.rows ?? []).flatMap(row => (
-        (row.status === "ready" || row.status === "downloadActive" || row.status === "playing") && row.destinationPath
-          ? [{ assetId: row.assetId, sourcePath: row.sourcePath, destinationPath: row.destinationPath }]
-          : []
-      ));
-      progress = await start(undo, selection);
+      const previewId = undo ? null : (plan?.previewId ?? null);
+      progress = await start(undo, previewId);
       clearTimeout(timer);
       schedulePoll();
     } catch (cause) {
@@ -175,8 +171,8 @@
           {#each conflicts.slice(page * pageSize, (page + 1) * pageSize) as row (row.assetId)}
             <li>
               <strong>{labels[row.status]}</strong>
-              <span>{row.sourcePath}</span>
-              {#if row.destinationPath}<span>→ {row.destinationPath}</span>{/if}
+              <span>{row.from}</span>
+              {#if row.to}<span>→ {row.to}</span>{/if}
             </li>
           {/each}
         </ul>

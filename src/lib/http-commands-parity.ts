@@ -333,6 +333,15 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   start_directory_browser_scan: exact("start_directory_scan"),
   get_directory_browser_scan: exact("get_directory_scan"),
   cancel_directory_browser_scan: exact("cancel_directory_scan"),
+  start_directory_browser_sort_availability: exact("start_directory_sort_availability"),
+  get_directory_browser_sort_availability: exact("get_directory_sort_availability"),
+  cancel_directory_browser_sort_availability: exact("cancel_directory_sort_availability"),
+  ...Object.fromEntries([
+    "connect_remote_playlist_provider", "disconnect_remote_playlist_provider", "preview_import_tracks",
+    "load_browser_import", "check_downloads_page", "preview_unsorted_library_entries",
+    "remove_unsorted_library_entries", "import_onetagger_discogs", "redownload_legacy_chapters",
+    "preview_organize_downloads", "start_organize_downloads", "get_organize_downloads", "cancel_organize_downloads",
+  ].map(same)),
 
   // --- lyrics: device playback supplies visibleTrack; omission follows daemon playback ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),
@@ -383,7 +392,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
   "desktop playback, capture and live recognition": [
-    "detect_playing_track_segment", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "redownload_legacy_chapters", "start_stream_media_analysis", ],
+    "detect_playing_track_segment", "get_cached_stream_analysis", "get_cached_stream_media_analysis", "start_stream_media_analysis", ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",
   ],
@@ -394,20 +403,11 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
     "stop_managed_provider_session",
   ],
-  "local library and folder management (host paths)": [
-    "cancel_directory_browser_sort_availability",
-    "cancel_organize_downloads", "check_downloads_page", "get_directory_browser_sort_availability", "get_organize_downloads",
-    "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries",
-    "start_directory_browser_sort_availability", "start_organize_downloads",
-    ],
   "not done: a registry tool exists but its request or result shape differs from the app command": [
     "apply_selected_asset_analysis", "apply_selected_stream_analysis",
   ],
-  "not done: no registry tool yet": [ "connect_remote_playlist_provider",
-    "disconnect_remote_playlist_provider", "find_soulseek_album_candidates",
-    "get_playback_waveform",
-    "import_onetagger_discogs", "merge_recordings",
-    "preview_import_tracks",
+  "not done: no registry tool yet": [
+    "find_soulseek_album_candidates", "get_playback_waveform", "merge_recordings",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

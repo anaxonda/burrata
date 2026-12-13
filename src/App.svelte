@@ -438,7 +438,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PhonePlayerTabs from "./PhonePlayerTabs.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import DownloadActivity from "./DownloadActivity.svelte";
-  import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
+  import DownloadReorganizationPreview, { type OrganizeProgress } from "./DownloadReorganizationPreview.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
   import MissingRootBanner from "./MissingRootBanner.svelte";
@@ -11204,8 +11204,8 @@ import { radioSongPlayFailed } from "./lib/radio-song";
           {#if desktop()}
             <DownloadReorganizationPreview
               preview={() => call("preview_organize_downloads")}
-              start={(undo, selection) => call("start_organize_downloads", { undo, selection })}
-              status={() => call("get_organize_downloads")}
+              start={(undo, previewId) => call("start_organize_downloads", { undo, previewId })}
+              status={async () => (await call<{ progress: OrganizeProgress | null }>("get_organize_downloads")).progress ?? null}
               cancel={(id) => call("cancel_organize_downloads", { id })}
               onchange={() => refreshJobs()}
             />

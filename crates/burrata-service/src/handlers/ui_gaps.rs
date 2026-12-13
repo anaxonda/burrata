@@ -14,6 +14,13 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(super) const NAMES: &[&str] = &[
+    "connect_remote_playlist_provider",
+    "disconnect_remote_playlist_provider",
+    "preview_import_tracks",
+    "load_browser_import",
+    "check_downloads_page",
+    "preview_unsorted_library_entries",
+    "remove_unsorted_library_entries",
     "match_artist_playback_sources",
     "list_artist_local_assets_page",
     "list_release_owned_tracks",
@@ -96,6 +103,14 @@ pub(super) fn call<'a>(
         strip_native_playback_fields(&mut result);
         Ok(result)
     })
+}
+
+fn remote_service(
+    ctx: &ServiceCtx,
+) -> Result<Arc<burrata_providers::remote_playlists::RemotePlaylistService>, CommandError> {
+    ctx.remote_playlists
+        .clone()
+        .ok_or_else(|| CommandError::failed("Remote playlist service is unavailable"))
 }
 
 async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandError> {
@@ -579,6 +594,70 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             )
             .await;
             Ok(crate::radio_song::to_json(&resolution))
+        }
+        "connect_remote_playlist_provider" => {
+            let provider = str_arg(&a, "provider", 32)?;
+            let service = remote_service(ctx)?;
+            let status = service.connect(&provider).await.map_err(failed)?;
+            serde_json::to_value(status).map_err(failed)
+        }
+        "disconnect_remote_playlist_provider" => {
+            let provider = str_arg(&a, "provider", 32)?;
+            let service = remote_service(ctx)?;
+            let status = service.disconnect(&provider).map_err(failed)?;
+            serde_json::to_value(status).map_err(failed)
+        }
+        "preview_import_tracks" => {
+            let text = str_arg(&a, "text", 4_000_000)?;
+            let kind = str_arg(&a, "kind", 32)?;
+            let tracks = blocking(move || burrata_core::imports::parse(&text, &kind)).await?;
+            let mut value = serde_json::to_value(tracks).map_err(failed)?;
+            crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
+            Ok(value)
+        }
+        "load_browser_import" => {
+            let (store, id) = (ctx.store.clone(), str_arg(&a, "id", 200)?);
+            let chart = blocking(move || store.load_browser_import(&id)).await?;
+            let mut value = serde_json::to_value(chart).map_err(failed)?;
+            crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
+            Ok(value)
+        }
+        "check_downloads_page" => {
+            let ids = string_array(&a, "trackIds", 200)?;
+            let store = ctx.store.clone();
+            let rows = blocking(move || store.check_downloads_page(&ids)).await?;
+            let mut value = serde_json::to_value(rows).map_err(failed)?;
+            crate::tracks::strip_file_fields_for(ctx.caller, &mut value);
+            Ok(value)
+        }
+        "preview_unsorted_library_entries" => {
+            let limit = usize_arg(&a, "limit", 500)?.unwrap_or(50).max(1);
+            let offset = usize_arg(&a, "offset", 10_000_000)?.unwrap_or(0);
+            let store = ctx.store.clone();
+            let preview =
+                blocking(move || store.preview_unsorted_library_entries(limit, offset)).await?;
+            serde_json::to_value(preview).map_err(failed)
+        }
+        "remove_unsorted_library_entries" => {
+            let selections: Vec<burrata_store::storage::LibraryEntrySelection> =
+                decode(&a, "selections")?;
+            if selections.is_empty() || selections.len() > 500 {
+                return Err(invalid("Choose between 1 and 500 entries to remove"));
+            }
+            // The selection tokens come from preview_unsorted_library_entries: the
+            // review step. The store refuses entries whose token no longer matches.
+            if crate::support::dry_run_requested(&a)? {
+                return Ok(crate::support::planned_change(
+                    "remove_unsorted_library_entries",
+                    json!({"entries": selections.len()}),
+                ));
+            }
+            let _guard = ctx.mutations.lock().await;
+            let store = ctx.store.clone();
+            let result =
+                blocking(move || store.remove_unsorted_library_entries(&selections)).await?;
+            ctx.notify_library();
+            serde_json::to_value(result).map_err(failed)
         }
         "remote_playlist_connection_status" => {
             let provider = str_arg(&a, "provider", 32)?;

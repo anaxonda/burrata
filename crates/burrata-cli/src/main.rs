@@ -3223,6 +3223,12 @@ const CACHING_TOOLS: &[&str] = &[
 
 /// Registered read tools without the CacheWrite effect. Unknown tools fail closed.
 const PURE_READ_TOOLS: &[&str] = &[
+    "check_downloads_page",
+    "get_directory_sort_availability",
+    "load_browser_import",
+    "preview_import_tracks",
+    "preview_unsorted_library_entries",
+    "start_directory_sort_availability",
     "analysis_status",
     "assess_download_source",
     "browse_directory",
