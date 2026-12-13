@@ -700,6 +700,9 @@ pub struct Settings {
     pub search_suggestions_enabled: bool,
     #[serde(default)]
     pub show_library_catalog_filter: bool,
+    /// Mark saved radio songs that could not be played with "Needs a source". Off by default.
+    #[serde(default)]
+    pub mark_unplayable_radio_songs: bool,
     #[serde(
         default = "default_true",
         deserialize_with = "deserialize_default_true"
@@ -1023,6 +1026,7 @@ impl Default for Settings {
             hide_library_duplicates: false,
             search_suggestions_enabled: true,
             show_library_catalog_filter: false,
+            mark_unplayable_radio_songs: false,
             group_unspecified_release_types: true,
             artist_biography_source_order: default_artist_biography_source_order(),
             artist_image_source_order: default_artist_image_source_order(),

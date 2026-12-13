@@ -31,6 +31,9 @@ pub(super) const NAMES: &[&str] = &[
     "remote_playlist_connection_status",
     "resolve_radio_song",
     "record_radio_song_playback",
+    "find_soulseek_album_candidates",
+    "merge_recordings",
+    "get_playback_waveform",
     "list_local_album_matches",
     "set_local_album_match",
     "enrich_chapters",
@@ -554,6 +557,51 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let mut value = serde_json::to_value(saved).map_err(failed)?;
             strip_native_playback_fields(&mut value);
             Ok(value)
+        }
+        "find_soulseek_album_candidates" => {
+            let tracks: Vec<Track> = decode(&a, "tracks")?;
+            let request_id = optional_str_arg(&a, "requestId", 64)?;
+            let (guard, receiver) = match (&ctx.provider_reads, request_id) {
+                (Some(reads), Some(id)) => {
+                    let guard = reads.begin(id).map_err(failed)?;
+                    let receiver = guard.cancellation();
+                    (Some(guard), receiver)
+                }
+                _ => {
+                    let (_sender, receiver) = tokio::sync::watch::channel(false);
+                    (None, receiver)
+                }
+            };
+            let found = ctx
+                .acquisition
+                .find_soulseek_album_candidates(&tracks, receiver)
+                .await
+                .map_err(failed);
+            drop(guard);
+            serde_json::to_value(found?).map_err(failed)
+        }
+        "merge_recordings" => {
+            let primary = str_arg(&a, "primaryId", 512)?;
+            let others = string_array(&a, "otherIds", 100)?;
+            let _guard = ctx.mutations.lock().await;
+            let store = ctx.store.clone();
+            let count = others.len();
+            blocking(move || store.merge_recordings(&primary, &others)).await?;
+            ctx.notify_library();
+            Ok(json!({"merged": count}))
+        }
+        "get_playback_waveform" => {
+            let start = a.get("startSeconds").and_then(Value::as_f64).unwrap_or(0.0);
+            let duration = a
+                .get("durationSeconds")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            // Only an engine that plays on this host observes the audio; any other host has no live waveform.
+            let Some(playback) = ctx.playback.clone().filter(|p| p.native_enabled()) else {
+                return Ok(Value::Null);
+            };
+            let waveform = blocking(move || playback.waveform_snapshot(start, duration)).await?;
+            serde_json::to_value(waveform).map_err(failed)
         }
         "record_radio_song_playback" => {
             let track_id = str_arg(&a, "trackId", 512)?;

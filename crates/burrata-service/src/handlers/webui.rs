@@ -865,7 +865,7 @@ pub(super) fn call<'a>(
                     None => run().await,
                 }
                 .map_err(failed)?;
-                safe_json(page)
+                discovery_page_json(page)
             }
             "poll_search_source" => {
                 let search_id = crate::args::str_arg(&a, "searchId", 300)?;

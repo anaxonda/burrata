@@ -2399,19 +2399,13 @@ async fn search_albums(
     query: String,
     page: Option<u32>,
     candidate_only: Option<bool>,
-) -> Result<artists::AlbumSearchPage> {
-    let credentials = artist_credentials(state.connections.clone()).await?;
-    if candidate_only.unwrap_or(false) && page.unwrap_or(1) == 1 {
-        state
-            .artists
-            .search_album_candidates(&query, &credentials)
-            .await
-    } else {
-        state
-            .artists
-            .search_albums(&query, page.unwrap_or(1), &credentials)
-            .await
-    }
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "search_albums",
+        serde_json::json!({"query": query, "page": page, "candidateOnly": candidate_only}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2512,21 +2506,12 @@ async fn get_artist_artwork(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
 ) -> Result<serde_json::Value> {
-    if artist.provider == "spotify" {
-        let image = state
-            .remote_playlists
-            .spotify_artist_artwork(&artist.id)
-            .await?;
-        return Ok(serde_json::json!({"imageUrl": image}));
-    }
-    let image = state
-        .artists
-        .get_artist_artwork(
-            &artist,
-            &artist_catalog_credentials(&state, &artist.provider).await?,
-        )
-        .await?;
-    Ok(serde_json::json!({"imageUrl":image}))
+    shared_tool(
+        &state,
+        "get_artist_artwork",
+        serde_json::json!({"artist": artist}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_lastfm_top_track_artwork(
@@ -2542,20 +2527,13 @@ async fn get_lastfm_top_track_artwork(
 async fn cached_spotify_artist_ref(
     state: State<'_, AppState>,
     artist_id: String,
-) -> Result<Option<artists::ArtistRef>> {
-    // Same JSON as the former synchronous `Option` reply; the store read
-    // runs on the blocking pool so it cannot freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        artist_alias_discovery::cached_spotify_musicbrainz_artist(&store, &artist_id).map(|id| {
-            artists::ArtistRef {
-                provider: "musicbrainz".into(),
-                id,
-            }
-        })
-    })
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "cached_spotify_artist_ref",
+        serde_json::json!({"artistId": artist_id}),
+    )
     .await
-    .map_err(|error| error.to_string())
 }
 #[tauri::command]
 async fn catalog_artist_suggestions(
@@ -2739,19 +2717,13 @@ async fn resolve_artist_biography_entities(
     state: State<'_, AppState>,
     discogs_artist_id: String,
     request_id: Option<String>,
-) -> Result<std::collections::BTreeMap<String, String>> {
-    state
-        .provider_reads
-        .run(request_id, || async {
-            state
-                .artists
-                .resolve_artist_biography_entities(
-                    &discogs_artist_id,
-                    &artist_catalog_credentials(&state, "discogs").await?,
-                )
-                .await
-        })
-        .await
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "resolve_artist_biography_entities",
+        serde_json::json!({"discogsArtistId": discogs_artist_id, "requestId": request_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_artist_releases(
@@ -2839,13 +2811,13 @@ async fn list_release_owned_tracks(
     provider: String,
     release_id: String,
     listing_ids: Vec<String>,
-) -> Result<Vec<String>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.release_owned_listings(&provider, &release_id, &listing_ids)
-    })
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "list_release_owned_tracks",
+        serde_json::json!({"provider": provider, "releaseId": release_id, "listingIds": listing_ids}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -3096,13 +3068,8 @@ async fn get_artist_top_tracks(
     state: State<'_, AppState>,
     artist: artists::ArtistRef,
     cursor: Option<String>,
-) -> Result<serde_json::Value> {
-    shared_tool(
-        &state,
-        "get_artist_top_tracks",
-        serde_json::json!({"artist": artist, "cursor": cursor}),
-    )
-    .await
+) -> Result<artists::ArtistTrackPage> {
+    youtube_music::catalog::artist_top_tracks(&state.store, &artist, cursor.as_deref()).await
 }
 
 #[tauri::command]
@@ -5099,23 +5066,23 @@ async fn list_snapshots(
     provider_id: String,
     url: String,
 ) -> Result<Vec<Chart>> {
-    service_typed(
-        &state,
-        "list_snapshots",
-        serde_json::json!({"providerId": provider_id, "url": url}),
-    )
-    .await
+    // Store reads run on the blocking pool so lock waits never freeze the main thread.
+    let store = state.store.clone();
+    tokio::task::spawn_blocking(move || store.list_snapshots(&provider_id, &url))
+        .await
+        .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn get_chart_memberships(
     state: State<'_, AppState>,
     track_id: String,
-) -> Result<Vec<ChartMembership>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.chart_memberships(&track_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "get_chart_memberships",
+        serde_json::json!({"trackId": track_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn load_snapshot(state: State<'_, AppState>, id: String) -> Result<Chart> {
@@ -6527,10 +6494,16 @@ async fn identify_playing_track(
 }
 
 #[tauri::command]
-fn cancel_playing_track_identification(state: State<'_, AppState>, capture_id: String) -> bool {
-    state
-        .playback
-        .cancel_playing_track_identification(&capture_id)
+async fn cancel_playing_track_identification(
+    state: State<'_, AppState>,
+    capture_id: String,
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "cancel_playing_track_identification",
+        serde_json::json!({"captureId": capture_id}),
+    )
+    .await
 }
 
 /// Keep the private WAV and registry job inside the worker until SongRec has
@@ -7627,12 +7600,17 @@ async fn append_playlist_entries(
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-fn merge_recordings(
+async fn merge_recordings(
     state: State<'_, AppState>,
     primary_id: String,
     other_ids: Vec<String>,
-) -> Result<()> {
-    state.store.merge_recordings(&primary_id, &other_ids)
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "merge_recordings",
+        serde_json::json!({"primaryId": primary_id, "otherIds": other_ids}),
+    )
+    .await
 }
 #[tauri::command]
 fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Result<Vec<Track>> {
@@ -7908,12 +7886,13 @@ async fn find_soulseek_album_candidates(
     state: State<'_, AppState>,
     tracks: Vec<Track>,
     request_id: String,
-) -> Result<Vec<acquisition::SoulseekAlbumAssignment>> {
-    let guard = state.provider_reads.begin(request_id)?;
-    state
-        .acquisition
-        .find_soulseek_album_candidates(&tracks, guard.cancellation())
-        .await
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "find_soulseek_album_candidates",
+        serde_json::json!({"tracks": tracks, "requestId": request_id}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -8985,16 +8964,13 @@ async fn get_playback_waveform(
     state: State<'_, AppState>,
     start_seconds: Option<f64>,
     duration_seconds: Option<f64>,
-) -> Result<pcm_tap::ObservedWaveform> {
-    let playback = state.playback.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        playback.waveform_snapshot(
-            start_seconds.unwrap_or(0.0),
-            duration_seconds.unwrap_or(0.0),
-        )
-    })
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "get_playback_waveform",
+        serde_json::json!({"startSeconds": start_seconds, "durationSeconds": duration_seconds}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 fn get_cached_stream_analysis(
@@ -9803,24 +9779,28 @@ async fn read_analysis_cache_record(
     state: State<'_, AppState>,
     namespace: String,
     key: String,
-) -> Result<Option<serde_json::Value>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.read_analysis_cache_record(&namespace, &key))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "read_analysis_cache_record",
+        serde_json::json!({"namespace": namespace, "key": key}),
+    )
+    .await
 }
 #[tauri::command]
-fn write_analysis_cache_record(
+async fn write_analysis_cache_record(
     state: State<'_, AppState>,
     namespace: String,
     key: String,
     payload: serde_json::Value,
     recording_id: Option<String>,
-) -> Result<()> {
-    state
-        .store
-        .write_analysis_cache_record(&namespace, &key, &payload, recording_id.as_deref())
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "write_analysis_cache_record",
+        serde_json::json!({"namespace": namespace, "key": key, "payload": payload, "recordingId": recording_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn import_local_file(
