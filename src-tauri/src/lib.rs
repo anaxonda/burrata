@@ -10263,6 +10263,7 @@ pub fn run() {
             acquisition.set_app_service_once(Arc::new(acquisition_host::SubsonicService(subsonic.clone())));
             let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin);
             acquisition.set_app_service_once(Arc::new(acquisition_host::JellyfinService(jellyfin.clone())));
+            let youtube_sync_session: Arc<std::sync::OnceLock<Arc<managed_provider_session::ManagedProviderSession>>> = Arc::default();
             {
                 let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
                 // Device sync: the same service as the headless server. Only the
@@ -10276,7 +10277,7 @@ pub fn run() {
                     Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
                         store: store.clone(),
                         manager: connections.clone(),
-                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() })),
+                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone(), youtube: youtube_sync_session.clone() })),
                     }),
                     sync_name,
                     false,
@@ -10312,6 +10313,7 @@ pub fn run() {
             let browser = browser_bridge::BrowserBridge::start(app.handle().clone(), store.clone(), dir.clone(), token, router).map_err(std::io::Error::other)?;
             startup_mark("browser_bridge.end");
             let managed_provider_session = managed_provider_session::ManagedProviderSession::new(app.handle().clone(), browser.clone(), dir.clone());
+            let _ = youtube_sync_session.set(managed_provider_session.clone());
             let playback_resolution = Arc::new(std::sync::Mutex::new(PlaybackResolutionGate::default()));
             let startup_readiness = Arc::new(std::sync::atomic::AtomicBool::new(false));
             {

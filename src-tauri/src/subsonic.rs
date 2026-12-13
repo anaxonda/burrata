@@ -2028,19 +2028,38 @@ mod tests {
 pub(crate) struct DesktopSignIns {
     pub(crate) subsonic: Arc<Service>,
     pub(crate) jellyfin: Arc<Service>,
+    /// Set once the managed provider session exists (it is built after device sync).
+    pub(crate) youtube:
+        Arc<std::sync::OnceLock<Arc<crate::managed_provider_session::ManagedProviderSession>>>,
 }
 
 impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
     fn export(&self) -> Vec<burrata_service::device_sync::connections::ConnItem> {
-        [&self.subsonic, &self.jellyfin]
+        let mut items: Vec<_> = [&self.subsonic, &self.jellyfin]
             .into_iter()
             .filter_map(|service| service.sync_export())
-            .collect()
+            .collect();
+        if let Some((secret, account)) = self
+            .youtube
+            .get()
+            .and_then(|session| session.export_youtube_session_for_sync())
+        {
+            items.push(burrata_service::device_sync::connections::ConnItem {
+                provider: "youtube".into(),
+                secret,
+                settings: serde_json::json!({"accountId": account}),
+            });
+        }
+        items
     }
     fn has(&self, provider: &str) -> bool {
         match provider {
             "navidrome" => self.subsonic.sync_has(),
             "jellyfin" => self.jellyfin.sync_has(),
+            "youtube" => self
+                .youtube
+                .get()
+                .is_some_and(|session| session.has_youtube_session()),
             _ => false,
         }
     }
@@ -2048,6 +2067,15 @@ impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
         &self,
         item: burrata_service::device_sync::connections::ConnItem,
     ) -> burrata_service::BoxFuture<'_, Result<(), String>> {
+        if item.provider == "youtube" {
+            let session = self.youtube.get().cloned();
+            return Box::pin(async move {
+                match session {
+                    Some(session) => session.import_youtube_session_for_sync(&item.secret).await,
+                    None => Err("YouTube sign-in is not ready yet".to_string()),
+                }
+            });
+        }
         let service = match item.provider.as_str() {
             "navidrome" => self.subsonic.clone(),
             "jellyfin" => self.jellyfin.clone(),

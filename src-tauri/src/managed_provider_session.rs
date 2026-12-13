@@ -626,6 +626,38 @@ impl ManagedProviderSession {
         })
     }
 
+    /// The confirmed YouTube session as one sealed-sync item: the stored session JSON and the
+    /// channel it belongs to. `None` when no YouTube account is confirmed here.
+    pub fn export_youtube_session_for_sync(&self) -> Option<(String, String)> {
+        let account = self.status().youtube_account_id?;
+        let session_id = self.state.lock().ok()?.persisted.session_id.clone();
+        let cached = self.native_youtube_session.lock().ok()?.clone();
+        let json = match cached {
+            Some(secret) => secret.0,
+            None => crate::subsonic::os_keyring_entry(
+                NATIVE_KEYRING_SERVICE,
+                &format!("youtube:{session_id}"),
+            )
+            .ok()?
+            .get_password()
+            .ok()?,
+        };
+        Some((json, account))
+    }
+
+    /// Keep a YouTube session received through device sync. It goes through the same verification
+    /// as the session handoff (a worker asks YouTube who the session is) before it is stored.
+    pub async fn import_youtube_session_for_sync(&self, session: &str) -> Result<(), String> {
+        let value: Value =
+            serde_json::from_str(session).map_err(|_| "YouTube session is malformed".to_owned())?;
+        let code = self.create_youtube_handoff_pairing_code()?.code;
+        self.accept_youtube_handoff(&code, value).await.map(|_| ())
+    }
+
+    pub fn has_youtube_session(&self) -> bool {
+        self.status().youtube_account_id.is_some()
+    }
+
     pub async fn accept_youtube_handoff(
         &self,
         pairing_code: &str,

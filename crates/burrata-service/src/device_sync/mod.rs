@@ -657,7 +657,6 @@ impl DeviceSyncService {
         if !self.is_hub(&id) {
             return Err(fail("that device was not linked here as a hub"));
         }
-        let providers: Vec<String> = providers.into_iter().filter(|p| p != "youtube").collect();
         self.store
             .sync_set_meta(
                 &format!("hubgrant:{id}"),
@@ -2074,9 +2073,6 @@ impl DeviceSyncService {
             let allowed = member.providers.clone();
             let pubkey = member.pubkey.as_str();
             for item in &items {
-                if item.provider == "youtube" {
-                    continue; // never copied
-                }
                 if allowed
                     .as_ref()
                     .is_some_and(|l| !l.contains(&item.provider))

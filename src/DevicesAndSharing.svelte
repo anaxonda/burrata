@@ -557,7 +557,7 @@
         </ul>
       </details>
     {/if}
-    <p class="settings-group-hint">YouTube sign-in is never copied: sign in to YouTube on each device.</p>
+    <p class="settings-group-hint">Sign-ins (Spotify, YouTube and the rest) are copied only when you turn on Connections for a device, sealed so only your devices can read them; a hub just relays them.</p>
     <details data-testid="pair-advanced">
       <summary>Add by address</summary>
       <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>

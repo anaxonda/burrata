@@ -48,7 +48,7 @@ never used.
 | `library` | playlists + entries (order, entry notes), saved albums/artists, custom radio stations, bookmarks, notes | |
 | `history` | play history | category and kind slot exist; the adapter is *not yet* built (history lives in the engine crate) |
 | `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
-| `connections` | sealed connection secrets | section 7; YouTube is never included |
+| `connections` | sealed connection secrets | section 7; YouTube included |
 
 A link carries the **intersection** of what both owners kept on: the requester proposes, the accepting
 device may narrow (`accept` with `categories`). A device never receives categories it switched off,
@@ -160,8 +160,13 @@ Instead of turning that on for every paired device, the owner can allow **one de
   with an admin token -> a new API key named `Burrata <device>` via `POST /Auth/Keys` (`created-key`),
   otherwise the token is copied with a note (`copied-with-note`); Navidrome cannot mint a second
   credential from a token, so it is copied with the same note; Spotify, Lidarr, slskd, Discogs,
-  Last.fm, AcoustID are copied. **YouTube is never exported or imported**; the receiver shows
-  "Sign in to YouTube on this device".
+  Last.fm, AcoustID are copied. **YouTube travels like the others** when the owner turns
+  on Connections for that device: the stored YouTube session is sealed end to end, a hub only relays
+  it, and the receiver verifies it with YouTube before keeping it (the same check as the YouTube
+  session handoff). An existing YouTube sign-in is kept unless "Send connections again" is used.
+  Risk: YouTube may rotate or invalidate cookies when a session appears on a second device or
+  address; if the check fails the receiver shows "Sign in to YouTube on this device" and the other
+  device keeps working.
 - **Hub is relay-only by default** (`connectionProviders = []` in its device record, so nobody seals
   for it). `useConnections {providers}` on the hub opts specific connections in; the group then seals
   those for the hub too.
@@ -188,7 +193,7 @@ concurrency, entry notes, setting allow-list, hostile ops, version-vector no-ech
 compaction with the 30-day rule, Trash restore, groups. Daemon (in-process daemons over HTTPS):
 confirmation flow and owner tier, two-way sync, hub catch-up with the desktop shut down,
 concurrent edits through the hub, Trash restore through the hub, sealed secret unreadable by the hub
-(secret absent from hub files and every tool result), YouTube excluded, Jellyfin key creation and
+(secret absent from hub files and every tool result), YouTube offered and stored like the other sign-ins, Jellyfin key creation and
 fallback, unlink deletes nothing, removal cuts a device off everywhere. UI: vitest.
 
 ## 11. Hosts, hub admission and what is still open
@@ -206,7 +211,7 @@ desktop adds `DesktopSignIns` (Jellyfin and Navidrome through the app's own sign
 password lives in the system keyring). The app stores a password, not a token, so those items travel
 marked `secretKind: password` and are copied with a note; the Jellyfin API-key route (section 7) is
 used when the sender holds a token. Spotify uses a managed browser session in the app and is not
-copyable: the receiver shows "sign in on this device". YouTube is never exported.
+copyable: the receiver shows "sign in on this device".
 
 Play history and saved tracks. History is a registered `SyncDomain` (one record per session id,
 category `history`). Saved single tracks are records of kind `saved_track` (provider tracks only);
@@ -311,7 +316,7 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
 - **A hub receives sealed secrets only for providers the owner allowed here.** `allowHub` (local
   only; peer + providers; CLI `sync allow-hub <hub> <provider>...`) stores `hubgrant:<id>` on the
   sealing device. The `receivesConnections` and `connectionProviders` of a hub's own record are
-  ignored; by default a hub gets nothing. YouTube can never be granted. An empty list withdraws it.
+  ignored; by default a hub gets nothing. YouTube can be granted like any other connection. An empty list withdraws it.
 - **Removal needs a certificate.** See section 2. The certificate text is
   `["remove", target, signer, time]` signed by the signer's Ed25519 key. A certificate by a hub, by
   an unknown device, with a bad signature or naming its own signer is ignored. Removing on a hub's

@@ -11999,7 +11999,10 @@ pub async fn call_shared_tool(
         return Err(format!("Unknown tool: {name}"));
     }
     let arguments = arguments.unwrap_or_else(|| json!({}));
-    let dry_run = arguments.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
+    let dry_run = arguments
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let service = state.automation.clone();
     let request = burrata_service::Request {
         name,
