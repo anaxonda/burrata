@@ -80,6 +80,9 @@ describe("DirectoryBrowser", () => {
         if (command === "list_directory_browser_roots") return roots;
         if (command === "add_directory_browser_root") { roots = [{ ...added, path: "" }]; return { ...added, path: "" }; }
         if (command === "browse_directory_browser") return browse({ rootId: String(args?.rootId) });
+        // The web transport now reaches the sort-availability job too.
+        if (command === "start_directory_browser_sort_availability") return { jobId: "job-1", rootId: String(args?.rootId), relativePath: "", state: "running", completed: 0, total: 1, fields: null, error: null };
+        if (command === "get_directory_browser_sort_availability" || command === "cancel_directory_browser_sort_availability") return { jobId: "job-1", rootId: "", relativePath: "", state: "completed", completed: 1, total: 1, fields: [false, false, false, false, false, false, false, false, false, false], error: null };
         throw Error(command);
       });
       const { target } = render(call);
@@ -114,7 +117,7 @@ describe("DirectoryBrowser", () => {
         expect(target.querySelector('[aria-label="Folder root"]')).toBeNull();
         rows[1].click();
         await settle();
-        expect(call).toHaveBeenLastCalledWith("browse_directory_browser", expect.objectContaining({ rootId: second.id, relativePath: "" }));
+        expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ rootId: second.id, relativePath: "" }));
       } else expect(target.querySelector('[aria-label="Folder path on this device"]')).not.toBeNull();
       expect(call.mock.calls.every(([command]) => http.supports(command))).toBe(true);
     } finally {
