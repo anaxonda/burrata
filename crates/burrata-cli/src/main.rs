@@ -27,6 +27,22 @@ fn client_info() -> api_version::ClientInfo {
 const NOT_RUNNING: &str = "Burrata is not running or automation is disabled";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
+/// Discovery waits up to 60 s for a stalled source before answering with the
+/// partial pages, then caches tracks; the client must outlast that.
+const DISCOVERY_IO_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// Tools whose response can legitimately take longer than `IO_TIMEOUT`.
+fn read_timeout_for(body: Option<&Value>) -> Duration {
+    let tool = body
+        .and_then(|b| b.get("tool").or_else(|| b.get("name")))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if matches!(tool, "discover_music" | "search_source" | "search_tracks") {
+        DISCOVERY_IO_TIMEOUT
+    } else {
+        IO_TIMEOUT
+    }
+}
 const MAX_RESPONSE: usize = 64 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -152,6 +168,16 @@ fn parse_remote_endpoint(url: &str, pin: Option<[u8; 32]>) -> Result<Endpoint, S
 enum Conn {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Conn {
+    fn set_read_timeout(&self, timeout: Duration) {
+        let tcp = match self {
+            Conn::Plain(s) => s,
+            Conn::Tls(s) => &s.sock,
+        };
+        let _ = tcp.set_read_timeout(Some(timeout));
+    }
 }
 
 impl Read for Conn {
@@ -395,7 +421,12 @@ fn resolve_endpoint(data_dir: &Path, read_only: bool) -> Result<(Endpoint, Strin
     } else {
         "automation.json"
     };
-    let bytes = std::fs::read(data_dir.join(name)).map_err(|_| NOT_RUNNING.to_string())?;
+    let bytes = std::fs::read(data_dir.join(name)).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound if read_only => "Read-only automation discovery file is missing. Check that read-only automation is enabled.".to_owned(),
+        std::io::ErrorKind::NotFound => NOT_RUNNING.to_owned(),
+        std::io::ErrorKind::PermissionDenied => format!("Permission denied reading {name}"),
+        kind => format!("Cannot read {name} ({kind})"),
+    })?;
     parse_discovery(&bytes)
 }
 
@@ -409,6 +440,7 @@ fn http(
     body: Option<&Value>,
 ) -> Result<(u16, Value), String> {
     let mut stream = connect(ep).map_err(|e| e.message().to_string())?;
+    stream.set_read_timeout(read_timeout_for(body));
     let payload = body.map(|b| b.to_string()).unwrap_or_default();
     let mut req = format!(
         "{method} {}{path} HTTP/1.1\r\nHost: {}:{}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\n{}: {}\r\nConnection: close\r\n",
@@ -1146,6 +1178,9 @@ fn parse_playlist_move(id: &str, o: &Opts) -> Result<Action, String> {
     let mut args = json!({"playlistId": id, "from": pos(2, "from")?, "to": pos(3, "to")?});
     if o.has("--dry-run") {
         args["dryRun"] = json!(true);
+    }
+    if let Some(digest) = o.val("--expect-digest") {
+        args["expectedDigest"] = json!(digest);
     }
     Ok(mutating("move_playlist_entry", args))
 }
@@ -2806,7 +2841,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "playlist" => {
-            let o = parse_opts(rest, &["--snapshot"], &["--dry-run"])?;
+            let o = parse_opts(rest, &["--snapshot", "--expect-digest"], &["--dry-run"])?;
             let id = o.pos.first().ok_or("playlist needs a playlist id")?;
             match o.pos.get(1).map(String::as_str) {
                 Some("move") => return Ok(parse_playlist_move(id, &o)?),
@@ -2884,7 +2919,11 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "settings" => parse_settings(rest)?,
         "search" => {
-            let o = parse_opts(rest, &["--source", "--kind", "--cursor", "--page"], &[])?;
+            let o = parse_opts(
+                rest,
+                &["--source", "--kind", "--cursor", "--page", "--uploaded"],
+                &[],
+            )?;
             let q = o.pos_text().ok_or("search needs a query")?;
             let sources: Vec<String> = o
                 .val("--source")
@@ -2904,6 +2943,18 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                         .collect()
                 })
                 .unwrap_or_default();
+            let sources = if let Some(window) = o.val("--uploaded") {
+                if !matches!(window, "hour" | "today" | "week" | "month" | "year" | "any") {
+                    return Err("--uploaded needs any, hour, today, week, month or year".into());
+                }
+                if sources.is_empty() {
+                    vec!["youtube".to_owned()]
+                } else {
+                    sources
+                }
+            } else {
+                sources
+            };
             let artists_only = sources.is_empty() && kinds == ["artist"];
             if artists_only {
                 let mut m = Map::new();
@@ -2935,6 +2986,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                     json!(g.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 100)),
                 );
                 insert_opt(&mut m, "cursor", o.val("--cursor"));
+                insert_opt(&mut m, "uploaded", o.val("--uploaded"));
                 query("discover_music", m, Shape::Discover, true, None)
             }
         }
@@ -3223,6 +3275,13 @@ const CACHING_TOOLS: &[&str] = &[
 
 /// Registered read tools without the CacheWrite effect. Unknown tools fail closed.
 const PURE_READ_TOOLS: &[&str] = &[
+    "youtube_upload_dates",
+    "check_downloads_page",
+    "get_directory_sort_availability",
+    "load_browser_import",
+    "preview_import_tracks",
+    "preview_unsorted_library_entries",
+    "start_directory_sort_availability",
     "analysis_status",
     "assess_download_source",
     "browse_directory",
@@ -4264,6 +4323,16 @@ fn run() -> Result<(), CliError> {
             if q.mutating {
                 print_value(&r, g.raw);
             } else {
+                if q.shape == Shape::Discover && !g.raw {
+                    for source in r["sources"].as_array().into_iter().flatten() {
+                        let id = source["id"].as_str().unwrap_or("source");
+                        match source["status"].as_str() {
+                            Some("timeout") => eprintln!("{id} search timed out"),
+                            Some("error") => eprintln!("{id} search failed"),
+                            _ => {}
+                        }
+                    }
+                }
                 let block = make_block(&q, &r, &g);
                 output(&[block], &r, &g);
             }
@@ -4304,6 +4373,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_calls_outlast_the_provider_deadline() {
+        let call = |tool: &str| read_timeout_for(Some(&json!({"name": tool, "arguments": {}})));
+        assert!(call("discover_music") > Duration::from_secs(60));
+        assert!(call("search_source") > Duration::from_secs(60));
+        assert_eq!(call("get_playlist"), IO_TIMEOUT);
+        assert_eq!(read_timeout_for(None), IO_TIMEOUT);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
@@ -5452,6 +5530,32 @@ mod tests {
     }
 
     #[test]
+    fn playlist_move_and_discover_pass_their_guards() {
+        let mv = call_of(&[
+            "playlist",
+            "p1",
+            "move",
+            "5",
+            "2",
+            "--expect-digest",
+            "9:abc",
+        ]);
+        assert_eq!(mv.args["expectedDigest"], "9:abc");
+        let d = call_of(&[
+            "search",
+            "x",
+            "--source",
+            "youtube",
+            "--kind",
+            "track",
+            "--uploaded",
+            "week",
+        ]);
+        assert_eq!(d.tool, "discover_music");
+        assert_eq!(d.args["uploaded"], "week");
+    }
+
+    #[test]
     fn release_lookup_and_type_filter() {
         let items = vec![
             json!({"release":{"provider":"musicbrainz","id":"r1"},"primaryType":"Album","secondaryTypes":["Live"]}),
@@ -5502,6 +5606,11 @@ mod tests {
     fn missing_discovery_reports_not_running() {
         let e = resolve_endpoint(Path::new("/nonexistent-burrata-dir"), false).unwrap_err();
         assert_eq!(e, NOT_RUNNING);
+        assert!(
+            resolve_endpoint(Path::new("/nonexistent-burrata-dir"), true)
+                .unwrap_err()
+                .contains("Read-only")
+        );
     }
 }
 

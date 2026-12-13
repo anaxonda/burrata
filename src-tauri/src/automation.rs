@@ -1682,6 +1682,13 @@ impl burrata_service::ArtistLinkHost for AutomationService {
 
 pub(crate) struct PlaylistEdit;
 impl burrata_service::PlaylistEditHost for PlaylistEdit {
+    fn existing_editable_collection(
+        &self,
+        store: &Store,
+        playlist_id: &str,
+    ) -> Result<Option<String>, String> {
+        crate::playlist_sync::existing_editable_collection(store, playlist_id)
+    }
     fn ensure_editable_collection(
         &self,
         store: &Store,
@@ -7492,6 +7499,10 @@ mod tests {
                 .clone()
         };
         let discover = schema("discover_music");
+        for tool in ["search_source", "search_tracks"] {
+            assert_eq!(schema(tool)["uploaded"], discover["uploaded"]);
+        }
+        assert_eq!(schema("youtube_upload_dates")["videoIds"]["maxItems"], 40);
         assert_eq!(
             discover["sourceIds"]["items"]["enum"],
             json!(DISCOVERY_SOURCE_IDS)

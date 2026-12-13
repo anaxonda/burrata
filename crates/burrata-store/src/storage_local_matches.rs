@@ -50,7 +50,7 @@ pub(super) fn title_key(value: &str) -> Option<String> {
         .flatten()
 }
 
-pub(super) fn install(conn: &Connection) -> Result<()> {
+pub(super) fn register_title_key(conn: &Connection) -> Result<()> {
     // Query-only function: persisted indexes intentionally do not depend on it.
     conn.create_scalar_function(
         "local_recording_title_key",
@@ -63,7 +63,10 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
                 .and_then(title_key))
         },
     )
-    .map_err(err)?;
+    .map_err(err)
+}
+
+pub(super) fn install(conn: &Connection) -> Result<()> {
     // Persistent indexes use only SQLite built-ins. Backup/restore and older
     // executables can read/write the profile without app-specific functions.
     conn.execute_batch("DROP INDEX IF EXISTS local_asset_artist_runtime_v1;
@@ -86,6 +89,44 @@ pub(super) fn install(conn: &Connection) -> Result<()> {
         .map_err(err)?;
     // Backfill once for an existing library: later opens find nothing stale.
     ensure_asset_keys(conn)
+}
+
+const DEPENDENCY_TABLE_DDL: &str = "CREATE TEMP TABLE IF NOT EXISTS local_match_dependencies(listing_id TEXT NOT NULL,asset_id TEXT NOT NULL,PRIMARY KEY(listing_id,asset_id));";
+
+/// Scratch copy of the dependency table on a reader connection. Rows found
+/// there are moved to the writer's table by `drain_dependency_scratch` and
+/// `record_dependencies`, so the writer's table stays the single source.
+pub(super) fn install_dependency_scratch(conn: &Connection) -> Result<()> {
+    conn.execute_batch(DEPENDENCY_TABLE_DDL).map_err(err)
+}
+
+pub(super) fn drain_dependency_scratch(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let rows = {
+        let mut statement = conn
+            .prepare("SELECT listing_id,asset_id FROM local_match_dependencies")
+            .map_err(err)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<(String, String)>, _>>()
+            .map_err(err)?;
+        rows
+    };
+    conn.execute("DELETE FROM local_match_dependencies", [])
+        .map_err(err)?;
+    Ok(rows)
+}
+
+pub(super) fn record_dependencies(conn: &Connection, rows: &[(String, String)]) -> Result<()> {
+    let mut insert = conn
+        .prepare_cached(
+            "INSERT OR IGNORE INTO local_match_dependencies(listing_id,asset_id) VALUES(?1,?2)",
+        )
+        .map_err(err)?;
+    for (listing, asset) in rows {
+        insert.execute(params![listing, asset]).map_err(err)?;
+    }
+    Ok(())
 }
 
 fn runtime_window(duration: f64) -> (f64, f64) {

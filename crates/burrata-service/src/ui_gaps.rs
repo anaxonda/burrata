@@ -355,6 +355,20 @@ pub async fn register_chapter_track(store: &Store, track: Track) -> Result<Track
     store.cache_track(&track)
 }
 
+/// `discover_pairing_host`: search the local network for the Burrata that is
+/// showing the typed eight-digit pairing number (see
+/// `burrata_remote::discover` and `docs/specs/pairing-discovery.md`). The
+/// answer is the address and the certificate fingerprint to pin; the caller
+/// then pairs with the number over that pinned connection. The desktop's Tauri
+/// command, the web/Android transports and the device-sync pairing share this.
+pub async fn discover_pairing_host(code: &str) -> Result<serde_json::Value, String> {
+    let found = burrata_remote::discover::find(code.to_owned()).await?;
+    Ok(serde_json::json!({
+        "addresses": [found.address],
+        "fingerprint": found.fingerprint.to_string(),
+    }))
+}
+
 #[cfg(test)]
 mod chapter_tests {
     use super::*;

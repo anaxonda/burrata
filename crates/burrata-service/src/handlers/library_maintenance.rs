@@ -12,6 +12,7 @@ pub(super) const NAMES: &[&str] = &[
     "prepare_download_match_identity",
     "repair_soulseek_metadata",
     "export_mp3",
+    "redownload_legacy_chapters",
 ];
 
 pub(super) fn call<'a>(
@@ -39,6 +40,18 @@ pub(super) fn call<'a>(
                 drop(guard);
                 outcome.map_err(CommandError::failed)?;
                 Ok(json!({"trackId": track.id, "aliasLookup": eligible}))
+            }
+            "redownload_legacy_chapters" => {
+                let collection_id = str_arg(&a, "collectionId", 300)?;
+                let _guard = ctx.mutations.lock().await;
+                let receipt = crate::legacy_chapters::redownload_legacy_chapters(
+                    ctx.store.clone(),
+                    &ctx.acquisition,
+                    collection_id,
+                )
+                .await
+                .map_err(CommandError::failed)?;
+                serde_json::to_value(receipt).map_err(|e| CommandError::failed(e.to_string()))
             }
             "repair_soulseek_metadata" => {
                 let store = ctx.store.clone();

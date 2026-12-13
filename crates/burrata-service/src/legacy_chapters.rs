@@ -1,9 +1,7 @@
 //! Recover old chapter-download playlists from their stored source and range.
-use crate::{
-    acquisition::AcquisitionProvider,
-    models::{Chapter, DownloadRequest, ReplacementDisposition, Track},
-    AppState, Store,
-};
+use burrata_core::models::{Chapter, DownloadRequest, ReplacementDisposition, Track};
+use burrata_providers::acquisition::AcquisitionProvider;
+use burrata_store::storage::Store;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{btree_map::Entry, BTreeMap};
@@ -33,7 +31,7 @@ fn recovered_download(mut saved: Track, prefix: &str) -> Result<DownloadRequest,
     {
         return Err("The saved chapter source is restricted".into());
     }
-    crate::chapter_hydration::hydrate_chapter_range(&mut saved)?;
+    burrata_providers::chapter_hydration::hydrate_chapter_range(&mut saved)?;
     let range = saved
         .playback_range
         .as_ref()
@@ -53,16 +51,21 @@ fn recovered_download(mut saved: Track, prefix: &str) -> Result<DownloadRequest,
         .filter(|url| !url.trim().is_empty())
         .unwrap_or(&range.source_url);
     let mut candidate =
-        crate::playback_sources::linked_candidate_from_url(&saved, exact_url, false)
+        burrata_providers::playback_sources::linked_candidate_from_url(&saved, exact_url, false)
             .filter(|candidate| matches!(candidate.provider.as_str(), "youtube" | "soundcloud"))
             .ok_or("The saved chapter source is not a supported public track URL")?;
-    if crate::acquisition::validate_source_url(&range.source_url, &candidate.provider).is_err()
+    if burrata_providers::acquisition::validate_source_url(&range.source_url, &candidate.provider)
+        .is_err()
         || (candidate.provider == "youtube"
-            && crate::acquisition::youtube_video_id(&range.source_url)
-                != crate::acquisition::youtube_video_id(&candidate.url))
+            && burrata_providers::acquisition::youtube_video_id(&range.source_url)
+                != burrata_providers::acquisition::youtube_video_id(&candidate.url))
         || (candidate.provider == "soundcloud"
-            && crate::playback_sources::linked_candidate_from_url(&saved, &range.source_url, false)
-                .is_none_or(|original| original.url != candidate.url))
+            && burrata_providers::playback_sources::linked_candidate_from_url(
+                &saved,
+                &range.source_url,
+                false,
+            )
+            .is_none_or(|original| original.url != candidate.url))
     {
         return Err("The saved chapter source does not match its range".into());
     }
@@ -84,7 +87,9 @@ fn recovered_download(mut saved: Track, prefix: &str) -> Result<DownloadRequest,
                 acquisition["url"]
                     .as_str()
                     .and_then(|url| {
-                        crate::playback_sources::linked_candidate_from_url(&saved, url, false)
+                        burrata_providers::playback_sources::linked_candidate_from_url(
+                            &saved, url, false,
+                        )
                     })
                     .is_some_and(|original| original.url == candidate.url)
             })
@@ -124,7 +129,8 @@ fn recovered_download(mut saved: Track, prefix: &str) -> Result<DownloadRequest,
         suggestion_confidence: None,
     }]);
     let source_url =
-        crate::acquisition::validate_source_url(&candidate.url, &candidate.provider)?.to_string();
+        burrata_providers::acquisition::validate_source_url(&candidate.url, &candidate.provider)?
+            .to_string();
     candidate.url.clone_from(&source_url);
     let track = Track {
         id: range.parent_track_id.clone(),
@@ -226,21 +232,21 @@ fn plan_downloads(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ChapterRedownloadReceipt {
+pub struct ChapterRedownloadReceipt {
     queued_chapters: usize,
     skipped: usize,
     issues: Vec<String>,
 }
 
-#[tauri::command]
-pub(crate) async fn redownload_legacy_chapters(
-    state: tauri::State<'_, AppState>,
+pub async fn redownload_legacy_chapters(
+    store: std::sync::Arc<Store>,
+    acquisition: &std::sync::Arc<burrata_providers::acquisition::AcquisitionManager>,
     collection_id: String,
 ) -> Result<ChapterRedownloadReceipt, String> {
-    let store = state.store.clone();
+    let planning_store = store.clone();
     let (requests, skipped, issues, settings) = tokio::task::spawn_blocking(move || {
-        let (requests, skipped, issues) = plan_downloads(&store, &collection_id)?;
-        Ok::<_, String>((requests, skipped, issues, store.settings()?))
+        let (requests, skipped, issues) = plan_downloads(&planning_store, &collection_id)?;
+        Ok::<_, String>((requests, skipped, issues, planning_store.settings()?))
     })
     .await
     .map_err(|error| error.to_string())??;
@@ -251,7 +257,7 @@ pub(crate) async fn redownload_legacy_chapters(
     };
     for request in requests {
         let count = request.chapter_ids.as_ref().map_or(0, Vec::len);
-        match state.acquisition.download(request, settings.clone()).await {
+        match acquisition.download(request, settings.clone()).await {
             Ok(_) => receipt.queued_chapters += count,
             Err(error) => {
                 receipt.skipped += count;

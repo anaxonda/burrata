@@ -169,7 +169,7 @@ pub async fn resolve(
         ),
         ("deezer", format!("{} {}", radio.artist, radio.title)),
     ] {
-        let pages = discovery
+        let (pages, _) = discovery
             .async_shared_search(DiscoveryRequest {
                 query,
                 source_ids: vec![source.into()],

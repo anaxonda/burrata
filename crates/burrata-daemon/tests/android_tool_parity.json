@@ -76,10 +76,6 @@
       "reason": "",
       "status": "supported"
     },
-    "browse_jellyfin": {
-      "reason": "",
-      "status": "supported"
-    },
     "browse_remote_artist_tracks": {
       "reason": "",
       "status": "supported"
@@ -89,10 +85,6 @@
       "status": "supported"
     },
     "browse_spotify_track": {
-      "reason": "",
-      "status": "supported"
-    },
-    "browse_subsonic": {
       "reason": "",
       "status": "supported"
     },
@@ -110,6 +102,10 @@
     },
     "cancel_directory_scan": {
       "reason": "",
+      "status": "supported"
+    },
+    "cancel_directory_sort_availability": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "cancel_download": {
@@ -188,6 +184,10 @@
       "reason": "",
       "status": "supported"
     },
+    "check_downloads_page": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "check_library_files": {
       "reason": "",
       "status": "supported"
@@ -220,12 +220,8 @@
       "reason": "",
       "status": "supported"
     },
-    "connect_jellyfin": {
-      "reason": "",
-      "status": "supported"
-    },
-    "connect_subsonic": {
-      "reason": "",
+    "connect_remote_playlist_provider": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "control_download_watch": {
@@ -288,16 +284,16 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
-    "disconnect_jellyfin": {
-      "reason": "",
-      "status": "supported"
-    },
-    "disconnect_subsonic": {
-      "reason": "",
+    "disconnect_remote_playlist_provider": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "discover_music": {
       "reason": "",
+      "status": "supported"
+    },
+    "discover_pairing_host": {
+      "reason": "not probed here (searches the local network); same shared handler as the daemon",
       "status": "supported"
     },
     "dismiss_enrichment_suggestion": {
@@ -496,19 +492,15 @@
       "reason": "",
       "status": "supported"
     },
+    "get_directory_sort_availability": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "get_download_operation": {
       "reason": "",
       "status": "supported"
     },
     "get_history_mirror_options": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_jellyfin_status": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_jellyfin_track_artwork": {
       "reason": "",
       "status": "supported"
     },
@@ -712,14 +704,6 @@
       "reason": "",
       "status": "supported"
     },
-    "get_subsonic_status": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_subsonic_track_artwork": {
-      "reason": "",
-      "status": "supported"
-    },
     "get_track": {
       "reason": "",
       "status": "supported"
@@ -762,6 +746,10 @@
     },
     "import_local_playlist": {
       "reason": "",
+      "status": "supported"
+    },
+    "import_onetagger_discogs": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "import_remote_playlists": {
@@ -980,6 +968,10 @@
       "reason": "",
       "status": "supported"
     },
+    "load_browser_import": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "load_snapshot": {
       "reason": "",
       "status": "supported"
@@ -1152,6 +1144,10 @@
       "reason": "",
       "status": "supported"
     },
+    "preview_import_tracks": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "preview_local_folder_import": {
       "reason": "",
       "status": "supported"
@@ -1170,6 +1166,10 @@
     },
     "preview_relocate_assets": {
       "reason": "",
+      "status": "supported"
+    },
+    "preview_unsorted_library_entries": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "preview_verification_playlist_intent": {
@@ -1200,15 +1200,11 @@
       "reason": "",
       "status": "supported"
     },
-    "refresh_jellyfin": {
-      "reason": "",
+    "redownload_legacy_chapters": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "refresh_remote_playlist": {
-      "reason": "",
-      "status": "supported"
-    },
-    "refresh_subsonic": {
       "reason": "",
       "status": "supported"
     },
@@ -1270,6 +1266,10 @@
     },
     "remove_saf_library_folder": {
       "reason": "",
+      "status": "supported"
+    },
+    "remove_unsorted_library_entries": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "rename_collection": {
@@ -1560,10 +1560,6 @@
       "reason": "",
       "status": "supported"
     },
-    "set_jellyfin_preferences": {
-      "reason": "",
-      "status": "supported"
-    },
     "set_live_bpm_enabled": {
       "reason": "",
       "status": "supported"
@@ -1636,10 +1632,6 @@
       "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
-    "set_subsonic_preferences": {
-      "reason": "",
-      "status": "supported"
-    },
     "set_track_detection_enabled": {
       "reason": "",
       "status": "supported"
@@ -1674,6 +1666,10 @@
     },
     "start_directory_scan": {
       "reason": "",
+      "status": "supported"
+    },
+    "start_directory_sort_availability": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "start_loudness_analysis": {
@@ -1769,6 +1765,10 @@
       "status": "supported"
     },
     "write_analysis_cache_record": {
+      "reason": "",
+      "status": "supported"
+    },
+    "youtube_upload_dates": {
       "reason": "",
       "status": "supported"
     }

@@ -67,8 +67,10 @@ export const PARITY_EXACT_TOOLS = [
   "browse_subsonic",
   "refresh_jellyfin",
   "refresh_subsonic",
+  "youtube_upload_dates",
   "match_artist_playback_sources",
   "list_artist_local_assets_page",
+  "discover_pairing_host",
   "list_release_owned_tracks",
   "catalog_search_verified_playback_links",
   "inspect_youtube_source",
@@ -221,7 +223,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   lookup_media_context: adapted("lookup_media_context", (a) => ({ request: a.request, confirmed: true })),
 
   // --- search and save: the tool searches the sources the app lists and answers `{items,...}`; the app reads the tracks ---
-  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
+  search_tracks: adapted("search_tracks", (a) => ({ query: a.query, uploaded: a.uploaded, providers: ((a.providerIds ?? []) as string[]).filter((id) => SEARCHABLE_TRACK_SOURCES.includes(id)) }), field("items")),
   // The server saves the tracks its search cached; the app sends the rows it shows.
   save_library_tracks: exact("save_library_tracks"),
 
@@ -360,6 +362,15 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   start_directory_browser_scan: exact("start_directory_scan"),
   get_directory_browser_scan: exact("get_directory_scan"),
   cancel_directory_browser_scan: exact("cancel_directory_scan"),
+  start_directory_browser_sort_availability: exact("start_directory_sort_availability"),
+  get_directory_browser_sort_availability: exact("get_directory_sort_availability"),
+  cancel_directory_browser_sort_availability: exact("cancel_directory_sort_availability"),
+  ...Object.fromEntries([
+    "connect_remote_playlist_provider", "disconnect_remote_playlist_provider", "preview_import_tracks",
+    "load_browser_import", "check_downloads_page", "preview_unsorted_library_entries",
+    "remove_unsorted_library_entries", "import_onetagger_discogs", "redownload_legacy_chapters",
+    "preview_organize_downloads", "start_organize_downloads", "get_organize_downloads", "cancel_organize_downloads",
+  ].map(same)),
 
   // --- lyrics: device playback supplies visibleTrack; omission follows daemon playback ---
   get_current_track_lyrics: adapted("get_lyrics", visibleTrack),
@@ -410,8 +421,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
     "reset_application_settings", "restore_backup", "resume_reviewed_restored_playlist_sync",
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",
   ],
-  "desktop playback, capture and live recognition": [
-    "redownload_legacy_chapters", ],
   "uses file paths of the machine running Burrata (a web client never holds them)": [
     "list_assets_for_paths", "list_asset_presence_for_paths",
   ],
@@ -421,16 +430,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   "opens a provider sign-in window on the machine running Burrata": [
     "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
     "stop_managed_provider_session",
-  ],
-  "local library and folder management (host paths)": [
-    "cancel_directory_browser_sort_availability",
-    "cancel_organize_downloads", "check_downloads_page", "get_directory_browser_sort_availability", "get_organize_downloads",
-    "load_browser_import", "preview_organize_downloads", "preview_unsorted_library_entries", "remove_unsorted_library_entries",
-    "start_directory_browser_sort_availability", "start_organize_downloads",
-    ],
-  "not done: no registry tool yet": [ "connect_remote_playlist_provider",
-    "disconnect_remote_playlist_provider", "import_onetagger_discogs",
-    "preview_import_tracks",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

@@ -442,7 +442,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PhonePlayerTabs from "./PhonePlayerTabs.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import DownloadActivity from "./DownloadActivity.svelte";
-  import DownloadReorganizationPreview from "./DownloadReorganizationPreview.svelte";
+  import DownloadReorganizationPreview, { type OrganizeProgress } from "./DownloadReorganizationPreview.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
   import MissingRootBanner from "./MissingRootBanner.svelte";
@@ -8348,9 +8348,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     ? { ...tab, label: activeWorkspaceLabel } : tab));
 
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
-  const playlistDestinationSearch = $derived(playlistDestinationName.toLocaleLowerCase());
-  const playlistDestinations = $derived(namedCollections.filter(item => item.name.toLocaleLowerCase().includes(playlistDestinationSearch)));
-  const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationSearch));
+  const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
+  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch)));
+  const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationName.toLocaleLowerCase()));
   const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination));
   const newPlaylistDestinationName = $derived(
     canCreatePlaylistDestination && (!playlistDestinations.length || playlistDestinationId === CREATE_PLAYLIST_DESTINATION) ? playlistDestinationName : ""
@@ -11268,8 +11268,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if desktop()}
             <DownloadReorganizationPreview
               preview={() => call("preview_organize_downloads")}
-              start={(undo, selection) => call("start_organize_downloads", { undo, selection })}
-              status={() => call("get_organize_downloads")}
+              start={(undo, previewId) => call("start_organize_downloads", { undo, previewId })}
+              status={async () => (await call<{ progress: OrganizeProgress | null }>("get_organize_downloads")).progress ?? null}
               cancel={(id) => call("cancel_organize_downloads", { id })}
               onchange={() => refreshJobs()}
             />

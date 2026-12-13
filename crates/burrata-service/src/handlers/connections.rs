@@ -7,7 +7,11 @@ use crate::{
 use burrata_providers::connections::{ConnectionSettings, ConnectionUpdate};
 use serde_json::{json, Value};
 
-pub(super) const NAMES: &[&str] = &["save_connections", "test_connections"];
+pub(super) const NAMES: &[&str] = &[
+    "save_connections",
+    "test_connections",
+    "import_onetagger_discogs",
+];
 
 const CREDENTIAL_ARGS: &[(&str, &str)] = &[
     ("slskdApiKey", "slskd"),
@@ -186,6 +190,27 @@ pub(super) fn call<'a>(
                     .await
                     .map_err(fail)?;
                 Ok(json!({"items": results}))
+            }
+            "import_onetagger_discogs" => {
+                let session_only = a
+                    .get("sessionOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "import_onetagger_discogs",
+                        json!({"sessionOnly": session_only, "source": "OneTagger settings on this machine"}),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let manager = ctx.connections.clone();
+                let status = tokio::task::spawn_blocking(move || {
+                    burrata_providers::connections::import_onetagger_discogs(&manager, session_only)
+                })
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+                serde_json::to_value(status).map_err(fail)
             }
             other => Err(CommandError::new(
                 ErrorCode::UnknownTool,

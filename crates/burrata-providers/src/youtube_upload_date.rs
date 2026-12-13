@@ -5,6 +5,14 @@
 use chrono::{DateTime, Datelike, Duration, Utc};
 use serde_json::Value;
 
+pub fn validate_window(window: Option<&str>) -> Result<Option<String>, String> {
+    match window {
+        None | Some("any" | "") => Ok(None),
+        Some(value) if upload_filter_param(value).is_some() => Ok(Some(value.to_owned())),
+        _ => Err("uploaded must be any, hour, today, week, month or year".into()),
+    }
+}
+
 /// InnerTube `sp` values that combine an upload-date filter with the
 /// "Video" type filter (protobuf `{2: {1: upload_date, 2: 1}}`).
 pub fn upload_filter_param(filter: &str) -> Option<&'static str> {
@@ -44,7 +52,11 @@ pub fn parse_relative_age(text: &str, now: DateTime<Utc>) -> Option<UploadDate> 
     }
     let unit = unit.strip_suffix('s').unwrap_or(unit);
     let delta = match unit {
-        "second" | "minute" | "hour" => Duration::zero(),
+        // Sub-day ages use the real elapsed time so "2 hours ago" just after
+        // midnight lands on the previous calendar day.
+        "second" => Duration::seconds(amount),
+        "minute" => Duration::minutes(amount),
+        "hour" => Duration::hours(amount),
         "day" => Duration::days(amount),
         "week" => Duration::weeks(amount),
         "month" => Duration::days(amount * 30),
@@ -113,6 +125,15 @@ mod tests {
                 .unwrap()
                 .approximate
         );
+    }
+
+    #[test]
+    fn sub_day_ages_use_elapsed_time_across_midnight() {
+        let just_after_midnight = Utc.with_ymd_and_hms(2026, 12, 9, 0, 30, 0).unwrap();
+        let d = |text| parse_relative_age(text, just_after_midnight).map(|v| v.date);
+        assert_eq!(d("2 hours ago").as_deref(), Some("2026-12-08"));
+        assert_eq!(d("20 minutes ago").as_deref(), Some("2026-12-09"));
+        assert_eq!(d("45 minutes ago").as_deref(), Some("2026-12-08"));
     }
 
     #[test]

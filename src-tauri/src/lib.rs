@@ -65,7 +65,6 @@ pub use burrata_providers::import_metadata;
 pub mod install_integration;
 pub(crate) use burrata_providers::isrc_crosswalk;
 pub use burrata_providers::jellyfin_client;
-mod legacy_chapter_playlist;
 mod legacy_discogs_credit;
 pub use burrata_providers::library_files;
 pub use burrata_providers::lidarr_metadata;
@@ -1564,13 +1563,13 @@ async fn save_connections(
 async fn import_onetagger_discogs(
     state: State<'_, AppState>,
     session_only: Option<bool>,
-) -> Result<connections::ConnectionStatus> {
-    let manager = state.connections.clone();
-    tokio::task::spawn_blocking(move || {
-        connections::import_onetagger_discogs(&manager, session_only.unwrap_or(false))
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "import_onetagger_discogs",
+        serde_json::json!({"sessionOnly": session_only}),
+    )
     .await
-    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1650,42 +1649,32 @@ async fn start_directory_browser_sort_availability(
     query: Option<String>,
     duration_min: Option<f64>,
     duration_max: Option<f64>,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tauri::async_runtime::spawn(async move {
-        manager.start_sort_availability(
-            &root_id,
-            &relative_path,
-            directory_browser::DirectoryBrowseOptions {
-                query,
-                duration_min,
-                duration_max,
-                ..Default::default()
-            },
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(&state, "start_directory_sort_availability", serde_json::json!({"rootId": root_id, "relativePath": relative_path, "query": query, "durationMin": duration_min, "durationMax": duration_max})).await
 }
 #[tauri::command]
 async fn get_directory_browser_sort_availability(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.get_sort_availability(&job_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_directory_sort_availability",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn cancel_directory_browser_sort_availability(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<directory_browser::DirectorySortAvailabilityJob> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.cancel_sort_availability(&job_id))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "cancel_directory_sort_availability",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn browse_directory_browser(
@@ -3858,6 +3847,14 @@ mod sort_availability_backfill_control_tests {
 }
 
 #[tauri::command]
+async fn youtube_upload_dates(
+    video_ids: Vec<String>,
+) -> Result<std::collections::HashMap<String, String>> {
+    burrata_providers::youtube_web_search::validate_video_ids(&video_ids)?;
+    Ok(burrata_providers::youtube_web_search::publish_dates(&video_ids).await)
+}
+
+#[tauri::command]
 async fn search_source(
     state: State<'_, AppState>,
     query: String,
@@ -4835,12 +4832,8 @@ async fn list_browser_imports(state: State<'_, AppState>) -> Result<serde_json::
     service_tool(&state, "list_browser_imports", serde_json::json!({})).await
 }
 #[tauri::command]
-async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<Chart> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.load_browser_import(&id))
-        .await
-        .map_err(|error| error.to_string())?
+async fn load_browser_import(state: State<'_, AppState>, id: String) -> Result<serde_json::Value> {
+    service_tool(&state, "load_browser_import", serde_json::json!({"id": id})).await
 }
 #[tauri::command]
 fn import_browser_snapshot(
@@ -6110,11 +6103,13 @@ async fn list_tracks(
 async fn check_downloads_page(
     state: State<'_, AppState>,
     track_ids: Vec<String>,
-) -> Result<Vec<storage::downloads_playlist::DownloadPageAvailability>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.check_downloads_page(&track_ids))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "check_downloads_page",
+        serde_json::json!({"trackIds": track_ids}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -7237,23 +7232,25 @@ async fn preview_unsorted_library_entries(
     state: State<'_, AppState>,
     limit: usize,
     offset: usize,
-) -> Result<storage::UnsortedLibraryPreview> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        store.preview_unsorted_library_entries(limit, offset)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_unsorted_library_entries",
+        serde_json::json!({"limit": limit, "offset": offset}),
+    )
     .await
-    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn remove_unsorted_library_entries(
     state: State<'_, AppState>,
     selections: Vec<storage::LibraryEntrySelection>,
-) -> Result<storage::UnsortedLibraryRemovalResult> {
-    let store = state.store.clone();
-    tauri::async_runtime::spawn_blocking(move || store.remove_unsorted_library_entries(&selections))
-        .await
-        .map_err(|e| e.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "remove_unsorted_library_entries",
+        serde_json::json!({"selections": selections}),
+    )
+    .await
 }
 #[tauri::command]
 async fn update_track(
@@ -7272,6 +7269,18 @@ async fn update_track(
         .store
         .get_track(&track.id)?
         .ok_or_else(|| "Track was not found".to_string())
+}
+#[tauri::command]
+async fn redownload_legacy_chapters(
+    state: State<'_, AppState>,
+    collection_id: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "redownload_legacy_chapters",
+        serde_json::json!({"collectionId": collection_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
@@ -7407,8 +7416,17 @@ fn import_tracks(state: State<'_, AppState>, text: String, kind: String) -> Resu
         .collect()
 }
 #[tauri::command]
-fn preview_import_tracks(text: String, kind: String) -> Result<Vec<Track>> {
-    imports::parse(&text, &kind)
+async fn preview_import_tracks(
+    state: State<'_, AppState>,
+    text: String,
+    kind: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_import_tracks",
+        serde_json::json!({"text": text, "kind": kind}),
+    )
+    .await
 }
 #[tauri::command]
 async fn pick_import_audio_sources(
@@ -7539,11 +7557,12 @@ async fn search_tracks(
     state: State<'_, AppState>,
     query: String,
     provider_ids: Vec<String>,
+    uploaded: Option<String>,
 ) -> Result<Vec<Track>> {
     let page = service_tool(
         &state,
         "search_tracks",
-        serde_json::json!({"query": query, "providers": provider_ids}),
+        serde_json::json!({"query": query, "providers": provider_ids, "uploaded": uploaded}),
     )
     .await?;
     if let Some(warnings) = page["warnings"].as_array().filter(|rows| !rows.is_empty()) {
@@ -8952,15 +8971,25 @@ async fn remote_playlist_connection_status(
 async fn connect_remote_playlist_provider(
     state: State<'_, AppState>,
     provider: String,
-) -> Result<remote_playlists::RemoteProviderStatus> {
-    state.remote_playlists.connect(&provider).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_remote_playlist_provider",
+        serde_json::json!({"provider": provider}),
+    )
+    .await
 }
 #[tauri::command]
-fn disconnect_remote_playlist_provider(
+async fn disconnect_remote_playlist_provider(
     state: State<'_, AppState>,
     provider: String,
-) -> Result<remote_playlists::RemoteProviderStatus> {
-    state.remote_playlists.disconnect(&provider)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "disconnect_remote_playlist_provider",
+        serde_json::json!({"provider": provider}),
+    )
+    .await
 }
 #[tauri::command]
 async fn list_remote_playlists(
@@ -9798,7 +9827,9 @@ fn move_playlist_entry(
         from,
         to,
         None,
+        None,
         false,
+        playlist_sync::existing_editable_collection,
         playlist_sync::ensure_editable_collection,
     )
     .map(|outcome| outcome.playlist_id)
@@ -10578,7 +10609,7 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
+            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,
@@ -10588,7 +10619,7 @@ pub fn run() {
             search_radio_stations, add_radio_station, add_custom_radio_station, edit_radio_station_url, get_radio_playlist_option, set_radio_playlist_option, list_radio_playlist_targets, remove_radio_station,
              get_sidebar_layout,
             save_sidebar_layout,
-            list_search_sources, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
+            list_search_sources, youtube_upload_dates, register_chapter_track, search_source, catalog_artist_crosswalk, catalog_artist_corroborate, get_artist_overrides, set_artist_override, catalog_artist_suggestions, catalog_search_identity_links, catalog_search_release_links, catalog_search_verified_playback_links, poll_search_source, inspect_youtube_source, enrich_search_result, get_autotag_jobs, get_autotag_settings, save_autotag_settings, retry_autotag, repair_download_source_tags, review_autotag_candidate, apply_autotag_review, apply_recognition_review,
             get_browser_status, get_automation_status, set_automation_permissions, automation_playback_state, automation_playback_complete,  automation_queued_playback_update,  automation_identify_complete, set_automation_frontend_ready, automation_layout_complete, automation_search_ui_complete, automation_search_controls_complete, automation_player_panel_complete, automation_ui_navigation_complete,
             request_browser_import,
             import_collection_url,
@@ -10697,7 +10728,7 @@ pub fn run() {
             media::organize::start_organize_downloads,
             media::organize::get_organize_downloads,
             media::organize::cancel_organize_downloads,
-            legacy_chapter_playlist::redownload_legacy_chapters,
+            redownload_legacy_chapters,
             get_asset_by_id,
             list_assets_for_paths,
             list_asset_presence_for_paths,

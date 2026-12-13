@@ -97,7 +97,7 @@ const BOOKMARK_COLUMNS: &str =
 
 fn like_pattern(query: &str) -> String {
     let mut pattern = String::from("%");
-    for c in query.to_lowercase().chars() {
+    for c in burrata_core::text_fold::search_fold(query).chars() {
         if matches!(c, '%' | '_' | '\\') {
             pattern.push('\\');
         }
@@ -233,11 +233,17 @@ impl Store {
         let limit = limit.clamp(1, 1000) as i64;
         let offset = offset as i64;
         let query = query.map(str::trim).filter(|value| !value.is_empty());
+        if query.is_some_and(super::notes::folds_to_nothing) {
+            return Ok(TrackBookmarkPage {
+                items: Vec::new(),
+                total: 0,
+            });
+        }
         let pattern = query.map(|value| like_pattern(&value.chars().take(200).collect::<String>()));
         let filter =
-            "(?1 IS NULL OR lower(name) LIKE ?1 ESCAPE '\\' OR lower(note) LIKE ?1 ESCAPE '\\'
-            OR lower(coalesce(json_extract(track_snapshot,'$.title'),'')) LIKE ?1 ESCAPE '\\'
-            OR lower(coalesce(json_extract(track_snapshot,'$.artist'),'')) LIKE ?1 ESCAPE '\\')";
+            "(?1 IS NULL OR search_fold(name) LIKE ?1 ESCAPE '\\' OR search_fold(note) LIKE ?1 ESCAPE '\\'
+            OR search_fold(coalesce(json_extract(track_snapshot,'$.title'),'')) LIKE ?1 ESCAPE '\\'
+            OR search_fold(coalesce(json_extract(track_snapshot,'$.artist'),'')) LIKE ?1 ESCAPE '\\')";
         let conn = self.lock_connection()?;
         let total: i64 = conn
             .query_row(
@@ -294,6 +300,24 @@ mod tests {
         assert_eq!(format_bookmark_time(65.9), "1:05");
         assert_eq!(format_bookmark_time(3725.0), "1:02:05");
         assert_eq!(format_bookmark_time(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn bookmark_filter_folds_accents() {
+        let (_dir, store) = store();
+        store
+            .create_track_bookmark("k", None, &track("Déjà Vu"), 5.0, Some("Beyoncé drop"))
+            .unwrap();
+        for query in ["deja vu", "beyonce", "Déjà", "BEYONCÉ"] {
+            assert_eq!(
+                store
+                    .list_all_track_bookmarks(Some(query), 50, 0)
+                    .unwrap()
+                    .total,
+                1,
+                "{query}"
+            );
+        }
     }
 
     #[test]
