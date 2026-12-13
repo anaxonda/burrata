@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isPhone } from "./lib/phone.svelte";
+  import { radioSongNeedsSource } from "./lib/radio-song";
   import { trackAvailabilityLabel } from "./lib/library-availability";
   import { ALBUM_LOOKUP_PENDING } from "./lib/album-navigation";
   import HeartIcon from "./HeartIcon.svelte";
@@ -55,7 +56,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -67,6 +68,8 @@
     orderedRows?: Array<ClassicalTrackListRow | { kind: "status"; key: string; title: string; detail: string }>;
     /** "work": recognised classical movements outside a work group show the work on line 1 and the movement on line 2. "movement": always lead with the movement (a list of one work's movements). */
     classicalHeading?: "work" | "movement";
+    /** Party guests: the row menu offers the queue actions only. */
+    queueOnly?: boolean;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
     onPlayWork?: (programme: WorkProgramme) => void | Promise<void>;
     onDownload?: (track: Track) => void | Promise<void>;
@@ -494,7 +497,7 @@
         {#snippet titleButton(label: string)}
           <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : `Play ${track.title}`} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
             <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
-          </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.version}<NoteMark kind="version" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if !hideNeedsSource && track.provider === "radio_song" && (track.provenance as { catalog?: { verified?: boolean } } | null)?.catalog?.verified !== true}<small class="needs-source" title="This song has no confirmed catalog recording yet. Play it and choose a source.">Needs a source</small>{/if}</span>
+          </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.version}<NoteMark kind="version" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if !hideNeedsSource && radioSongNeedsSource(track)}<small class="needs-source" title="Burrata could not find a playable source for this song. Play it and choose a source.">Needs a source</small>{/if}</span>
         {/snippet}
         {#if classicalRow}
           <div class="classical-heading">
@@ -548,7 +551,7 @@
 
 {#if menu}
   {@const selected = menu}
-  <TrackMenu track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
+  <TrackMenu {queueOnly} track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
     onPlay={onPlay ? () => void onPlay(selected.track, tracks, selected.index) : undefined}
     onNext={onNext ? () => onNext(selected.track) : undefined} onQueue={onQueue ? () => onQueue(selected.track) : undefined}
     onPlaylist={onPlaylist ? () => onPlaylist(selected.track) : undefined} onFavorite={onFavorite ? () => onFavorite(selected.track) : undefined}

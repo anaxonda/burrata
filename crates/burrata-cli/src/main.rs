@@ -954,6 +954,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   downloads                   download jobs
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -2833,6 +2834,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             )
         }
         "radio" => parse_radio(rest, g)?,
+        "sync" => parse_sync(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
@@ -2977,6 +2979,155 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             }
         }
         other => return Err(format!("unknown command: {other}\n{USAGE}")),
+    })
+}
+
+/// `burrata sync start|status|accept|decline|confirm|now|stop|remove|restore|use-connections`.
+/// A code given on the command line is visible to other users in `ps`: it is
+/// still accepted, with a warning. Without it, the code is read from stdin
+/// (a pipe, or typed at a prompt).
+fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
+    if let Some(value) = arg {
+        eprintln!("warning: {what} on the command line can be seen by other users; omit it to be asked instead");
+        return Ok(value.clone());
+    }
+    use std::io::{IsTerminal, Write};
+    if std::io::stdin().is_terminal() {
+        eprint!("Enter {what}: ");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = String::new();
+    std::io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| format!("could not read {what}"))?;
+    let line = line.trim().to_owned();
+    if line.is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    Ok(line)
+}
+
+fn parse_sync(rest: &[String]) -> Result<Action, String> {
+    let sub = rest.first().map(|s| s.as_str());
+    let tail = if rest.is_empty() { rest } else { &rest[1..] };
+    let step = |action: &str, extra: Value| {
+        let mut args = json!({"action": action});
+        if let (Some(map), Some(more)) = (args.as_object_mut(), extra.as_object()) {
+            map.extend(more.clone());
+        }
+        mutating("start_device_sync", args)
+    };
+    Ok(match sub {
+        None | Some("status") => {
+            parse_opts(tail, &[], &[])?;
+            query(
+                "get_device_sync_status",
+                Map::new(),
+                Shape::Record,
+                false,
+                None,
+            )
+        }
+        Some("start") => {
+            let o = parse_opts(tail, &["--categories"], &["--dry-run"])?;
+            let peer = o
+                .pos
+                .first()
+                .ok_or("sync start needs a paired device name")?;
+            let mut args = json!({"action": "request", "peer": peer});
+            if let Some(list) = o.val("--categories") {
+                args["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            if o.flags.contains("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("start_device_sync", args)
+        }
+        Some("accept") | Some("decline") => {
+            let o = parse_opts(tail, &["--categories"], &[])?;
+            let mut extra = json!({});
+            if let Some(peer) = o.pos.first() {
+                extra["peer"] = json!(peer);
+            }
+            if let Some(list) = o.val("--categories") {
+                extra["categories"] = json!(list.split(',').map(str::trim).collect::<Vec<_>>());
+            }
+            step(sub.unwrap_or("accept"), extra)
+        }
+        Some("confirm") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let Some(peer) = o.pos.first() else {
+                return Err(
+                    "sync confirm needs a device name (the code is read from stdin)".into(),
+                );
+            };
+            let code = secret_arg(o.pos.get(1), "the confirmation code")?;
+            step("confirm", json!({"peer": peer, "code": code}))
+        }
+        Some("pair") => {
+            let o = parse_opts(tail, &["--fingerprint"], &[])?;
+            let (Some(address), Some(code)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err(
+                    "sync pair needs the other device's address and its pairing code".into(),
+                );
+            };
+            let mut extra = json!({"address": address, "code": code});
+            if let Some(fp) = o.val("--fingerprint") {
+                extra["fingerprint"] = json!(fp);
+            }
+            step("pairPeer", extra)
+        }
+        Some("approve") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "approveDevice",
+                json!({"peer": o.pos.first().ok_or("sync approve needs a device id or key fingerprint")?}),
+            )
+        }
+        Some("allow-hub") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let Some(hub) = o.pos.first() else {
+                return Err("sync allow-hub needs a hub and the providers to allow".into());
+            };
+            step(
+                "allowHub",
+                json!({"peer": hub, "providers": o.pos.iter().skip(1).collect::<Vec<_>>()}),
+            )
+        }
+        Some("forget-removal") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "forgetRemoval",
+                json!({"peer": o.pos.first().ok_or("sync forget-removal needs a device")?}),
+            )
+        }
+        Some("now") => step("syncNow", json!({})),
+        Some("remove") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step(
+                "removeDevice",
+                json!({"peer": o.pos.first().ok_or("sync remove needs a device")?}),
+            )
+        }
+        Some("restore") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let (Some(kind), Some(key)) = (o.pos.first(), o.pos.get(1)) else {
+                return Err("sync restore needs a kind and a key (see sync status, trash)".into());
+            };
+            step("restore", json!({"kind": kind, "key": key}))
+        }
+        Some("use-connections") => {
+            let o = parse_opts(tail, &[], &[])?;
+            step("useConnections", json!({"providers": o.pos}))
+        }
+        Some("stop") => {
+            let o = parse_opts(tail, &[], &[])?;
+            mutating(
+                "stop_device_sync",
+                json!({"peer": o.pos.first().ok_or("sync stop needs a device")?}),
+            )
+        }
+        Some(other) => return Err(format!("unknown sync subcommand: {other}")),
     })
 }
 
@@ -3249,6 +3400,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "ui_list_library_entities",
     "ui_list_tracks_page",
     "wait_for",
+    "poll_radio_station",
+    "identify_radio_station",
 ];
 
 /// Tools that change app state; refused client-side under `--read-only`.

@@ -230,14 +230,20 @@ where
     let (mut migrated, mut would, mut needs_source) = (Vec::new(), Vec::new(), Vec::new());
     for radio in saved_unresolved(store) {
         let label = format!("{} - {}", radio.artist, radio.title);
-        let Resolution::Resolved(catalog) = resolver(radio.clone()).await else {
-            needs_source.push(json!({"trackId": radio.id, "title": label}));
-            continue;
+        let catalog = match resolver(radio.clone()).await {
+            Resolution::Resolved(catalog) => catalog,
+            Resolution::Unresolved(reason) => {
+                needs_source.push(json!({"trackId": radio.id, "title": label, "reason": reason}));
+                continue;
+            }
+            Resolution::NotNeeded => continue,
         };
         let snapshot = match store.recording_merge_snapshot(&catalog.id, &radio.id) {
             Ok(snapshot) => snapshot,
-            Err(_) => {
-                needs_source.push(json!({"trackId": radio.id, "title": label}));
+            Err(reason) => {
+                needs_source.push(
+                    json!({"trackId": radio.id, "title": label, "reason": reason.to_string()}),
+                );
                 continue;
             }
         };

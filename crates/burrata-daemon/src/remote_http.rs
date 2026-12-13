@@ -248,6 +248,7 @@ async fn gated_call(
     call: &ToolCall,
     dry_run: bool,
     idempotency_key: Option<String>,
+    local: bool,
 ) -> Result<Value, CommandError> {
     let confirmation = call.confirmation()?;
     if idempotency_key
@@ -279,6 +280,12 @@ async fn gated_call(
                 &crate::party::current_settings(&state.service.ctx),
                 true,
                 &spec.name,
+            )?;
+        }
+        if device.is_party_guest() && spec.name == "search_source" {
+            crate::party::check_guest_search_source(
+                &crate::party::current_settings(&state.service.ctx),
+                &call.arguments,
             )?;
         }
         // Suggestions can use signed-in providers. Guests may search only the public catalog.
@@ -349,13 +356,23 @@ async fn gated_call(
     }
     // The party tools learn who is asking from the device, never from the
     // arguments.
-    let mut result = crate::party::CALLER
+    let caller = burrata_service::device_sync::Caller {
+        device_id: device.id.clone(),
+        name: device.name.clone(),
+        // Owner tier: a manage or admin token that is not a guest session.
+        owner: device.tier >= Tier::Manage && !device.is_guest(),
+        local: local && !device.is_guest(),
+    };
+    let mut result = burrata_service::device_sync::CALLER
         .scope(
-            device.clone(),
-            catalog::registry().dispatch(
-                state.service.as_ref(),
-                &state.service.idempotency,
-                request(dry_run),
+            caller,
+            crate::party::CALLER.scope(
+                device.clone(),
+                catalog::registry().dispatch(
+                    state.service.as_ref(),
+                    &state.service.idempotency,
+                    request(dry_run),
+                ),
             ),
         )
         .await?;
@@ -466,7 +483,10 @@ pub async fn call_response(
             );
         }
     };
-    let outcome = gated_call(&state, &device, &call, dry_run, key).await;
+    // The device's own browser session (cookie) or an admin token minted on the
+    // device is a person at that device; a bearer manage token is a remote client.
+    let local = bearer(headers).is_none() || device.tier >= Tier::Admin;
+    let outcome = gated_call(&state, &device, &call, dry_run, key, local).await;
     let (code, durable) = match &outcome {
         Ok(value) if value["requiresConfirmation"] == json!(true) => ("CONFIRMATION_ISSUED", true),
         Ok(_) => (

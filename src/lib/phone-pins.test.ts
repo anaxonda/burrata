@@ -9,9 +9,13 @@ const ids = (tabs: { id: string }[]) => tabs.map(tab => tab.id);
 
 describe("tab bar choices", () => {
   it("offers the optional tabs and keeps Library, Search and the settings tab fixed", () => {
-    expect(ids(optionalTabs)).toEqual(["queue", "playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums"]);
+    expect(ids(optionalTabs)).toEqual(["queue", "playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums", "works"]);
     expect(["library", "search", "more", "settings"].every(fixed)).toBe(true);
     expect(setTabEnabled(defaults, "library", false)).toBe(defaults);
+  });
+  it("offers Composers as an optional tab labelled Composers", () => {
+    expect(optionalTabs.find(tab => tab.id === "works")?.label).toBe("Composers");
+    expect(ids(setTabEnabled(defaults, "works", true))).toEqual(["library", "search", "works", "settings"]);
   });
   it("adds before the fixed tab and removes again", () => {
     const withQueue = setTabEnabled(defaults, "queue", true);

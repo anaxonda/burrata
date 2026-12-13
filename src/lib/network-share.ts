@@ -72,12 +72,10 @@ export function shareStatusLine(status: ShareStatus): string | null {
   if (!status.running) return null;
   const tls = status.tls;
   switch (tls?.state) {
-    case "pending":
-      return "Preparing the HTTPS certificate…";
     case "needsTrust":
-      return "One step needed: trust this server's certificate once on each device you pair.";
+      return "One more step: approve the connection once on each device you pair.";
     case "unavailable":
-      return tls.message ?? "No browser certificate is available. Burrata apps can still pair.";
+      return "Browsers cannot connect yet. Burrata apps can still pair.";
     default:
       return null;
   }
