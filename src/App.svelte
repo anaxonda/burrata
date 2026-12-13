@@ -513,6 +513,7 @@ import { type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type Loudn
     BrowserStatus, BrowserImportResult, CollectionImportPreview, CandidatePreviewStatus, NativePlaybackSnapshot, NativePlaybackFailure, PlayAnywayOffer, PlaybackTrackFailure, LiveBpmEstimate, LiveKeyEstimate, LivePlaybackEstimates,
   } from "./lib/types";
 import { radioSongPlayFailed } from "./lib/radio-song";
+import { radioMarking } from "./lib/radio-marking.svelte";
   import { projectPlaylistMembershipsForDisplay, type TrackLibrarySummary } from "./lib/track-library-summary";
   type View =
     | "charts"
@@ -5573,6 +5574,7 @@ import { radioSongPlayFailed } from "./lib/radio-song";
   const resolvingPlayback = $derived(pendingTrackResolution || (nativeSnapshot?.engine === "native" && nativeSnapshot.status === "resolving"));
   const playbackLoading = $derived(resolvingPlayback || bufferingAudio || pendingArtistPlayback !== null);
   const playbackFailed = $derived(nativePlaybackStatus === "failed" && !playbackLoading);
+  $effect(() => { radioMarking.on = settings.markUnplayableRadioSongs === true; });
   // A saved radio song is marked "Needs a source" only after a play attempt found nothing to play; it clears once it plays.
   $effect(() => {
     const track = playingTrack;
@@ -11163,6 +11165,11 @@ import { radioSongPlayFailed } from "./lib/radio-song";
             onchange={event => {
               settings.showLibraryCatalogFilter = event.currentTarget.checked;
               void saveSettingsFields(["showLibraryCatalogFilter"], "Catalog provider filter preference saved.");
+            }} /></SettingRow>
+          <SettingRow label="Mark radio songs that couldn't be played" hint="Shows “Needs a source” on a saved radio song after Burrata failed to play it." info="Off by default. The mark clears when the song plays."><input id="mark-unplayable-radio-setting" class="setting-switch" type="checkbox" checked={settings.markUnplayableRadioSongs === true}
+            onchange={event => {
+              settings.markUnplayableRadioSongs = event.currentTarget.checked;
+              void saveSettingsFields(["markUnplayableRadioSongs"], "Radio song marking preference saved.");
             }} /></SettingRow>
           <PlaylistSettings part="shortcuts" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
           <h3 class="settings-subheading" id="dj-xml-settings">DJ XML</h3>

@@ -79,6 +79,7 @@ pub const SYNCED_SETTING_KEYS: [&str; 14] = [
     "hideLibraryDuplicates",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markUnplayableRadioSongs",
     "liveBpmEnabled",
     "embedLyricsOnDownload",
     "pauseOnSourceOpen",

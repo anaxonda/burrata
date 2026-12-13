@@ -62,6 +62,8 @@ export async function serverDownloadCase({ B, check, say, sleep, W, shot, daemon
       await sleep(300);
     }
     say(`phases seen in the UI: ${[...seen].join(" -> ")}`);
+    if (phase === "failed") say("entry text: " + (await B.eval(`document.querySelector('.server-download')?.innerText||''`)).replace(/\s+/g, " ") + " | notice: " + (await B.eval(`document.querySelector('[role=alert],.notice,.error')?.innerText||''`)));
+    if (phase === "failed") say("failed operations: " + JSON.stringify((await manage("list_download_operations", {})).content?.[0]?.text ?? "").slice(0, 1500));
     check("server download reaches 'Downloaded' (connectors disabled)", phase === "downloaded", phase);
     check("it showed queued or downloading on the way", seen.has("queued") || seen.has("downloading"), [...seen].join(","));
     check("the file arrived in the server's music folder", fs.readdirSync(musicDir, { recursive: true }).some((f) => /Wanted One/.test(String(f))));

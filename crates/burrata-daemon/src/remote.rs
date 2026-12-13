@@ -338,6 +338,7 @@ pub const GUEST_SETTINGS_KEYS: &[&str] = &[
     "hideLibraryDuplicates",
     "searchSuggestionsEnabled",
     "showLibraryCatalogFilter",
+    "markUnplayableRadioSongs",
     "groupUnspecifiedReleaseTypes",
     "artistBiographySourceOrder",
     "artistImageSourceOrder",

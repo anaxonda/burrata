@@ -15,6 +15,7 @@ import bufferingSpinnerSource from "./BufferingSpinner.svelte?raw";
 import type { Track } from "./lib/types";
 import { playlistDropIndex } from "./lib/playlist-reorder";
 import { measureTrackListCounts } from "./lib/playback-layout";
+import { radioMarking } from "./lib/radio-marking.svelte";
 
 const tracks: Track[] = [
   { id: "track-1", provider: "library", providerId: "track-1", sourceUrl: "https://example.test/song", artist: "Artist Name", title: "Song Title", album: "Album", favorite: false, provenance: {} },
@@ -37,7 +38,15 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("TrackList", () => {
+  it("marks nothing unless the setting is on", async () => {
+    radioMarking.on = false;
+    const failed = { ...tracks[0], id: "radio_song:x", provider: "radio_song", provenance: { radioPlayback: { failed: true } } } as Track;
+    const target = render({ tracks: [failed] });
+    await tick();
+    expect(target.querySelectorAll(".needs-source")).toHaveLength(0);
+  });
   it("marks only a saved radio song whose last play attempt found no source", async () => {
+    radioMarking.on = true;
     const failed = { ...tracks[0], id: "radio_song:x", provider: "radio_song", provenance: { catalog: { verified: false }, radioPlayback: { failed: true } } } as Track;
     const unconfirmedButPlayable = { ...tracks[0], id: "radio_song:z", provider: "radio_song", provenance: { catalogVerified: false } } as Track;
     const verified = { ...tracks[0], id: "radio_song:y", provider: "radio_song", provenance: { catalog: { verified: true }, radioPlayback: { failed: true } } } as Track;
