@@ -3,6 +3,7 @@
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { observeHeight } from "./lib/observe-height";
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
@@ -149,6 +150,7 @@
   let navigationAccountScopes: Record<string,string|null> = {};
   let navigationNotice = $state("");
   let artistOpenRequest = 0;
+  let searchFormHeight = $state(0);
   let searchElement: HTMLDivElement | null = null;
   let text = $state("");
   let searchHistory = $state<SearchHistoryEntry[]>([]);
@@ -2196,8 +2198,8 @@
   onkeydown={(event) => { if (sourcePickerOpen && event.key === "Escape") { event.preventDefault(); closeSourcePicker(true); } }}
   onresize={() => closeSourcePicker()} />
 <section class="search-panel" class:phone-idle={!submitted && !text.trim()} aria-label="Discovery search">
-  <div class="search-content" bind:this={searchElement}>
-  <form class="search-form" onsubmit={submitSearch}>
+  <div class="search-content" bind:this={searchElement} style:--search-form-height={`${searchFormHeight}px`}>
+  <form class="search-form" use:observeHeight={height => searchFormHeight = height} onsubmit={submitSearch}>
     <div class="search-input-wrap">
       <input bind:this={searchInputElement} aria-label="Search music" role="combobox" type={phone ? "search" : undefined} inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-autocomplete={artistSuggestionsAvailable ? "list" : "none"}
         aria-expanded={artistSuggestions.length > 0 || (searchHistoryOpen && !text.trim())}
@@ -2313,7 +2315,7 @@
   {:else if youtubeCollectionSearchUnavailable}
     <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
-  {#if trackControlsApplicable}<div class="track-toolbar">
+  {#if trackControlsApplicable}<div class="track-toolbar sticky-toolbar">
     <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
     <fieldset class="track-controls">
       <legend class="sr-only">Loaded track controls</legend>
@@ -2540,10 +2542,12 @@
   .recording-credits dt{color:var(--muted)}
   .recording-credits dd{margin:0;overflow-wrap:anywhere}
   .recording-credits button{border:0;padding:0;background:none;color:var(--accent);text-decoration:underline;text-align:left}
-  .search-toolbar { display:grid; flex:none; gap:.45rem; }
+  .search-toolbar { display:contents; }
+  .search-toolbar:not(.phone-sheet-open) > * { flex:none; }
   .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; }
-  .search-content > .search-form { position:sticky; top:0; flex:none; flex-wrap:nowrap; align-items:center; z-index:4; background:var(--panel); }
+  .track-toolbar.sticky-toolbar { top:var(--search-form-height); }
+  .search-content > .search-form { position:sticky; top:0; flex:none; flex-wrap:nowrap; align-items:center; z-index:5; background:var(--panel); }
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }
   .search-content > .search-form > button { flex:none; white-space:nowrap; }
   .source-field{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;justify-self:start}

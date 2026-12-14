@@ -418,6 +418,7 @@
 .app-shell.phone .search-toolbar.phone-sheet-open .loaded-track-filters .dropdown-menu { position: static; width: 100%; box-shadow: none; }
 .app-shell.phone .search-toolbar.phone-sheet-open .sources-toggle { width: 100%; }
 .app-shell.phone .search-toolbar.phone-sheet-open .source-field { display: flex; align-items: center; gap: 12px; }
+.app-shell.phone .search-toolbar.phone-sheet-open .track-toolbar { position: static; top: auto; z-index: auto; background: transparent; }
 
 /* ---- Rows: long titles end in a single-line ellipsis ----------------------- */
 .app-shell.phone .track-list-viewport li .track-title strong,
