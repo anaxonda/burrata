@@ -390,6 +390,14 @@ impl DownloadService {
         self.find(id).filter(|op| op.kind == "album")
     }
 
+    /// The handoff event of `retry_download_import`: unlike a normal download, it imports the
+    /// recognized tracks of a partly present album, because the user asked for it.
+    fn retry_event(jobs: &[&DownloadJob], kind: DownloadKind) -> PostDownloadEvent {
+        let mut event = Self::event_for(jobs, kind);
+        event.manual_import = true;
+        event
+    }
+
     fn event_for(jobs: &[&DownloadJob], kind: DownloadKind) -> PostDownloadEvent {
         let first = jobs[0];
         PostDownloadEvent {
@@ -1378,9 +1386,10 @@ impl DownloadService {
         } else {
             DownloadKind::Track
         };
-        let outcome = connector
-            .on_download_finished(Self::event_for(&rerun, kind))
-            .await;
+        // An explicit retry is the user's request: import the recognized tracks even when the
+        // album is only partly here (a single downloaded track).
+        let event = Self::retry_event(&rerun, kind);
+        let outcome = connector.on_download_finished(event).await;
         Ok(json!({"plan": plan, "retried": true, "result": outcome}))
     }
 
@@ -2326,6 +2335,13 @@ mod job_json_tests {
         .unwrap();
         job.output_path = output.map(str::to_owned);
         job
+    }
+
+    #[test]
+    fn only_a_retry_asks_to_import_a_partly_present_album() {
+        let one = job("completed", None, json!({}));
+        assert!(!DownloadService::event_for(&[&one], DownloadKind::Album).manual_import);
+        assert!(DownloadService::retry_event(&[&one], DownloadKind::Album).manual_import);
     }
 
     #[test]

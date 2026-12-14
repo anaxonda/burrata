@@ -1150,7 +1150,22 @@ async fn album_uses_client_picks_and_skips_unpicked_tracks_when_not_auto() {
         .wait_operation(&op_id(&started), &["completed", "partial", "failed"])
         .await;
     assert_eq!(done["state"], "partial", "{done}");
-    assert_eq!(done["tracks"][0]["state"], "completed");
+    // The operation state follows the jobs; the per-track entries catch up a moment later.
+    let mut done = done;
+    for _ in 0..40 {
+        if done["tracks"][0]["state"] == "completed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        done = h
+            .read_only(
+                "get_download_operation",
+                json!({"operationId": op_id(&started)}),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(done["tracks"][0]["state"], "completed", "{done}");
     assert_eq!(done["tracks"][1]["state"], "skipped");
     assert!(done["tracks"][1]["reason"]
         .as_str()
