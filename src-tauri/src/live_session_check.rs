@@ -69,3 +69,75 @@ async fn live_session_check() {
         }
     }
 }
+
+/// Read-only: the number of playlists in the signed-in Spotify library and the track count of
+/// the first one. Prints counts only, never titles, ids or tokens.
+#[tokio::test]
+#[ignore = "live: reads the saved Spotify session's playlists"]
+async fn live_spotify_read() {
+    use burrata_provider_session::spotify_read::SpotifyReader;
+    use burrata_provider_session::spotify_verify::SpotifyVerifier;
+    let dir = std::env::var("BURRATA_LIVE_DATA_DIR").expect("set BURRATA_LIVE_DATA_DIR");
+    let text = std::fs::read_to_string(
+        std::path::Path::new(&dir).join("managed-provider-session/session.json"),
+    )
+    .expect("saved session list");
+    let state: PersistedSession = serde_json::from_str(&text).expect("session list");
+    let cookie = keyring::Entry::new(SERVICE, &format!("spotify:{}", state.session_id))
+        .expect("keyring entry")
+        .get_password()
+        .expect("stored Spotify session");
+    let http = burrata_service::session_http::ReqwestHttp::new().expect("http client");
+    let verifier = SpotifyVerifier::default();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let reader = SpotifyReader {
+        verifier: &verifier,
+        http: &http,
+        cookie_header: &cookie,
+        now_ms: now,
+    };
+    let mut count = 0usize;
+    let mut cursor: Option<String> = None;
+    let mut first_id: Option<String> = None;
+    for _ in 0..40 {
+        let page = match reader.list_playlists(Some(50), cursor.as_deref()).await {
+            Ok(page) => page,
+            Err(error) => {
+                println!(
+                    "spotify read: playlists failed ({}: {})",
+                    error.code, error.message
+                );
+                return;
+            }
+        };
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        if first_id.is_none() {
+            first_id = items
+                .first()
+                .and_then(|i| i["id"].as_str())
+                .map(str::to_owned);
+        }
+        count += items.len();
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    println!("spotify read: {count} playlists listed");
+    if let Some(id) = first_id {
+        match reader.get_playlist(&id, Some(50), None).await {
+            Ok(page) => println!(
+                "spotify read: first playlist reports {} tracks, {} entries on its first page",
+                page["total"],
+                page["entries"].as_array().map_or(0, Vec::len)
+            ),
+            Err(error) => println!(
+                "spotify read: playlist failed ({}: {})",
+                error.code, error.message
+            ),
+        }
+    }
+}

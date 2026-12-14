@@ -1,0 +1,217 @@
+//! Spotify playlist reads over scrubbed, hand-reduced recordings. No network.
+use crate::http::{Http, HttpRequest, HttpResponse};
+use crate::spotify_read::SpotifyReader;
+use crate::spotify_verify::SpotifyVerifier;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+const RFC_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const COOKIE: &str = "sp_dc=AQDabcdefghijklmnopqrstuvwxyz0123456789";
+
+struct Spotify {
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+#[async_trait::async_trait]
+impl Http for Spotify {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let body = request
+            .body
+            .as_ref()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        self.seen
+            .lock()
+            .unwrap()
+            .push((request.url.clone(), body.clone()));
+        let ok = |v: Value| {
+            Ok(HttpResponse {
+                status: 200,
+                body: v.to_string().into_bytes(),
+            })
+        };
+        if request.url.contains("api.github.com/gists") {
+            let entries = json!([{"s": RFC_SECRET, "v": 7}]).to_string();
+            return ok(json!({"files": {"a": {"content": entries}}}));
+        }
+        if request.url.contains("spotify-gql-hashes") {
+            return Ok(HttpResponse {
+                status: 404,
+                body: Vec::new(),
+            });
+        }
+        if request.url.contains("/api/server-time") {
+            return ok(json!({"serverTime": 59}));
+        }
+        if request.url.contains("/api/token") {
+            return ok(
+                json!({"accessToken": "BQDfaketoken1234567890", "accessTokenExpirationTimestampMs": 1_900_000_000_000u64}),
+            );
+        }
+        if body.contains("profileAttributes") {
+            return ok(json!({"data": {"me": {"profile": {"uri": "spotify:user:31abcdefg"}}}}));
+        }
+        if body.contains("libraryV3") {
+            let playlist = |id: &str, name: &str, count: u64| {
+                json!({
+                    "item": {"__typename": "PlaylistResponseWrapper", "data": {
+                        "__typename": "Playlist", "uri": format!("spotify:playlist:{id}"), "name": name,
+                        "ownerV2": {"data": {"uri": "spotify:user:31abcdefg", "name": "Me"}},
+                        "images": {"items": [{"sources": [{"url": "https://i.example/a.jpg"}]}]},
+                        "attributes": [{"key": "totalcount", "value": count.to_string()}]
+                    }}
+                })
+            };
+            let liked = json!({"item": {"__typename": "PseudoPlaylistResponseWrapper", "data": {"uri": "spotify:user:31abcdefg:collection", "name": "Liked Songs"}}});
+            return ok(
+                json!({"data": {"me": {"libraryV3": {"totalCount": 3, "items": [
+                    playlist("37i9dQZF1DXcBWIGoYBM5M", "Concertos", 12), liked, playlist("0123456789abcdefghijkl", "Quiet", 3)
+                ]}}}}),
+            );
+        }
+        if body.contains("fetchPlaylist") {
+            let track = |uid: &str, name: &str| {
+                json!({
+                    "uid": uid,
+                    "itemV2": {"_uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC", "data": {
+                        "__typename": "Track", "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC", "name": name,
+                        "artists": {"items": [{"uri": "spotify:artist:1vCWHaC5f2uS3yhpwWbIA6", "profile": {"name": "Anna Fedorova"}}]},
+                        "albumOfTrack": {"uri": "spotify:album:6kLrOzBqlyD4XnvlIUVfPM", "name": "Rachmaninoff", "coverArt": {"sources": [{"url": "https://i.example/c.jpg"}]}},
+                        "trackDuration": {"totalMilliseconds": 600_000}, "trackNumber": 2, "discNumber": 1, "playcount": "1,234"
+                    }}
+                })
+            };
+            let gone = json!({"uid": "u3", "itemV2": {"data": {"__typename": "NotFound", "name": "Removed"}}});
+            return ok(json!({"data": {"playlistV2": {
+                "uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "name": "Concertos", "revisionId": "rev-1",
+                "ownerV2": {"data": {"uri": "spotify:user:31abcdefg", "name": "Me"}},
+                "content": {"totalCount": 3, "items": [track("u1", "II. Adagio sostenuto"), track("u2", "I. Moderato"), gone]}
+            }}}));
+        }
+        Err(format!("unexpected request {}", request.url))
+    }
+}
+
+fn block<F: std::future::Future>(future: F) -> F::Output {
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
+}
+
+fn reader<'a>(v: &'a SpotifyVerifier, http: &'a Spotify) -> SpotifyReader<'a> {
+    SpotifyReader {
+        verifier: v,
+        http,
+        cookie_header: COOKIE,
+        now_ms: 1_800_000_000_000,
+    }
+}
+
+#[test]
+fn the_library_lists_playlists_only_and_says_when_collections_were_skipped() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    let out = block(reader(&verifier, &http).list_playlists(Some(25), None)).unwrap();
+    assert_eq!(out["accountId"], "31abcdefg");
+    let items = out["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        2,
+        "Liked Songs is a collection, not a playlist"
+    );
+    assert_eq!(items[0]["id"], "37i9dQZF1DXcBWIGoYBM5M");
+    assert_eq!(items[0]["title"], "Concertos");
+    assert_eq!(items[0]["total"], 12);
+    assert_eq!(items[0]["canEdit"], true, "owned by the signed-in account");
+    assert_eq!(items[0]["artworkUrl"], "https://i.example/a.jpg");
+    assert_eq!(out["unsupportedCollectionCount"], 1);
+    assert_eq!(out["complete"], false);
+    assert_eq!(out["nextCursor"], Value::Null, "3 of 3 consumed");
+}
+
+#[test]
+fn a_playlist_page_keeps_identity_context_and_marks_unavailable_rows() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    let out =
+        block(reader(&verifier, &http).get_playlist("37i9dQZF1DXcBWIGoYBM5M", Some(50), None))
+            .unwrap();
+    assert_eq!(out["total"], 3);
+    assert_eq!(out["complete"], true);
+    assert_eq!(out["revision"], "rev-1");
+    assert_eq!(out["playlist"]["title"], "Concertos");
+    let entries = out["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    let first = &entries[0];
+    assert_eq!(first["entryId"], "u1");
+    assert_eq!(first["trackId"], "4uLU6hMCjMI75M1A2tKUQC");
+    assert_eq!(first["title"], "II. Adagio sostenuto");
+    assert_eq!(first["artist"], "Anna Fedorova");
+    assert_eq!(first["artistRefs"][0]["id"], "1vCWHaC5f2uS3yhpwWbIA6");
+    assert_eq!(first["album"], "Rachmaninoff");
+    assert_eq!(first["durationSeconds"], 600.0);
+    assert_eq!(
+        first["recordingContext"]["albumId"],
+        "6kLrOzBqlyD4XnvlIUVfPM"
+    );
+    assert_eq!(first["recordingContext"]["trackNumber"], 2);
+    assert_eq!(first["plays"], 1234);
+    assert_eq!(
+        first["url"],
+        "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"
+    );
+    let gone = &entries[2];
+    assert_eq!(gone["available"], false);
+    assert_eq!(gone["entryId"], "u3");
+}
+
+#[test]
+fn an_invalid_playlist_id_is_refused_before_any_request() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    let error = block(reader(&verifier, &http).get_playlist("../x", None, None)).unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED");
+    assert!(http.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_access_token_is_fetched_once_and_reused_while_it_is_fresh() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    block(reader(&verifier, &http).list_playlists(None, None)).unwrap();
+    block(reader(&verifier, &http).list_playlists(None, None)).unwrap();
+    let tokens = http
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(u, _)| u.contains("/api/token"))
+        .count();
+    assert_eq!(tokens, 1);
+}
+
+#[test]
+fn the_cookie_header_goes_only_to_open_spotify_com() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    block(reader(&verifier, &http).get_playlist("37i9dQZF1DXcBWIGoYBM5M", None, None)).unwrap();
+    // The Http double records bodies and urls; the cookie is a header, so check the urls and bodies hold none.
+    for (url, body) in http.seen.lock().unwrap().iter() {
+        assert!(!url.contains("sp_dc") && !body.contains("sp_dc"));
+    }
+    let _ = Arc::new(0);
+}

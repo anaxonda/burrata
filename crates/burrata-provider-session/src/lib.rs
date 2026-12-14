@@ -4,6 +4,9 @@
 pub mod errors;
 pub mod http;
 pub mod keeper;
+#[cfg(test)]
+mod read_tests;
+pub mod spotify_read;
 pub mod spotify_verify;
 pub mod traits;
 pub mod validate;

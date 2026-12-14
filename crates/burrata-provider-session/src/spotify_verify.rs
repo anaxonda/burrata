@@ -112,7 +112,8 @@ pub fn totp(secret: &str, server_time_seconds: u64) -> Result<String, String> {
 
 pub struct SpotifyVerifier {
     cached_secret: Mutex<Option<(TotpSecret, u64)>>,
-    cached_hashes: Mutex<Option<(Vec<String>, u64)>>,
+    cached_hashes: Mutex<Option<(Value, u64)>>,
+    token: Mutex<Option<(String, String, u64)>>,
     step: Mutex<&'static str>,
     detail: Mutex<String>,
 }
@@ -122,6 +123,7 @@ impl Default for SpotifyVerifier {
         Self {
             cached_secret: Mutex::new(None),
             cached_hashes: Mutex::new(None),
+            token: Mutex::new(None),
             step: Mutex::new("start"),
             detail: Mutex::new(String::new()),
         }
@@ -196,40 +198,46 @@ impl SpotifyVerifier {
         }
     }
 
-    async fn query_hashes(&self, http: &dyn Http, now_ms: u64) -> Vec<String> {
-        if let Some((hashes, at)) = self.cached_hashes.lock().ok().and_then(|g| g.clone()) {
-            if now_ms.saturating_sub(at) < CACHE_MS {
-                return hashes;
+    /// The persisted-query hashes to try for one operation: the registry's current and previous
+    /// hash, then the pinned one known to work.
+    async fn query_hashes(&self, http: &dyn Http, now_ms: u64, name: &str) -> Vec<String> {
+        let cached = self.cached_hashes.lock().ok().and_then(|g| g.clone());
+        let registry = match cached {
+            Some((registry, at)) if now_ms.saturating_sub(at) < CACHE_MS => registry,
+            _ => {
+                let fetched = match http
+                    .send(get(
+                        HASH_REGISTRY_URL,
+                        vec![("Accept".into(), "application/json".into())],
+                    ))
+                    .await
+                {
+                    Ok(response) if response.ok() => response
+                        .json()
+                        .and_then(|v| v.get("operations").cloned())
+                        .unwrap_or(Value::Null),
+                    _ => Value::Null,
+                };
+                if let Ok(mut slot) = self.cached_hashes.lock() {
+                    *slot = Some((fetched.clone(), now_ms));
+                }
+                fetched
             }
-        }
+        };
         let mut hashes = Vec::new();
-        if let Ok(response) = http
-            .send(get(
-                HASH_REGISTRY_URL,
-                vec![("Accept".into(), "application/json".into())],
-            ))
-            .await
-        {
-            if let Some(item) = response
-                .ok()
-                .then(|| response.json())
-                .flatten()
-                .and_then(|v| v.get("operations")?.get("profileAttributes").cloned())
-            {
-                for key in ["hash", "previous_hash"] {
-                    if let Some(hash) = item.get(key).and_then(Value::as_str) {
-                        if is_hash(hash) && !hashes.iter().any(|h| h == hash) {
-                            hashes.push(hash.to_owned());
-                        }
+        if let Some(item) = registry.get(name) {
+            for key in ["hash", "previous_hash"] {
+                if let Some(hash) = item.get(key).and_then(Value::as_str) {
+                    if is_hash(hash) && !hashes.iter().any(|h| h == hash) {
+                        hashes.push(hash.to_owned());
                     }
                 }
             }
         }
-        if !hashes.iter().any(|h| h == PINNED_PROFILE_ATTRIBUTES_HASH) {
-            hashes.push(PINNED_PROFILE_ATTRIBUTES_HASH.to_owned());
-        }
-        if let Ok(mut slot) = self.cached_hashes.lock() {
-            *slot = Some((hashes.clone(), now_ms));
+        if let Some(pinned) = pinned_hash(name) {
+            if !hashes.iter().any(|h| h == pinned) {
+                hashes.push(pinned.to_owned());
+            }
         }
         hashes
     }
@@ -281,12 +289,46 @@ impl SpotifyVerifier {
         cookie_header: &str,
         now_ms: u64,
     ) -> Result<String, VerifyError> {
+        let token = self.access_token(http, cookie_header, now_ms).await?;
+        self.at("profile");
+        let body = self
+            .graphql(
+                http,
+                &token,
+                "profileAttributes",
+                serde_json::json!({}),
+                now_ms,
+            )
+            .await?;
+        body.pointer("/data/me/profile/uri")
+            .and_then(Value::as_str)
+            .and_then(|uri| uri.rsplit(':').next())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or(VerifyError::Rejected)
+    }
+
+    /// A web-player access token for the cookie header. Cached until shortly before it expires;
+    /// the cache is keyed by the cookie, so a different session never reuses it.
+    pub async fn access_token(
+        &self,
+        http: &dyn Http,
+        cookie_header: &str,
+        now_ms: u64,
+    ) -> Result<String, VerifyError> {
+        let fingerprint = fingerprint(cookie_header);
+        if let Some((key, token, expires)) = self.token.lock().ok().and_then(|g| g.clone()) {
+            if key == fingerprint && expires > now_ms + 30_000 {
+                return Ok(token);
+            }
+        }
         self.at("registry");
-        let cookie = vec![("Cookie".to_owned(), cookie_header.to_owned())];
         let secret = self.secret(http, now_ms).await?;
+        let mut headers = vec![
+            ("Cookie".to_owned(), cookie_header.to_owned()),
+            ("Accept".into(), "application/json".into()),
+        ];
         self.at("clock");
-        let mut headers = cookie.clone();
-        headers.push(("Accept".into(), "application/json".into()));
         let time = http
             .send(get(
                 "https://open.spotify.com/api/server-time",
@@ -307,6 +349,7 @@ impl SpotifyVerifier {
             "https://open.spotify.com/api/token?reason=transport&productType=web-player&totp={code}&totpServer={code}&totpVer={}",
             secret.version
         );
+        headers.truncate(2);
         let token = http.send(get(&url, headers)).await.map_err(transport)?;
         if !token.ok() {
             return Err(status_verdict(token.status, "Spotify's token service"));
@@ -324,11 +367,39 @@ impl SpotifyVerifier {
             .filter(|t| (8..=4096).contains(&t.len()) && t.bytes().all(token_byte))
             .ok_or(VerifyError::Rejected)?
             .to_owned();
-        self.at("profile");
-        for hash in self.query_hashes(http, now_ms).await {
+        let reported = body
+            .get("accessTokenExpirationTimestampMs")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                body.get("expiresIn")
+                    .and_then(Value::as_f64)
+                    .filter(|s| *s > 0.0 && *s <= 86_400.0)
+                    .map(|s| now_ms + (s * 1000.0) as u64)
+            });
+        let expires = match reported {
+            Some(at) if at > now_ms + 30_000 && at <= now_ms + 86_400_000 => at,
+            _ => now_ms + 60_000,
+        };
+        if let Ok(mut slot) = self.token.lock() {
+            *slot = Some((fingerprint, access.clone(), expires));
+        }
+        Ok(access)
+    }
+
+    /// One persisted GraphQL query against the partner API. Tries each known hash; a hash Spotify
+    /// does not know (412 / PersistedQueryNotFound) moves on to the next.
+    pub async fn graphql(
+        &self,
+        http: &dyn Http,
+        access_token: &str,
+        name: &str,
+        variables: Value,
+        now_ms: u64,
+    ) -> Result<Value, VerifyError> {
+        for hash in self.query_hashes(http, now_ms, name).await {
             let payload = serde_json::json!({
-                "operationName": "profileAttributes",
-                "variables": {},
+                "operationName": name,
+                "variables": variables,
                 "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash}},
             });
             let response = http
@@ -336,7 +407,7 @@ impl SpotifyVerifier {
                     method: "POST",
                     url: "https://api-partner.spotify.com/pathfinder/v2/query".into(),
                     headers: vec![
-                        ("Authorization".into(), format!("Bearer {access}")),
+                        ("Authorization".into(), format!("Bearer {access_token}")),
                         ("Content-Type".into(), "application/json".into()),
                         ("app-platform".into(), "WebPlayer".into()),
                     ],
@@ -347,48 +418,53 @@ impl SpotifyVerifier {
                 .map_err(transport)?;
             let body = response.json().unwrap_or(Value::Null);
             self.note(format!(
-                "http {}; top-level keys {:?}; data keys {:?}; me keys {:?}; profile keys {:?}",
+                "http {}; top-level keys {:?}",
                 response.status,
-                keys(&body),
-                keys(&body["data"]),
-                keys(&body["data"]["me"]),
-                keys(&body["data"]["me"]["profile"]),
+                keys(&body)
             ));
-            if let Some(error) = body.get("error") {
-                // Spotify's own error status and message (no credential is ever in it).
-                self.note(format!(
-                    "http {}; error status {}; message {}",
-                    response.status,
-                    error
-                        .get("status")
-                        .map_or("-".to_owned(), |v| v.to_string()),
-                    error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("-")
-                        .chars()
-                        .take(120)
-                        .collect::<String>()
-                ));
-            }
             if response.status == 412 || body.to_string().contains("PersistedQueryNotFound") {
                 continue;
             }
             if !response.ok() {
-                return Err(status_verdict(response.status, "Spotify's profile service"));
+                return Err(status_verdict(response.status, "Spotify's partner service"));
             }
-            return body
-                .pointer("/data/me/profile/uri")
-                .and_then(Value::as_str)
-                .and_then(|uri| uri.rsplit(':').next())
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-                .ok_or(VerifyError::Rejected);
+            if body
+                .get("errors")
+                .and_then(Value::as_array)
+                .is_some_and(|e| !e.is_empty())
+            {
+                return Err(VerifyError::Unavailable(
+                    "Spotify returned an unsupported GraphQL answer".into(),
+                ));
+            }
+            return Ok(body);
         }
-        Err(VerifyError::Unavailable(
-            "Spotify rejected every known profile query".into(),
-        ))
+        Err(VerifyError::Unavailable(format!(
+            "Spotify rejected every known query hash for {name}"
+        )))
     }
+}
+
+/// The persisted-query hashes known to work, used when the registry has none (or is down).
+fn pinned_hash(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "profileAttributes" => PINNED_PROFILE_ATTRIBUTES_HASH,
+        "libraryV3" => "973e511ca44261fda7eebac8b653155e7caee3675abb4fb110cc1b8c78b091c3",
+        "fetchPlaylist" => "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763",
+        "searchDesktop" => "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49",
+        "addToPlaylist" | "removeFromPlaylist" | "moveItemsInPlaylist" => {
+            "47b2a1234b17748d332dd0431534f22450e9ecbb3d5ddcdacbd83368636a0990"
+        }
+        _ => return None,
+    })
+}
+
+fn fingerprint(cookie: &str) -> String {
+    use sha1::{Digest, Sha1};
+    Sha1::digest(cookie.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn is_hash(value: &str) -> bool {
