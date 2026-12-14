@@ -67,7 +67,7 @@ describe("Devices and Sharing", () => {
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
   });
 
-  it("lists paired and synced devices in one list with a status line each", async () => {
+  it("lists paired and synced devices with a status line each (syncing ones first, in their group)", async () => {
     standard();
     const target = render();
     await settle();
@@ -78,8 +78,6 @@ describe("Devices and Sharing", () => {
       ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],
     ]);
-    // Devices syncing together, devices only paired, and linked servers sit under their own headings.
-    expect([...target.querySelectorAll("[data-testid=device-group]")].map((g) => g.textContent)).toEqual(["Syncing together", "Paired only", "Servers"]);
   });
 
   it("the menu switches sync and control through the shared tools", async () => {
@@ -92,10 +90,10 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", control: true });
     // A read-only device cannot be given sync; a control one can be switched off.
-    expect(menuItem(rowOf(target, "Tablet"), "Sync with this device").querySelector("input")!.disabled).toBe(true);
+    expect(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input")!.disabled).toBe(true);
     click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
     await settle();
-    click(menuItem(rowOf(target, "Phone"), "Sync with this device").querySelector("input"));
+    click(menuItem(rowOf(target, "Phone"), "Sync library").querySelector("input"));
     await settle();
     expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "1", allowed: false });
   });
@@ -153,7 +151,7 @@ describe("Devices and Sharing", () => {
     expect(document.querySelector("input[inputmode=numeric]")).not.toBeNull();
   });
 
-  it("a device that joins gets one short question with sync off and control on, then applies the answers", async () => {
+  it("a device that joins gets one short question with sync off (opt-in) and control on, then applies the answers", async () => {
     let clients: unknown[] = [];
     standard({
       get_network_share: () => ({ ...base, clients }),
@@ -172,8 +170,9 @@ describe("Devices and Sharing", () => {
     expect([sync.checked, control.checked]).toEqual([false, true]);
     click(question.querySelector("button"));
     await settle();
-    // Control defaults to on: the read-only device is switched to control.
+    // Control defaults to on: the read-only device is switched to control. Sync stays off unless chosen.
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", control: true });
+    expect(calls.some((c) => c.command === "set_device_sync_access")).toBe(false);
   });
 
   it("after pairing, Add another device shows a fresh code", async () => {
@@ -241,7 +240,77 @@ describe("Devices and Sharing", () => {
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" });
   });
 
-  it("Add a device offers servers of the same Tailscale account with no code, and adds them by name", async () => {
+  it("a paused sync device explains why and Turn on visibility starts sharing", async () => {
+    let on = false;
+    handlers = {
+      get_network_share: () => (on ? { ...base, clients: [] } : { running: false, enabled: false, acknowledged: true }),
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Android phone", state: on ? "active" : "paused", role: "responder", categories: ["library"], blockedReason: on ? null : "This computer isn't visible on your network, so the other device can't reach it", blockedFix: on ? null : "turnOnSharing", lastAttemptAt: "2026-12-13T09:14:00" }], incoming: [], outgoing: [] }),
+      get_party: () => ({ active: false, settings: {} }),
+      set_network_share: () => { on = true; return { ...base, clients: [] }; },
+    };
+    const target = render();
+    await settle();
+    expect(text(target.querySelector("[data-testid=device-blocked]"))).toContain("isn't visible on your network");
+    expect(text(target.querySelector("[data-testid=device-status]"))).toBe("Remote · Paused");
+    click(target.querySelector("[data-testid=device-fix]"));
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toMatchObject({ enabled: true });
+    expect(target.querySelector("[data-testid=device-blocked]")).toBeNull();
+  });
+
+  it("devices that sync together are one group, apart from devices that are only paired", async () => {
+    standard({
+      get_device_sync_status: () => ({ peers: [
+        { peerId: "p1", name: "Studio server", state: "active", categories: ["library"], hub: true, lastSyncAt: "2026-12-13T09:14:00" },
+        { peerId: "p2", name: "Android phone", state: "paused", role: "responder", categories: ["library"], blockedReason: "This computer isn't visible on your network, so the other device can't reach it", blockedFix: "turnOnSharing" },
+      ], incoming: [], outgoing: [] }),
+    });
+    const target = render();
+    await settle();
+    const group = target.querySelector("[data-testid=sync-group]")!;
+    const names = (el: Element) => [...el.querySelectorAll(".devices-name")].map((n) => n.textContent);
+    expect(group.querySelector("h4")!.textContent).toBe("Syncing together");
+    expect(names(group)).toEqual(["Phone", "Studio server", "Android phone"]);
+    expect(group.querySelector("[data-testid=device-hub]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-last-sync]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-blocked]")!.textContent).toContain("isn't visible");
+    const apart = target.querySelector("[data-testid=paired-only]")!;
+    expect(names(apart)).toEqual(["Tablet", "Studio"]);
+    expect(group.contains(apart)).toBe(false);
+  });
+
+  it("shows how many note conflicts were resolved, with details", async () => {
+    standard({
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Studio server", state: "active", categories: ["library"], lastSyncAt: "2026-12-13T09:14:00" }], incoming: [], outgoing: [],
+        conflictLog: { total: 2, items: [{ at: "2026-12-13T09:20:00Z", kind: "note", label: "Fedorova", otherDevice: "Android phone", keptBoth: true }] } }),
+    });
+    const target = render();
+    await settle();
+    const box = target.querySelector("[data-testid=sync-conflicts]")!;
+    expect(box.querySelector("summary")!.textContent).toBe("2 conflicts resolved");
+    expect(box.textContent).toContain("kept the text from Android phone as a second note");
+  });
+
+  it("turning sync on moves a device into the group and off moves it out", async () => {
+    let tabletSync = false;
+    standard({
+      get_network_share: () => ({ ...base, clients: [phone, { ...tablet, tier: "control", syncAllowed: tabletSync }] }),
+      set_device_sync_access: (args) => { tabletSync = Boolean(args?.allowed); return {}; },
+    });
+    const target = render();
+    await settle();
+    const inGroupNames = () => [...target.querySelectorAll("[data-testid=sync-group] .devices-name")].map((n) => n.textContent);
+    expect(inGroupNames()).not.toContain("Tablet");
+    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input"));
+    await settle();
+    await new Promise((r) => setTimeout(r, 3100));
+    await settle();
+    expect(inGroupNames()).toContain("Tablet");
+  });
+
+  it("Add a device offers servers of the same Tailscale account with no code, by click or by typed name, then offers downloads and library", async () => {
     standard({
       list_tailnet_servers: () => ({ servers: [{ name: "junco", address: "https://junco.t.ts.net:8787" }] }),
       link_server: () => ({ peer: "x", name: "junco", kind: "device" }),
@@ -253,26 +322,7 @@ describe("Devices and Sharing", () => {
     await settle();
     const found = document.querySelector("[data-testid=tailnet-servers]")!;
     expect(found.textContent).toContain("Found on Tailscale");
-    expect(found.textContent).toContain("junco");
     click([...found.querySelectorAll("button")].find((b) => b.textContent === "Add")!);
-    await settle();
-    expect(calls.find((c) => c.command === "link_server")!.args).toMatchObject({ kind: "device", tailnet: "junco" });
-  });
-
-  it("a Tailscale name can be typed, and a server added as a device is offered for downloads and library", async () => {
-    standard({
-      link_server: () => ({ peer: "x", name: "junco", kind: "device" }),
-      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }),
-    });
-    const target = render();
-    await settle();
-    click(target.querySelector("[data-testid=add-device]"));
-    await settle();
-    const input = document.querySelector<HTMLInputElement>("[aria-label='Tailscale name']")!;
-    input.value = "junco";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    click([...document.querySelectorAll("[data-testid=tailnet-name] button")].find((b) => b.textContent === "Add")!);
     await settle();
     expect(calls.find((c) => c.command === "link_server")!.args).toMatchObject({ kind: "device", tailnet: "junco" });
     const offer = document.querySelector("[data-testid=also-use]")!;
@@ -280,5 +330,12 @@ describe("Devices and Sharing", () => {
     click([...offer.querySelectorAll("button")].find((b) => b.textContent === "Downloads")!);
     await settle();
     expect(calls.filter((c) => c.command === "link_server").slice(-1)[0].args).toMatchObject({ kind: "downloads", tailnet: "junco" });
+    const input = document.querySelector<HTMLInputElement>("[aria-label='Tailscale name']")!;
+    input.value = "studio";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    click([...document.querySelectorAll("[data-testid=tailnet-name] button")].find((b) => b.textContent === "Add")!);
+    await settle();
+    expect(calls.filter((c) => c.command === "link_server").slice(-1)[0].args).toMatchObject({ kind: "device", tailnet: "studio" });
   });
 });

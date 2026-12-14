@@ -1887,6 +1887,26 @@
     "youtube_upload_dates": {
       "reason": "",
       "status": "supported"
+    },
+    "play_on_device": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_my_permissions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "give_guest_lasting_access": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }

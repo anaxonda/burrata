@@ -6675,6 +6675,10 @@ impl AutomationService {
             | "update_paired_device"
             | "get_server_visibility"
             | "set_server_visibility"
+            | "get_guest_access"
+            | "get_my_permissions"
+            | "set_guest_access"
+            | "give_guest_lasting_access"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,
             "get_server_link_status" | "link_server" | "unlink_server" => {
                 if a["kind"].as_str() == Some("device") {
@@ -12174,4 +12178,37 @@ pub(super) async fn search_artist_payload(
         burrata_service::artist_support::search_artist_payload(artists, connections, arguments)
             .await?,
     )
+}
+
+/// The desktop UI's one door to every shared registry tool that has no Tauri command of its own
+/// (for example `update_paired_device`). It runs the same in-process service dispatch the HTTP
+/// automation and remote paths use, as the local owner, so desktop, HTTP, web and Android take one
+/// code path. Only names in the shared registry are accepted.
+#[tauri::command]
+pub async fn call_shared_tool(
+    state: tauri::State<'_, crate::AppState>,
+    name: String,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    let registry = burrata_service::catalog::registry();
+    if registry.lookup(&name).is_none() {
+        return Err(format!("Unknown tool: {name}"));
+    }
+    let arguments = arguments.unwrap_or_else(|| json!({}));
+    let dry_run = arguments
+        .get("dryRun")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let service = state.automation.clone();
+    let request = burrata_service::Request {
+        name,
+        arguments,
+        principal: burrata_service::Principal::Full,
+        dry_run,
+        idempotency_key: None,
+    };
+    registry
+        .dispatch(service.as_ref(), &service.idempotency, request)
+        .await
+        .map_err(|error| error.to_string())
 }

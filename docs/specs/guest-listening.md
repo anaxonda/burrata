@@ -1,0 +1,59 @@
+# Guest listening (permissions)
+
+A guest is a visitor who listens on their own device through a link. There are no access levels: each guest has a set of
+plain switches, and the server enforces every one. A guest starts with nothing.
+
+| Switch (plain label) | Values | What it allows |
+|---|---|---|
+| Your library | None, Selected playlists, All | Browse and play the host's library; Selected shows only the chosen playlists and the tracks in them |
+| Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching (never the host's own accounts); works with the library hidden |
+| Your playback | None, Add to queue, Full control | See what the host is playing; add to the host's queue; pause, seek, play |
+| Playlists in their browser | on/off | The guest keeps playlists in their own browser (no server effect) |
+| Save their playlists on your server | on/off | Slice 2 (tools follow) |
+| Export playlists | on/off | Export a playlist they can see |
+| Edit your playlists | None, Selected, All | Add, append and move entries (never remove or delete) |
+| Save to their device | on/off | The guest's browser may keep a copy of a track it may play |
+| Download on your server | on/off | Ask the host's server to download |
+| Spotify sign-in | Off, Matching and metadata, + Spotify search, + my Spotify playlists | The host makes the calls; the guest never receives the credential |
+| YouTube sign-in | Off, + my YouTube playlists | YouTube search needs no sign-in and stays under Search online |
+| Time limit | 1 hour, Today, Until stopped | Session lifetime |
+| Require a code | on/off | The link needs the typed code (default: open); enforced with the link in slice 2 |
+
+Never for a guest, whatever the switches say: deleting, settings, sign-ins (the credential itself), history, notes,
+bookmarks, other guests, device pairing, sharing, and anything that needs a confirmation.
+
+## How it works
+
+* `crates/burrata-daemon/src/guest_access.rs` holds the switches and `gate`: deny by default, an explicit tool list per
+  switch, arguments checked (playlist ids, search sources, provider). `filter_result` trims `list_playlists`;
+  `may_stream` decides streams and the download route.
+* The switches live on the guest's token record (additive field). The host's default for new guests is stored in the
+  token file (`guestPolicy`); with no policy set, new guests keep the older read-only guest behaviour.
+* Tools (manage scope, one path for desktop, web and Android): `get_guest_access`, `set_guest_access` (one guest, or
+  the default for new guests; `permissions: null` clears the default), `give_guest_lasting_access` (a guest becomes a
+  paired device under Your devices). Removing a guest uses `revoke_paired_device`.
+* A party is a preset of the same set (`GuestPermissions::party_preset`); party guests keep their existing, stricter
+  tool list until the party moves onto the permission records.
+* Tests: `guest_access.rs` unit tests (per switch) and `tests/guest_access.rs` (end to end: hidden playlists, owner
+  routes, streams, download, per-guest updates, lasting access).
+
+## Slice 2: what the guest browser knows and keeps
+
+- `get_my_permissions` (read scope, allowed for every guest) returns the caller's kind (owner, device, party, guest) and, for a guest, its switches and expiry. The page only uses it to hide what the server would refuse; the server still enforces every switch. `src/lib/my-permissions.ts` maps it to the flags the page gates on; `webDevice.allowed` exposes them (owners and paired devices are unrestricted). First use: "Download to this device" shows only with Save to their device.
+- Own playlists live in the guest's browser (IndexedDB, `src/lib/guest-playlists.ts`): create, add, remove, rename, delete, export as JSON. Nothing reaches the server.
+- Save to the host's server is the switch "Save their playlists on your server": `create_playlist` is allowed only with it. The playlist the guest creates is added to that guest's library and edit lists (and nothing else is), so the guest can then add tracks to it and no other playlist.
+- Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
+- Still to do: "Require a code" is stored but not yet enforced on the link; party still uses its own tool list instead of `party_preset`.
+
+## Slice 3: host UI and links
+
+- Settings → Devices and Sharing → Guests (`src/GuestAccessSection.svelte`, shown while sharing is on): the "Let guests listen" switch (on = minimal policy, off = clears it), one row per permission for new guests, the Spotify and YouTube single choices, how long guests stay, "Ask guests for a code", and the guest list with "What they can do" (the same rows per guest), "Give lasting access" and "Remove". The editor is one component for the defaults and each guest.
+- Links are not announced by name (no mDNS): guest links use the IP address and the fixed port. Browser storage is per origin, so the pane advises a DHCP reservation, and the guest page shows `ADDRESS_CHANGE_NOTE` ("If the address changes, export your playlists first") beside their playlists.
+
+## Require a code
+
+With "Ask guests for a code" on, a guest cannot join without typing or following a code: the code-free (open link) sign-in is refused with INVALID_CODE; an invite code still works.
+
+## Guest playlists screen
+
+`src/GuestPlaylistsPanel.svelte` (mounted for guests with the browser-playlists switch) opens from the track menu's "Add to my playlist (this browser)…" or the `burrata:guest-playlists` event. It lists the guest's playlists, creates one, adds the chosen song, exports as JSON, deletes, shows `ADDRESS_CHANGE_NOTE`, and offers "Save on the host" only with the Save their playlists on your server switch (shared `create_playlist` and `add_tracks_to_playlist`; the host enforces).

@@ -613,6 +613,9 @@ mod tests {
         for name in [
             "set_device_sync_access",
             "update_paired_device",
+            "get_guest_access",
+            "set_guest_access",
+            "give_guest_lasting_access",
             "revoke_paired_device",
             "create_backup",
         ] {
@@ -912,6 +915,7 @@ mod tests {
         "count_assets",
         "discover_music",
         "get_app_status",
+        "get_my_permissions",
         "get_artist_artwork",
         "get_artist_collaborations",
         "get_artist_discography",

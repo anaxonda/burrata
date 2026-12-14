@@ -239,6 +239,10 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "revoke_paired_device",
     "set_device_sync_access",
     "update_paired_device",
+    "get_guest_access",
+    "get_my_permissions",
+    "set_guest_access",
+    "give_guest_lasting_access",
     "request_device_sync_access",
     // Desktop-only: the saved library and download servers (keyring tokens).
     "get_server_link_status",

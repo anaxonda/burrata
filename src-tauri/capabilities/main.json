@@ -344,6 +344,7 @@
     "allow-remote-audio-preload",
     "allow-remote-audio-control",
     "allow-remote-proxy-base",
+    "allow-call-shared-tool",
     "allow-get-network-share",
     "allow-set-network-share",
     "allow-create-share-invite",

@@ -155,6 +155,108 @@ pub trait ShareControl: Send + Sync {
         control: Option<bool>,
         dry_run: bool,
     ) -> Result<Value, String>;
+    /// `get_guest_access`, `set_guest_access` and `give_guest_lasting_access`.
+    fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String>;
+}
+
+/// The guest-listening tools: the policy new guests start with, one guest's switches, and
+/// promoting a guest to a lasting device. Guests never carry delete, settings, sign-ins,
+/// history or other guests (see `guest_access`).
+fn guest_access_tool(
+    devices: &tokens::TokenStore,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    use crate::guest_access::GuestPermissions;
+    let own = |id: &str| {
+        crate::party::CALLER
+            .try_with(|device| device.id == id)
+            .unwrap_or(false)
+    };
+    let guest_id = arguments.get("guestId").and_then(Value::as_str);
+    match tool {
+        "get_my_permissions" => {
+            let device = crate::party::CALLER.try_with(|d| d.clone()).ok();
+            Ok(match device {
+                None => json!({"kind": "owner", "permissions": null}),
+                Some(d) if d.is_party_guest() => json!({"kind": "party", "permissions": null}),
+                Some(d) if d.is_guest() => {
+                    let info = devices.list()?.into_iter().find(|i| i.id == d.id);
+                    json!({"kind": "guest", "name": d.name,
+                           "expiresAt": info.as_ref().and_then(|i| i.expires_at),
+                           "permissions": devices.guest_permissions(&d.id)})
+                }
+                Some(d) => json!({"kind": "device", "name": d.name, "permissions": null}),
+            })
+        }
+        "get_guest_access" => {
+            let guests: Vec<Value> = devices
+                .list()?
+                .into_iter()
+                .filter(|info| {
+                    tokens::guest_name(&info.name)
+                        && !info.name.starts_with(tokens::PARTY_GUEST_PREFIX)
+                })
+                .map(|info| {
+                    json!({"id": info.id, "name": info.name, "expiresAt": info.expires_at,
+                           "lastUsedAt": info.last_used_at, "permissions": info.guest_permissions})
+                })
+                .collect();
+            Ok(json!({"policy": devices.guest_policy(), "guests": guests}))
+        }
+        "set_guest_access" => {
+            let dry_run = arguments
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let permissions = match arguments.get("permissions") {
+                Some(Value::Null) => None,
+                Some(value) => Some(
+                    serde_json::from_value::<GuestPermissions>(value.clone())
+                        .map_err(|error| format!("invalid permissions: {error}"))?,
+                ),
+                None => return Err("permissions is required (null clears the policy)".into()),
+            };
+            if dry_run {
+                return Ok(
+                    json!({"dryRun": true, "wouldSet": {"guestId": guest_id, "permissions": permissions}}),
+                );
+            }
+            match (guest_id, permissions) {
+                (Some(id), Some(permissions)) => {
+                    if own(id) {
+                        return Err("a guest cannot change its own permissions".into());
+                    }
+                    let info = devices.set_guest_permissions(id, permissions)?;
+                    Ok(json!({"set": {"id": info.id, "permissions": info.guest_permissions}}))
+                }
+                (Some(_), None) => {
+                    Err("a guest's permissions cannot be cleared; remove the guest instead".into())
+                }
+                (None, permissions) => {
+                    devices.set_guest_policy(permissions.clone())?;
+                    Ok(json!({"policy": permissions}))
+                }
+            }
+        }
+        "give_guest_lasting_access" => {
+            let id = guest_id.ok_or("guestId is required")?;
+            let name = arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or("name is required")?;
+            let control = arguments
+                .get("control")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if own(id) {
+                return Err("a guest cannot give itself lasting access".into());
+            }
+            let info = devices.give_lasting_access(id, name, control)?;
+            Ok(json!({"set": {"id": info.id, "name": info.name, "tier": info.tier.as_str()}}))
+        }
+        _ => Err(format!("unknown guest tool {tool}")),
+    }
 }
 
 /// `set_device_sync_access`: accept, decline or revoke one device's sync access.
@@ -400,6 +502,13 @@ pub fn share_tool(
                 .update_device(id, name, control_flag, dry_run)
                 .map_err(CommandError::failed)
         }
+        "get_guest_access"
+        | "get_my_permissions"
+        | "set_guest_access"
+        | "give_guest_lasting_access" => control
+            .ok_or_else(|| unsupported("Guest access"))?
+            .guest_access(name, arguments)
+            .map_err(CommandError::failed),
         "request_device_sync_access" => control
             .ok_or_else(|| unsupported("Paired devices"))?
             .request_device_sync()
@@ -672,6 +781,9 @@ impl ShareControl for DeviceTools {
     ) -> Result<Value, String> {
         update_device(&self.devices, id, name, control, dry_run)
     }
+    fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        guest_access_tool(&self.devices, tool, arguments)
+    }
     fn request_device_sync(&self) -> Result<Value, String> {
         request_device_sync(&self.devices)
     }
@@ -750,6 +862,10 @@ impl ShareControl for Inner {
         dry_run: bool,
     ) -> Result<Value, String> {
         update_device(&self.devices, id, name, control, dry_run)
+    }
+
+    fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        guest_access_tool(&self.devices, tool, arguments)
     }
 
     fn request_device_sync(&self) -> Result<Value, String> {
@@ -1258,6 +1374,8 @@ impl ShareManager {
         party: Arc<crate::party::Party>,
     ) -> Arc<Self> {
         let loopback_urls = web.urls();
+        // Until sharing starts, nothing can dial in to this computer.
+        burrata_service::device_sync::set_listening(false);
         Arc::new(Self {
             web,
             devices,
@@ -1509,6 +1627,7 @@ impl ShareManager {
             plain_status: Default::default(),
         });
         *self.current.write().unwrap() = Some(inner.clone());
+        burrata_service::device_sync::set_listening(true);
         *active = Some(ActiveShare {
             stop: stop_tx,
             server,
@@ -1542,6 +1661,7 @@ impl ShareManager {
             self.devices.flush();
         }
         *self.current.write().unwrap() = None;
+        burrata_service::device_sync::set_listening(false);
         self.web.set_urls(self.loopback_urls.clone());
     }
 
@@ -1634,6 +1754,10 @@ impl ShareControl for ShareManager {
         dry_run: bool,
     ) -> Result<Value, String> {
         update_device(&self.devices, id, name, control, dry_run)
+    }
+
+    fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        guest_access_tool(&self.devices, tool, arguments)
     }
 
     fn request_device_sync(&self) -> Result<Value, String> {

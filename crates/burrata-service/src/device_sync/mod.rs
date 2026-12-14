@@ -20,6 +20,44 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Whether this process accepts connections from other devices: 0 unknown (always, for a server),
+/// 1 listening, 2 not. The desktop's sharing switch sets it; a paired device that dials in
+/// (a "responder" link here) cannot reach a computer that is not listening.
+static LISTENING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_listening(listening: bool) {
+    LISTENING.store(
+        if listening { 1 } else { 2 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+fn not_listening() -> bool {
+    LISTENING.load(std::sync::atomic::Ordering::Relaxed) == 2
+}
+
+/// Why a link is not moving, in words a person can act on; `None` when nothing blocks it.
+/// A responder link only ever receives, so a computer that is not visible on the network is
+/// silently unreachable: the state stays "active" with no error, which hid the problem.
+fn blocked_reason(
+    role: &str,
+    state: &str,
+    last_error: Option<&str>,
+    listening_off: bool,
+) -> Option<(&'static str, Option<&'static str>)> {
+    if state == "stopped" {
+        return None;
+    }
+    if role == "responder" && listening_off {
+        return Some((
+            "This computer isn't visible on your network, so the other device can't reach it",
+            Some("turnOnSharing"),
+        ));
+    }
+    let _ = last_error;
+    None
+}
+
 pub const PROTOCOL: u32 = 1;
 const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
@@ -679,7 +717,6 @@ impl DeviceSyncService {
         if !self.is_hub(&id) {
             return Err(fail("that device was not linked here as a hub"));
         }
-        let providers: Vec<String> = providers.into_iter().filter(|p| p != "youtube").collect();
         self.store
             .sync_set_meta(
                 &format!("hubgrant:{id}"),
@@ -2333,9 +2370,6 @@ impl DeviceSyncService {
             let allowed = member.providers.clone();
             let pubkey = member.pubkey.as_str();
             for item in &items {
-                if item.provider == "youtube" {
-                    continue; // never copied
-                }
                 if allowed
                     .as_ref()
                     .is_some_and(|l| !l.contains(&item.provider))
@@ -2498,8 +2532,11 @@ impl DeviceSyncService {
                 .ok()
                 .flatten()
                 .map(|_| CLOCK_MESSAGE);
+            let blocked =
+                blocked_reason(&p.role, &p.state, p.last_error.as_deref(), not_listening());
             let state = match (p.state.as_str(), &p.last_error) {
                 ("active", Some(_)) => "offline",
+                ("active", None) if blocked.is_some() => "paused",
                 (s, _) => s,
             };
             let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
@@ -2522,6 +2559,10 @@ impl DeviceSyncService {
                 "blockedReason": blocked_reason, "canResume": can_resume,
                 "pendingLocal": pending,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
+                // When this link last moved changes, and why it is not moving right now.
+                "lastAttemptAt": p.last_sync_at,
+                "blockedReason": blocked.map(|(reason, _)| reason).or(p.last_error.as_deref().filter(|_| p.state == "active")),
+                "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),
                 "introducedBy": self.store.sync_meta(&format!("introduced:{}", p.peer_id)).ok().flatten()
@@ -2538,6 +2579,7 @@ impl DeviceSyncService {
                         d["sigkey"].as_str().unwrap_or_default())})
             })
             .collect();
+        let (conflict_total, conflict_items) = self.store.sync_conflict_log(20).map_err(fail)?;
         Ok(json!({
             "deviceId": self.device_id()?, "name": self.name, "hub": self.hub,
             "peers": peers,
@@ -2548,6 +2590,7 @@ impl DeviceSyncService {
             "unappliedRecords": self.store.sync_unmaterialized().map(|v| v.len()).unwrap_or(0),
             "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
             "trash": self.store.sync_trash().map_err(fail)?,
+            "conflictLog": {"total": conflict_total, "items": conflict_items},
             "connectionProviders": self.connection_providers(),
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
@@ -2778,5 +2821,28 @@ mod tailnet_tests {
         assert_eq!(peers[0].dns_name, "junco.t.ts.net");
         assert_eq!(peers[0].ip, "100.1.1.1");
         assert!(same_account_peers("{}").is_empty());
+#[cfg(test)]
+mod blocked_tests {
+    use super::*;
+
+    #[test]
+    fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
+        let blocked = blocked_reason("responder", "active", None, true).unwrap();
+        assert!(blocked.0.contains("isn't visible on your network"));
+        assert_eq!(blocked.1, Some("turnOnSharing"));
+        assert!(
+            blocked_reason("responder", "active", None, false).is_none(),
+            "visible: nothing blocks it"
+        );
+        assert!(
+            blocked_reason("initiator", "active", None, true).is_none(),
+            "an initiator dials out"
+        );
+        assert!(
+            blocked_reason("responder", "stopped", None, true).is_none(),
+            "a stopped link is not blocked"
+        );
+    }
+}
     }
 }

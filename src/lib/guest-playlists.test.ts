@@ -1,0 +1,76 @@
+import { describe, expect, it, vi } from "vitest";
+import { GuestPlaylists, MemoryBackend } from "./guest-playlists";
+import { allowedFrom, loadMyPermissions, type MyPermissions } from "./my-permissions";
+
+const make = () => {
+  let n = 0;
+  let t = 0;
+  return new GuestPlaylists(new MemoryBackend(), () => ++t, () => `id${++n}`);
+};
+
+describe("GuestPlaylists", () => {
+  it("creates, adds, removes, renames and deletes in the browser", async () => {
+    const store = make();
+    const p = await store.create("  Road trip ");
+    expect(p.name).toBe("Road trip");
+    await store.add(p.id, ["a", "b", "c"]);
+    await store.removeAt(p.id, 1);
+    await store.rename(p.id, "Drive");
+    expect((await store.get(p.id))?.trackIds).toEqual(["a", "c"]);
+    expect((await store.list())[0].name).toBe("Drive");
+    await store.delete(p.id);
+    expect(await store.list()).toEqual([]);
+  });
+
+  it("exports as JSON", async () => {
+    const store = make();
+    const p = await store.create("X");
+    await store.add(p.id, ["a"]);
+    expect(JSON.parse((await store.exportJson(p.id))!)).toEqual({ name: "X", trackIds: ["a"] });
+    expect(await store.exportJson("nope")).toBeNull();
+  });
+
+  it("saves to the server through create_playlist then add_tracks_to_playlist", async () => {
+    const store = make();
+    const p = await store.create("Mix");
+    await store.add(p.id, ["a", "b"]);
+    const call = vi.fn(async (tool: string) => (tool === "create_playlist" ? { playlistId: "srv1" } : {}));
+    expect(await store.saveToServer(p.id, call)).toBe("srv1");
+    expect(call).toHaveBeenNthCalledWith(1, "create_playlist", { name: "Mix" });
+    expect(call).toHaveBeenNthCalledWith(2, "add_tracks_to_playlist", { playlistId: "srv1", trackIds: ["a", "b"] });
+  });
+});
+
+describe("my permissions", () => {
+  const guest = (permissions: Partial<MyPermissions["permissions"] & object>): MyPermissions => ({
+    kind: "guest",
+    permissions: {
+      library: { mode: "none" },
+      searchOnline: false,
+      playback: "none",
+      browserPlaylists: false,
+      savePlaylistsOnServer: false,
+      exportPlaylists: false,
+      editPlaylists: { mode: "none" },
+      saveToDevice: false,
+      downloadOnServer: false,
+      ...permissions,
+    },
+  });
+
+  it("a new guest may do nothing; owners are unrestricted", () => {
+    const a = allowedFrom(guest({}));
+    expect(a).toMatchObject({ library: "none", search: false, queue: false, fullControl: false, saveToDevice: false });
+    expect(allowedFrom({ kind: "owner", permissions: null }).fullControl).toBe(true);
+    expect(allowedFrom(null).library).toBe("all");
+  });
+
+  it("maps playback levels and switches", () => {
+    expect(allowedFrom(guest({ playback: "queue" }))).toMatchObject({ queue: true, fullControl: false });
+    expect(allowedFrom(guest({ playback: "full", browserPlaylists: true }))).toMatchObject({ queue: true, fullControl: true, browserPlaylists: true });
+  });
+
+  it("loadMyPermissions tolerates a server without the tool", async () => {
+    expect(await loadMyPermissions(async () => { throw new Error("x"); })).toBeNull();
+  });
+});

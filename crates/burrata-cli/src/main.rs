@@ -3574,6 +3574,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_remote_track",
     "get_selected_analysis",
     "get_settings",
+    "get_my_permissions",
     "get_server_link_status",
     "get_server_visibility",
     "list_tailnet_servers",

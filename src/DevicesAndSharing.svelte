@@ -15,6 +15,7 @@
   import PartySection from "./PartySection.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import ServerVisibility from "./ServerVisibility.svelte";
+  import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
   let { intervalMs = 3000 }: { intervalMs?: number } = $props();
@@ -25,8 +26,6 @@
   let error = $state("");
   let confirming = $state(false);
   let adding = $state(false);
-  /** True when this host answers get_server_visibility (a server): then the header has its own switches. Elsewhere (desktop, phone) the same "Visible on" header carries the one Local network switch. */
-  let visibilityTools = $state(false);
   let party = $state<PartyHostState | null>(null);
   let choice = $state<string>("auto");
   let custom = $state(8787);
@@ -38,9 +37,14 @@
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
   let askSync = $state(false);
-  let askControl = $state(true);
+  /** True when this host answers get_server_visibility: the one "Visible on" header carries the Tailscale and Local network switches. */
+  let visibilityTools = $state(false);
   /** Servers of this Tailscale account found on the tailnet: one click, no code. */
   let tailnet = $state<{ name: string; address: string }[]>([]);
+  /** After adding a server as a device: "Also use X for downloads / as your library?" */
+  let alsoUse = $state("");
+  let typedName = $state("");
+  let askControl = $state(true);
   /** Bumped to show a fresh single-use code for the next device. */
   let round = $state(0);
   let pairAddress = $state("");
@@ -67,6 +71,14 @@
   let role = $state<"device" | "remote" | "download">("device");
   let reviewing = $state<{ payload: PairingPayload; fingerprint: string; fromLink: boolean } | null>(null);
   const hub = $derived(sync ? suggestedHub(sync) : null);
+  /** Devices that sync together (a paused link still belongs to the group); servers and plain pairings are listed apart. */
+  const inGroup = (row: DeviceRow) => !row.server && (row.syncing || Boolean(row.blocked));
+  const syncGroup = $derived(rows.filter(inGroup));
+  const pairedOnly = $derived(rows.filter((row) => !inGroup(row)));
+  const lastSynced = (at: string) => {
+    const date = new Date(at);
+    return Number.isNaN(date.getTime()) ? at : date.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
 
   function syncChoice(next: ShareStatus): void {
     if (!next.portChosen) return void (choice = "auto");
@@ -75,6 +87,14 @@
     else {
       choice = "custom";
       custom = port;
+    }
+  }
+
+  async function refreshSync(): Promise<void> {
+    try {
+      sync = await call<DeviceSyncStatus>("get_device_sync_status");
+    } catch {
+      sync = null;
     }
   }
 
@@ -127,6 +147,8 @@
       syncChoice(status);
       pendingShare?.(status.running);
       pendingShare = null;
+      // Sync links that waited for this computer to be visible move again: show their state now.
+      void refreshSync();
     } catch (failure) {
       error = message(failure, "Could not change sharing.");
       confirming = false;
@@ -334,9 +356,6 @@
     if (role === "device") alsoUse = server.name;
     else closeAdd();
   }
-  /** After adding a server as a device: "Also use X for downloads / as your library?" */
-  let alsoUse = $state("");
-  let typedName = $state("");
   async function alsoUseAs(kind: "library" | "downloads"): Promise<void> {
     const name = alsoUse;
     alsoUse = "";
@@ -363,10 +382,6 @@
     askControl = true;
     round += 1;
   }
-  /** Sync groups: devices syncing together, devices only paired (nothing synced), linked servers. */
-  const groupOf = (row: DeviceRow): string => (row.server ? "Servers" : row.syncing ? "Syncing together" : "Paired only");
-  const groupRank: Record<string, number> = { "Syncing together": 0, "Paired only": 1, Servers: 2 };
-  const grouped = $derived([...rows].sort((a, b) => groupRank[groupOf(a)] - groupRank[groupOf(b)]));
   const answerFor = $derived(justAdded ? rows.find((row) => row.key === justAdded!.key) ?? justAdded : null);
 </script>
 
@@ -424,12 +439,7 @@
     </div>
   {/each}
 
-  {#if rows.length === 0}
-    <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
-  {:else}
-    <ul class="devices-list" data-testid="device-list">
-      {#each grouped as row, index (row.key)}
-        {#if index === 0 || groupOf(grouped[index - 1]) !== groupOf(row)}<li class="devices-group" role="presentation" data-testid="device-group"><strong>{groupOf(row)}</strong></li>{/if}
+  {#snippet deviceItem(row: DeviceRow)}
         <li data-testid="device-row">
           <div class="devices-info">
             {#if renaming?.key === row.key}
@@ -442,7 +452,15 @@
               <span class="devices-name">{row.name}</span>
             {/if}
             <span class="devices-status" data-testid="device-status">{row.status}</span>
-            {#if row.peer?.blockedReason}<span class="settings-error" data-testid="device-blocked">{row.peer.blockedReason}</span>{:else if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
+            {#if row.peer?.hub}<span class="devices-hub" data-testid="device-hub">Hub (keeps everything in step)</span>{/if}
+            {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Last synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
+            {#if row.blocked}
+              <span class="devices-blocked" data-testid="device-blocked">{row.blocked.reason}. {row.blocked.waiting}.</span>
+              {#if row.blocked.fix === "turnOnSharing"}
+                <button type="button" class="devices-fix" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
+              {/if}
+            {/if}
+            {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
           <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
             <button type="button" aria-label={`More for ${row.name}`} aria-haspopup="true" aria-expanded={menu === row.key} onclick={() => (menu = menu === row.key ? null : row.key)}>⋯</button>
@@ -456,7 +474,7 @@
                   {/if}
                 {:else}
                 <label>
-                  <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync with this device
+                  <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
                 </label>
                 {#if row.client}
                   <label>
@@ -464,9 +482,6 @@
                   </label>
                   <button type="button" onclick={() => { renaming = { key: row.key, value: row.name }; menu = null; }}>Rename</button>
                 {/if}
-                {/if}
-                {#if row.peer?.canResume}
-                  <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "syncNow", peer: row.peer!.peerId }, "Could not resume syncing.")}>Resume syncing</button>
                 {/if}
                 {#if removing === row.key}
                   <span class="devices-confirm">Remove {row.name}? It stops working at once and must be added again.</span>
@@ -479,8 +494,38 @@
             {/if}
           </div>
         </li>
-      {/each}
-    </ul>
+  {/snippet}
+  {#if rows.length === 0}
+    <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
+  {:else}
+    {#if (sync?.conflictLog?.total ?? 0) > 0}
+      <details class="sync-conflicts" data-testid="sync-conflicts">
+        <summary>{sync!.conflictLog!.total} conflict{sync!.conflictLog!.total === 1 ? "" : "s"} resolved</summary>
+        <p class="settings-group-hint">When two devices changed the same note at once, both texts were kept.</p>
+        <ul>
+          {#each sync!.conflictLog!.items as item (item.at + item.label + item.otherDevice)}
+            <li>{item.kind === "bookmark" ? "Bookmark note" : "Note"} “{item.label || "untitled"}”: kept the text from {item.otherDevice} as a second note · {new Date(item.at).toLocaleString()}</li>
+          {/each}
+        </ul>
+      </details>
+    {/if}
+    {#if syncGroup.length}
+      <div class="devices-group" data-testid="sync-group" role="group" aria-label="Syncing together">
+        <h4>Syncing together</h4>
+        <p class="settings-group-hint">This computer and these devices keep the same library and connections.</p>
+        <ul class="devices-list" data-testid="device-list">
+          {#each syncGroup as row (row.key)}{@render deviceItem(row)}{/each}
+        </ul>
+      </div>
+    {/if}
+    {#if pairedOnly.length}
+      <div class="devices-group devices-paired" data-testid="paired-only" role="group" aria-label="Paired, not syncing">
+        <h4>{syncGroup.length ? "Paired only (not syncing)" : "Paired devices"}</h4>
+        <ul class="devices-list" data-testid={syncGroup.length ? "paired-list" : "device-list"}>
+          {#each pairedOnly as row (row.key)}{@render deviceItem(row)}{/each}
+        </ul>
+      </div>
+    {/if}
   {/if}
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
@@ -491,6 +536,7 @@
   <div class="setting-row"><button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button></div>
 
   <PartySection running={status.running} {busy} bind:party {ensureSharing} />
+  <GuestAccessSection running={status.running} {busy} />
 
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if status.offSavePending}
@@ -547,7 +593,7 @@
         </ul>
       </details>
     {/if}
-    <p class="settings-group-hint">YouTube sign-in is never copied: sign in to YouTube on each device.</p>
+    <p class="settings-group-hint">Sign-ins (Spotify, YouTube and the rest) are copied only when you turn on Connections for a device, sealed so only your devices can read them; a hub just relays them.</p>
     <details data-testid="pair-advanced">
       <summary>Add by address</summary>
       <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>
@@ -562,8 +608,7 @@
     {#if answerFor}
       <div class="devices-added" role="group" aria-label={`${answerFor.name} was added`} data-testid="device-added">
         <p><strong>{answerFor.name}</strong> was added.</p>
-        <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync with this device</label>
-        <small>Sync is off until you turn it on. It can be switched later from the menu.</small>
+        <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync library and connections</label>
         <label><input type="checkbox" bind:checked={askControl} disabled={!answerFor.controlSwitchable} /> Allow it to control playback here</label>
         <button type="button" disabled={busy} onclick={() => void finishAdd()}>Done</button>
         <button type="button" disabled={busy} data-testid="add-another" onclick={() => void finishAdd(true)}>Add another device</button>
@@ -627,14 +672,19 @@
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
-  .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
-  .devices-group { margin-top: 0.4rem; opacity: 0.8; }
   .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
+  .devices-group { border: 1px solid var(--border, #444); border-radius: 10px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+  .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
+  .devices-paired { border-style: dashed; }
+  .devices-hub { font-size: 0.8em; color: var(--accent, #b8ec8c); }
+  .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
   .devices-list, .devices-outcomes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
   .devices-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; position: relative; }
   .devices-info { display: grid; min-width: 0; }
   .devices-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .devices-status { opacity: 0.7; font-size: 0.85em; }
+  .devices-blocked { font-size: 0.85em; color: var(--warn, #e8b44c); }
+  .devices-fix { justify-self: start; margin-top: 0.2rem; }
   .devices-rename { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .devices-menu { position: relative; }
   .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; min-width: 15rem; max-width: calc(100vw - 2rem); display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--bg-elevated, var(--bg, #222)); border: 1px solid var(--border, #444); border-radius: 8px; }

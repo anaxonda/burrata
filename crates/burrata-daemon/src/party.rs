@@ -132,7 +132,7 @@ pub fn check_guest_search_source(
     };
     for id in ids {
         match id.as_str() {
-            Some("library") if settings.share_library => {}
+            Some("library") if library_shared(settings) => {}
             Some("library") => return denied(
                 "The host has not shared their library with party guests; search online instead",
             ),
@@ -190,12 +190,20 @@ pub fn is_library_read_tool(name: &str) -> bool {
 
 /// The server-side library restriction: a party guest is refused a library
 /// read tool unless the host shares the library. Other callers are unaffected.
+/// Whether the party opens the host's whole library to guests. The party is a preset of the guest
+/// permission records (`GuestPermissions::party_preset`); this reads its library switch.
+pub fn library_shared(settings: &PartySettings) -> bool {
+    crate::guest_access::GuestPermissions::party_preset(settings.share_library)
+        .library
+        .covers("")
+}
+
 pub fn check_library_access(
     settings: &PartySettings,
     is_party_guest: bool,
     tool: &str,
 ) -> Result<(), CommandError> {
-    if is_party_guest && !settings.share_library && is_library_read_tool(tool) {
+    if is_party_guest && !library_shared(settings) && is_library_read_tool(tool) {
         return Err(CommandError::new(
             ErrorCode::TokenScopeDenied,
             "The host has not shared their library with party guests; search online instead",
@@ -208,7 +216,7 @@ pub fn check_library_access(
 /// track in the party queue, or any track while the host shares the library.
 /// Everything else in the host's library stays unreachable by id.
 pub fn guest_may_stream(ctx: &ServiceCtx, track_id: &str) -> bool {
-    current_settings(ctx).share_library
+    library_shared(&current_settings(ctx))
         || ctx
             .playback
             .as_ref()
@@ -2132,5 +2140,51 @@ mod tests {
     fn tool_names_are_pinned() {
         assert!(TOOLS.iter().all(|name| name.contains("party")));
         assert!(GUEST_TOOLS.iter().all(|name| TOOLS.contains(name)));
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    /// The party gate before it read the preset: the same answers for every registered tool.
+    fn legacy(settings: &PartySettings, tool: &str) -> bool {
+        !(is_library_read_tool(tool) && !settings.share_library)
+    }
+
+    #[test]
+    fn the_party_preset_leaves_every_tool_allowed_or_denied_as_before() {
+        for share in [false, true] {
+            let settings = PartySettings {
+                share_library: share,
+                ..PartySettings::default()
+            };
+            assert_eq!(library_shared(&settings), share);
+            for spec in burrata_service::catalog::registry().list() {
+                assert_eq!(
+                    check_library_access(&settings, true, &spec.name).is_ok(),
+                    legacy(&settings, &spec.name),
+                    "{} (share_library {share})",
+                    spec.name
+                );
+            }
+            for sources in [
+                vec!["library"],
+                vec!["deezer"],
+                vec!["spotify"],
+                vec!["library", "itunes"],
+            ] {
+                let args = json!({"sourceIds": sources});
+                let old = sources.iter().all(|id| match *id {
+                    "library" => share,
+                    other => GUEST_SEARCH_SOURCES.contains(&other),
+                });
+                assert_eq!(
+                    check_guest_search_source(&settings, &args).is_ok(),
+                    old,
+                    "{sources:?}"
+                );
+            }
+        }
     }
 }

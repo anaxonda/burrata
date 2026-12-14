@@ -626,6 +626,106 @@ impl ManagedProviderSession {
         })
     }
 
+    /// The confirmed YouTube session as one sealed-sync item: the stored session JSON and the
+    /// channel it belongs to. `None` when no YouTube account is confirmed here.
+    pub fn export_youtube_session_for_sync(&self) -> Option<(String, String)> {
+        let account = self.status().youtube_account_id?;
+        let session_id = self.state.lock().ok()?.persisted.session_id.clone();
+        let cached = self.native_youtube_session.lock().ok()?.clone();
+        let json = match cached {
+            Some(secret) => secret.0.clone(),
+            None => crate::subsonic::os_keyring_entry(
+                NATIVE_KEYRING_SERVICE,
+                &format!("youtube:{session_id}"),
+            )
+            .ok()?
+            .get_password()
+            .ok()?,
+        };
+        Some((json, account))
+    }
+
+    /// Keep a YouTube session received through device sync. It goes through the same verification
+    /// as the session handoff (a worker asks YouTube who the session is) before it is stored.
+    pub async fn import_youtube_session_for_sync(&self, session: &str) -> Result<(), String> {
+        let value: Value =
+            serde_json::from_str(session).map_err(|_| "YouTube session is malformed".to_owned())?;
+        let code = self.create_youtube_handoff_pairing_code()?.code;
+        self.accept_youtube_handoff(&code, value).await.map(|_| ())
+    }
+
+    /// The confirmed Spotify session (the stored cookie header) as one sealed-sync item with its account.
+    pub fn export_spotify_session_for_sync(&self) -> Option<(String, String)> {
+        let account = self.status().spotify_account_id?;
+        let session_id = self.state.lock().ok()?.persisted.session_id.clone();
+        let cached = self.native_cookie_header.lock().ok()?.clone();
+        let cookie = match cached {
+            Some(secret) => secret.0.clone(),
+            None => crate::subsonic::os_keyring_entry(
+                NATIVE_KEYRING_SERVICE,
+                &format!("spotify:{session_id}"),
+            )
+            .ok()?
+            .get_password()
+            .ok()?,
+        };
+        Some((cookie, account))
+    }
+
+    /// Keep a Spotify session received through device sync after Spotify confirms whose it is
+    /// (the same status job the sign-in window's confirmation runs).
+    pub async fn import_spotify_session_for_sync(&self, cookie: &str) -> Result<(), String> {
+        if !self.native_transport_enabled() {
+            return Err("Native Spotify sign-in is unavailable in this build".into());
+        }
+        if !valid_spotify_cookie_header(cookie) {
+            return Err("Spotify session is malformed".into());
+        }
+        let generation = self.native_generation.load(Ordering::SeqCst);
+        let cookie_header = SecretString(cookie.to_owned());
+        let result = self
+            .run_native_job(
+                "spotify",
+                "status",
+                serde_json::json!({}),
+                cookie_header.clone(),
+                None,
+                generation,
+                None,
+            )
+            .await?;
+        let account_id = result
+            .get("accountId")
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+            .ok_or("Spotify did not return a verified account identity")?
+            .to_owned();
+        let _control = self
+            .native_control
+            .lock()
+            .map_err(|_| "Managed provider session is unavailable")?;
+        if self.native_generation.load(Ordering::SeqCst) != generation {
+            return Err("Spotify sign-in was cancelled".into());
+        }
+        self.persist_native_cookie(&cookie_header.0)?;
+        self.record_account("spotify", &account_id)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| "Managed provider session is unavailable")?;
+        activate_native_session(&mut state);
+        persist_session(&self.data_dir, &state.persisted)?;
+        Ok(())
+    }
+
+    pub fn has_spotify_session(&self) -> bool {
+        self.status().spotify_account_id.is_some()
+    }
+
+    pub fn has_youtube_session(&self) -> bool {
+        self.status().youtube_account_id.is_some()
+    }
+
     pub async fn accept_youtube_handoff(
         &self,
         pairing_code: &str,
@@ -5508,5 +5608,73 @@ mod verification_intent_account_fence_tests {
         assert_eq!(error.kind, NativeWorkerFailureKind::Cancelled);
         assert!(error.transport_reason.is_none());
         assert!(error.creation_receipt.is_none());
+    }
+}
+
+/// The desktop's sign-ins for device sync: the Jellyfin and Navidrome servers (shared with the
+/// daemon) plus the managed Spotify and YouTube sessions. The session exists only after device
+/// sync is built, so it is filled in later.
+pub(crate) struct DesktopSignIns {
+    pub(crate) servers: crate::subsonic::MediaServerSignIns,
+    pub(crate) session: Arc<std::sync::OnceLock<Arc<ManagedProviderSession>>>,
+}
+
+impl burrata_service::device_sync::connections::SignInHost for DesktopSignIns {
+    fn export(&self) -> Vec<burrata_service::device_sync::connections::ConnItem> {
+        use burrata_service::device_sync::connections::{ConnItem, SignInHost};
+        let mut items = self.servers.export();
+        if let Some(session) = self.session.get() {
+            for (provider, found) in [
+                ("youtube", session.export_youtube_session_for_sync()),
+                ("spotify", session.export_spotify_session_for_sync()),
+            ] {
+                if let Some((secret, account)) = found {
+                    items.push(ConnItem {
+                        provider: provider.into(),
+                        secret,
+                        settings: serde_json::json!({"accountId": account}),
+                    });
+                }
+            }
+        }
+        items
+    }
+
+    fn has(&self, provider: &str) -> bool {
+        use burrata_service::device_sync::connections::SignInHost;
+        match provider {
+            "youtube" => self
+                .session
+                .get()
+                .is_some_and(|session| session.has_youtube_session()),
+            "spotify" => self
+                .session
+                .get()
+                .is_some_and(|session| session.has_spotify_session()),
+            other => self.servers.has(other),
+        }
+    }
+
+    fn store(
+        &self,
+        item: burrata_service::device_sync::connections::ConnItem,
+    ) -> burrata_service::BoxFuture<'_, Result<(), String>> {
+        use burrata_service::device_sync::connections::SignInHost;
+        let session = self.session.get().cloned();
+        match item.provider.as_str() {
+            "youtube" => Box::pin(async move {
+                match session {
+                    Some(session) => session.import_youtube_session_for_sync(&item.secret).await,
+                    None => Err("YouTube sign-in is not ready yet".to_string()),
+                }
+            }),
+            "spotify" => Box::pin(async move {
+                match session {
+                    Some(session) => session.import_spotify_session_for_sync(&item.secret).await,
+                    None => Err("Spotify sign-in is not ready yet".to_string()),
+                }
+            }),
+            _ => self.servers.store(item),
+        }
     }
 }

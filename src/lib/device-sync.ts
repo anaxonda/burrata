@@ -17,8 +17,12 @@ export type SyncPeerRow = {
   syncing?: { received: number; sent: number; rounds: number } | null;
   conflictsResolved?: number;
   lastError?: string | null;
-  /** Why this link is not syncing, in words (stopped, failing, or waiting for the other device). */
+  /** When this link last moved changes (the last time the other device was seen). */
+  lastAttemptAt?: string | null;
+  /** Why the link is not moving right now, in plain words. */
   blockedReason?: string | null;
+  /** The one-tap fix: "turnOnSharing" makes this computer visible on the network. */
+  blockedFix?: "turnOnSharing" | string | null;
   /** A stopped link this device holds can be taken up again by naming it. */
   canResume?: boolean;
 };
@@ -50,6 +54,8 @@ export type DeviceSyncStatus = {
   fingerprint?: string;
   unappliedRecords?: number;
   trash?: TrashItem[];
+  /** Notes changed on two devices at once: both texts were kept; newest first. */
+  conflictLog?: { total: number; items: { at: string; kind: string; label: string; otherDevice: string; keptBoth: boolean }[] };
   connections?: { provider: string; outcome: string }[];
 };
 

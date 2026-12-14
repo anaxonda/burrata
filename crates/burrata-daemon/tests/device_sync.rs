@@ -768,7 +768,7 @@ async fn mock_jellyfin(admin: bool) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
+async fn youtube_travels_like_spotify_and_jellyfin_gets_a_new_device_key() {
     let n = node("Phone", false).await;
     let host = Arc::new(FakeSignIns {
         stored: Mutex::new(Vec::new()),
@@ -781,8 +781,8 @@ async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
     let exported = builtin.export().await;
     assert!(exported.iter().any(|i| i.provider == "spotify"));
     assert!(
-        !exported.iter().any(|i| i.provider == "youtube"),
-        "YouTube is never copied"
+        exported.iter().any(|i| i.provider == "youtube"),
+        "YouTube is offered like any other sign-in"
     );
     assert_eq!(
         builtin
@@ -796,7 +796,11 @@ async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
                 true
             )
             .await,
-        "sign-in-needed"
+        "copied"
+    );
+    assert_eq!(
+        host.stored.lock().unwrap().last().unwrap().provider,
+        "youtube"
     );
     // Admin: a new key named for this device replaces the copied token.
     let endpoint = mock_jellyfin(true).await;
@@ -1393,13 +1397,13 @@ async fn a_hub_cannot_flip_its_role_opt_itself_in_or_endorse_a_device() {
         .sync()
         .allow_hub("evil3", vec!["slskd".into()])
         .is_err());
-    desktop
+    let granted = desktop
         .sync()
         .allow_hub(&hub_id, vec!["slskd".into(), "youtube".into()])
         .unwrap();
+    assert_eq!(granted["providers"], json!(["slskd", "youtube"]));
     desktop.sync().reseal(true).await.unwrap();
     assert!(sealed_for(&desktop, "slskd", &hub_id));
-    assert!(!sealed_for(&desktop, "youtube", &hub_id));
 }
 
 /// R3-2: a bare tombstone, or a removal certificate from a hub or a stranger,

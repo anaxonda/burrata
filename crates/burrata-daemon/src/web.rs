@@ -33,7 +33,7 @@ use axum::{
     Json, Router,
 };
 use burrata_service::auth;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -938,10 +938,20 @@ impl Web {
                 } else {
                     GUEST_PREFIX
                 };
-                let (info, token) = self.devices.create_expiring(
+                // With a guest policy set, a plain guest starts with those switches and its
+                // own lifetime; a party guest and an unset policy keep the older behaviour.
+                let policy = (role == Role::Guest)
+                    .then(|| self.devices.guest_policy())
+                    .flatten();
+                let (expires, max_age) = match &policy {
+                    Some(policy) => guest_lifetime(policy.duration),
+                    None => (Some(expires), GUEST_SESSION.as_secs()),
+                };
+                let (info, token) = self.devices.create_guest(
                     &format!("{prefix}{suffix}"),
                     Tier::Read,
-                    Some(expires),
+                    expires,
+                    policy,
                 )?;
                 Ok((
                     Device {
@@ -951,11 +961,37 @@ impl Web {
                         sync_allowed: info.sync_allowed,
                     },
                     token,
-                    GUEST_SESSION.as_secs(),
+                    max_age,
                 ))
             }
         }
     }
+}
+
+/// Expiry and cookie lifetime of a guest session for the host's chosen duration.
+fn guest_lifetime(duration: crate::guest_access::GuestDuration) -> (Option<DateTime<Utc>>, u64) {
+    use crate::guest_access::GuestDuration;
+    let now = Utc::now();
+    let seconds: u64 = match duration {
+        GuestDuration::OneHour => 3600,
+        GuestDuration::Today => {
+            let local = chrono::Local::now();
+            let midnight = local
+                .date_naive()
+                .succ_opt()
+                .and_then(|day| day.and_hms_opt(0, 0, 0))
+                .and_then(|naive| naive.and_local_timezone(chrono::Local).earliest());
+            midnight.map_or(86_400, |at| {
+                (at - local).num_seconds().clamp(60, 86_400) as u64
+            })
+        }
+        // Until the host stops them: a year bounds the cookie; the host removes the guest.
+        GuestDuration::UntilStopped => 365 * 86_400,
+    };
+    (
+        Some(now + chrono::Duration::seconds(seconds as i64)),
+        seconds,
+    )
 }
 
 fn owner_name(label: &str, suffix: &str) -> String {
@@ -1335,7 +1371,18 @@ async fn pair(
             Ok(_) => Role::Owner,
             Err(refusal) => return refusal,
         },
-        None if body.guest && !state.party_only && state.web.invites.guest_open(now) => Role::Guest,
+        // "Ask guests for a code": the host's guest policy closes the code-free way in.
+        None if body.guest
+            && !state.party_only
+            && state.web.invites.guest_open(now)
+            && !state
+                .web
+                .devices
+                .guest_policy()
+                .is_some_and(|policy| policy.require_code) =>
+        {
+            Role::Guest
+        }
         None => {
             return error_response(
                 StatusCode::UNAUTHORIZED,

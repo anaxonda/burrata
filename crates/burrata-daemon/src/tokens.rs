@@ -13,6 +13,7 @@
 //! daemon runs it is the only writer; the CLI then goes through the daemon's
 //! loopback `/v1/tokens` routes. With no daemon running the CLI writes the
 //! file itself under the daemon's data-dir lock.
+use crate::guest_access::GuestPermissions;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -89,12 +90,18 @@ struct Record {
     /// The device asked for sync access and the owner has not answered yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     sync_requested: bool,
+    /// The switches of a permissioned guest (see `crate::guest_access`); absent for older guests and devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<GuestPermissions>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File_ {
     version: u32,
     tokens: Vec<Record>,
+    /// What new guest sessions start with. Absent: the older read-only guests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest_policy: Option<GuestPermissions>,
 }
 
 /// What `token list` shows (never the hash or the secret).
@@ -112,6 +119,8 @@ pub struct TokenInfo {
     pub sync_allowed: bool,
     #[serde(default)]
     pub sync_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_permissions: Option<GuestPermissions>,
 }
 
 /// Whether a device of this tier and name may ever be given sync access:
@@ -158,6 +167,7 @@ impl From<&Record> for TokenInfo {
             expires_at: record.expires_at,
             sync_allowed: record.sync_allowed,
             sync_requested: record.sync_requested,
+            guest_permissions: record.guest.clone(),
         }
     }
 }
@@ -254,6 +264,7 @@ impl TokenStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => File_ {
                 version: 1,
                 tokens: Vec::new(),
+                guest_policy: None,
             },
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
@@ -338,6 +349,17 @@ impl TokenStore {
         tier: Tier,
         expires_at: Option<DateTime<Utc>>,
     ) -> Result<(TokenInfo, String), String> {
+        self.create_guest(name, tier, expires_at, None)
+    }
+
+    /// [`TokenStore::create_expiring`] carrying a guest's permission switches.
+    pub fn create_guest(
+        &self,
+        name: &str,
+        tier: Tier,
+        expires_at: Option<DateTime<Utc>>,
+        guest: Option<GuestPermissions>,
+    ) -> Result<(TokenInfo, String), String> {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control)
         {
@@ -376,6 +398,7 @@ impl TokenStore {
             expires_at,
             sync_allowed: false,
             sync_requested: false,
+            guest,
         };
         let info = TokenInfo::from(&record);
         state.file.version = 1;
@@ -500,6 +523,95 @@ impl TokenStore {
             tier: record.tier,
             sync_allowed: record.sync_allowed,
         })
+    }
+
+    /// What new guest sessions start with (absent: the older read-only guests).
+    pub fn guest_policy(&self) -> Option<GuestPermissions> {
+        self.state.lock().ok()?.file.guest_policy.clone()
+    }
+
+    pub fn set_guest_policy(&self, policy: Option<GuestPermissions>) -> Result<(), String> {
+        let mut state = self.lock()?;
+        state.file.version = 1;
+        state.file.guest_policy = policy;
+        self.persist(&mut state)
+    }
+
+    /// The switches of a live permissioned guest session.
+    pub fn guest_permissions(&self, id: &str) -> Option<GuestPermissions> {
+        let state = self.state.lock().ok()?;
+        let record = state.file.tokens.iter().find(|record| record.id == id)?;
+        if record.expires_at.is_some_and(|at| at <= Utc::now()) {
+            return None;
+        }
+        record.guest.clone()
+    }
+
+    /// Replace one guest's switches. Only browser guests (not party guests, not devices) carry them.
+    pub fn set_guest_permissions(
+        &self,
+        id: &str,
+        permissions: GuestPermissions,
+    ) -> Result<TokenInfo, String> {
+        let mut state = self.lock()?;
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such guest")?;
+        if !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX) {
+            return Err("only a guest session has permission switches".into());
+        }
+        record.guest = Some(permissions);
+        let info = TokenInfo::from(&*record);
+        self.persist(&mut state)?;
+        Ok(info)
+    }
+
+    /// "Give lasting access": a guest becomes a paired device that never expires.
+    /// `control` picks the control tier (else read-only); sync stays off until the owner allows it.
+    pub fn give_lasting_access(
+        &self,
+        id: &str,
+        name: &str,
+        control: bool,
+    ) -> Result<TokenInfo, String> {
+        let name = name.trim();
+        if name.is_empty()
+            || name.chars().count() > MAX_NAME
+            || name.chars().any(char::is_control)
+            || guest_name(name)
+        {
+            return Err(format!(
+                "the name must be 1-{MAX_NAME} characters, without control characters"
+            ));
+        }
+        let mut state = self.lock()?;
+        if state
+            .file
+            .tokens
+            .iter()
+            .any(|r| r.id != id && r.name.eq_ignore_ascii_case(name))
+        {
+            return Err(format!("a device named {name:?} already exists"));
+        }
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such guest")?;
+        if !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX) {
+            return Err("only a guest session can be given lasting access".into());
+        }
+        record.name = name.to_owned();
+        record.tier = if control { Tier::Control } else { Tier::Read };
+        record.expires_at = None;
+        record.guest = None;
+        let info = TokenInfo::from(&*record);
+        self.persist(&mut state)?;
+        Ok(info)
     }
 
     /// A device asks the owner for sync access. Refused for guests and for

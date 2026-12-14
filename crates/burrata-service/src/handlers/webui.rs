@@ -58,6 +58,7 @@ pub(super) const NAMES: &[&str] = &[
     "playback_command",
     "session_save",
     "session_get",
+    "play_on_device",
     // Web player parity (item 74): kept in a separate block to merge cleanly.
     "notes_album_summaries",
     "get_library_track_membership",
@@ -183,6 +184,12 @@ fn live_offer(entry: &Value, excluded: Option<&str>, now: chrono::DateTime<chron
     let Some(id) = entry["deviceId"].as_str() else {
         return false;
     };
+    // An offer aimed at one device (`play_on_device`) is visible to that device only.
+    if let Some(target) = entry["session"]["targetDeviceId"].as_str() {
+        if excluded != Some(target) {
+            return false;
+        }
+    }
     if id.is_empty() || Some(id) == excluded || entry["session"]["offerClosed"] == true {
         return false;
     }
@@ -208,6 +215,63 @@ fn session_get(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
         strip_file_fields(&mut entry);
         entry
     }))
+}
+
+/// `play_on_device`: offer a queue to one chosen paired device. The device's open Burrata page
+/// sees it as "continue here" (the same offer other devices already see, but aimed at it alone).
+async fn play_on_device(ctx: &ServiceCtx, a: &Value) -> Result<Value, CommandError> {
+    let target = a
+        .get("deviceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty() && id.chars().count() <= 80 && !id.chars().any(char::is_control)
+        })
+        .ok_or_else(|| {
+            CommandError::invalid_argument("deviceId must be 1-80 printable characters")
+        })?
+        .to_owned();
+    let ids: Vec<String> = a
+        .get("trackIds")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .filter(|ids: &Vec<String>| !ids.is_empty() && ids.len() <= MAX_SESSION_QUEUE)
+        .ok_or_else(|| CommandError::invalid_argument("trackIds must list 1-1000 tracks"))?;
+    let tracks = ctx.store.get_tracks(&ids).map_err(failed)?;
+    if tracks.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "none of those tracks are in the library",
+        ));
+    }
+    let index = a
+        .get("index")
+        .and_then(Value::as_u64)
+        .map_or(0, |i| (i as usize).min(tracks.len() - 1));
+    let mut session = json!({
+        "queue": tracks, "index": index, "position": 0, "repeat": "off", "shuffle": false,
+        "volume": 0.8, "offerId": uuid::Uuid::new_v4().to_string(), "targetDeviceId": target,
+    });
+    strip_file_fields(&mut session);
+    let offer = put_session(
+        ctx,
+        &format!("offer-for:{target}"),
+        "Your computer",
+        session,
+    )
+    .await?;
+    Ok(
+        json!({"offeredTo": target, "tracks": tracks_len(&ids, index), "updatedAt": offer["updatedAt"]}),
+    )
+}
+
+fn tracks_len(ids: &[String], index: usize) -> Value {
+    json!({"requested": ids.len(), "startsAt": index})
 }
 
 fn parse<T: DeserializeOwned>(a: &Value) -> Result<T, CommandError> {
@@ -1009,6 +1073,7 @@ pub(super) fn call<'a>(
             }
             "session_save" => session_save(ctx, &a).await,
             "session_get" => session_get(ctx, &a),
+            "play_on_device" => play_on_device(ctx, &a).await,
             "playback_command" => {
                 let mut command = a
                     .get("command")
@@ -1064,6 +1129,16 @@ mod handoff_tests {
             now + chrono::Duration::minutes(5)
         ));
         entry["updatedAt"] = json!("invalid");
+        assert!(!live_offer(&entry, None, now));
+    }
+
+    #[test]
+    fn an_offer_aimed_at_a_device_is_seen_by_that_device_only() {
+        let now = chrono::Utc::now();
+        let entry =
+            json!({"deviceId":"offer-for:b","updatedAt":now,"session":{"targetDeviceId":"b"}});
+        assert!(live_offer(&entry, Some("b"), now));
+        assert!(!live_offer(&entry, Some("c"), now));
         assert!(!live_offer(&entry, None, now));
     }
 

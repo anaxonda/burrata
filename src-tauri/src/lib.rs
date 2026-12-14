@@ -10251,6 +10251,7 @@ pub fn run() {
             let subsonic = subsonic::Service::new(store.clone(), &dir, media_secrets.clone());
             let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin, media_secrets);
             subsonic::register_with(&acquisition, &subsonic, &jellyfin);
+            let youtube_sync_session: Arc<std::sync::OnceLock<Arc<managed_provider_session::ManagedProviderSession>>> = Arc::default();
             {
                 let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
                 // Device sync: the same service as the headless server. Only the
@@ -10264,7 +10265,7 @@ pub fn run() {
                     Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
                         store: store.clone(),
                         manager: connections.clone(),
-                        sign_ins: Some(Arc::new(subsonic::MediaServerSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() })),
+                        sign_ins: Some(Arc::new(managed_provider_session::DesktopSignIns { servers: subsonic::MediaServerSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() }, session: youtube_sync_session.clone() })),
                     }),
                     sync_name,
                     false,
@@ -10300,6 +10301,7 @@ pub fn run() {
             let browser = browser_bridge::BrowserBridge::start(app.handle().clone(), store.clone(), dir.clone(), token, router).map_err(std::io::Error::other)?;
             startup_mark("browser_bridge.end");
             let managed_provider_session = managed_provider_session::ManagedProviderSession::new(app.handle().clone(), browser.clone(), dir.clone());
+            let _ = youtube_sync_session.set(managed_provider_session.clone());
             let playback_resolution = Arc::new(std::sync::Mutex::new(PlaybackResolutionGate::default()));
             let startup_readiness = Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
@@ -10642,7 +10644,7 @@ pub fn run() {
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_download, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
+            automation::call_shared_tool, remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_download, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,

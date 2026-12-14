@@ -48,7 +48,7 @@ never used.
 | `library` | playlists + entries (order, entry notes), saved albums/artists, custom radio stations, bookmarks, notes | |
 | `history` | play history | category and kind slot exist; the adapter is *not yet* built (history lives in the engine crate) |
 | `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
-| `connections` | sealed connection secrets | section 7; YouTube is never included |
+| `connections` | sealed connection secrets | section 7; YouTube included |
 | `sources` | confirmed source matches of saved provider tracks (the verified playback source cache: recording, fingerprint, provider, provider id, permanent URL, expiry, match evidence) | advisory: the receiving device re-checks the evidence before it plays from a source; the evidence keeps only its known fields (no secrets, no file paths); an expired match or one for a track the receiver does not have is not applied (kept and retried when the track arrives) |
 
 A link carries the **intersection** of what both owners kept on: the requester proposes, the accepting
@@ -161,8 +161,13 @@ Instead of turning that on for every paired device, the owner can allow **one de
   with an admin token -> a new API key named `Burrata <device>` via `POST /Auth/Keys` (`created-key`),
   otherwise the token is copied with a note (`copied-with-note`); Navidrome cannot mint a second
   credential from a token, so it is copied with the same note; Spotify, Lidarr, slskd, Discogs,
-  Last.fm, AcoustID are copied. **YouTube is never exported or imported**; the receiver shows
-  "Sign in to YouTube on this device".
+  Last.fm, AcoustID are copied. **YouTube travels like the others** when the owner turns
+  on Connections for that device: the stored YouTube session is sealed end to end, a hub only relays
+  it, and the receiver verifies it with YouTube before keeping it (the same check as the YouTube
+  session handoff). An existing YouTube sign-in is kept unless "Send connections again" is used.
+  Risk: YouTube may rotate or invalidate cookies when a session appears on a second device or
+  address; if the check fails the receiver shows "Sign in to YouTube on this device" and the other
+  device keeps working.
 - **Hub is relay-only by default** (`connectionProviders = []` in its device record, so nobody seals
   for it). `useConnections {providers}` on the hub opts specific connections in; the group then seals
   those for the hub too.
@@ -189,7 +194,7 @@ concurrency, entry notes, setting allow-list, hostile ops, version-vector no-ech
 compaction with the 30-day rule, Trash restore, groups. Daemon (in-process daemons over HTTPS):
 confirmation flow and owner tier, two-way sync, hub catch-up with the desktop shut down,
 concurrent edits through the hub, Trash restore through the hub, sealed secret unreadable by the hub
-(secret absent from hub files and every tool result), YouTube excluded, Jellyfin key creation and
+(secret absent from hub files and every tool result), YouTube offered and stored like the other sign-ins, Jellyfin key creation and
 fallback, unlink deletes nothing, removal cuts a device off everywhere. UI: vitest.
 
 ## 11. Hosts, hub admission and what is still open
@@ -206,8 +211,11 @@ Sign-ins. `BuiltinConnections` covers slskd, Discogs, Last.fm, AcoustID and Lida
 desktop adds `DesktopSignIns` (Jellyfin and Navidrome through the app's own sign-in services, whose
 password lives in the system keyring). The app stores a password, not a token, so those items travel
 marked `secretKind: password` and are copied with a note; the Jellyfin API-key route (section 7) is
-used when the sender holds a token. Spotify uses a managed browser session in the app and is not
-copyable: the receiver shows "sign in on this device". YouTube is never exported.
+used when the sender holds a token. Spotify and YouTube sessions travel like the other sign-ins on the desktop app: the managed
+session exports its stored session, and the receiver keeps it only after the provider confirms whose it
+is (the same status check as signing in). Android and the headless server have no managed session
+manager yet (the shared provider-session crate holds only validation and storage shapes), so they
+neither send nor keep these two until that manager exists; the receiver shows "sign in on this device".
 
 Play history and saved tracks. History is a registered `SyncDomain` (one record per session id,
 category `history`). Saved single tracks are records of kind `saved_track` (provider tracks only);
@@ -312,7 +320,7 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
 - **A hub receives sealed secrets only for providers the owner allowed here.** `allowHub` (local
   only; peer + providers; CLI `sync allow-hub <hub> <provider>...`) stores `hubgrant:<id>` on the
   sealing device. The `receivesConnections` and `connectionProviders` of a hub's own record are
-  ignored; by default a hub gets nothing. YouTube can never be granted. An empty list withdraws it.
+  ignored; by default a hub gets nothing. YouTube can be granted like any other connection. An empty list withdraws it.
 - **Removal needs a certificate.** See section 2. The certificate text is
   `["remove", target, signer, time]` signed by the signer's Ed25519 key. A certificate by a hub, by
   an unknown device, with a bad signature or naming its own signer is ignored. Removing on a hub's
@@ -331,3 +339,27 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
   (revoking a token that no longer exists counts as done) and every exchange retries them.
 - **Memory.** The plaintext buffers used to seal and open a secret are zeroized after use, the
   parsed secret is moved (not copied) into the connection item, which zeroizes it on drop.
+
+## Paused links and who dials (spec)
+
+A link made by the other device dialling in (this computer is the `responder`) only moves while this computer is
+listening, that is while Settings, Devices and Sharing, "Visible on your network" is on. Before, such a link kept
+state `active` with no error while nothing could reach it. `get_device_sync_status` now reports, per peer:
+
+* `state: "paused"` when a responder link is waiting for this computer to become visible,
+* `blockedReason` (plain words, also set to the last error of an active link), `blockedFix: "turnOnSharing"`,
+* `lastAttemptAt` (the last time changes moved, shown as "last seen").
+
+The device row reads "Paused · This computer isn't visible on your network. Waiting for Android phone (last seen
+09:14)." with a "Turn on visibility" button. The listening flag is set by the sharing switch
+(`burrata_service::device_sync::set_listening`); a headless server never sets it (always reachable).
+
+Either side dialling (not built): the link role is pinned when the pairing is proven. For the desktop to dial a phone
+that dialled it, the phone would have to mint a token for the desktop and publish a reachable address (it is usually
+behind NAT or asleep, and its server is only on while the app runs). That needs a role-agnostic "reachability
+record" per link (last good address, token, who may dial), a second token on the phone, and a tie-break when both
+dial at once. Until then the desktop must be visible for a phone link to sync, and the row says so.
+
+## Note conflicts keep both texts
+
+When two devices changed the same note (or a bookmark's note) at once, the later edit still wins the record, but the other text is appended to it as "Note (from <device name>)" and the conflict is logged (`sync_conflicts`, the newest 200). Both devices do the same merge, so they end with identical text, and a text that is already contained is not appended or logged again. `get_device_sync_status` returns `conflictLog {total, items}` (newest 20); Devices and Sharing shows "N conflicts resolved" with the details. Nothing is deleted; the table is additive.

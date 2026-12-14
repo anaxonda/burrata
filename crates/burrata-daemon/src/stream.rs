@@ -830,6 +830,22 @@ async fn serve(
             "party guests can stream tracks in the party queue only",
         );
     }
+    // A guest with permission switches streams (and keeps a copy of) only what they allow.
+    if let Some(device) = caller
+        .device
+        .as_ref()
+        .filter(|device| device.is_guest() && !device.is_party_guest())
+    {
+        if let Some(perms) = state.signer.devices.guest_permissions(&device.id) {
+            if !crate::guest_access::may_stream(&perms, &state.service.ctx, &id, download) {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "TOKEN_SCOPE_DENIED",
+                    "the host has not allowed guests to play or keep this track",
+                );
+            }
+        }
+    }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();
     let response = serve_authorized(state, caller, id, query, method, headers, download).await;

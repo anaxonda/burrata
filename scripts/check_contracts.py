@@ -57,9 +57,20 @@ class Contracts(unittest.TestCase):
         self.assertNotIn('clear_backup_frontend_preferences',registered)
         self.assertEqual(capability['windows'],['main'])
         self.assertNotIn('remote',capability)
-        ui=(ROOT/'src/App.svelte').read_text(encoding='utf-8')
-        invoked=set(re.findall(r'call(?:<[^>]+>)?\(\s*["\'](\w+)["\']',ui))
-        self.assertTrue(invoked<=registered,invoked-registered)
+        # Every tool name the UI calls (any src file) is a registered Tauri command or a shared
+        # registry tool; the latter reach the desktop through `call_shared_tool` (shared-tools.ts).
+        tools={json.loads(line.rstrip().rstrip(','))['name'] for line in (ROOT/'crates/burrata-service/data/commands.json').read_text(encoding='utf-8').splitlines() if line.startswith('{"name"')}
+        invoked=set()
+        for source in (ROOT/'src').rglob('*'):
+            if source.suffix in ('.svelte','.ts') and '.test.' not in source.name:
+                invoked|=set(re.findall(r'(?<![\w.])(?:call|run|callTool|linkCall)\w*(?:<[^>()]*(?:\([^)]*\)[^>()]*)*>)?\(\s*["\'](\w+)["\']',source.read_text(encoding='utf-8')))
+        invoked={name for name in invoked if name in tools or name in registered or re.fullmatch(r'[a-z0-9]+(?:_[a-z0-9]+)+',name)}
+        unknown={name for name in invoked if name not in registered and name not in tools}
+        self.assertFalse(unknown-{'start','stop','status','list','pair','forget'},unknown)
+        shared_only=sorted(tools-registered)
+        listed=re.findall(r'^  "(\w+)",$',(ROOT/'src/lib/shared-tools.ts').read_text(encoding='utf-8'),flags=re.M)
+        self.assertEqual(listed,shared_only,'src/lib/shared-tools.ts must list registry tools without a Tauri command')
+        self.assertIn('call_shared_tool',registered)
 
     def test_command_paths_and_module_visibility_keep_permission_identity(self):
         self.assertEqual(registered_command_names('local, artwork_display::read_cached_artwork_display, // note\n'), {'local', 'read_cached_artwork_display'})
