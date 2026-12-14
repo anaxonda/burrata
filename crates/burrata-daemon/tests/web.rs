@@ -1486,6 +1486,7 @@ async fn daemon_snapshot_import_matches_the_shared_host_for_every_supported_site
         .unwrap();
     let token = paired["token"].as_str().unwrap().to_owned();
     let call = |name: &str, arguments: Value| {
+        let name = name.to_owned();
         let request = w
             .req(Method::POST, "/v1/call")
             .bearer_auth(&token)
