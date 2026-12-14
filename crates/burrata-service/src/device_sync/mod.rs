@@ -2261,6 +2261,7 @@ impl DeviceSyncService {
                         d["sigkey"].as_str().unwrap_or_default())})
             })
             .collect();
+        let (conflict_total, conflict_items) = self.store.sync_conflict_log(20).map_err(fail)?;
         Ok(json!({
             "deviceId": self.device_id()?, "name": self.name, "hub": self.hub,
             "peers": peers,
@@ -2271,10 +2272,7 @@ impl DeviceSyncService {
             "unappliedRecords": self.store.sync_unmaterialized().map(|v| v.len()).unwrap_or(0),
             "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
             "trash": self.store.sync_trash().map_err(fail)?,
-            "conflictLog": {
-                let (total, items) = self.store.sync_conflict_log(20).map_err(fail)?;
-                json!({"total": total, "items": items})
-            },
+            "conflictLog": {"total": conflict_total, "items": conflict_items},
             "connectionProviders": self.connection_providers(),
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
