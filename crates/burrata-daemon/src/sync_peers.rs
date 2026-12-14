@@ -130,4 +130,13 @@ impl burrata_service::device_sync::TokenMinter for OwnerMinter {
         let (info, token) = self.0.create(name, crate::tokens::Tier::Manage)?;
         Ok((info.id, token))
     }
+
+    fn token_age_seconds(&self, token_id: &str) -> Option<i64> {
+        self.0
+            .list()
+            .ok()?
+            .into_iter()
+            .find(|t| t.id == token_id)
+            .map(|t| (chrono::Utc::now() - t.created_at).num_seconds())
+    }
 }

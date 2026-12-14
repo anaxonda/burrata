@@ -14,7 +14,9 @@ export type SyncPeerRow = {
   lastSyncAt?: string | null;
   pendingLocal?: number;
   /** What the sync running right now has moved (a long first sync); null when idle. */
-  syncing?: { received: number; sent: number; rounds: number } | null;
+  syncing?: { received: number; sent: number; rounds: number; toSend?: number; active?: boolean } | null;
+  /** Hubs that carry this device's changes when there is no direct link (state via-hub). */
+  viaHubs?: string[] | null;
   conflictsResolved?: number;
   lastError?: string | null;
   stoppedBy?: "us" | "them" | "removed" | null;
@@ -80,12 +82,14 @@ export function categoriesLabel(categories: SyncCategory[]): string {
 }
 
 export function peerLine(peer: SyncPeerRow, now = Date.now()): string {
+  if (peer.state === "via-hub") return `Syncs through ${(peer.viaHubs ?? []).join(", ") || "the hub"}. No direct link is needed.`;
   if (peer.state === "stopped") return `${peer.blockedReason ?? "Stopped."} Nothing was deleted.`;
   if (peer.state === "offline") return "Offline. Changes are kept and sent when it is back.";
   if (peer.syncing) {
     const { received, sent } = peer.syncing;
     const moved = [`${received.toLocaleString("en-US")} received`, `${sent.toLocaleString("en-US")} sent`];
-    const waiting = (peer.pendingLocal ?? 0) > 0 ? ` · ${peer.pendingLocal} still to send` : "";
+    const left = peer.syncing.toSend ?? peer.pendingLocal ?? 0;
+    const waiting = left > 0 ? ` · ${left.toLocaleString("en-US")} still to send` : "";
     return `Syncing: ${moved.join(", ")}${waiting}`;
   }
   const pending = peer.pendingLocal ?? 0;
