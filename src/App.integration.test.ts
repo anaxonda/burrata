@@ -14106,18 +14106,19 @@ describe("narrow phone navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("get_playlist_artwork", expect.objectContaining({ collectionIds: expect.any(Array) }));
   });
 
-  it("opens track filters directly from the phone header", async () => {
+  it("shows the shared list header on the phone: search field plus one sort and filter button that opens a sheet without the query", async () => {
     localStorage.setItem("burrata.phone.library", "tracks");
     await mountPhone();
     await openHome("Tracks");
-    const filters = document.querySelector<HTMLButtonElement>("main > header .phone-tools-open")!;
-    expect(filters.getAttribute("aria-expanded")).toBe("false");
-    filters.click();
+    const header = document.querySelector('[data-testid="list-header"]')!;
+    expect(header).not.toBeNull();
+    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Search in Tracks");
+    header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
     await tick();
-    expect(document.querySelector(".table-tools.phone-sheet-open")).not.toBeNull();
-    document.querySelector<HTMLButtonElement>(".table-tools .phone-sheet-head button")!.click();
-    await tick();
-    expect(filters.getAttribute("aria-expanded")).toBe("false");
+    const sheet = document.querySelector("dialog.phone-sheet")!;
+    expect(sheet).not.toBeNull();
+    expect(sheet.querySelector('input[type="search"]')).toBeNull();
+    expect(sheet.querySelector('select[aria-label="Sort tracks"]')).not.toBeNull();
   });
 
   it("preserves desktop Tracks and Back to Search when the window narrows", async () => {

@@ -23,6 +23,7 @@
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import { createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
@@ -11012,10 +11013,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
-      {#if phone && trackTools && !showQueue && !phoneHomeShown}
-        <button type="button" class="phone-search-open" aria-label="Filter tracks" title="Filter tracks" onclick={() => { phoneToolsOpen = true; setTimeout(() => trackTools?.querySelector<HTMLInputElement>("input[type=search]")?.focus(), 60); }}><MenuIcon name="search" /></button>
-        <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
-      {/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>
       {/if}
@@ -11740,30 +11737,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
 
           {#snippet mainTrackFilters()}
-          {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
-          <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
-            class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
-            <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
-            {#if phone && playlistHeroVisible}
-              {@render mainTrackActions()}
-              {@render mainChartActions()}
-              {@render playlistCreator()}
-              {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
-            {/if}
-            {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
-            {#if view === "collections"}
-              {#if localPlaylistSelectionMode}
-                <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
-                <button onclick={() => { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }}>Cancel selection</button>
-              {:else}
-                <button aria-label="Select playlist tracks" onclick={() => localPlaylistSelectionMode = true}>Select</button>
-              {/if}
-            {:else if batchSelectionMode}
-              <button onclick={() => { checked = []; batchSelectionMode = false; mergeConfirmed = false; }}>Cancel selection</button>
-            {:else}
-              <button aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
-            {/if}
-            <ListFilter bind:value={filter} label="Filter tracks" placeholder="Filter this view…" />
+            {#snippet listOptions()}
             {#if view === "library"}
               <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
                 <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />
@@ -11814,6 +11788,31 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               {#if view === "collections"}<label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>{/if}
               <button aria-label="Toggle sort direction" onclick={()=>descending=!descending}>{descending?"Descending":"Ascending"}</button>
               <span>{sorted.length}{localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks</span>
+            {/if}
+            {/snippet}
+            <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeDurationFilterCount + (localFilter !== "all" ? 1 : 0) + (sort !== "rank" ? 1 : 0)} options={listOptions} />
+          {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
+          <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
+            class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
+            <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
+            {#if phone && playlistHeroVisible}
+              {@render mainTrackActions()}
+              {@render mainChartActions()}
+              {@render playlistCreator()}
+              {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
+            {/if}
+            {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
+            {#if view === "collections"}
+              {#if localPlaylistSelectionMode}
+                <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
+                <button onclick={() => { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }}>Cancel selection</button>
+              {:else}
+                <button aria-label="Select playlist tracks" onclick={() => localPlaylistSelectionMode = true}>Select</button>
+              {/if}
+            {:else if batchSelectionMode}
+              <button onclick={() => { checked = []; batchSelectionMode = false; mergeConfirmed = false; }}>Cancel selection</button>
+            {:else}
+              <button aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
             {/if}
             {#if localSortPending}<span aria-live="polite">{tracks.length ? "Preparing results… Showing the previous view." : "Preparing results…"}</span>{/if}
             {#if checked.length}<input aria-label="New playlist for selection" bind:value={newCollection} placeholder="New playlist name" />
@@ -11906,6 +11905,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                             ? "Use the heart on a recording to save it to your Favorites playlist."
                       : "Save recordings or import local files to build your library."}
                 </p>
+                {#if view === "library" && appliedFilter.trim() && !jellyfinStatus?.endpoint}
+                  <p class="jellyfin-empty-hint" data-testid="jellyfin-not-connected">Jellyfin isn't connected on this device · <button type="button" class="link-button" onclick={() => phone ? void phoneSettings("connections") : void navigate("settings").then(() => openSettingsCategory("connections"))}>Connect</button></p>
+                {/if}
               </div>{/if}
             {#if ["library","favorites","collections"].includes(view)&&tracks.length<localPageTotal}<div class="load-more-row" use:autoPage={{key:`${view}:${collectionId}:${tracks.length}:${localPageTotal}`,enabled:!localPageLoading&&!localSortPending,onMore:()=>loadLocalPage(true)}}><button disabled={localPageLoading||localSortPending} onclick={()=>void loadLocalPage(true)}>{localSortPending?"Preparing sort…":localPageLoading?"Loading…":"Load more tracks"}</button></div>{/if}
           </div>
