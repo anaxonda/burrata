@@ -1957,6 +1957,30 @@ fn apply_local_storage_failure(
     true
 }
 
+/// Record a finished passive stream measurement for display. Only the
+/// `stream` info changes: the applied gain, status and mode stay exactly as the
+/// track start chose them, so the audible level cannot move mid-song. Returns
+/// true when the active generation changed and a snapshot should be published.
+fn apply_stream_measurement(
+    state: &mut State,
+    generation: u64,
+    info: crate::stream_loudness::StreamLoudnessInfo,
+) -> bool {
+    if state.generation == generation {
+        state.loudness_status.stream = Some(info);
+        state.revision = state.revision.wrapping_add(1);
+        return true;
+    }
+    if let Some(preload) = state
+        .preload
+        .as_mut()
+        .filter(|preload| preload.generation == generation)
+    {
+        preload.loudness_status.stream = Some(info);
+    }
+    false
+}
+
 fn apply_normalization_selection(
     state: &mut State,
     generation: u64,
@@ -2144,6 +2168,7 @@ struct Inner {
     migration_pending: AtomicBool,
     output: NativeOutput,
     observed_analysis: Arc<crate::observed_analysis::ObservedAnalysis>,
+    stream_loudness: Arc<crate::stream_loudness::StreamLoudnessObserver>,
     loudness_verification: Arc<crate::loudness_manager::LocalVerificationMemo>,
     loudness_album_context: Mutex<Option<crate::loudness::LoudnessResourceIdentity>>,
     updates: watch::Sender<Value>,
@@ -2642,11 +2667,13 @@ impl PlaybackService {
         observed_analysis.set_event_sink(Arc::new(move |payload| {
             analysis_events.emit_json("stream-analysis-updated", payload);
         }));
+        let stream_loudness = crate::stream_loudness::StreamLoudnessObserver::new(store.clone());
         let service = Arc::new(Self {
             inner: Arc::new(Inner {
                 host,
                 events: event_sink,
                 observed_analysis,
+                stream_loudness,
                 store,
                 acquisition,
                 history,
@@ -2667,6 +2694,15 @@ impl PlaybackService {
                 radio_events,
             }),
         });
+        let weak = Arc::downgrade(&service);
+        service
+            .inner
+            .stream_loudness
+            .set_listener(Arc::new(move |generation, info| {
+                if let Some(service) = weak.upgrade() {
+                    service.stream_loudness_measured(generation, info);
+                }
+            }));
         let weak = Arc::downgrade(&service);
         burrata_core::rt::spawn(async move {
             while persistence_requests.changed().await.is_ok() {
@@ -2859,7 +2895,7 @@ impl PlaybackService {
                             |selection| selection.tracks.get(preload.index),
                         )?
                         .clone(),
-                    preload.candidate.is_some(),
+                    preload.candidate.clone(),
                     crate::loudness::AudioRange {
                         start_seconds: preload.offset,
                         end_seconds: preload.end,
@@ -2895,6 +2931,16 @@ impl PlaybackService {
                     None,
                 ),
             )
+        } else if let Some(plan) = track.as_ref().and_then(|track| {
+            self.stream_loudness_plan(
+                &settings,
+                track,
+                candidate.as_ref(),
+                station.is_some(),
+                crate::loudness::AudioRange::WHOLE_FILE,
+            )
+        }) {
+            plan
         } else if station.is_some() || candidate.is_some() {
             crate::loudness_manager::NativeNormalizationGainPlan::fixed(
                 crate::loudness_manager::LoudnessStatus::unavailable(
@@ -2925,7 +2971,7 @@ impl PlaybackService {
                 _index,
                 _entry,
                 queued_track,
-                queued_has_candidate,
+                queued_candidate,
                 queued_range,
                 queued_album_context,
                 queued_opus_decoder_capability,
@@ -2943,7 +2989,15 @@ impl PlaybackService {
                             None,
                         ),
                     )
-                } else if *queued_has_candidate || queued_track.local_path.is_none() {
+                } else if let Some(plan) = self.stream_loudness_plan(
+                    &settings,
+                    queued_track,
+                    queued_candidate.as_ref(),
+                    false,
+                    *queued_range,
+                ) {
+                    plan
+                } else if queued_candidate.is_some() || queued_track.local_path.is_none() {
                     crate::loudness_manager::NativeNormalizationGainPlan::fixed(
                         crate::loudness_manager::LoudnessStatus::unavailable(
                             settings.mode,
@@ -3046,6 +3100,47 @@ impl PlaybackService {
             }
         }
         Ok(status)
+    }
+
+    /// A passive measurement finished. It updates what Track info shows and
+    /// nothing else: the gain chosen at track start is never touched, so the
+    /// level cannot change mid-song. The next play picks the value up.
+    fn stream_loudness_measured(
+        &self,
+        generation: u64,
+        info: crate::stream_loudness::StreamLoudnessInfo,
+    ) {
+        let changed = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            apply_stream_measurement(&mut state, generation, info)
+        };
+        if changed {
+            self.publish();
+        }
+    }
+
+    /// Stream plan: a stored measurement, else the provider's hint, decided at
+    /// track start with the user's existing normalization mode. `None` when the
+    /// source is not a stream this feature covers.
+    fn stream_loudness_plan(
+        &self,
+        settings: &crate::loudness_manager::LoudnessSettings,
+        track: &Track,
+        candidate: Option<&Candidate>,
+        has_station: bool,
+        range: crate::loudness::AudioRange,
+    ) -> Option<crate::loudness_manager::NativeNormalizationGainPlan> {
+        if has_station || range != crate::loudness::AudioRange::WHOLE_FILE {
+            return None;
+        }
+        let lookup = crate::stream_loudness::lookup(&self.inner.store, track, candidate)?;
+        Some(crate::loudness_manager::NativeNormalizationGainPlan::fixed(
+            lookup.status(settings),
+        ))
     }
 
     fn native_loudness_plan_for_registered_track(
@@ -3671,6 +3766,7 @@ impl PlaybackService {
                         (false, false) => None,
                     },
                     source_resource_key: Some(selected_resource_key),
+                    stream: None,
                 },
             );
         }
@@ -5652,24 +5748,34 @@ impl PlaybackService {
                         .await;
                     }
                     let (loudness_plan, loudness_status) = if service.native_enabled() {
-                        let plan = service.resolved_native_loudness_plan(
+                        let range = crate::loudness::AudioRange {
+                            start_seconds: offset,
+                            end_seconds: end,
+                        };
+                        let plan = match service.stream_loudness_plan(
                             &loudness_settings,
-                            &source,
                             &track,
-                            station.as_ref(),
-                            Some(rx.clone()),
-                            crate::loudness::AudioRange {
-                                start_seconds: offset,
-                                end_seconds: end,
-                            },
-                            service
-                                .inner
-                                .loudness_album_context
-                                .lock()
-                                .ok()
-                                .and_then(|context| context.clone()),
-                            true,
-                        );
+                            candidate.as_ref(),
+                            station.is_some(),
+                            range,
+                        ) {
+                            Some(plan) => plan,
+                            None => service.resolved_native_loudness_plan(
+                                &loudness_settings,
+                                &source,
+                                &track,
+                                station.as_ref(),
+                                Some(rx.clone()),
+                                range,
+                                service
+                                    .inner
+                                    .loudness_album_context
+                                    .lock()
+                                    .ok()
+                                    .and_then(|context| context.clone()),
+                                true,
+                            ),
+                        };
                         let pending = plan.pending_status();
                         (plan, pending)
                     } else if loudness_settings.mode == crate::loudness::NormalizationMode::Off {
@@ -5774,6 +5880,13 @@ impl PlaybackService {
                         s.native_decoder_diagnostic = decoder_diagnostic.clone();
                         note_startup_source_ready(&mut s, Instant::now());
                         if station.is_none() && offset == 0.0 && end.is_none() {
+                            service.inner.stream_loudness.begin(
+                                service.inner.output.tap(),
+                                g,
+                                &track,
+                                candidate.as_ref(),
+                                known_duration.unwrap_or(0.0),
+                            );
                             service.inner.observed_analysis.begin(
                                 service.inner.output.tap(),
                                 g,
@@ -6915,6 +7028,7 @@ impl PlaybackService {
             if let Some((generation, abandoned, reprepare)) = invalidated {
                 if let Some(abandoned) = abandoned {
                     service.inner.observed_analysis.cancel_generation(abandoned);
+                    service.inner.stream_loudness.cancel_generation(abandoned);
                 }
                 let _ = service
                     .inner
@@ -6935,6 +7049,7 @@ impl PlaybackService {
         drop(s);
         if let Some(generation) = abandoned_generation {
             self.inner.observed_analysis.cancel_generation(generation);
+            self.inner.stream_loudness.cancel_generation(generation);
         }
         let _ = self.inner.output.send(OutputCommand::ClearPreload {
             generation: active_generation,
@@ -7557,19 +7672,29 @@ impl PlaybackService {
                     |selection| selection.album_context.clone(),
                 );
             let (loudness_plan, loudness_status) = if service.native_enabled() {
-                let plan = service.resolved_native_loudness_plan(
+                let range = crate::loudness::AudioRange {
+                    start_seconds: offset,
+                    end_seconds: end,
+                };
+                let plan = match service.stream_loudness_plan(
                     &loudness_settings,
-                    &resolved.source,
                     &track,
-                    resolved.station.as_ref(),
-                    Some(cancel.clone()),
-                    crate::loudness::AudioRange {
-                        start_seconds: offset,
-                        end_seconds: end,
-                    },
-                    queue_album_context.clone(),
-                    false,
-                );
+                    resolved.candidate.as_ref(),
+                    resolved.station.is_some(),
+                    range,
+                ) {
+                    Some(plan) => plan,
+                    None => service.resolved_native_loudness_plan(
+                        &loudness_settings,
+                        &resolved.source,
+                        &track,
+                        resolved.station.as_ref(),
+                        Some(cancel.clone()),
+                        range,
+                        queue_album_context.clone(),
+                        false,
+                    ),
+                };
                 let pending = plan.pending_status();
                 (plan, pending)
             } else {
@@ -7593,6 +7718,13 @@ impl PlaybackService {
             s.generation_counter += 1;
             let generation = s.generation_counter;
             if resolved.station.is_none() && offset == 0.0 && end.is_none() {
+                service.inner.stream_loudness.begin(
+                    service.inner.output.tap(),
+                    generation,
+                    &track,
+                    resolved.candidate.as_ref(),
+                    known_duration.unwrap_or(0.0),
+                );
                 service.inner.observed_analysis.begin_preload(
                     service.inner.output.tap(),
                     generation,
@@ -7691,6 +7823,7 @@ impl PlaybackService {
                     .inner
                     .observed_analysis
                     .cancel_generation(generation);
+                service.inner.stream_loudness.cancel_generation(generation);
                 if s.preload
                     .as_ref()
                     .is_some_and(|preload| preload.generation == generation)
@@ -12335,6 +12468,44 @@ mod tests {
             crate::loudness::NormalizationMode::Track,
             crate::loudness::AudioRange::WHOLE_FILE,
         ));
+    }
+
+    #[test]
+    fn a_stream_measurement_finishing_mid_song_never_changes_the_applied_gain() {
+        use crate::stream_loudness::{StreamLoudnessInfo, StreamLoudnessState};
+        let mut state = State::default();
+        state.generation = 9;
+        state.loudness_status = crate::loudness_manager::LoudnessStatus {
+            mode: crate::loudness::NormalizationMode::Track,
+            status: crate::loudness_manager::LoudnessStatusKind::Applied,
+            applied_gain_db: -4.0,
+            measurement_source: Some(crate::loudness::MeasurementProvenance::StreamProviderHint),
+            reason: None,
+            source_resource_key: Some("stream:youtube:abc".into()),
+            stream: Some(StreamLoudnessInfo {
+                state: StreamLoudnessState::Estimated,
+                lufs: Some(-14.0),
+                true_peak_dbtp: None,
+                estimate_origin: Some("YouTube".into()),
+            }),
+        };
+        let before = state.loudness_status.clone();
+        let measured = StreamLoudnessInfo {
+            state: StreamLoudnessState::Measured,
+            lufs: Some(-9.8),
+            true_peak_dbtp: Some(-0.4),
+            estimate_origin: None,
+        };
+        // A stale generation changes nothing at all.
+        assert!(!apply_stream_measurement(&mut state, 8, measured.clone()));
+        assert_eq!(state.loudness_status, before);
+        // The current generation shows the measurement but keeps its gain,
+        // status, mode and source exactly as the track start chose them.
+        assert!(apply_stream_measurement(&mut state, 9, measured.clone()));
+        let mut expected = before;
+        expected.stream = Some(measured);
+        assert_eq!(state.loudness_status, expected);
+        assert_eq!(state.loudness_status.applied_gain_db, -4.0);
     }
 
     #[test]

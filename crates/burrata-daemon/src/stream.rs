@@ -659,6 +659,24 @@ async fn plan_for(
         }
     }
 
+    // A streamed (not locally stored) source: apply a stored passive
+    // measurement or the provider's loudness hint, same policy as the engine.
+    if gain_db.is_none() && range.is_none() && asset_id.is_none() && resolved.station.is_none() {
+        let store = ctx.store.clone();
+        let lookup_track = track.clone();
+        let candidate = resolved.candidate.clone();
+        gain_db = tokio::task::spawn_blocking(move || {
+            burrata_engine::stream_loudness::browser_gain_db(
+                &store,
+                &lookup_track,
+                candidate.as_ref(),
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+    }
+
     let (origin, direct) = if source.is_http() {
         let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
         let remote = if resolved.origin

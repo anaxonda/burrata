@@ -38,6 +38,7 @@ pub mod opus_decoder_capability;
 mod opus_experiment;
 pub mod output_progress;
 pub mod pcm_tap;
+pub mod r128;
 pub mod playback;
 pub mod playback_history;
 pub mod playback_radio;
@@ -55,6 +56,7 @@ pub mod remote_player;
 pub mod restore_work_policy;
 pub mod storage_open;
 pub mod stream_analysis;
+pub mod stream_loudness;
 pub mod waveform_analysis;
 
 // Facade paths used by the backup modules moved from the app crate.
