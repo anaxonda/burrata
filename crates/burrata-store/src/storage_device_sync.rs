@@ -1638,21 +1638,23 @@ impl Store {
         }
         // saved single tracks (provider tracks only; files stay on their device)
         snap.kinds.insert(KIND_SAVED_TRACK);
-        let saved_ids: Vec<String> = {
+        {
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
-                .prepare("SELECT id FROM catalog_listings WHERE in_library=1 AND id=recording_id AND provider!='local' ORDER BY id")
+                .prepare(
+                    "SELECT l.id,l.metadata,r.favorite,r.disposition,r.manual_metadata
+                 FROM catalog_listings l JOIN recordings r ON r.id=l.recording_id
+                 WHERE l.in_library=1 AND l.id=l.recording_id AND l.provider!='local'",
+                )
                 .map_err(err)?;
-            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(err)?
-        };
-        for id in saved_ids {
-            if let Some(track) = self.get_track(&id)? {
+            let mut rows = stmt.query([]).map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let id: String = row.get(0).map_err(err)?;
+                let track = self.sync_track_metadata(row, 1)?;
                 snap.put(
                     KIND_SAVED_TRACK,
                     id.clone(),
-                    json!({"trackId": id, "track": serde_json::to_value(&track).map_err(err)?}),
+                    json!({"trackId":id,"track":track}),
                 );
             }
         }
@@ -1852,87 +1854,116 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// Sync needs listing and recording metadata. Hydrating local playback
+    /// would query and stat files, and may run matching on the writer for
+    /// every saved track and every playlist occurrence.
+    fn sync_track_metadata(&self, row: &rusqlite::Row<'_>, column: usize) -> Result<Value> {
+        let track: Track = decode(row.get(column).map_err(err)?)?;
+        let values = (
+            row.get(column + 1).map_err(err)?,
+            row.get(column + 2).map_err(err)?,
+            row.get(column + 3).map_err(err)?,
+        );
+        let (track, manual) = apply_hydration_metadata(track, values)?;
+        serde_json::to_value(finish_hydration(self.hooks.as_ref(), track, manual, None)?)
+            .map_err(err)
+    }
+
     fn snapshot_playlists(&self, snap: &mut Snapshot) -> Result<()> {
         snap.kinds.insert(KIND_PLAYLIST);
         snap.kinds.insert(KIND_ENTRY);
-        let collections = self.list_collections()?;
-        let stored_pos: BTreeMap<String, Value> = {
-            let conn = self.lock_connection()?;
+        let legacy: Vec<String> = {
+            let conn = self.lock_read_connection()?;
             let mut stmt = conn
-                .prepare("SELECT key,payload FROM sync_records WHERE kind=?1 AND deleted=0")
+                .prepare(
+                    "SELECT c.id FROM collections c
+                 LEFT JOIN playlist_ordered_collections o ON o.collection_id=c.id
+                 WHERE c.deleted_at IS NULL AND o.collection_id IS NULL
+                       AND c.id != ?1 AND c.id NOT GLOB 'system:*'",
+                )
                 .map_err(err)?;
             let rows = stmt
-                .query_map([KIND_ENTRY], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                .query_map([DOWNLOADS_COLLECTION_ID], |row| row.get(0))
+                .map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        for id in legacy {
+            self.ensure_playlist_occurrence_ids(&id)?;
+        }
+        let conn = self.lock_read_connection()?;
+        {
+            let mut playlists = conn.prepare(
+                "SELECT id,name FROM collections WHERE deleted_at IS NULL AND id != ?1 AND id NOT GLOB 'system:*'",
+            ).map_err(err)?;
+            let rows = playlists
+                .query_map([DOWNLOADS_COLLECTION_ID], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })
                 .map_err(err)?;
-            let mut out = BTreeMap::new();
             for row in rows {
-                let (k, p) = row.map_err(err)?;
-                out.insert(k, serde_json::from_str(&p).unwrap_or(Value::Null));
-            }
-            out
-        };
-        for collection in collections {
-            if SYSTEM_PLAYLIST_IDS.contains(&collection.id.as_str())
-                || collection.id.starts_with("system:")
-            {
-                continue;
-            }
-            snap.put(
-                KIND_PLAYLIST,
-                collection.id.clone(),
-                json!({"name":collection.name}),
-            );
-            self.ensure_playlist_occurrence_ids(&collection.id)?;
-            let occurrences = self.list_playlist_occurrences(&collection.id)?;
-            let mut entry_ids = Vec::new();
-            {
-                let conn = self.lock_connection()?;
-                for occ in &occurrences {
-                    let existing: Option<String> = conn
-                        .query_row(
-                            "SELECT entry_id FROM sync_entry_ids WHERE playlist_id=?1 AND occurrence_id=?2",
-                            params![collection.id, occ.occurrence_id],
-                            |r| r.get(0),
-                        )
-                        .optional()
-                        .map_err(err)?;
-                    let entry_id = match existing {
-                        Some(e) => e,
-                        None => {
-                            conn.execute(
-                                "INSERT OR IGNORE INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?2)",
-                                params![collection.id, occ.occurrence_id],
-                            )
-                            .map_err(err)?;
-                            occ.occurrence_id.clone()
-                        }
-                    };
-                    entry_ids.push(entry_id);
-                }
-            }
-            let stored: Vec<Option<String>> = entry_ids
-                .iter()
-                .map(|e| {
-                    stored_pos
-                        .get(&format!("{}/{}", collection.id, e))
-                        .and_then(|p| p["pos"].as_str().map(str::to_owned))
-                })
-                .collect();
-            let positions = assign_positions(&stored);
-            for ((occ, entry_id), pos) in occurrences.iter().zip(&entry_ids).zip(positions) {
-                let Some(track) = self.get_track(&occ.listing_id)? else {
-                    continue;
-                };
-                snap.put(
-                    KIND_ENTRY,
-                    format!("{}/{}", collection.id, entry_id),
-                    json!({"trackId":track.id,"track":serde_json::to_value(&track).map_err(err)?,"pos":pos}),
-                );
+                let (id, name) = row.map_err(err)?;
+                snap.put(KIND_PLAYLIST, id, json!({"name":name}));
             }
         }
+        let mut entries = conn.prepare(
+            "SELECT e.collection_id,COALESCE(m.entry_id,e.occurrence_id),l.id,
+                    json_extract(s.fp,'$.pos'),l.metadata,r.favorite,r.disposition,r.manual_metadata
+             FROM playlist_ordered_entries e
+             JOIN collections c ON c.id=e.collection_id
+             JOIN catalog_listings l ON l.id=e.listing_id
+             JOIN recordings r ON r.id=l.recording_id
+             LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+             LEFT JOIN sync_records s ON s.kind=?1 AND s.key=(e.collection_id || '/' || COALESCE(m.entry_id,e.occurrence_id)) AND s.deleted=0
+             WHERE c.deleted_at IS NULL AND c.id != ?2 AND c.id NOT GLOB 'system:*'
+             ORDER BY e.collection_id,e.position",
+        ).map_err(err)?;
+        let mut rows = entries
+            .query(params![KIND_ENTRY, DOWNLOADS_COLLECTION_ID])
+            .map_err(err)?;
+        let mut playlist = String::new();
+        let mut pending = Vec::new();
+        let mut metadata: HashMap<String, Value> = HashMap::new();
+        while let Some(row) = rows.next().map_err(err)? {
+            let pid: String = row.get(0).map_err(err)?;
+            if pid != playlist {
+                Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata);
+                playlist = pid;
+            }
+            let entry_id: String = row.get(1).map_err(err)?;
+            let track_id: String = row.get(2).map_err(err)?;
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                metadata.entry(track_id.clone())
+            {
+                entry.insert(self.sync_track_metadata(row, 4)?);
+            }
+            pending.push((
+                entry_id,
+                track_id,
+                row.get::<_, Option<String>>(3).map_err(err)?,
+            ));
+        }
+        Self::snapshot_playlist_entries(snap, &playlist, &mut pending, &metadata);
         Ok(())
+    }
+
+    fn snapshot_playlist_entries(
+        snap: &mut Snapshot,
+        playlist: &str,
+        pending: &mut Vec<(String, String, Option<String>)>,
+        metadata: &HashMap<String, Value>,
+    ) {
+        let stored: Vec<_> = pending
+            .iter()
+            .map(|(_, _, position)| position.clone())
+            .collect();
+        let positions = assign_positions(&stored);
+        for ((entry_id, track_id, _), pos) in pending.drain(..).zip(positions) {
+            snap.put(
+                KIND_ENTRY,
+                format!("{playlist}/{entry_id}"),
+                json!({"trackId":track_id,"track":metadata[&track_id],"pos":pos}),
+            );
+        }
     }
 
     fn snapshot_notes(&self, snap: &mut Snapshot) -> Result<()> {
@@ -2858,7 +2889,9 @@ impl Store {
             };
             let occ: Option<String> = conn
                 .query_row(
-                    "SELECT occurrence_id FROM sync_entry_ids WHERE playlist_id=?1 AND entry_id=?2",
+                    "SELECT occurrence_id FROM sync_entry_ids WHERE playlist_id=?1 AND entry_id=?2
+                     UNION ALL SELECT occurrence_id FROM playlist_ordered_entries
+                     WHERE collection_id=?1 AND occurrence_id=?2 LIMIT 1",
                     params![pid, entry],
                     |r| r.get(0),
                 )
@@ -3352,6 +3385,57 @@ mod tests {
     }
 
     #[test]
+    fn sync_collect_reads_track_metadata_without_touching_assets_or_rewriting_occurrence_ids() {
+        let (_dir, store) = open();
+        let legacy = store.create_collection("Membership only").unwrap().id;
+        let song = track("same");
+        store
+            .add_to_collection(&legacy, std::slice::from_ref(&song))
+            .unwrap();
+        let ordered = playlist_with(&store, &["same", "same"]);
+        let original = store.list_playlist_occurrences(&ordered).unwrap();
+        {
+            let conn = store.lock_connection().unwrap();
+            conn.execute(
+                "UPDATE recordings SET manual_metadata=?1 WHERE id=?2",
+                params![json!({"title":"Edited title"}).to_string(), song.id],
+            )
+            .unwrap();
+            // Any attempt to use playback hydration will fail because its asset
+            // table is intentionally unavailable to this collection fixture.
+            conn.execute_batch("ALTER TABLE local_assets RENAME TO fixture_assets")
+                .unwrap();
+            let mapped = &original[0].occurrence_id;
+            conn.execute(
+                "INSERT INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?3)",
+                params![ordered, mapped, "mapped-by-an-older-peer"],
+            )
+            .unwrap();
+        }
+        store.sync_collect().unwrap();
+        let legacy_rows = store.list_playlist_occurrences(&legacy).unwrap();
+        assert_eq!(legacy_rows.len(), 1);
+        for key in [
+            format!("{legacy}/{}", legacy_rows[0].occurrence_id),
+            format!("{ordered}/mapped-by-an-older-peer"),
+            format!("{ordered}/{}", original[1].occurrence_id),
+        ] {
+            let (_, payload) = store.sync_record(KIND_ENTRY, &key).unwrap().unwrap();
+            assert_eq!(payload["track"]["title"], "Edited title");
+            assert!(payload["track"]["localPath"].is_null());
+        }
+        assert_eq!(
+            store
+                .sync_record(KIND_SAVED_TRACK, &song.id)
+                .unwrap()
+                .unwrap()
+                .1["track"]["title"],
+            "Edited title"
+        );
+        assert_eq!(store.sync_collect().unwrap(), 0);
+    }
+
+    #[test]
     fn playlists_sync_with_order_and_names() {
         let (_da, a) = open();
         let (_db, b) = open();
@@ -3460,6 +3544,27 @@ mod tests {
             .unwrap()
             .body,
             "first!"
+        );
+        // A note can return to the creator's original occurrence ID, which
+        // uses the default identity without a redundant mapping row.
+        b.set_note(
+            "playlist_entry",
+            &notes::entry_note_key(&pid, &bocc[1].occurrence_id),
+            "One",
+            "edited on b",
+            None,
+        )
+        .unwrap();
+        settle(&a, &b);
+        assert_eq!(
+            a.get_note(
+                "playlist_entry",
+                &notes::entry_note_key(&pid, &occ[0].occurrence_id)
+            )
+            .unwrap()
+            .unwrap()
+            .body,
+            "edited on b"
         );
     }
 
