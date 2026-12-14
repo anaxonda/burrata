@@ -5803,7 +5803,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         && (displayedTracks === undefined || (displayedTracks.length === historyItems.length && displayedTracks.every((item, at) => item === historyItems[at]?.track)));
       const override = playViewOverride; playViewOverride = null;
       const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id}
-        : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.id} : null);
+        : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.sessionId} : null);
       const fromViewPlay = playView !== null;
       const canSelectFromNativeQueue = index >= 0 && sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);

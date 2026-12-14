@@ -141,7 +141,10 @@ async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<()
         let empty = page_rows.is_empty();
         seen += page_rows.len();
         for row in page_rows {
-            let id = row.get("id").and_then(Value::as_str).map(str::to_owned);
+            let id = row
+                .get(if kind == "history" { "sessionId" } else { "id" })
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             // A folder file without track metadata keeps its place in the paging count only.
             if let Some(track) = row.get("track").filter(|track| track.is_object()) {
                 rows.push((id, track.clone()));
