@@ -294,6 +294,11 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadRemotePlaylistDetail = () => import("./RemotePlaylistDetail.svelte").then(module => module.default);
   import type {PlaylistSection} from "./lib/playlist-sections";
   const DOWNLOADS_PLAYLIST_ID="00000000-0000-4000-8000-000000000001";
+  type PlaylistOrganization = {
+    folders: { id: string; name: string; parentId?: string | null; position: number }[];
+    playlists: { collectionId: string; folderId?: string | null; position: number }[];
+  };
+  let playlistOrganization = $state<PlaylistOrganization>({ folders: [], playlists: [] });
   let sidebarLayout=$state<{sections:PlaylistSection[];assignments:Record<string,string>;names?:Record<string,string>;showAccountPlaylists?:{spotify?:boolean;youtube?:boolean}}>({sections:[],assignments:{}});
   let radioStations=$state<RadioStation[]>([]);
   let selectedRadioStationId=$state("main");
@@ -1039,7 +1044,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
   let phoneTabPage = $state(false);
   /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
-  $effect(() => { if (phone && phoneRoot === "playlists") void call<typeof sidebarLayout>("get_sidebar_layout").then(layout => { if (layout?.sections && layout?.assignments) sidebarLayout = layout; }).catch(() => {}); });
+  $effect(() => { if (phone && phoneRoot === "playlists") void refreshPlaylistOrganization(); });
   $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
   let connectionsVisited = $state(false);
   let subsonicStatus = $state<SubsonicStatus | null>(null);
@@ -5867,6 +5872,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     scrollTop = table.scrollTop;
   }
   async function refreshCollections() { collections = await call<Collection[]>("list_collections"); }
+  async function refreshPlaylistOrganization() {
+    await Promise.allSettled([
+      call<typeof sidebarLayout>("get_sidebar_layout").then(layout => {
+        if (layout?.sections && layout?.assignments) sidebarLayout = layout;
+      }),
+      call<PlaylistOrganization>("get_playlist_hierarchy").then(hierarchy => {
+        if (hierarchy?.folders && hierarchy?.playlists) playlistOrganization = hierarchy;
+      }),
+      call<PlaylistPreferences>("get_playlist_preferences").then(preferences => {
+        if (preferences) playlistPreferences = preferences;
+      }),
+    ]);
+  }
   async function refreshFavorites() {
     const request = ++favoriteReadRequest;
     const revision = favoriteWriteRevision;
@@ -8421,7 +8439,37 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const binding=remotePlaylistBindings.find(binding=>binding.collectionId===item.id || binding.sourceCollectionId===item.id);
     return {...item,...(binding ? {ownerName:binding.ownerName,ownerId:binding.ownerId} : {}),name:sidebarLayout.names?.[item.id]??(binding?item.name.replace(/ \(remote copy\)$/," ").trim():item.name)};
   }));
-  const phonePlaylistGroups = $derived(groupPlaylistsBySource({ collections: namedCollections, browserImports: sidebarImports, localPlaylistIds, sections: sidebarLayout.sections ?? [], assignments: sidebarLayout.assignments ?? {}, downloadsId: DOWNLOADS_PLAYLIST_ID, favoritesPlaylistId: playlistPreferences.favoritesPlaylistId }));
+  const organizedPhonePlaylists = $derived.by(() => {
+    const folders = new Map(playlistOrganization.folders.map(folder => [folder.id, folder]));
+    const placements = new Map(playlistOrganization.playlists.map(placement => [placement.collectionId, placement]));
+    const sidebarSectionIds = new Set(sidebarLayout.sections.map(section => section.id));
+    const folderEntries = new Map<string, typeof namedCollections>();
+    const ordered = [...namedCollections].sort((a, b) =>
+      (placements.get(a.id)?.position ?? Infinity) - (placements.get(b.id)?.position ?? Infinity));
+    const moved = new Set<string>();
+    for (const collection of ordered) {
+      if (collection.id === DOWNLOADS_PLAYLIST_ID || collection.id === playlistPreferences.favoritesPlaylistId ||
+          sidebarSectionIds.has(sidebarLayout.assignments[collection.id] ?? "")) continue;
+      const folderId = placements.get(collection.id)?.folderId;
+      if (!folderId || !folders.has(folderId)) continue;
+      const entries = folderEntries.get(folderId) ?? [];
+      entries.push(collection);
+      folderEntries.set(folderId, entries);
+      moved.add(collection.id);
+    }
+    return {
+      ordered,
+      moved,
+      folderEntries,
+      folders: [...folders.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+    };
+  });
+  const phonePlaylistGroups = $derived(groupPlaylistsBySource({
+    collections: organizedPhonePlaylists.ordered.filter(item => !organizedPhonePlaylists.moved.has(item.id)),
+    browserImports: sidebarImports.filter(item => !organizedPhonePlaylists.moved.has(item.collectionId)),
+    localPlaylistIds, sections: sidebarLayout.sections, assignments: sidebarLayout.assignments,
+    downloadsId: DOWNLOADS_PLAYLIST_ID, favoritesPlaylistId: playlistPreferences.favoritesPlaylistId,
+  }));
   const openSpotifyAlbumTitle = $derived(
     view === "artist" && (spotifyArtistId || spotifyAlbumId)
       ? spotifyArtistComponent?.getOpenAlbumTitle() ?? null
@@ -10172,7 +10220,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if(!stations.some(station=>station.id===selectedRadioStationId))selectedRadioStationId=stations[0]?.id??"";
       });
       register<unknown>("automation-ui-control", () => setNotice("An agent is controlling the app"));
-      register<unknown>("automation-library-changed", () => { void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors); requestLocalPrefixRefresh(undefined, true); });
+      register<unknown>("automation-library-changed", () => { void refreshPlaylistOrganization(); void refreshRemotePlaylistBindings(); void call<typeof browserImports>("list_browser_imports").then(value => browserImports = value).catch(() => {}); void refreshFavorites().catch(()=>{}); void runPeriodicPlaylistSyncFallback(() => call<boolean>("playlist_watcher_running"), syncMirrors); requestLocalPrefixRefresh(undefined, true); });
       deferred(() => void (supports("get_automation_status") ? call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("get_automation_status").then((status) => { if (status?.permissions) automationPermissions = { ...automationPermissions, ...status.permissions }; }).catch(() => {}) : undefined));
 
       register<{ assetId: string; inputHash?: string; version?: number; status: string; bpm?: number | null; key?: string | null; error?: string; payload?: Record<string, unknown> | null }>("analysis-progress", (status) => {
@@ -11188,7 +11236,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if phone && phoneRoot === "playlists"}
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
-      {@const ownCollections = namedCollections.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
+      {@const ownCollections = organizedPhonePlaylists.ordered.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
       {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
       {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
         <div class="phone-playlist-row">
@@ -11197,6 +11245,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
           <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
         </div>
+      {/snippet}
+      {#snippet playlistFolders(parentId: string | null)}
+        {#each organizedPhonePlaylists.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
+          <details class="phone-source-group" open>
+            <summary>{folder.name}</summary>
+            {#each (organizedPhonePlaylists.folderEntries.get(folder.id) ?? []).filter(item => shows(item.name) || shows(folder.name)) as item (item.id)}
+              {@render playlistRow(item.id, item.name, item.trackCount)}
+            {/each}
+            {@render playlistFolders(folder.id)}
+          </details>
+        {/each}
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
         <header class="phone-playlists-header"><ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
@@ -11207,6 +11266,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           collections={ownCollections.filter(item => item.id !== "history" && item.id !== "favorites")}
           activeCollectionId={collectionId} onPlaylist={(id) => void openPlaylist(id)} onPlaylistContext={(id, event) => { const collection = namedCollections.find(c => c.id === id); if (collection) playlistActions = { collection, anchor: { x: event.clientX, y: event.clientY } }; }}
           onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
+        {@render playlistFolders(null)}
         <!-- Same grouping as the desktop sidebar (src/lib/playlist-groups.ts): one collapsible group per import source. -->
         {#each phonePlaylistGroups.groups.filter(group => group.count > 0) as group (group.id)}
           <details class="phone-source-group" data-source={group.id} open>

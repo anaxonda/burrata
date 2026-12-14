@@ -2537,11 +2537,14 @@ impl DeviceSyncService {
             .flatten()
             .is_some()
         {
-            let _ = on_store(&self.store, |s| {
+            if on_store(&self.store, |s| {
                 burrata_providers::playlist_preferences::resync_favorite_flags(s)
             })
-            .await;
-            let _ = self.store.sync_delete_meta("favorites-adopted");
+            .await
+            .is_ok()
+            {
+                let _ = self.store.sync_delete_meta("favorites-adopted");
+            }
         }
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
@@ -2619,8 +2622,7 @@ impl DeviceSyncService {
         }
         let mut sealed = 0;
         let keys = self.keys()?;
-        // Only devices whose keys were confirmed here or vouched for by a
-        // confirmed member (see `trusted_devices`) can receive secrets.
+        // Only devices whose keys were confirmed or approved here can receive secrets.
         for (device, member) in self.trusted_devices()? {
             if device == me
                 || !member.receives
@@ -2637,9 +2639,23 @@ impl DeviceSyncService {
                 {
                     continue; // a hub only holds what its owner opted in
                 }
-                let key = format!("{}/{device}", item.provider);
-                let have = self.store.sync_record(KIND_SEALED, &key).map_err(fail)?;
-                if have.is_some() && !force {
+                let legacy = format!("{}/{device}", item.provider);
+                let own_slot = format!("{}/{me}/{device}", item.provider);
+                let existing = self.store.sync_record(KIND_SEALED, &legacy).map_err(fail)?;
+                let own = self
+                    .store
+                    .sync_record(KIND_SEALED, &own_slot)
+                    .map_err(fail)?;
+                // An envelope from another device must not block our sign-in.
+                // Recipients route both key formats by the final device ID.
+                let (key, have) = match existing {
+                    Some((_, payload)) if payload["from"].as_str() != Some(me.as_str()) => {
+                        (own_slot, own.is_some())
+                    }
+                    existing if own.is_none() => (legacy, existing.is_some()),
+                    _ => (own_slot, true),
+                };
+                if have && !force {
                     continue;
                 }
                 let aad = format!("{me}>{device}|{}", item.provider);
@@ -2671,6 +2687,7 @@ impl DeviceSyncService {
         let me = self.device_id()?;
         let keys = self.keys()?;
         let trusted = self.trusted_devices()?;
+        let providers = self.connection_providers();
         let mut applied = 0;
         for (key, hlc, payload) in self.store.sync_records_of_kind(KIND_SEALED).map_err(fail)? {
             if !key.ends_with(&format!("/{me}")) {
@@ -2681,6 +2698,12 @@ impl DeviceSyncService {
                 continue;
             }
             let provider = payload["provider"].as_str().unwrap_or_default().to_owned();
+            if providers
+                .as_ref()
+                .is_some_and(|list| !list.contains(&provider))
+            {
+                continue;
+            }
             let from = payload["from"].as_str().unwrap_or_default();
             // Only a secret signed by a trusted member is opened at all.
             let signed = trusted.get(from).is_some_and(|sender| {
