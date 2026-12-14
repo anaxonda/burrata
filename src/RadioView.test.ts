@@ -593,7 +593,8 @@ it("selects radio history for playlists and keeps canonical song downloads", asy
   cleanup = () => unmount(instance);
   for (let i = 0; i < 12; i++) {await tick(); await Promise.resolve();}
   document.querySelector<HTMLButtonElement>('.history .start-selection')!.click(); await tick();
-  [...document.querySelectorAll<HTMLButtonElement>('.history button')].find(button => button.textContent === "Select visible")!.click(); await tick();
+  document.querySelector<HTMLButtonElement>('.history .action-more')!.click(); await tick();
+  [...document.querySelectorAll<HTMLButtonElement>('.history button')].find(button => button.textContent === "Select all")!.click(); await tick();
   document.querySelector<HTMLButtonElement>('.history .add-selected')!.click();
   for (let i = 0; i < 8; i++) {await tick(); await Promise.resolve();}
   expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([expect.objectContaining({id: "radio_song:heard", sourceUrl: ""})]);

@@ -172,6 +172,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_null_cursor_means_the_first_page() {
+        assert_eq!(cursor_arg(&json!({})).unwrap(), None);
+        assert_eq!(cursor_arg(&json!({"cursor": null})).unwrap(), None);
+        assert_eq!(cursor_arg(&json!({"cursor": "abc"})).unwrap(), Some("abc"));
+        assert!(cursor_arg(&json!({"cursor": 5})).is_err());
+    }
+
+    #[test]
     fn malformed_arguments_are_rejected_with_the_contract_messages() {
         let missing = str_arg(&json!({}), "query", 50).unwrap_err();
         assert_eq!(missing.code.as_str(), "INVALID_ARGUMENT");
