@@ -422,19 +422,25 @@ async fn gated_call(
         owner: (device.tier >= Tier::Manage || device.sync_allowed) && !device.is_guest(),
         local: local && !device.is_guest(),
     };
-    let mut result = burrata_service::device_sync::CALLER
-        .scope(
-            caller,
-            crate::party::CALLER.scope(
-                device.clone(),
-                catalog::registry().dispatch(
-                    state.service.as_ref(),
-                    &state.service.idempotency,
-                    request(dry_run),
-                ),
+    let dispatch = burrata_service::device_sync::CALLER.scope(
+        caller,
+        crate::party::CALLER.scope(
+            device.clone(),
+            catalog::registry().dispatch(
+                state.service.as_ref(),
+                &state.service.idempotency,
+                request(dry_run),
             ),
-        )
-        .await?;
+        ),
+    );
+    let mut result = match &guest_perms {
+        Some(perms) if perms.library.mode == crate::guest_access::Reach::Selected => {
+            burrata_service::handlers::VISIBLE_PLAYLIST_IDS
+                .scope(perms.library.playlists.clone(), dispatch)
+                .await?
+        }
+        _ => dispatch.await?,
+    };
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, &mut result);
     }
@@ -447,7 +453,6 @@ async fn gated_call(
                     .set_guest_permissions(&device.id, perms.with_own_playlist(id));
             }
         }
-        crate::guest_access::filter_result(perms, &call.name, &mut result);
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {
         if let Some(rows) = result.as_array_mut() {

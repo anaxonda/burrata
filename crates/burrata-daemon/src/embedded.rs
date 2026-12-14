@@ -168,6 +168,7 @@ pub trait ShareControl: Send + Sync {
 /// history or other guests (see `guest_access`).
 fn guest_access_tool(
     devices: &tokens::TokenStore,
+    web: &web::Web,
     tool: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
@@ -187,7 +188,7 @@ fn guest_access_tool(
                 Some(d) if d.is_guest() => {
                     let info = devices.list()?.into_iter().find(|i| i.id == d.id);
                     json!({"kind": "guest", "name": d.name,
-                           "expiresAt": info.as_ref().and_then(|i| i.expires_at),
+                           "expiresAt": info.as_ref().and_then(|i| i.expires_at.map(|expires| expires.timestamp())),
                            "permissions": devices.guest_permissions(&d.id)})
                 }
                 Some(d) => {
@@ -204,13 +205,28 @@ fn guest_access_tool(
                 .filter(|info| {
                     tokens::guest_name(&info.name)
                         && !info.name.starts_with(tokens::PARTY_GUEST_PREFIX)
+                        && info
+                            .expires_at
+                            .is_none_or(|expires| expires > chrono::Utc::now())
                 })
                 .map(|info| {
-                    json!({"id": info.id, "name": info.name, "expiresAt": info.expires_at,
-                           "lastUsedAt": info.last_used_at, "permissions": info.guest_permissions})
+                    json!({"id": info.id, "name": info.name, "expiresAt": info.expires_at.map(|expires| expires.timestamp()),
+                           "lastUsedAt": info.last_used_at.map(|used| used.timestamp()), "permissions": info.guest_permissions})
                 })
                 .collect();
-            Ok(json!({"policy": devices.guest_policy(), "guests": guests}))
+            let entry = web.invites.guest_entry(std::time::Instant::now());
+            let link = web.primary_url().map(|url| format!("{url}/#guest"));
+            let qr = link.as_deref().and_then(|link| qr_svg(link).ok());
+            Ok(json!({
+                "policy": devices.guest_policy(),
+                "guests": guests,
+                "link": link,
+                "qrSvg": qr,
+                "admission": entry.map(|(expires, code)| json!({
+                    "expiresAt": expires,
+                    "code": code.as_deref().map(web::display_code),
+                })),
+            }))
         }
         "set_guest_access" => {
             let dry_run = arguments
@@ -225,9 +241,16 @@ fn guest_access_tool(
                 ),
                 None => return Err("permissions is required (null clears the policy)".into()),
             };
+            let admission = arguments.get("admission").and_then(Value::as_str);
+            if admission.is_some() && guest_id.is_some() {
+                return Err("Guest admission applies to the host".into());
+            }
+            if admission == Some("start") && permissions.is_none() {
+                return Err("Guest admission needs a policy".into());
+            }
             if dry_run {
                 return Ok(
-                    json!({"dryRun": true, "wouldSet": {"guestId": guest_id, "permissions": permissions}}),
+                    json!({"dryRun": true, "wouldSet": {"guestId": guest_id, "permissions": permissions, "admission": admission}}),
                 );
             }
             match (guest_id, permissions) {
@@ -242,7 +265,26 @@ fn guest_access_tool(
                     Err("a guest's permissions cannot be cleared; remove the guest instead".into())
                 }
                 (None, permissions) => {
+                    let old = devices.guest_policy();
                     devices.set_guest_policy(permissions.clone())?;
+                    match (admission, &permissions) {
+                        (Some("start"), Some(policy)) => web.invites.start_guest_entry(policy),
+                        (Some("stop"), _) => {
+                            web.invites.stop_guest_entry();
+                            web.invites.close_guest_access();
+                            web.invites.revoke_role(web::Role::Guest);
+                            devices.revoke_listening_guests()?;
+                        }
+                        (_, None) => web.invites.stop_guest_entry(),
+                        (_, Some(policy))
+                            if old
+                                .as_ref()
+                                .is_some_and(|old| old.require_code != policy.require_code) =>
+                        {
+                            web.invites.update_guest_entry_code(policy.require_code);
+                        }
+                        _ => {}
+                    }
                     Ok(json!({"policy": permissions}))
                 }
             }
@@ -976,7 +1018,7 @@ impl ShareControl for DeviceTools {
         update_device(&self.devices, id, name, control, access, dry_run)
     }
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
-        guest_access_tool(&self.devices, tool, arguments)
+        guest_access_tool(&self.devices, &self.web, tool, arguments)
     }
     fn rename_self(&self, name: &str) -> Result<Value, String> {
         rename_self(&self.devices, name)
@@ -1066,7 +1108,7 @@ impl ShareControl for Inner {
     }
 
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
-        guest_access_tool(&self.devices, tool, arguments)
+        guest_access_tool(&self.devices, &self.web, tool, arguments)
     }
 
     fn rename_self(&self, name: &str) -> Result<Value, String> {
@@ -1971,7 +2013,7 @@ impl ShareControl for ShareManager {
     }
 
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
-        guest_access_tool(&self.devices, tool, arguments)
+        guest_access_tool(&self.devices, &self.web, tool, arguments)
     }
 
     fn rename_self(&self, name: &str) -> Result<Value, String> {

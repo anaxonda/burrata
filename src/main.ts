@@ -57,7 +57,7 @@ async function startWeb(): Promise<boolean> {
     target.replaceChildren(message, retry);
     return false;
   }
-  if (!session || partyCodeFromHash(location.hash)) {
+  if (!session || partyCodeFromHash(location.hash) || (location.hash === "#guest" && session.role === "owner")) {
     const { default: PairBrowser } = await import("./PairBrowser.svelte");
     mount(PairBrowser, {
       target,

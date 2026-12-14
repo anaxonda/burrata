@@ -829,7 +829,11 @@ pub(super) fn call<'a>(
                         .map_err(failed)?,
                 )
             }
-            "list_collections" => to_json(ctx.store.list_collections().map_err(failed)?),
+            "list_collections" => {
+                let mut collections = ctx.store.list_collections().map_err(failed)?;
+                collections.retain(|collection| super::visible_playlist(&collection.id));
+                to_json(collections)
+            }
             "get_playlist_artwork" => {
                 let ids = crate::args::string_array(&a, "collectionIds", 200)?;
                 to_json(ctx.store.playlist_artwork(&ids).map_err(failed)?)

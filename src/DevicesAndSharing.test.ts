@@ -173,7 +173,7 @@ describe("Devices and Sharing", () => {
     expect(document.querySelector("input[inputmode=numeric]")).not.toBeNull();
   });
 
-  it("a device that joins gets one short question with sync off (opt-in) and control on, then applies the answers", async () => {
+  it("an eligible device that joins gets one question with sync and control on, then applies the answers", async () => {
     let clients: unknown[] = [];
     standard({
       get_network_share: () => ({ ...base, clients }),
@@ -184,17 +184,17 @@ describe("Devices and Sharing", () => {
     await settle();
     click(target.querySelector("[data-testid=add-device]"));
     await settle();
-    clients = [{ id: "9", name: "Laptop", tier: "read", guest: false, lastUsedAt: 1, connected: true }];
+    clients = [{ id: "9", name: "Laptop", tier: "control", guest: false, lastUsedAt: 1, connected: true }];
     for (let i = 0; i < 3 && !document.querySelector("[data-testid=device-added]"); i++) { await new Promise((r) => setTimeout(r, 1100)); await settle(); }
     const question = document.querySelector("[data-testid=device-added]")!;
     expect(question).not.toBeNull();
     const [sync, control] = [...question.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
-    expect([sync.checked, control.checked]).toEqual([false, true]);
+    expect([sync.checked, control.checked]).toEqual([true, true]);
+    control.click();
     click(question.querySelector("button"));
     await settle();
-    // Control defaults to on: the read-only device is switched to control. Sync stays off unless chosen.
-    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", access: { permissions: { playback: "full" } } });
-    expect(calls.some((c) => c.command === "set_device_sync_access")).toBe(false);
+    expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "9", allowed: true });
+    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", access: { permissions: { playback: "queue" } } });
   });
 
   it("after pairing, Add another device shows a fresh code", async () => {

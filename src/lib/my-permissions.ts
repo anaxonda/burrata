@@ -22,6 +22,8 @@ export interface GuestSwitches {
   editPlaylists: { mode: Reach; playlists?: string[] };
   saveToDevice: boolean;
   downloadOnServer: boolean;
+  spotify?: "off" | "matching" | "search" | "playlists";
+  youtube?: "off" | "playlists";
 }
 
 /** The switches a page gates on. Owners and paired devices are not restricted here. */
@@ -36,6 +38,8 @@ export interface Allowed {
   editPlaylists: Reach;
   saveToDevice: boolean;
   downloadOnServer: boolean;
+  spotify: "off" | "matching" | "search" | "playlists";
+  youtube: "off" | "playlists";
 }
 
 const everything: Allowed = {
@@ -49,6 +53,8 @@ const everything: Allowed = {
   editPlaylists: "all",
   saveToDevice: true,
   downloadOnServer: true,
+  spotify: "playlists",
+  youtube: "playlists",
 };
 
 export function allowedFrom(me: MyPermissions | null | undefined): Allowed {
@@ -65,6 +71,8 @@ export function allowedFrom(me: MyPermissions | null | undefined): Allowed {
     editPlaylists: p.editPlaylists?.mode ?? "none",
     saveToDevice: Boolean(p.saveToDevice),
     downloadOnServer: Boolean(p.downloadOnServer),
+    spotify: p.spotify ?? "off",
+    youtube: p.youtube ?? "off",
   };
 }
 

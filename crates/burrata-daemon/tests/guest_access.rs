@@ -285,7 +285,17 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
     assert_eq!(status, 200);
 
     // Library: only the selected playlist, by id.
-    let (_, listed) = net.cookie_call(&cookie, "list_playlists", json!({})).await;
+    let (_, listed) = net
+        .cookie_call(&cookie, "list_playlists", json!({"limit": 1}))
+        .await;
+    let (_, sidebar) = net
+        .cookie_call(&cookie, "list_collections", json!({}))
+        .await;
+    assert_eq!(result(&sidebar).as_array().unwrap().len(), 1);
+    assert_eq!(result(&sidebar)[0]["id"], ids["Shared"]);
+    assert_eq!(result(&listed)["total"], 1);
+    assert_eq!(result(&listed)["hasMore"], false);
+
     let names: Vec<_> = result(&listed)["items"]
         .as_array()
         .unwrap_or_else(|| panic!("{listed}"))
@@ -532,4 +542,88 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
         .unwrap()
         .iter()
         .any(|c| c["name"] == "Ann's phone" && c["guest"] == false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn permanent_guest_entry_requires_its_own_code_and_closes_on_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let pair = |code: Option<String>| {
+        net.http
+            .post(net.url("/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+            .json(&json!({"guest_entry": true, "code": code}))
+            .send()
+    };
+    assert_eq!(pair(None).await.unwrap().status().as_u16(), 401);
+    let permissions = json!({"requireCode": true});
+    let started = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({
+                "permissions": permissions,
+                "admission": "start",
+            }),
+        )
+        .await;
+    assert_eq!(started["isError"], false, "{started}");
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    let code = access["admission"]["code"].as_str().unwrap().to_owned();
+    let link = access["link"].as_str().unwrap().to_owned();
+    assert!(link.ends_with("/#guest"));
+    assert!(!link.contains(&code));
+    assert_eq!(pair(None).await.unwrap().status().as_u16(), 401);
+    let joined = pair(Some(code.clone())).await.unwrap();
+    assert_eq!(joined.status().as_u16(), 200);
+    let cookie = joined
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let (_, me) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(result(&me)["permissions"]["library"]["mode"], "none");
+    let guest_expiry = result(&me)["expiresAt"].as_i64().unwrap();
+    let admission_expiry = access["admission"]["expiresAt"].as_i64().unwrap();
+    assert!(guest_expiry.abs_diff(admission_expiry) <= 1);
+    let stopped = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({
+                "permissions": permissions,
+                "admission": "stop",
+            }),
+        )
+        .await;
+    assert_eq!(stopped["isError"], false, "{stopped}");
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    assert_eq!(result(&access)["link"], link);
+    assert!(result(&access)["admission"].is_null());
+    let (status, _) = net
+        .cookie_call(&cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(status, 401);
+    assert_eq!(pair(Some(code)).await.unwrap().status().as_u16(), 401);
 }

@@ -57,3 +57,18 @@ With "Ask guests for a code" on, a guest cannot join without typing or following
 ## Guest playlists screen
 
 `src/GuestPlaylistsPanel.svelte` (mounted for guests with the browser-playlists switch) opens from the track menu's "Add to my playlist (this browser)…" or the `burrata:guest-playlists` event. It lists the guest's playlists, creates one, adds the chosen song, exports as JSON, deletes, shows `ADDRESS_CHANGE_NOTE`, and offers "Save on the host" only with the Save their playlists on your server switch (shared `create_playlist` and `add_tracks_to_playlist`; the host enforces).
+
+
+## Permanent guest entry
+
+The owner opens **Guest QR & link** from Devices and Sharing or the main navigation. The link ends in
+`/#guest` and points to the guest entry on this host. Opening the dialog does not turn on network visibility.
+Starting guest sharing opens admission with the saved defaults. The minimal defaults grant no capabilities,
+close the window at local midnight, and leave the code optional. A code, when required, is shown to the owner
+separately from the QR. New sessions end by the admission deadline. Stopping admission revokes guest listening
+sessions and codes. The link stays the same while the host keeps the same browser address. Admission closes when
+the host process restarts, and the defaults persist. Party admission and paired devices keep their own controls.
+
+Selected playlists are filtered before pagination and in the sidebar list. Guests can page tracks in a shared
+playlist and stream tracks belonging to one. The Spotify and YouTube playlist switches also expose the
+corresponding account playlist sections in the guest sidebar.

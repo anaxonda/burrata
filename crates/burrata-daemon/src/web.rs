@@ -226,6 +226,18 @@ struct InviteState {
     invites: Vec<Invite>,
     limits: [Limits; 3],
     open_guest_until: Option<Instant>,
+    guest_entry: Option<GuestEntry>,
+}
+
+struct GuestEntry {
+    expires: Option<Instant>,
+    code: Option<String>,
+}
+
+impl GuestEntry {
+    fn is_open(&self, now: Instant) -> bool {
+        self.expires.is_none_or(|expires| expires > now)
+    }
 }
 
 /// Peers tracked at once (bounded state under a flood of sources).
@@ -439,6 +451,72 @@ impl Invitations {
             .is_some_and(|until| until > now)
     }
 
+    pub(crate) fn start_guest_entry(&self, policy: &crate::guest_access::GuestPermissions) {
+        use crate::guest_access::GuestDuration;
+        let expires = (policy.duration != GuestDuration::UntilStopped)
+            .then(|| Instant::now() + Duration::from_secs(guest_lifetime(policy.duration).1));
+        self.lock().guest_entry = Some(GuestEntry {
+            expires,
+            code: policy.require_code.then(|| random_code(Role::Guest)),
+        });
+    }
+
+    pub(crate) fn update_guest_entry_code(&self, require_code: bool) {
+        if let Some(entry) = &mut self.lock().guest_entry {
+            entry.code = require_code.then(|| random_code(Role::Guest));
+        }
+    }
+
+    pub(crate) fn stop_guest_entry(&self) {
+        self.lock().guest_entry = None;
+    }
+
+    fn guest_entry_status(&self, now: Instant) -> (bool, bool) {
+        let state = self.lock();
+        state
+            .guest_entry
+            .as_ref()
+            .filter(|entry| entry.is_open(now))
+            .map_or((false, false), |entry| (true, entry.code.is_some()))
+    }
+
+    pub(crate) fn guest_entry(&self, now: Instant) -> Option<(Option<u64>, Option<String>)> {
+        let state = self.lock();
+        let entry = state
+            .guest_entry
+            .as_ref()
+            .filter(|entry| entry.is_open(now))?;
+        let expires = entry
+            .expires
+            .map(|until| now_unix() + (until - now).as_secs());
+        Some((expires, entry.code.clone()))
+    }
+
+    fn admit_guest<T>(
+        &self,
+        code: Option<&str>,
+        mint: impl FnOnce(Option<Duration>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let now = Instant::now();
+        let state = self.lock();
+        let entry = state
+            .guest_entry
+            .as_ref()
+            .filter(|entry| entry.is_open(now));
+        let Some(entry) = entry else {
+            return Err("Guest sharing is closed".into());
+        };
+        match (entry.code.as_deref(), code) {
+            (Some(expected), Some(code))
+                if auth::constant_time_eq(expected.as_bytes(), normalize_code(code).as_bytes()) => {
+            }
+            (None, None) => {}
+            _ => return Err("The guest code changed".into()),
+        }
+        // Keep admission open through minting so stop can revoke every admitted session.
+        mint(entry.expires.map(|expires| expires - now))
+    }
+
     pub fn redeem(&self, text: &str) -> Result<Role, RedeemError> {
         self.redeem_at(text, Instant::now())
     }
@@ -499,6 +577,18 @@ impl Invitations {
         now: Instant,
         allowed: Option<&[Role]>,
     ) -> Result<Role, RedeemError> {
+        self.redeem_invite(budget, peer, text, now, allowed, false)
+    }
+
+    fn redeem_invite(
+        &self,
+        budget: Budget,
+        peer: Option<IpAddr>,
+        text: &str,
+        now: Instant,
+        allowed: Option<&[Role]>,
+        guest_entry: bool,
+    ) -> Result<Role, RedeemError> {
         let code = normalize_code(text);
         let mut state = self.lock();
         state.invites.retain(|invite| invite.expires > now);
@@ -513,8 +603,20 @@ impl Invitations {
         {
             return Err(RedeemError::Locked);
         }
+        if guest_entry
+            && state.guest_entry.as_ref().is_some_and(|entry| {
+                entry.is_open(now)
+                    && entry.code.as_ref().is_some_and(|expected| {
+                        code.len() == CODE_LEN
+                            && auth::constant_time_eq(expected.as_bytes(), code.as_bytes())
+                    })
+            })
+        {
+            return Ok(Role::Guest);
+        }
         let found = state.invites.iter().position(|invite| {
-            code.len() == CODE_LEN
+            !guest_entry
+                && code.len() == CODE_LEN
                 && allowed.is_none_or(|roles| roles.contains(&invite.role))
                 && auth::constant_time_eq(invite.code.as_bytes(), code.as_bytes())
         });
@@ -904,7 +1006,7 @@ impl Web {
     /// Mint a browser session token for `role`; returns (token, max-age).
     /// Every browser session carries the deadline its cookie has.
     pub fn mint_session(&self, role: Role, label: &str) -> Result<(Device, String, u64), String> {
-        self.mint_at_tier(role, label, self.owner_tier())
+        self.mint_at_tier(role, label, self.owner_tier(), false, None)
     }
 
     fn mint_at_tier(
@@ -912,6 +1014,8 @@ impl Web {
         role: Role,
         label: &str,
         tier: Tier,
+        guest_entry: bool,
+        admission_remaining: Option<Duration>,
     ) -> Result<(Device, String, u64), String> {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         match role {
@@ -981,9 +1085,23 @@ impl Web {
                 let policy = (role == Role::Guest)
                     .then(|| self.devices.guest_policy())
                     .flatten();
+                let policy = if guest_entry {
+                    Some(policy.unwrap_or_default())
+                } else {
+                    policy
+                };
                 let (expires, max_age) = match &policy {
                     Some(policy) => guest_lifetime(policy.duration),
                     None => (Some(expires), GUEST_SESSION.as_secs()),
+                };
+                let (expires, max_age) = if let Some(remaining) = admission_remaining {
+                    let seconds = max_age.min(remaining.as_secs());
+                    (
+                        Some(Utc::now() + chrono::Duration::seconds(seconds as i64)),
+                        seconds,
+                    )
+                } else {
+                    (expires, max_age)
                 };
                 let (info, token) = self.devices.create_guest(
                     &format!("{prefix}{suffix}"),
@@ -1021,9 +1139,7 @@ fn guest_lifetime(duration: crate::guest_access::GuestDuration) -> (Option<DateT
                 .succ_opt()
                 .and_then(|day| day.and_hms_opt(0, 0, 0))
                 .and_then(|naive| naive.and_local_timezone(chrono::Local).earliest());
-            midnight.map_or(86_400, |at| {
-                (at - local).num_seconds().clamp(60, 86_400) as u64
-            })
+            midnight.map_or(86_400, |at| (at - local).num_seconds().max(1) as u64)
         }
         // Until the host stops them: a year bounds the cookie; the host removes the guest.
         GuestDuration::UntilStopped => 365 * 86_400,
@@ -1331,11 +1447,18 @@ pub async fn loopback_only(
 }
 
 async fn status(State(state): State<WebState>) -> Response {
+    let (guest_entry_open, guest_entry_requires_code) = if state.party_only {
+        (false, false)
+    } else {
+        state.web.invites.guest_entry_status(Instant::now())
+    };
     json_response(
         StatusCode::OK,
         json!({
             "ui": state.web.serves_ui(),
             "guestOpen": state.web.invites.guest_open(Instant::now()),
+            "guestEntryOpen": guest_entry_open,
+            "guestEntryRequiresCode": guest_entry_requires_code,
             "secure": state.secure,
             // Public on purpose: a party guest whose session stopped working
             // asks whether the party is still on ("The party has ended").
@@ -1380,6 +1503,8 @@ struct PairBody {
     /// is open).
     #[serde(default)]
     guest: bool,
+    #[serde(default)]
+    guest_entry: bool,
     /// Join as an owner without a code, as a device of the same Tailscale account.
     #[serde(default)]
     tailnet: bool,
@@ -1454,13 +1579,21 @@ async fn pair(
     } else {
         Budget::Web
     };
+    if body.guest_entry && state.party_only {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CODE",
+            "Guest sharing is closed",
+        );
+    }
     let role = match body.code.as_deref().filter(|code| !code.trim().is_empty()) {
-        Some(code) => match state.web.invites.redeem_budget(
+        Some(code) => match state.web.invites.redeem_invite(
             budget,
             peer,
             code,
             now,
             state.party_only.then_some(&[Role::Party][..]),
+            body.guest_entry,
         ) {
             Ok(role) => role,
             Err(RedeemError::Locked) => {
@@ -1474,6 +1607,17 @@ async fn pair(
                 )
             }
         },
+        None if body.guest_entry => {
+            if state.web.invites.guest_entry_status(now) == (true, false) {
+                Role::Guest
+            } else {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "INVALID_CODE",
+                    "Guest sharing is closed or needs a code",
+                );
+            }
+        }
         None if body.tailnet && !state.party_only => match tailnet_owner(&state, peer).await {
             Ok(_) => Role::Owner,
             Err(refusal) => return refusal,
@@ -1520,11 +1664,28 @@ async fn pair(
             }
         }
     } else {
-        match state
-            .web
-            .mint_session(role, body.name.as_deref().unwrap_or(""))
-        {
+        let label = body.name.as_deref().unwrap_or("");
+        let session = if body.guest_entry {
+            state
+                .web
+                .invites
+                .admit_guest(body.code.as_deref(), |remaining| {
+                    state
+                        .web
+                        .mint_at_tier(role, label, state.web.owner_tier(), true, remaining)
+                })
+        } else {
+            state.web.mint_session(role, label)
+        };
+        match session {
             Ok(session) => (session, None),
+            Err(_) if body.guest_entry => {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "INVALID_CODE",
+                    "Could not join as a guest",
+                );
+            }
             Err(message) => {
                 return error_response(StatusCode::INTERNAL_SERVER_ERROR, "FAILED", &message)
             }

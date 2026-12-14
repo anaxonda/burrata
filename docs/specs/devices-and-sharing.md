@@ -73,3 +73,11 @@ once by restarting the app's own listeners (a headless server restarts under its
 on the first time needs the one-time confirmation (`acknowledged: true`, the same as `set_network_share`); the page
 asks and retries. `set_network_share` stays as the on/off, port and plain-HTTP tool. The Tailscale switch is disabled
 where the machine has no tailnet address.
+
+
+## Guest entry and own-device defaults
+
+Open **Guest QR & link** from Devices and Sharing or the main navigation. **Guest permissions** sets the defaults
+for new guests. **Connected guests** lists current listening sessions and offers per-guest changes, removal and
+lasting paired access. **Start a party** opens the separate party experience. The Add a device review starts with
+sync and playback control selected for eligible devices. Owners can change either choice before applying it.

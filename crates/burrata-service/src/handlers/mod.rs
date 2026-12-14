@@ -19,6 +19,17 @@ mod enrichment;
 mod extras;
 mod history;
 mod imports;
+tokio::task_local! {
+    /// A restricted caller's playlist IDs, applied before listing or pagination.
+    pub static VISIBLE_PLAYLIST_IDS: Vec<String>;
+}
+
+fn visible_playlist(id: &str) -> bool {
+    VISIBLE_PLAYLIST_IDS
+        .try_with(|ids| ids.iter().any(|visible| visible == id))
+        .unwrap_or(true)
+}
+
 mod library;
 mod library_edit;
 mod library_files;

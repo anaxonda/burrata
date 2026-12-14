@@ -11,7 +11,7 @@ vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
-    if (command === "get_guest_access") return { policy, guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: policy }] };
+    if (command === "get_guest_access") return { policy, link: "https://burrata.example/#guest", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: policy }] };
     if (command === "list_collections") return [{ id: "p1", name: "Road" }];
     return {};
   },
@@ -35,14 +35,20 @@ describe("GuestAccessSection", () => {
     expect(byId("guest-access")).toBeNull();
   });
 
-  it("starts minimal when switched on", async () => {
-    await render({ running: true });
-    const sw = byId("guest-switch") as HTMLInputElement;
-    sw.checked = true;
-    sw.dispatchEvent(new Event("change", { bubbles: true }));
+  it("does not turn on network visibility when opening the guest QR dialog", async () => {
+    const ensureSharing = vi.fn(async () => true);
+    await render({ running: false, showLink: true, ensureSharing });
+    expect(document.querySelector("#guest-link-title")?.textContent).toBe("Guest QR & link");
+    expect(ensureSharing).not.toHaveBeenCalled();
+  });
+
+  it("starts minimal only after explicitly opening guest admission", async () => {
+    await render({ running: true, showLink: true });
+    expect(calls.some((c) => c.command === "set_guest_access")).toBe(false);
+    byId("guest-start")!.click();
     await settle();
     const set = calls.find((c) => c.command === "set_guest_access");
-    expect(set?.args).toMatchObject({ permissions: { searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
+    expect(set?.args).toMatchObject({ admission: "start", permissions: { searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
   });
 
   it("lists guests with lasting access and remove, and hints at a reserved address", async () => {
@@ -54,6 +60,6 @@ describe("GuestAccessSection", () => {
     byId("guest-remove")!.click();
     await settle();
     expect(calls.some((c) => c.command === "revoke_paired_device" && c.args?.deviceId === "g1")).toBe(true);
-    expect(byId("guest-defaults")!.textContent).toContain("reserve this computer's address");
+    expect(byId("guest-defaults")!.textContent).toContain("Reserve this computer's address");
   });
 });
