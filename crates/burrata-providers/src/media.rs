@@ -1264,31 +1264,50 @@ pub(crate) async fn same_audio(a: &Path, b: &Path, settings: &Settings) -> Resul
 }
 
 async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
-    let mut command = Command::new(crate::tools::executable(&settings.ffprobe_path, "ffprobe"));
-    crate::tools::configure_no_console_tokio(&mut command);
-    command
-        .kill_on_drop(true)
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            burrata_core::local_source::local_input_protocols(path),
-            "-format_whitelist",
-            crate::tools::INPUT_FORMATS,
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_name,bit_rate,duration,sample_rate,channels,bits_per_sample,bits_per_raw_sample:format=duration,bit_rate,format_name",
-            "-of",
-            "json",
-        ]);
-    let mut input = Vec::new();
-    burrata_core::local_source::push_child_input(&mut input, None, path);
-    command.args(input);
-    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
-        .await
-        .map_err(|_| "Media inspection timed out".to_string())?
-        .map_err(|e| format!("Cannot run ffprobe: {e}"))?;
+    let run = |legacy_fd: bool| {
+        let mut command = Command::new(crate::tools::executable(&settings.ffprobe_path, "ffprobe"));
+        crate::tools::configure_no_console_tokio(&mut command);
+        command
+            .kill_on_drop(true)
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                burrata_core::local_source::local_input_protocols(path),
+                "-format_whitelist",
+                crate::tools::INPUT_FORMATS,
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name,bit_rate,duration,sample_rate,channels,bits_per_sample,bits_per_raw_sample:format=duration,bit_rate,format_name",
+                "-of",
+                "json",
+            ]);
+        match burrata_core::local_source::fd_input(path) {
+            // ffmpeg 5.1+ wants the descriptor as an option; older builds only know the `fd:N` URL.
+            Some(_) if legacy_fd => {
+                command.arg(path);
+            }
+            _ => {
+                let mut input = Vec::new();
+                burrata_core::local_source::push_child_input(&mut input, None, path);
+                command.args(input);
+            }
+        }
+        async move {
+            tokio::time::timeout(Duration::from_secs(30), command.output())
+                .await
+                .map_err(|_| "Media inspection timed out".to_string())?
+                .map_err(|e| format!("Cannot run ffprobe: {e}"))
+        }
+    };
+    let mut output = run(false).await?;
+    if !output.status.success()
+        && burrata_core::local_source::is_fd_input(path)
+        && String::from_utf8_lossy(&output.stderr).contains("Option not found")
+    {
+        output = run(true).await?;
+    }
     if !output.status.success() {
         return Err(format!(
             "Invalid media: {}",
