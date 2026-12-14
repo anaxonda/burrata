@@ -996,6 +996,10 @@
       "reason": "",
       "status": "supported"
     },
+    "list_tailnet_servers": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_track_bookmarks": {
       "reason": "",
       "status": "supported"

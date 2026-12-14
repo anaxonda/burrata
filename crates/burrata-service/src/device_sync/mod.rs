@@ -1700,7 +1700,12 @@ impl DeviceSyncService {
         code: &str,
         fingerprint: Option<&str>,
     ) -> Result<Value, String> {
-        let code = burrata_remote::pairing::normalize_code(code)?;
+        let tailnet = code.trim().is_empty();
+        let code = if tailnet {
+            String::new()
+        } else {
+            burrata_remote::pairing::normalize_code(code)?
+        };
         let mut fingerprint = fingerprint
             .map(burrata_remote::Fingerprint::parse)
             .transpose()?;
@@ -1720,8 +1725,12 @@ impl DeviceSyncService {
         let mut last = "Enter the other device's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
-            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name).await
-            {
+            let attempt = if tailnet {
+                burrata_remote::RemoteClient::pair_tailnet(&address, fingerprint, &self.name).await
+            } else {
+                burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name).await
+            };
+            match attempt {
                 Ok(device) => {
                     let id = self.peers.add(
                         &device.name,
@@ -2580,6 +2589,15 @@ pub async fn resolve_pairing(
     args: &Value,
 ) -> Result<burrata_remote::pairing::PairingPayload, String> {
     use burrata_remote::{pairing::PairingPayload, Fingerprint};
+    // No code: a server of the same Tailscale account, which decides by Tailscale's own answer.
+    if let Some(target) = args["tailnet"].as_str().filter(|t| !t.trim().is_empty()) {
+        let (address, fingerprint) = resolve_tailnet_server(target.trim()).await?;
+        return Ok(PairingPayload {
+            addresses: vec![address],
+            code: String::new(),
+            fingerprint: Some(fingerprint),
+        });
+    }
     let text = args["link"]
         .as_str()
         .or_else(|| args["code"].as_str())
@@ -2625,5 +2643,135 @@ pub fn explain_pin_mismatch(error: String) -> String {
         )
     } else {
         error
+    }
+}
+
+/// The port a Burrata server listens on when its address names none.
+const TAILNET_PORT: u16 = 8787;
+
+/// `junco`, `junco.tailnet.ts.net`, `100.x.y.z` or `https://host:port` to the address to dial and
+/// the certificate it presents now. The tailnet itself authenticates the address (WireGuard), and
+/// the server then asks Tailscale whether this device belongs to the same account.
+async fn resolve_tailnet_server(
+    target: &str,
+) -> Result<(String, burrata_remote::Fingerprint), String> {
+    let bare = target
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_owned();
+    let (host, port) = match bare.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (
+            host.to_owned(),
+            port.parse::<u16>()
+                .map_err(|_| "that port is not a number")?,
+        ),
+        _ => (bare.clone(), TAILNET_PORT),
+    };
+    let probe_host = host.clone();
+    let fingerprint = tokio::task::spawn_blocking(move || {
+        burrata_remote::pin::probe_fingerprint(&probe_host, port)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| {
+        format!("{e}. Is Burrata running on {host} and is it on your Tailscale network?")
+    })?;
+    let address = burrata_remote::pairing::normalize_address(&format!("https://{host}:{port}"))?;
+    Ok((address, fingerprint))
+}
+
+/// A device on the tailnet signed in to the same Tailscale account as this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailnetPeer {
+    pub name: String,
+    pub dns_name: String,
+    pub ip: String,
+}
+
+/// The online devices of this device's own Tailscale account, from `tailscale status --json`.
+pub fn same_account_peers(status: &str) -> Vec<TailnetPeer> {
+    let Ok(value) = serde_json::from_str::<Value>(status) else {
+        return Vec::new();
+    };
+    let Some(own) = value["Self"]["UserID"].as_i64().filter(|id| *id > 0) else {
+        return Vec::new();
+    };
+    let mut peers: Vec<TailnetPeer> = value["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .filter(|p| p["UserID"].as_i64() == Some(own) && p["Online"].as_bool() == Some(true))
+        .filter_map(|p| {
+            Some(TailnetPeer {
+                name: p["HostName"].as_str()?.to_owned(),
+                dns_name: p["DNSName"].as_str()?.trim_end_matches('.').to_owned(),
+                ip: p["TailscaleIPs"].as_array()?.iter().find_map(|ip| {
+                    ip.as_str()
+                        .filter(|ip| !ip.contains(':'))
+                        .map(str::to_owned)
+                })?,
+            })
+        })
+        .collect();
+    peers.sort_by(|a, b| a.name.cmp(&b.name));
+    peers
+}
+
+/// Burrata servers among this account's tailnet devices: the ones that answer TLS on the default
+/// port ("Found on Tailscale: junco").
+pub async fn tailnet_servers() -> Vec<Value> {
+    let status = tokio::task::spawn_blocking(|| {
+        std::process::Command::new("tailscale")
+            .args(["status", "--json"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    let probes = same_account_peers(&status)
+        .into_iter()
+        .map(|peer| async move {
+            let ip = peer.ip.clone();
+            let seen = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::task::spawn_blocking(move || {
+                    burrata_remote::pin::probe_fingerprint(&ip, TAILNET_PORT)
+                }),
+            )
+            .await;
+            matches!(seen, Ok(Ok(Ok(_)))).then(|| {
+                json!({"name": peer.name,
+                "address": format!("https://{}:{TAILNET_PORT}", peer.dns_name),
+                "ip": peer.ip})
+            })
+        });
+    futures_util::future::join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+#[cfg(test)]
+mod tailnet_tests {
+    use super::*;
+
+    #[test]
+    fn only_online_devices_of_the_same_account_are_offered() {
+        let status = r#"{"Self":{"UserID":7},"Peer":{
+            "a":{"UserID":7,"Online":true,"HostName":"junco","DNSName":"junco.t.ts.net.","TailscaleIPs":["100.1.1.1","fd7a:115c:a1e0::1"]},
+            "b":{"UserID":7,"Online":false,"HostName":"asleep","DNSName":"asleep.t.ts.net.","TailscaleIPs":["100.1.1.2"]},
+            "c":{"UserID":9,"Online":true,"HostName":"theirs","DNSName":"theirs.t.ts.net.","TailscaleIPs":["100.1.1.3"]}}}"#;
+        let peers = same_account_peers(status);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, "junco");
+        assert_eq!(peers[0].dns_name, "junco.t.ts.net");
+        assert_eq!(peers[0].ip, "100.1.1.1");
+        assert!(same_account_peers("{}").is_empty());
     }
 }

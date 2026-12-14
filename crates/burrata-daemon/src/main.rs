@@ -212,6 +212,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             config.guest_http = binds.guest;
         }
     }
+    // A device of the same Tailscale account may pair without a code (never when switched off).
+    if !file.disable_tailnet_pairing && !file.disable_tailscale {
+        config.tailnet_identity =
+            Some(std::sync::Arc::new(burrata_daemon::tailscale::TailscaleCli));
+    }
     let chain = file.chain();
     tls_sans.extend(file.tls_sans);
     config.tls_sans = tls_sans;
@@ -337,6 +342,21 @@ async fn main() -> ExitCode {
     }
     if daemon.web.ui_dir.is_some() {
         eprintln!("burrata-daemon serving the web UI; run `burrata-daemon pair` to pair a browser");
+    }
+    // First start with nobody paired yet: the journal carries a one-time setup code, so the
+    // first owner can sign in from the web page without a terminal on the machine.
+    if daemon.network_addr.is_some() && daemon.devices.list().map(|d| d.is_empty()).unwrap_or(false)
+    {
+        let (code, ttl) = daemon.web.invites.issue(
+            burrata_daemon::web::Role::Owner,
+            std::time::Duration::from_secs(30 * 60),
+            false,
+        );
+        eprintln!(
+            "burrata-daemon: no owner yet. One-time setup code {} (valid {} minutes): open this server's page and enter it, or run `burrata-daemon pair` for a link.",
+            burrata_daemon::web::display_code(&code),
+            ttl.as_secs() / 60
+        );
     }
     let restart = daemon.restart.clone();
     let restarting = tokio::select! {

@@ -71,6 +71,8 @@ pub struct DaemonConfig {
     pub extra_listen: Vec<SocketAddr>,
     /// The plain-HTTP guest page, on the local network address only.
     pub guest_http: Option<SocketAddr>,
+    /// Pairing without a code for devices of the same Tailscale account (None: off).
+    pub tailnet_identity: Option<Arc<dyn tailscale::TailnetIdentity>>,
     /// What the file or command line resolved to, for `get_server_visibility`.
     pub visibility: visibility::Running,
     /// Non-loopback listen addresses are refused unless this is set (the
@@ -153,6 +155,7 @@ impl DaemonConfig {
             listen: DEFAULT_LISTEN.parse().expect("default listen address"),
             extra_listen: Vec::new(),
             guest_http: None,
+            tailnet_identity: None,
             visibility: Default::default(),
             allow_network: false,
             remote_manage: false,
@@ -236,6 +239,9 @@ pub struct FileConfig {
     /// Do not look for Tailscale.
     #[serde(default)]
     pub disable_tailscale: bool,
+    /// Turn off pairing without a code for devices of the same Tailscale account.
+    #[serde(default)]
+    pub disable_tailnet_pairing: bool,
     /// Where this server is reachable from (`tailscale`, `localNetwork`); when present it
     /// decides the listen addresses, keeping the port of `listen`.
     pub visible_on: Option<visibility::VisibleOn>,
@@ -791,6 +797,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         config.remote_manage,
     );
     service.party.bind(web.clone(), devices.clone());
+    if let Some(identity) = config.tailnet_identity.clone() {
+        web.set_tailnet_identity(identity);
+    }
     let remote_state = remote_http::RemoteState::new(
         service.clone(),
         devices.clone(),

@@ -34,8 +34,10 @@
   /** Devices known when the Add panel opened: a new one afterwards gets the short question. */
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
-  let askSync = $state(true);
+  let askSync = $state(false);
   let askControl = $state(true);
+  /** Servers of this Tailscale account found on the tailnet: one click, no code. */
+  let tailnet = $state<{ name: string; address: string }[]>([]);
   /** Bumped to show a fresh single-use code for the next device. */
   let round = $state(0);
   let pairAddress = $state("");
@@ -315,9 +317,15 @@
     if (!(await ensureSharing())) return;
     known = deviceKeys(rows);
     justAdded = null;
-    askSync = true;
+    askSync = false;
     askControl = true;
     adding = true;
+    void call<{ servers: { name: string; address: string }[] }>("list_tailnet_servers").then((found) => (tailnet = found.servers ?? [])).catch(() => (tailnet = []));
+  }
+  const kindOf = { device: "device", remote: "library", download: "downloads" } as const;
+  /** Add a server of the same Tailscale account: the server asks Tailscale who this device belongs to, so no code. */
+  async function addTailnet(server: { name: string }): Promise<void> {
+    if (await run("link_server", { kind: kindOf[role], tailnet: server.name, name: server.name }, `Could not add ${server.name}.`) && role !== "device") closeAdd();
   }
   function closeAdd(): void {
     adding = false;
@@ -336,10 +344,14 @@
     if (!another) return closeAdd();
     known = deviceKeys(rows);
     justAdded = null;
-    askSync = true;
+    askSync = false;
     askControl = true;
     round += 1;
   }
+  /** Sync groups: devices syncing together, devices only paired (nothing synced), linked servers. */
+  const groupOf = (row: DeviceRow): string => (row.server ? "Servers" : row.syncing ? "Syncing together" : "Paired only");
+  const groupRank: Record<string, number> = { "Syncing together": 0, "Paired only": 1, Servers: 2 };
+  const grouped = $derived([...rows].sort((a, b) => groupRank[groupOf(a)] - groupRank[groupOf(b)]));
   const answerFor = $derived(justAdded ? rows.find((row) => row.key === justAdded!.key) ?? justAdded : null);
 </script>
 
@@ -401,7 +413,8 @@
     <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
   {:else}
     <ul class="devices-list" data-testid="device-list">
-      {#each rows as row (row.key)}
+      {#each grouped as row, index (row.key)}
+        {#if index === 0 || groupOf(grouped[index - 1]) !== groupOf(row)}<li class="devices-group" role="presentation" data-testid="device-group"><strong>{groupOf(row)}</strong></li>{/if}
         <li data-testid="device-row">
           <div class="devices-info">
             {#if renaming?.key === row.key}
@@ -428,7 +441,7 @@
                   {/if}
                 {:else}
                 <label>
-                  <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
+                  <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync with this device
                 </label>
                 {#if row.client}
                   <label>
@@ -534,7 +547,8 @@
     {#if answerFor}
       <div class="devices-added" role="group" aria-label={`${answerFor.name} was added`} data-testid="device-added">
         <p><strong>{answerFor.name}</strong> was added.</p>
-        <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync library and connections</label>
+        <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync with this device</label>
+        <small>Sync is off until you turn it on. It can be switched later from the menu.</small>
         <label><input type="checkbox" bind:checked={askControl} disabled={!answerFor.controlSwitchable} /> Allow it to control playback here</label>
         <button type="button" disabled={busy} onclick={() => void finishAdd()}>Done</button>
         <button type="button" disabled={busy} data-testid="add-another" onclick={() => void finishAdd(true)}>Add another device</button>
@@ -548,6 +562,15 @@
             {#if hasDownloadServer}<option value="download">A download server</option>{/if}
           </select>
         </label>
+      {/if}
+      {#if tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())).length}
+        <div class="devices-tailnet" data-testid="tailnet-servers">
+          <strong>Found on Tailscale</strong>
+          {#each tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())) as server (server.address)}
+            <span>{server.name} <button type="button" disabled={busy} onclick={() => void addTailnet(server)}>Add</button></span>
+          {/each}
+          <small>Signed in to the same Tailscale account: no code needed.</small>
+        </div>
       {/if}
       {#if scanAvailable()}<button type="button" data-testid="scan-qr" onclick={() => void scan()}>Scan the other device's QR code</button>{/if}
       <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} onLink={(text) => { link = text; return reviewLink(); }} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
@@ -576,6 +599,8 @@
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
   .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
+  .devices-group { margin-top: 0.4rem; opacity: 0.8; }
+  .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-list, .devices-outcomes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
   .devices-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; position: relative; }
   .devices-info { display: grid; min-width: 0; }

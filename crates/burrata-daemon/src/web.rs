@@ -589,6 +589,8 @@ pub struct Web {
     plain_url: std::sync::RwLock<Option<String>>,
     /// Why there is no plain-HTTP guest link although it was asked for.
     plain_note: std::sync::RwLock<Option<String>>,
+    /// Who is signed in to this machine's Tailscale account; set when same-account pairing is on.
+    tailnet: OnceLock<Arc<dyn crate::tailscale::TailnetIdentity>>,
     /// HMAC key for signed artwork URLs.
     url_key: Vec<u8>,
     /// Signed stream links (same key, its own context).
@@ -630,8 +632,14 @@ impl Web {
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
             plain_note: std::sync::RwLock::new(None),
+            tailnet: OnceLock::new(),
             url_key,
         })
+    }
+
+    /// Turn on pairing without a code for devices of the same Tailscale account.
+    pub fn set_tailnet_identity(&self, identity: Arc<dyn crate::tailscale::TailnetIdentity>) {
+        let _ = self.tailnet.set(identity);
     }
 
     /// Serve the UI from embedded assets (call before building the router).
@@ -1229,6 +1237,9 @@ struct PairBody {
     /// is open).
     #[serde(default)]
     guest: bool,
+    /// Join as an owner without a code, as a device of the same Tailscale account.
+    #[serde(default)]
+    tailnet: bool,
     /// Optional browser label shown in `token list`. For a party link this is
     /// the display name the guest chose.
     name: Option<String>,
@@ -1320,6 +1331,10 @@ async fn pair(
                 )
             }
         },
+        None if body.tailnet && !state.party_only => match tailnet_owner(&state, peer).await {
+            Ok(_) => Role::Owner,
+            Err(refusal) => return refusal,
+        },
         None if body.guest && !state.party_only && state.web.invites.guest_open(now) => Role::Guest,
         None => {
             return error_response(
@@ -1376,8 +1391,52 @@ struct DeviceBody {
     #[serde(default, rename = "downloadsOnly")]
     downloads_only: bool,
     code: Option<String>,
+    /// No code: the caller is a device of the same Tailscale account (checked with Tailscale).
+    #[serde(default)]
+    tailnet: bool,
     /// Label shown in `token list` (the app's name for itself).
     name: Option<String>,
+}
+
+/// Pairing with no code for a caller on the tailnet signed in to the same Tailscale account as
+/// this server: the server asks Tailscale who owns the caller's address. Never over plain HTTP,
+/// never from outside the tailnet, never for tagged or shared-in devices; every use is logged.
+async fn tailnet_owner(state: &WebState, peer: Option<IpAddr>) -> Result<String, Response> {
+    tailnet_check(
+        state.web.tailnet.get(),
+        state.secure,
+        state.party_only,
+        peer,
+    )
+    .await
+    .map_err(|(status, message)| error_response(status, "TAILNET_PAIRING", &message))
+}
+
+/// The whole rule, apart from the HTTP: a code-less pairing needs the feature on, HTTPS, a caller
+/// on the tailnet, and Tailscale saying the caller is the same user as this server.
+async fn tailnet_check(
+    identity: Option<&Arc<dyn crate::tailscale::TailnetIdentity>>,
+    secure: bool,
+    party_only: bool,
+    peer: Option<IpAddr>,
+) -> Result<String, (StatusCode, String)> {
+    let refuse = |message: &str| Err((StatusCode::FORBIDDEN, message.to_owned()));
+    let Some(identity) = identity else {
+        return refuse("pairing without a code is turned off on this server; use a pairing code");
+    };
+    if !secure || party_only {
+        return refuse("pairing without a code needs the HTTPS address");
+    }
+    let Some(ip) = peer.filter(|ip| crate::tailscale::is_tailnet_ip(*ip)) else {
+        return refuse("pairing without a code works only from a device on your Tailscale network");
+    };
+    match identity.same_user(ip).await {
+        Ok(login) => {
+            eprintln!("burrata: paired a device without a code: {ip} is signed in as {login}");
+            Ok(login)
+        }
+        Err(reason) => refuse(&reason),
+    }
 }
 
 /// Pairing for the Burrata apps: the same one-time owner code as the browser
@@ -1395,7 +1454,14 @@ async fn pair_device(
             "expected {\"code\": ...}",
         );
     };
-    let Some(code) = body.code.as_deref().filter(|code| !code.trim().is_empty()) else {
+    let code = body.code.as_deref().filter(|code| !code.trim().is_empty());
+    let via_tailnet = code.is_none() && body.tailnet;
+    if via_tailnet {
+        if let Err(refusal) = tailnet_owner(&state, peer).await {
+            return refusal;
+        }
+    }
+    let Some(code) = code.or(via_tailnet.then_some("")) else {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "INVALID_CODE",
@@ -1403,11 +1469,14 @@ async fn pair_device(
         );
     };
     let now = Instant::now();
-    match state
-        .web
-        .invites
-        .redeem_budget(Budget::Owner, peer, code, now, None)
-    {
+    match if via_tailnet {
+        Ok(Role::Owner)
+    } else {
+        state
+            .web
+            .invites
+            .redeem_budget(Budget::Owner, peer, code, now, None)
+    } {
         Ok(Role::Owner) => {}
         Ok(Role::Guest | Role::Party) => {
             return error_response(
@@ -2126,6 +2195,52 @@ pub fn advertised_urls(
 
 #[cfg(test)]
 mod tests {
+    struct Fake(Result<String, String>);
+    #[async_trait::async_trait]
+    impl crate::tailscale::TailnetIdentity for Fake {
+        async fn same_user(&self, _: IpAddr) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn pairing_without_a_code_needs_https_the_tailnet_and_the_same_tailscale_user() {
+        let mine: Arc<dyn crate::tailscale::TailnetIdentity> =
+            Arc::new(Fake(Ok("me@x.com".into())));
+        let other: Arc<dyn crate::tailscale::TailnetIdentity> = Arc::new(Fake(Err(
+            "that device is signed in to another Tailscale account".into(),
+        )));
+        let tailnet: Option<IpAddr> = Some("100.74.67.100".parse().unwrap());
+        // The same user, over HTTPS, from the tailnet: accepted.
+        assert_eq!(
+            tailnet_check(Some(&mine), true, false, tailnet)
+                .await
+                .as_deref(),
+            Ok("me@x.com")
+        );
+        // Another Tailscale account: refused.
+        assert!(tailnet_check(Some(&other), true, false, tailnet)
+            .await
+            .is_err());
+        // Never from the local network, loopback or a public address, whatever Tailscale says.
+        for ip in ["192.168.1.20", "127.0.0.1", "8.8.8.8", "100.63.0.1"] {
+            let peer: Option<IpAddr> = Some(ip.parse().unwrap());
+            assert!(
+                tailnet_check(Some(&mine), true, false, peer).await.is_err(),
+                "{ip}"
+            );
+        }
+        assert!(tailnet_check(Some(&mine), true, false, None).await.is_err());
+        // Never over plain HTTP or the party guest door, and not when the feature is off.
+        assert!(tailnet_check(Some(&mine), false, false, tailnet)
+            .await
+            .is_err());
+        assert!(tailnet_check(Some(&mine), true, true, tailnet)
+            .await
+            .is_err());
+        assert!(tailnet_check(None, true, false, tailnet).await.is_err());
+    }
+
     use super::*;
 
     #[test]

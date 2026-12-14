@@ -190,7 +190,12 @@ impl RemoteMode {
         name: Option<&str>,
         downloads: bool,
     ) -> Result<Value, String> {
-        let code = burrata_remote::pairing::normalize_code(code)?;
+        // No code: a server of the same Tailscale account (the server asks Tailscale).
+        let code = if code.trim().is_empty() {
+            String::new()
+        } else {
+            burrata_remote::pairing::normalize_code(code)?
+        };
         let mut last = "Enter the server's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;

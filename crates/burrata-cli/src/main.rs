@@ -986,7 +986,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
-  servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
+  servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--album|--playlist] ID...  use the desktop download link
   downloads [--on-server]     download jobs or linked operations
@@ -3183,8 +3183,16 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
             query("get_server_link_status", args, Shape::Record, false, None)
         }
         Some("link") => {
-            let o = parse_opts(tail, &["--name", "--fingerprint"], &[])?;
+            let o = parse_opts(tail, &["--name", "--fingerprint", "--tailnet"], &[])?;
             let kind = kind_of(o.pos.first())?;
+            // One click, no code: a server of the same Tailscale account.
+            if let Some(target) = o.val("--tailnet") {
+                let mut args = json!({"kind": kind, "tailnet": target});
+                if let Some(name) = o.val("--name") {
+                    args["name"] = json!(name);
+                }
+                return Ok(mutating("link_server", args));
+            }
             let text = o.pos[1..].join(" ");
             if text.trim().is_empty() {
                 return Err("servers link <library|downloads> <pairing link or number>".into());
@@ -3219,6 +3227,16 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
                 args["peer"] = json!(peer);
             }
             mutating("unlink_server", args)
+        }
+        Some("tailnet") => {
+            parse_opts(tail, &[], &[])?;
+            query(
+                "list_tailnet_servers",
+                Map::new(),
+                Shape::Record,
+                false,
+                None,
+            )
         }
         Some("access") => {
             let o = parse_opts(tail, &[], &[])?;
@@ -3550,6 +3568,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_settings",
     "get_server_link_status",
     "get_server_visibility",
+    "list_tailnet_servers",
     "get_sidebar_layout",
     "get_slskd_search",
     "get_slskd_shares",

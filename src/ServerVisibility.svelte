@@ -14,14 +14,14 @@
   };
   let { name = "" }: { name?: string } = $props();
 
-  let state = $state<Visibility | null>(null);
+  let vis = $state<Visibility | null>(null);
   let busy = $state(false);
   let error = $state("");
   let notice = $state("");
   let confirming = $state<null | { tailscale: boolean; localNetwork: boolean; guestHttp: boolean }>(null);
 
   async function load(): Promise<void> {
-    try { state = await call<Visibility>("get_server_visibility"); } catch { state = null; }
+    try { vis = await call<Visibility>("get_server_visibility"); } catch { vis = null; }
   }
   $effect(() => { void load(); });
 
@@ -31,7 +31,7 @@
     notice = "";
     try {
       const result = await call<Visibility>("set_server_visibility", change);
-      state = result;
+      vis = result;
       notice = result.restarting
         ? "Saved. The server is restarting to apply this; this page reconnects in a moment."
         : (result.note ?? "Saved.");
@@ -45,17 +45,17 @@
   }
   /** Turning the local network on exposes this server beyond the tailnet: say so first. */
   function toggleLocal(on: boolean): void {
-    if (on) confirming = { tailscale: state!.visibleOn.tailscale, localNetwork: true, guestHttp: state!.guestHttp.enabled };
+    if (on) confirming = { tailscale: vis!.visibleOn.tailscale, localNetwork: true, guestHttp: vis!.guestHttp.enabled };
     else void apply({ localNetwork: false, guestHttp: false });
   }
 </script>
 
-{#if state}
+{#if vis}
   <div class="server-visibility" data-testid="server-visibility">
     <p class="settings-group-hint">
       {#if name}<strong>{name}</strong> · {/if}Visible on:
-      <label><input type="checkbox" checked={state.visibleOn.tailscale} disabled={busy || (!state.available.tailscale && !state.visibleOn.tailscale)} onchange={(event) => void apply({ tailscale: event.currentTarget.checked })} /> Tailscale</label>
-      <label><input type="checkbox" checked={state.visibleOn.localNetwork} disabled={busy || (!state.available.localNetwork && !state.visibleOn.localNetwork)} onchange={(event) => toggleLocal(event.currentTarget.checked)} /> Local network</label>
+      <label><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={busy || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => void apply({ tailscale: event.currentTarget.checked })} /> Tailscale</label>
+      <label><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={busy || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggleLocal(event.currentTarget.checked)} /> Local network</label>
     </p>
     {#if confirming}
       <div class="settings-confirm" role="alertdialog" aria-label="Turn on the local network">
@@ -64,14 +64,14 @@
         <button type="button" onclick={() => (confirming = null)}>Cancel</button>
       </div>
     {/if}
-    {#if state.visibleOn.localNetwork}
+    {#if vis.visibleOn.localNetwork}
       <p class="settings-group-hint">
-        <label><input type="checkbox" checked={state.guestHttp.enabled} disabled={busy} onchange={(event) => void apply({ guestHttp: event.currentTarget.checked })} /> Guest page on the local network (plain HTTP, listening only to party guests, port {state.guestHttp.port})</label>
-        {#if state.running.guestHttp}<span data-testid="guest-address"> · http://{state.running.guestHttp}</span>{/if}
+        <label><input type="checkbox" checked={vis.guestHttp.enabled} disabled={busy} onchange={(event) => void apply({ guestHttp: event.currentTarget.checked })} /> Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</label>
+        {#if vis.running.guestHttp}<span data-testid="guest-address"> · http://{vis.running.guestHttp}</span>{/if}
       </p>
-      {#if state.available.localNetwork}<p class="settings-group-hint">This server's local address is {state.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}
+      {#if vis.available.localNetwork}<p class="settings-group-hint">This server's local address is {vis.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}
     {/if}
-    {#if !state.canRestart}<p class="settings-group-hint">This server is not run by a service manager, so it cannot restart itself: restart it after a change.</p>{/if}
+    {#if !vis.canRestart}<p class="settings-group-hint">This server is not run by a service manager, so it cannot restart itself: restart it after a change.</p>{/if}
     {#if notice}<p class="settings-group-hint" role="status">{notice}</p>{/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>

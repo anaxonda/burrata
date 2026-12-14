@@ -74,10 +74,12 @@ describe("Devices and Sharing", () => {
     const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
     expect(rows).toEqual([
       ["Phone", "Syncing · Can control this"],
-      ["Tablet", "Paired"],
       ["Studio server", "Remote · Syncing"],
+      ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],
     ]);
+    // Devices syncing together, devices only paired, and linked servers sit under their own headings.
+    expect([...target.querySelectorAll("[data-testid=device-group]")].map((g) => g.textContent)).toEqual(["Syncing together", "Paired only", "Servers"]);
   });
 
   it("the menu switches sync and control through the shared tools", async () => {
@@ -90,10 +92,10 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", control: true });
     // A read-only device cannot be given sync; a control one can be switched off.
-    expect(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input")!.disabled).toBe(true);
+    expect(menuItem(rowOf(target, "Tablet"), "Sync with this device").querySelector("input")!.disabled).toBe(true);
     click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
     await settle();
-    click(menuItem(rowOf(target, "Phone"), "Sync library").querySelector("input"));
+    click(menuItem(rowOf(target, "Phone"), "Sync with this device").querySelector("input"));
     await settle();
     expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "1", allowed: false });
   });
@@ -151,7 +153,7 @@ describe("Devices and Sharing", () => {
     expect(document.querySelector("input[inputmode=numeric]")).not.toBeNull();
   });
 
-  it("a device that joins gets one short question with sync and control on, then applies the answers", async () => {
+  it("a device that joins gets one short question with sync off and control on, then applies the answers", async () => {
     let clients: unknown[] = [];
     standard({
       get_network_share: () => ({ ...base, clients }),
@@ -167,7 +169,7 @@ describe("Devices and Sharing", () => {
     const question = document.querySelector("[data-testid=device-added]")!;
     expect(question).not.toBeNull();
     const [sync, control] = [...question.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
-    expect([sync.checked, control.checked]).toEqual([true, true]);
+    expect([sync.checked, control.checked]).toEqual([false, true]);
     click(question.querySelector("button"));
     await settle();
     // Control defaults to on: the read-only device is switched to control.
@@ -237,5 +239,23 @@ describe("Devices and Sharing", () => {
     click([...document.querySelectorAll("button")].find((b) => b.textContent === "Connect")!);
     await settle();
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" });
+  });
+
+  it("Add a device offers servers of the same Tailscale account with no code, and adds them by name", async () => {
+    standard({
+      list_tailnet_servers: () => ({ servers: [{ name: "junco", address: "https://junco.t.ts.net:8787" }] }),
+      link_server: () => ({ peer: "x", name: "junco", kind: "device" }),
+      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }),
+    });
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    const found = document.querySelector("[data-testid=tailnet-servers]")!;
+    expect(found.textContent).toContain("Found on Tailscale");
+    expect(found.textContent).toContain("junco");
+    click([...found.querySelectorAll("button")].find((b) => b.textContent === "Add")!);
+    await settle();
+    expect(calls.find((c) => c.command === "link_server")!.args).toMatchObject({ kind: "device", tailnet: "junco" });
   });
 });
