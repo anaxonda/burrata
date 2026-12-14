@@ -666,7 +666,9 @@ impl LibraryConnector {
             pending.push((asset.track.title, jellyfin_root.join(relative)));
         }
         let paths: Vec<_> = pending.iter().map(|(_, path)| path.clone()).collect();
-        client.notify(if mapped { &paths } else { &[] }).await?;
+        // An unmapped library has the same absolute path on both hosts.
+        // Avoid a whole-library scan for each track of a mixed playlist.
+        client.notify(&paths).await?;
         let deadline = tokio::time::Instant::now() + self.poll.timeout.min(Duration::from_secs(45));
         loop {
             let mut missing = Vec::new();
@@ -683,6 +685,9 @@ impl LibraryConnector {
             }
             if missing.is_empty() {
                 return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Timed out waiting for Jellyfin to index the download".into());
             }
             pending = missing;
             tokio::time::sleep_until(
