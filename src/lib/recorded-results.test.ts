@@ -44,6 +44,24 @@ const NOT_YET_RECORDED = [
   "get_backup_job",
 ];
 
+// Expected client values for the checked-in recordings, including empty lists and
+// projections that must not expose a native path or retain the server wrapper.
+const expected: Record<string, unknown> = {
+  list_directory_browser_roots: [{ id: "root-1", name: "Music", displayPath: "Music", path: "" }],
+  add_directory_browser_root: { id: "root-1", name: "Music", displayPath: "Music", path: "" },
+  browse_directory_browser: {
+    files: [{ relativePath: "a/b.flac", path: "a/b.flac", name: "b.flac", size: 10 }],
+    nextCursor: null,
+  },
+  move_playlist_entry: "pl-1",
+  find_candidates: [{ id: "c1", title: "T" }],
+  find_download_candidates: [{ id: "c1", title: "T" }],
+  inspect_candidate: { id: "c1", title: "T" },
+  get_radio_stations: [{ id: "main", name: "Radio Paradise", streamUrl: "https://example.test/s" }],
+  search_radio_stations: [],
+  get_release_tracks: [{ id: "t1", title: "T" }],
+};
+
 describe("recorded shared results through the web transport", () => {
   it("has a recorded result for every tool whose result the transport reshapes", () => {
     const missing = mapped.filter(([, mapping]) => !(mapping.tool in results)).map(([command]) => command);
@@ -52,25 +70,8 @@ describe("recorded shared results through the web transport", () => {
   });
 
   it.each(mapped.filter(([, mapping]) => mapping.tool in results))("%s reads the recorded %s result", (command, mapping) => {
-    const out = mapping.result!(results[mapping.tool]) as unknown;
-    expect(out, `${command} produced nothing`).not.toBeUndefined();
-    expect(out).not.toBeNull();
-    if (command === "list_directory_browser_roots") {
-      expect(out).toEqual([{ id: "root-1", name: "Music", displayPath: "Music", path: "" }]);
-    } else if (command === "add_directory_browser_root") {
-      expect(out).toEqual({ id: "root-1", name: "Music", displayPath: "Music", path: "" });
-    } else if (command === "browse_directory_browser") {
-      expect((out as { files: { path: string }[] }).files[0].path).toBe("a/b.flac");
-    } else if (command === "move_playlist_entry") {
-      expect(out).toBe("pl-1");
-    } else if (command === "find_download_candidates") {
-      expect(out).toEqual([{ id: "c1", title: "T" }]);
-    } else if (command === "inspect_candidate") {
-      expect(out).toEqual({ id: "c1", title: "T" });
-    } else {
-      // Wrapper-key tools: the UI gets the array.
-      expect(Array.isArray(out), `${command} should unwrap to a list`).toBe(true);
-    }
+    expect(expected).toHaveProperty(command);
+    expect(mapping.result!(results[mapping.tool])).toEqual(expected[command]);
   });
 
   it("the artist page's catalogSearchAvailable is present in the recorded page", () => {
