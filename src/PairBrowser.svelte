@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fetchStatus, logoutBrowser, pairBrowser, type WebSession } from "./lib/http-transport";
+  import { deviceNameFromUserAgent } from "./lib/device-name";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
 
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
@@ -12,6 +13,8 @@
   let guestOpen = $state(false);
   let error = $state("");
   let busy = $state(false);
+  /** This browser's name in the owner's device list: prefilled from the user agent, editable before pairing. */
+  let deviceName = $state(deviceNameFromUserAgent(typeof navigator !== "undefined" ? navigator.userAgent : "", typeof navigator !== "undefined" ? navigator.platform : ""));
   let name = $state(savedPartyName());
   /** After a party session stopped: ended, or removed (the party is still on). */
   let partyNotice = $state("");
@@ -31,7 +34,7 @@
     busy = true;
     error = "";
     try {
-      const session = await pairBrowser({ ...input, name: navigator.platform || "Browser" });
+      const session = await pairBrowser({ ...input, name: deviceName.trim() || "Browser" });
       // Drop the one-time code from the address bar.
       history.replaceState(null, "", location.pathname + location.search);
       onPaired(session);
@@ -130,6 +133,11 @@
         data-testid="pair-code"
       />
     </label>
+    <label class="pair-name">
+      Name this device
+      <input bind:value={deviceName} maxlength="32" autocomplete="off" spellcheck="false" disabled={busy} data-testid="pair-device-name" />
+      <small>Shown in your list of devices; you can rename it there.</small>
+    </label>
     {#if guestOpen}
       <p>This server lets anyone on the network join as a guest.</p>
       <button type="button" disabled={busy} onclick={() => submit({ guest: true })}>Continue as guest</button>
@@ -141,5 +149,6 @@
 <style>
   .pair-browser { max-width: 28rem; margin: 10vh auto; padding: 1.5rem; display: grid; gap: 1rem; }
   input { font-size: 1.5rem; letter-spacing: 0.15em; }
+  .pair-name input { font-size: 1rem; letter-spacing: normal; }
   [data-testid="party-join"] input { text-transform: none; letter-spacing: normal; }
 </style>

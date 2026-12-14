@@ -10,7 +10,7 @@ describe("buildDeviceRows", () => {
   it("merges a paired device and its sync link into one row", () => {
     const rows = buildDeviceRows([client({ syncAllowed: true })], sync([{ peerId: "p1", name: "phone", state: "active", categories: ["library"] }]));
     expect(rows).toHaveLength(1);
-    expect(rows[0].status).toBe("Syncing · Can control this");
+    expect(rows[0].status).toBe("Syncing · Can play music here");
     expect(rows[0].controlSwitchable && rows[0].syncSwitchable).toBe(true);
   });
 

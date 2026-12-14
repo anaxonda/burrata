@@ -906,6 +906,8 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.tls_sans.push("share.example".into());
     config.chain.disable_tailscale = true;
     config.web_ui = Some(ui.path().to_path_buf());
@@ -1375,10 +1377,7 @@ async fn browser_owner_sessions_expire_with_their_cookie_but_native_devices_do_n
         .await
         .unwrap();
     let listed = w.daemon.devices.list().unwrap();
-    let browser = listed
-        .iter()
-        .find(|d| d.name.starts_with("Browser "))
-        .unwrap();
+    let browser = listed.iter().find(|d| d.name == "Browser").unwrap();
     let deadline = browser
         .expires_at
         .expect("the browser record carries its deadline");

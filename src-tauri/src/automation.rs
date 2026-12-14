@@ -6677,6 +6677,7 @@ impl AutomationService {
             | "set_server_visibility"
             | "get_guest_access"
             | "get_my_permissions"
+            | "rename_this_device"
             | "set_guest_access"
             | "give_guest_lasting_access"
             | "request_device_sync_access" => crate::network_share::tool(name, a).await?,

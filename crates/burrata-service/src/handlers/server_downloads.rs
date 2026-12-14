@@ -20,6 +20,7 @@ pub(super) const NAMES: &[&str] = &[
     "find_server_candidates",
     "download_album",
     "download_playlist",
+    "download_server_status",
     "list_download_operations",
     "get_download_operation",
     "cancel_download_operation",
@@ -42,17 +43,37 @@ fn output_profile(a: &Value) -> Result<String, CommandError> {
     Ok(profile)
 }
 
+const SOURCE_NAMES: &str = "monochrome, slskd (or soulseek), youtube, soundcloud, bandcamp";
+
+/// Soulseek is spelled `slskd` by the providers and `soulseek` by people; accept both.
+fn canonical_source(name: &str) -> String {
+    if name == "soulseek" {
+        "slskd".into()
+    } else {
+        name.into()
+    }
+}
+
+/// "x is not a download source" naming the accepted values, so a caller that
+/// passed a track id here learns that `providerId` is the source, not the track.
+fn unknown_source(name: &str, field: &str) -> CommandError {
+    let shown: String = name.chars().take(40).collect();
+    let ellipsis = if name.chars().count() > 40 { "..." } else { "" };
+    CommandError::invalid_argument(format!(
+        "{field} \"{shown}{ellipsis}\" is not a download source; use one of {SOURCE_NAMES}. \
+         To name a track, pass trackId (a library or search result id) or a track object"
+    ))
+}
+
 fn source_provider(a: &Value) -> Result<Option<String>, CommandError> {
-    let provider = optional_str_arg(a, "sourceProvider", 32)?;
+    let provider = optional_str_arg(a, "sourceProvider", 64)?.map(|p| canonical_source(&p));
     // "best" is the user's choice to let the host pick from its source order.
     let provider = provider.filter(|p| p != "best");
     if let Some(provider) = &provider {
         if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
             .contains(&provider.as_str())
         {
-            return Err(CommandError::invalid_argument(
-                "sourceProvider must be best, monochrome, slskd, youtube, soundcloud or bandcamp",
-            ));
+            return Err(unknown_source(provider, "sourceProvider"));
         }
     }
     Ok(provider)
@@ -371,6 +392,53 @@ fn linked_tracks(args: &Value) -> Result<Vec<Track>, CommandError> {
     Ok(tracks)
 }
 
+/// Ask the linked download server for matches. `None` when no server is linked (the caller
+/// then searches on this host).
+async fn forward_candidates(
+    host: &dyn crate::ReleaseDownloadHost,
+    track: &Value,
+    provider: &str,
+    request_id: Option<&str>,
+) -> Result<Option<Value>, CommandError> {
+    let linked = host
+        .linked_download("download_server_status", json!({}))
+        .await
+        .ok()
+        .and_then(|status| status["linked"].as_bool())
+        .unwrap_or(false);
+    if !linked {
+        return Ok(None);
+    }
+    let mut args = json!({"track": track, "source": provider});
+    if let Some(id) = request_id {
+        args["requestId"] = json!(id);
+    }
+    host.linked_download("find_server_candidates", args)
+        .await
+        .map(Some)
+}
+
+/// Turn `trackIds` (or one `trackId`) into the `tracks` rows the link carries, using the
+/// same id validation as get_track. Rows already given in `tracks` win.
+fn resolve_track_ids(ctx: &ServiceCtx, a: &mut Value) -> Result<(), CommandError> {
+    if a.get("tracks").is_some_and(|t| !t.is_null()) {
+        return Ok(());
+    }
+    let ids = if a.get("trackIds").is_some_and(|t| !t.is_null()) {
+        string_array(a, "trackIds", 500)?
+    } else if let Some(id) = optional_str_arg(a, "trackId", 512)? {
+        vec![id]
+    } else {
+        return Ok(());
+    };
+    let tracks = ids
+        .iter()
+        .map(|id| required_track(&ctx.store, id))
+        .collect::<Result<Vec<_>, _>>()?;
+    a["tracks"] = json!(tracks);
+    Ok(())
+}
+
 async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandError> {
     if ctx.downloads.destination() == "device" {
         if let Some(id) = optional_str_arg(&a, "playlistId", 300)? {
@@ -387,12 +455,8 @@ async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandEr
                 .store
                 .list_tracks("collection", Some(&id))
                 .map_err(CommandError::failed)?);
-        } else if a.get("trackIds").is_some() {
-            let tracks = string_array(&a, "trackIds", 500)?
-                .iter()
-                .map(|id| required_track(&ctx.store, id))
-                .collect::<Result<Vec<_>, _>>()?;
-            a["tracks"] = json!(tracks);
+        } else {
+            resolve_track_ids(ctx, &mut a)?;
         }
         let args = linked_metadata(&a)?;
         if dry_run_requested(&a)? {
@@ -405,6 +469,7 @@ async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandEr
             .linked_download("download_on_server", args)
             .await;
     }
+    resolve_track_ids(ctx, &mut a)?;
     let mut args = linked_metadata(&a)?;
     args["dryRun"] = json!(dry_run_requested(&a)?);
     let tracks = linked_tracks(&args)?;
@@ -426,6 +491,90 @@ async fn linked_start(ctx: &ServiceCtx, mut a: Value) -> Result<Value, CommandEr
     };
     let name = str_arg(&args, "name", 200)?;
     start_operation(ctx, &args, kind, name, tracks, None).await
+}
+
+#[cfg(test)]
+mod forward_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct Host {
+        linked: bool,
+        calls: Mutex<Vec<(&'static str, Value)>>,
+    }
+    impl crate::ReleaseDownloadHost for Host {
+        fn linked_download(
+            &self,
+            tool: &'static str,
+            args: Value,
+        ) -> futures_util::future::BoxFuture<'_, Result<Value, CommandError>> {
+            self.calls.lock().unwrap().push((tool, args));
+            let linked = self.linked;
+            Box::pin(async move {
+                Ok(match tool {
+                    "download_server_status" => json!({"linked": linked}),
+                    _ => json!({"items": [{"id": "from-the-server"}]}),
+                })
+            })
+        }
+        fn start_release_download(&self, _: &Value) -> Result<Value, CommandError> {
+            unreachable!()
+        }
+        fn start_local_playlist_download(&self, _: &Value) -> Result<Value, CommandError> {
+            unreachable!()
+        }
+        fn download_status(&self, _: &Value) -> Result<Value, CommandError> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linked_desktop_asks_the_download_server_and_an_unlinked_one_searches_locally() {
+        let track = json!({"artist": "A", "title": "T"});
+        let linked = Host {
+            linked: true,
+            calls: Mutex::new(vec![]),
+        };
+        let found = forward_candidates(&linked, &track, "slskd", Some("r1"))
+            .await
+            .unwrap();
+        assert_eq!(found.unwrap()["items"][0]["id"], "from-the-server");
+        let calls = linked.calls.lock().unwrap();
+        assert_eq!(calls[1].0, "find_server_candidates");
+        assert_eq!(
+            calls[1].1,
+            json!({"track": track, "source": "slskd", "requestId": "r1"})
+        );
+        drop(calls);
+        let unlinked = Host {
+            linked: false,
+            calls: Mutex::new(vec![]),
+        };
+        assert!(forward_candidates(&unlinked, &track, "slskd", None)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            unlinked.calls.lock().unwrap().len(),
+            1,
+            "only the status probe, no search"
+        );
+    }
+}
+
+#[test]
+fn unknown_source_names_the_accepted_values_and_clips_the_echo() {
+    assert_eq!(canonical_source("soulseek"), "slskd");
+    assert_eq!(canonical_source("youtube"), "youtube");
+    let long = "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11".repeat(4);
+    let message = unknown_source(&long, "source").to_string();
+    assert!(
+        message.contains("monochrome, slskd (or soulseek), youtube, soundcloud, bandcamp"),
+        "{message}"
+    );
+    assert!(message.contains("trackId"), "{message}");
+    assert!(message.contains("..."), "{message}");
+    assert!(message.len() < 300, "{message}");
 }
 
 #[test]
@@ -492,9 +641,7 @@ pub(super) fn call<'a>(
                         if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
                             .contains(&provider.as_str())
                         {
-                            return Err(CommandError::invalid_argument(format!(
-                                "{provider} is not a download source"
-                            )));
+                            return Err(unknown_source(provider, "providers"));
                         }
                     }
                     list
@@ -703,20 +850,63 @@ pub(super) fn call<'a>(
                 Ok(json!({"job": job_json(job), "destination": destination, "pickedBy": picked_by}))
             }
             "download_on_server" => linked_start(ctx, a).await,
+            "download_server_status" => {
+                // A desktop asks the link it holds; a standalone server is the download server.
+                if ctx.downloads.destination() == "device" {
+                    return Ok(match ctx.release_downloads.as_ref() {
+                        Some(host) => {
+                            host.linked_download("download_server_status", json!({}))
+                                .await?
+                        }
+                        None => json!({"linked": false, "reachable": false, "role": "device"}),
+                    });
+                }
+                Ok(json!({"linked": false, "reachable": true, "role": "server"}))
+            }
             "find_server_candidates" => {
-                let provider = str_arg(&a, "providerId", 32)?;
+                // `source` is the documented name; `providerId` stays as an alias. Both name the
+                // download SOURCE to search, never the track.
+                let named = match optional_str_arg(&a, "source", 64)? {
+                    Some(source) => source,
+                    None => str_arg(&a, "providerId", 64)?,
+                };
+                let provider = canonical_source(&named);
                 if !burrata_providers::source_fallback::DOWNLOAD_SOURCE_PROVIDERS
                     .contains(&provider.as_str())
                 {
-                    return Err(CommandError::invalid_argument(format!(
-                        "{provider} is not a download source"
-                    )));
+                    return Err(unknown_source(&named, "source"));
                 }
-                let row = a
-                    .get("track")
-                    .cloned()
-                    .ok_or_else(|| CommandError::invalid_argument("Give a track"))?;
+                let row = match a.get("track") {
+                    Some(row) if !row.is_null() => row.clone(),
+                    // A plain trackId: the same ids get_track accepts (library, search
+                    // result, MusicBrainz, Jellyfin), whatever their length.
+                    _ => match optional_str_arg(&a, "trackId", 512)? {
+                        Some(id) => json!(required_track(&ctx.store, &id)?),
+                        None => {
+                            return Err(CommandError::invalid_argument(
+                                "Give a track object or a trackId",
+                            ))
+                        }
+                    },
+                };
                 let metadata = linked_metadata(&json!({"kind": "track", "tracks": [row]}))?;
+                // A desktop with a paired download server asks that server, the same way
+                // download_on_server does; the server's own sources are the ones that matter.
+                let request_id = optional_str_arg(&a, "requestId", 64)?;
+                if ctx.downloads.destination() == "device" {
+                    if let Some(host) = ctx.release_downloads.as_deref() {
+                        if let Some(found) = forward_candidates(
+                            host,
+                            &metadata["tracks"][0],
+                            &provider,
+                            request_id.as_deref(),
+                        )
+                        .await?
+                        {
+                            return Ok(found);
+                        }
+                    }
+                }
                 let track = serde_json::to_value(
                     linked_tracks(&metadata)?
                         .into_iter()
@@ -725,10 +915,18 @@ pub(super) fn call<'a>(
                 )
                 .map_err(|e| CommandError::failed(e.to_string()))?;
                 let mut find = json!({"providerId": provider, "track": track});
-                if let Some(id) = optional_str_arg(&a, "requestId", 64)? {
+                if let Some(id) = &request_id {
                     find["requestId"] = json!(id);
                 }
-                let found = call(ctx, "find_download_candidates", find).await?;
+                let found = call(ctx, "find_download_candidates", find).await;
+                let found = match found {
+                    Err(error) if provider == "slskd" && ctx.downloads.destination() == "device" => {
+                        return Err(CommandError::failed(format!(
+                            "No download server linked, and this host has no Soulseek source ({error})"
+                        )))
+                    }
+                    other => other?,
+                };
                 let mut candidates = Vec::new();
                 for item in found["items"].as_array().into_iter().flatten() {
                     if let Ok(c) = serde_json::from_value::<Candidate>(item["candidate"].clone()) {

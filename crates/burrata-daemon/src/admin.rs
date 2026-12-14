@@ -19,15 +19,18 @@ use std::{
 };
 
 pub const TOKEN_HELP: &str = "USAGE:
-    burrata-daemon [--data-dir DIR] token create --tier read|control|manage|admin --name DEVICE [--out FILE] [--json]
+    burrata-daemon [--data-dir DIR] token create --access full|library|playback|downloads --name DEVICE [--out FILE] [--json]
     burrata-daemon [--data-dir DIR] token list [--json]
     burrata-daemon [--data-dir DIR] token revoke ID_OR_NAME
 
 create    mint a device token for a network client. The clear token is shown
-          once (or written 0600 to --out). Tiers: read; control (read + control);
-          manage (adds manage tools, only when the daemon has remoteManage);
-          admin (manage plus two-step remote deletions; mint it on this machine).
-list      show name, tier, created and last-used per token (never the secret)
+          once (or written 0600 to --out). --access picks what it may do:
+          full (Library, Playback, Downloads, Settings, Connections; settings
+          need the daemon's remoteManage), library (browse only), playback
+          (library and playback), downloads (download on the server only).
+          Fine switches (and Deleting, off by default) are set per device in the
+          app's Devices and Sharing list.
+list      show name, what each token may do, created and last-used (never the secret)
 revoke    remove a token by id or name; effective immediately on a running daemon
 ";
 
@@ -149,7 +152,7 @@ fn describe(info: &TokenInfo) -> String {
     format!(
         "{}\t{}\t{}\tcreated {}\t{}",
         info.id,
-        info.tier.as_str(),
+        crate::device_access::summary(&info.permissions, info.device_type),
         info.name,
         info.created_at.format("%Y-%m-%d %H:%M"),
         info.last_used_at
@@ -188,7 +191,9 @@ pub fn run_token_command(data_dir: &Path, args: &[String]) -> Result<String, Str
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--name" => name = Some(args.next().ok_or("--name needs a value")?.clone()),
-            "--tier" => tier = Some(args.next().ok_or("--tier needs a value")?.clone()),
+            "--tier" | "--access" => {
+                tier = Some(args.next().ok_or("--access needs a value")?.clone())
+            }
             "--out" => out = Some(args.next().ok_or("--out needs a value")?.clone()),
             "--json" => as_json = true,
             other if other.starts_with("--") => {
@@ -200,8 +205,16 @@ pub fn run_token_command(data_dir: &Path, args: &[String]) -> Result<String, Str
     match sub {
         "create" => {
             let name = name.ok_or("token create needs --name DEVICE")?;
-            let tier = tier.ok_or("token create needs --tier read|control|manage|admin")?;
-            let tier = Tier::parse(&tier).ok_or("--tier must be read, control, manage or admin")?;
+            let tier = tier.ok_or("token create needs --access full|library|playback|downloads")?;
+            // The access words are switch presets; the old tier words still work for scripts.
+            let tier = match tier.as_str() {
+                "full" => Tier::Manage,
+                "library" => Tier::Read,
+                "playback" => Tier::Control,
+                "downloads" => Tier::Downloads,
+                other => Tier::parse(other)
+                    .ok_or("--access must be full, library, playback or downloads")?,
+            };
             let (info, token) = match backend(data_dir)? {
                 Backend::Direct { store, .. } => store.create(&name, tier)?,
                 Backend::Daemon { base, token } => {
@@ -232,10 +245,10 @@ pub fn run_token_command(data_dir: &Path, args: &[String]) -> Result<String, Str
                 return Ok(value.to_string());
             }
             let head = format!(
-                "created token {} for {:?} (tier {})",
+                "created token {} for {:?} ({})",
                 info.id,
                 info.name,
-                info.tier.as_str()
+                crate::device_access::summary(&info.permissions, info.device_type)
             );
             Ok(if written {
                 format!("{head}\ntoken written to the --out file (owner-only)")

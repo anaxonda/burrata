@@ -1322,3 +1322,77 @@ async fn e2e_serve() {
     .ok();
     host.stop().await;
 }
+
+/// Settings, Connections, Deleting and Full access need the encrypted listener: an owner's own
+/// token is refused for every tool on the plain-HTTP listener, and an owner code cannot sign in there.
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_connections_deleting_and_full_access_are_refused_on_the_plain_listener() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let https = client(share_dir.path());
+    let owner = owner_token(&host, &https).await;
+    let plain = plain_base(&host).await;
+    let plain_client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let device = host.status()["clients"][0]["id"]
+        .as_str()
+        .unwrap_or("x")
+        .to_owned();
+    let attempts = [
+        ("update_settings", json!({})),
+        ("connect_jellyfin", json!({})),
+        ("save_connections", json!({})),
+        ("delete_track_file", json!({})),
+        (
+            "update_paired_device",
+            json!({"deviceId": device, "access": {"preset": "full"}}),
+        ),
+    ];
+    for (name, args) in attempts {
+        let response = plain_client
+            .post(format!("{plain}/v1/call"))
+            .bearer_auth(&owner)
+            .header("x-burrata-request", "1")
+            .header("origin", &plain)
+            .json(&json!({"name": name, "arguments": args}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap_or(Value::Null);
+        assert!(
+            status >= 400 && body.get("result").is_none(),
+            "{name} over plain HTTP must be refused: {status} {body}"
+        );
+    }
+    // The same call over HTTPS is the owner's own and reaches the tool (the tool then answers for itself).
+    let over_https = https
+        .post(format!("{}/v1/call", base(&host)))
+        .bearer_auth(&owner)
+        .json(&json!({"name": "get_settings", "arguments": {}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(over_https.status(), 200);
+    // An owner code cannot start a browser session on the plain listener.
+    let code = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap()["code"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, cookie) = Guest::new(plain.clone())
+        .join(&code, "owner on plain")
+        .await;
+    assert!(status >= 400 && cookie.is_empty(), "{status}");
+    host.stop().await;
+    source.shutdown().await;
+}

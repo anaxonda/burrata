@@ -247,6 +247,20 @@ fn fail(message: impl Into<String>) -> CommandError {
     CommandError::failed(message)
 }
 
+/// Run a short blocking store call from async code without pinning a worker: on
+/// a multi-thread runtime the worker's queue moves to another thread while it
+/// waits on the store's writer lock (a sync batch holds that for seconds), so a
+/// small runtime keeps accepting and answering connections.
+fn inline<T>(work: impl FnOnce() -> T) -> T {
+    let multi = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
+}
+
 /// Run store work on the blocking pool. Store calls hold a SQLite connection
 /// for as long as a batch takes; on an async worker they starve the accept
 /// path of a small runtime (an Android daemon has two workers).
@@ -1640,14 +1654,16 @@ impl DeviceSyncService {
 
     async fn peer_exchange(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
-        self.require_link_owner(caller, &id)?;
-        if self.store.sync_device_removed(&id).map_err(fail)? {
-            self.stop_link(&id, "this device was removed from the sync group");
-            return Err(fail(
-                "device sync link is not active: this device was removed from the group",
-            ));
-        }
-        let link = self.link(&id)?;
+        let link = inline(|| -> Result<SyncPeer, CommandError> {
+            self.require_link_owner(caller, &id)?;
+            if self.store.sync_device_removed(&id).map_err(fail)? {
+                self.stop_link(&id, "this device was removed from the sync group");
+                return Err(fail(
+                    "device sync link is not active: this device was removed from the group",
+                ));
+            }
+            self.link(&id)
+        })?;
         let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
             serde_json::from_value(a["ops"].clone())
                 .map_err(|_| CommandError::invalid_argument("bad ops"))?;
@@ -1661,12 +1677,15 @@ impl DeviceSyncService {
         // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
+        let began = Instant::now();
         let _gate = self.gate.lock().await;
+        let gate_wait = began.elapsed();
         let categories = link.categories.clone();
         let outcome = on_store(&self.store, move |s| {
             s.sync_apply_with(&ops, &categories, first)
         })
         .await?;
+        let applied = began.elapsed();
         {
             let (id, peer_vv) = (id.clone(), peer_vv.clone());
             on_store(&self.store, move |s| {
@@ -1674,10 +1693,12 @@ impl DeviceSyncService {
             })
             .await?;
         }
-        self.note_skew(&id, outcome.skewed > 0);
+        inline(|| self.note_skew(&id, outcome.skewed > 0));
         if first {
-            self.apply_removals();
-            let _ = self.publish_device();
+            inline(|| {
+                self.apply_removals();
+                let _ = self.publish_device();
+            });
             on_store(&self.store, |s| s.sync_collect()).await?;
         }
         let categories = link.categories.clone();
@@ -1687,6 +1708,12 @@ impl DeviceSyncService {
         })
         .await?;
         self.note_progress(&id, ops_in, out.len(), None);
+        if began.elapsed() > Duration::from_secs(10) {
+            eprintln!(
+                "device sync: served an exchange of {ops_in} ops in {:?} (waited {gate_wait:?} for the gate, applied by {applied:?})",
+                began.elapsed()
+            );
+        }
         Ok(json!({"vv": vv, "ops": out, "more": more}))
     }
 
@@ -2232,6 +2259,7 @@ impl DeviceSyncService {
             if round > 0 && !older_peer {
                 message["continue"] = json!(true);
             }
+            let called = Instant::now();
             let reply = match client.call_tool("device_sync_peer", message.clone()).await {
                 // A peer from before `continue` refuses the unknown field: repeat without it.
                 Err(error)
@@ -2244,8 +2272,21 @@ impl DeviceSyncService {
                         .await
                         .map_err(remote_error)?
                 }
-                other => other.map_err(remote_error)?,
+                other => other.map_err(|error| {
+                    eprintln!(
+                        "device sync: exchange call (round {round}, {ops_sent} ops sent) failed after {:?}: {error}",
+                        called.elapsed()
+                    );
+                    remote_error(error)
+                })?,
             };
+            if called.elapsed() > Duration::from_secs(10) {
+                eprintln!(
+                    "device sync: exchange call (round {round}, {} ops sent) took {:?}",
+                    ops_sent,
+                    called.elapsed()
+                );
+            }
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             self.note_progress(&link.peer_id, incoming.len(), ops_sent, None);
@@ -2265,7 +2306,7 @@ impl DeviceSyncService {
                 })
                 .await?;
             }
-            self.note_skew(&link.peer_id, outcome.skewed > 0);
+            inline(|| self.note_skew(&link.peer_id, outcome.skewed > 0));
             if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
             }
@@ -2287,9 +2328,11 @@ impl DeviceSyncService {
     /// Publish this device, seal secrets for new devices, open ones sealed for
     /// this device, and drop acknowledged tombstones.
     async fn after_exchange(&self) {
-        self.sweep_admissions();
-        self.apply_removals();
-        let _ = self.publish_device();
+        inline(|| {
+            self.sweep_admissions();
+            self.apply_removals();
+            let _ = self.publish_device();
+        });
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
         let _ = on_store(&self.store, |s| {

@@ -73,7 +73,7 @@ describe("Devices and Sharing", () => {
     await settle();
     const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
     expect(rows).toEqual([
-      ["Phone", "Syncing · Can control this"],
+      ["Phone", "Syncing · Can play music here"],
       ["Studio server", "Remote · Syncing"],
       ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],
@@ -88,7 +88,7 @@ describe("Devices and Sharing", () => {
     await settle();
     click(menuItem(rowOf(target, "Tablet"), "Allow it to control playback here").querySelector("input"));
     await settle();
-    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", control: true });
+    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", access: { permissions: { playback: "full" } } });
     // A read-only device cannot be given sync; a control one can be switched off.
     expect(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input")!.disabled).toBe(true);
     click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
@@ -193,7 +193,7 @@ describe("Devices and Sharing", () => {
     click(question.querySelector("button"));
     await settle();
     // Control defaults to on: the read-only device is switched to control. Sync stays off unless chosen.
-    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", control: true });
+    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", access: { permissions: { playback: "full" } } });
     expect(calls.some((c) => c.command === "set_device_sync_access")).toBe(false);
   });
 
@@ -359,5 +359,39 @@ describe("Devices and Sharing", () => {
     click([...document.querySelectorAll("[data-testid=tailnet-name] button")].find((b) => b.textContent === "Add")!);
     await settle();
     expect(calls.filter((c) => c.command === "link_server").slice(-1)[0].args).toMatchObject({ kind: "device", tailnet: "studio" });
+  });
+
+  const access = (deviceType: string, summary: string, extra: Record<string, unknown> = {}) => ({
+    deviceType,
+    summary,
+    permissions: { library: { mode: "all" }, editPlaylists: { mode: "none" }, playback: "full", ...extra },
+    available: { library: true, playback: true, downloads: true, syncLibrary: deviceType !== "browser", syncConnections: deviceType !== "browser", settings: true, connections: true, delete: true },
+  });
+
+  it("a device shows its switches summary, not a level, and the menu has grouped switches only for what its kind can hold", async () => {
+    const app = { id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("app", "Full access") };
+    const browser = { id: "8", name: "Firefox on Android", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("browser", "Library · Playback") };
+    standard({ get_network_share: () => ({ ...base, clients: [app, browser] }) });
+    const target = render();
+    await settle();
+    expect(text(rowOf(target, "Pixel").querySelector("[data-testid=device-status]"))).toBe("Full access");
+    expect(text(rowOf(target, "Firefox on Android").querySelector("[data-testid=device-status]"))).toBe("Library · Playback");
+    expect(target.textContent).not.toMatch(/\b(read|control|manage|admin) tier\b/i);
+    click(rowOf(target, "Pixel").querySelector("[aria-haspopup=true]"));
+    await settle();
+    const groups = [...rowOf(target, "Pixel").querySelectorAll("fieldset legend")].map((l) => l.textContent);
+    expect(groups).toEqual(["Library", "Playback", "Sync", "Downloads", "Settings and connections", "Deleting"]);
+    // A web browser has no Sync group, only a line saying so; the switches write the shared permissions.
+    click(rowOf(target, "Firefox on Android").querySelector("[aria-haspopup=true]"));
+    await settle();
+    const browserRow = rowOf(target, "Firefox on Android");
+    expect([...browserRow.querySelectorAll("fieldset legend")].map((l) => l.textContent)).not.toContain("Sync");
+    expect(browserRow.querySelector("[data-testid=access-no-sync]")).not.toBeNull();
+    click([...browserRow.querySelectorAll("label")].find((l) => l.textContent?.includes("Delete things"))!.querySelector("input"));
+    await settle();
+    expect(calls.filter((c) => c.command === "update_paired_device").slice(-1)[0].args).toEqual({ deviceId: "8", access: { permissions: { delete: true } } });
+    click(browserRow.querySelector("[data-testid=access-full]"));
+    await settle();
+    expect(calls.filter((c) => c.command === "update_paired_device").slice(-1)[0].args).toEqual({ deviceId: "8", access: { preset: "full" } });
   });
 });

@@ -76,9 +76,9 @@ impl DaemonService {
     }
 
     pub fn permissions(&self) -> Result<Permissions, CommandError> {
-        self.ctx
-            .store
-            .get_json_preference(PERMISSIONS_KEY)
+        // Runs on request workers: a busy store (a large sync holding every
+        // connection) must not pin one, so hand the worker's queue to another.
+        crate::off_worker(|| self.ctx.store.get_json_preference(PERMISSIONS_KEY))
             .map_err(CommandError::failed)?
             .map(serde_json::from_value)
             .transpose()
@@ -309,12 +309,15 @@ impl Handler for DaemonService {
                 | "get_my_permissions"
                 | "set_guest_access"
                 | "give_guest_lasting_access"
+                | "rename_this_device"
                 | "request_device_sync_access" => {
                     let device_tool = matches!(
                         spec.name.as_str(),
                         "request_device_sync_access"
+                            | "rename_this_device"
                             | "set_device_sync_access"
                             | "update_paired_device"
+                            | "get_my_permissions"
                             | "revoke_paired_device"
                     );
                     let control = self
