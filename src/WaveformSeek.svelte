@@ -189,7 +189,7 @@
   .detection-marker{position:absolute;z-index:1;top:0;height:3px;min-width:2px;opacity:.9;pointer-events:none}
   .bookmark-marker{position:absolute;z-index:3;top:0;bottom:0;width:7px;min-width:0;min-height:0;margin:0 0 0 -3.5px;padding:0;border:0;background:linear-gradient(var(--accent,#71bda2) 0 8px,color-mix(in srgb,var(--accent,#71bda2) 55%,transparent) 8px) center/2px 100% no-repeat;cursor:pointer}
   .bookmark-marker::before{content:"";position:absolute;top:0;left:0;width:7px;height:7px;border-radius:0 0 50% 50%;background:var(--accent,#71bda2)}
-  .bookmark-cluster{width:auto;min-width:18px;top:0;bottom:auto;height:16px;padding:0 4px;font-size:.62rem;line-height:16px;color:var(--bg,#101311);background:var(--accent,#71bda2);border-radius:8px}
+  .bookmark-cluster{width:auto;min-width:18px;top:0;bottom:auto;height:16px;padding:0 4px;font-size:.62rem;line-height:16px;color:var(--accent-ink);background:var(--accent,#71bda2);border-radius:8px}
   .bookmark-marker:hover::before,.bookmark-marker:focus-visible::before{background:var(--text,#eef5f0)}
   .bookmark-marker:focus-visible{outline:none}
   .bookmark-marker:disabled{cursor:default;opacity:.6}
