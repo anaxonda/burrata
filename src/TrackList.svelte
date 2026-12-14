@@ -30,6 +30,9 @@
   import { trackProviderCount } from "./lib/provider-counts";
   import { rowWindow } from "./lib/table";
   import { invertSelection } from "./lib/selection";
+  import SelectionBar from "./SelectionBar.svelte";
+  import ActionMenu from "./ActionMenu.svelte";
+  import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS, type TrackActionId } from "./lib/track-actions";
   import { playlistPosition } from "./lib/source-position";
   import { playlistDropIndex } from "./lib/playlist-reorder";
   import { touchGestures } from "./lib/touch-gestures";
@@ -58,7 +61,7 @@
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
     tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
-    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
+    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -89,6 +92,8 @@
     onRowSelect?: (track: Track, event: MouseEvent, index: number) => void;
     onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
     onQueueSelected?: (tracks: Track[]) => void | Promise<void>;
+    /** Playlists and the queue only: remove the selected rows from this list. */
+    onRemoveSelected?: (tracks: Track[]) => void | Promise<void>;
     /** Phone multi-select: batch actions the list cannot do itself with the per-row callbacks. */
     onSelectionAction?: (action: "playlist" | "download" | "like" | "remove", tracks: Track[]) => void | Promise<void>;
     /** Invert parent-controlled selection within the currently listed track occurrences. */
@@ -292,10 +297,61 @@
     next.splice(insertBefore < 0 ? next.length : insertBefore, 0, key);
     selectedForPlaylist = next;
   }
+  // Anchor for Shift+click range selection: the last row clicked in selection mode.
+  let selectionAnchorKey: string | null = null;
+  /** Shift = range from the anchor (added to the selection), Ctrl/Cmd = toggle. Returns true when it handled the click. */
+  function selectWithModifiers(key: string, event: MouseEvent): boolean {
+    const target = event.target as HTMLElement | null;
+    // With the mouse, Shift/Ctrl/Cmd+click enters selection mode directly and selects that row (it is also the anchor).
+    if (!showSelection && onAddSelectedToPlaylist && !onSelect && controlledSelectionMode === undefined && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+      selectionMode = true; selectedForPlaylist = [key]; selectionAnchorKey = key; return true;
+    }
+    if (!showSelection || !onAddSelectedToPlaylist || onSelect) { selectionAnchorKey = key; return false; }
+    const at = visibleSelectionPositionByKey.get(key);
+    const from = selectionAnchorKey === null ? undefined : visibleSelectionPositionByKey.get(selectionAnchorKey);
+    if (event.shiftKey && at !== undefined && from !== undefined) {
+      const keys = selectionKeys ?? defaultVisibleKeys;
+      const range = displayRows.slice(Math.min(at, from), Math.max(at, from) + 1)
+        .flatMap(row => row.kind === "track" && keys[row.trackIndex] !== undefined ? [keys[row.trackIndex]!] : []);
+      const merged = new Set([...selectedForPlaylist, ...range]);
+      selectedForPlaylist = displayRows.flatMap(row => row.kind === "track" && keys[row.trackIndex] !== undefined && merged.has(keys[row.trackIndex]!) ? [keys[row.trackIndex]!] : []);
+      return true;
+    }
+    selectionAnchorKey = key;
+    if ((event.ctrlKey || event.metaKey) && target && !target.closest("input")) { togglePlaylistSelection(key); return true; }
+    return false;
+  }
   function selectAllPlaylistRows() {
     const keys = selectionKeys ?? defaultVisibleKeys;
     selectedForPlaylist = displayRows.flatMap(row => row.kind === "track" && keys[row.trackIndex] !== undefined ? [keys[row.trackIndex]!] : []);
   }
+  function orderedSelectedTracks(): Track[] {
+    const keys = [...selectedForPlaylist].sort((a, b) =>
+      (visibleSelectionPositionByKey.get(a) ?? Number.MAX_SAFE_INTEGER) - (visibleSelectionPositionByKey.get(b) ?? Number.MAX_SAFE_INTEGER));
+    return keys.flatMap(key => selectedPlaylistTrackByKey.has(key) ? [selectedPlaylistTrackByKey.get(key)!] : []);
+  }
+  async function eachSelected(callback: ((track: Track) => void | Promise<void>) | undefined, tracksInOrder = orderedSelectedTracks()) {
+    if (!callback) return;
+    try { for (const track of tracksInOrder) await callback(track); }
+    catch (failure) { queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
+  }
+  /** Handlers for the shared selection action list: the bar and the multi-selection menu both use this. */
+  const selectionActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    if (!onAddSelectedToPlaylist) return actions;
+    if (onPlay) actions.play = () => { const sel = orderedSelectedTracks(); if (sel.length) return onPlay(sel[0]!, sel, 0); };
+    if (onNext) actions.next = () => eachSelected(onNext, orderedSelectedTracks().reverse());
+    if (onQueueSelected) actions.queue = () => queueSelectedTracks();
+    else if (onQueue) actions.queue = () => eachSelected(onQueue);
+    actions.playlist = () => { const sel = orderedSelectedTracks(); if (sel.length) return onAddSelectedToPlaylist(sel); };
+    if (onFavorite) actions.like = () => eachSelected(onFavorite, orderedSelectedTracks().filter(track => !(favoriteMembership?.(track) ?? track.favorite)));
+    if (onDownload) actions.download = () => eachSelected(onDownload);
+    actions.selectAll = () => selectAllPlaylistRows();
+    actions.invert = () => { if (onInvertSelection) onInvertSelection(selectionScopeKeys, selectionScopeTracks); else selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist); };
+    if (onRemoveSelected) actions.remove = () => { const sel = orderedSelectedTracks(); if (sel.length) return onRemoveSelected(sel); };
+    return actions;
+  });
+  let multiMenu = $state<{ anchor: { x: number; y: number } } | null>(null);
   async function queueSelectedTracks() {
     if (!onQueueSelected || !selectedPlaylistTracks.length) return;
     const request = ++queueSelectedRequest;
@@ -306,6 +362,12 @@
     try { await onQueueSelected(selected); }
     catch (failure) { if (request === queueSelectedRequest) queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
   }
+  $effect(() => {
+    if (!showSelection || controlledSelectionMode !== undefined) return;
+    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) cancelPlaylistSelection(); };
+    window.addEventListener("keydown", leave);
+    return () => window.removeEventListener("keydown", leave);
+  });
   function cancelPlaylistSelection() {
     selectedForPlaylist = [];
     selectionMode = false;
@@ -335,6 +397,10 @@
       const index = Number(row.dataset.trackIndex);
       const track = tracks[index];
       if (!track || !Number.isInteger(index)) return;
+      // Shift/Ctrl/Cmd+click is a mouse gesture at any width: it starts selecting instead of playing.
+      if (phoneRows && !showSelection && onAddSelectedToPlaylist && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+        selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); return;
+      }
       if (phoneRows && !showSelection && !(showUpcomingAvailability && isUpcomingYouTubeUpload(track))) { onPlay?.(track, tracks, index); return; }
       onRowSelect?.(track, event, index);
     };
@@ -444,6 +510,12 @@
   }
   function openActions(track: Track, index: number, event: MouseEvent) {
     event.preventDefault(); event.stopPropagation();
+    // A row inside a multi-selection opens the menu for the whole selection; a row outside it acts on itself only.
+    if (showSelection && onAddSelectedToPlaylist && selectedForPlaylist.length > 1 && selectedForPlaylist.includes(selectionKey(track, index))) {
+      const box = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect();
+      multiMenu = { anchor: box ? { x: box.right, y: box.bottom } : { x: event.clientX, y: event.clientY } };
+      return;
+    }
     if (onContext) { onContext(track, event); return; }
     const bounds = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = {track, index, event, anchor: bounds ? {x: bounds.right, y: bounds.bottom} : {x: event.clientX, y: event.clientY}};
@@ -500,13 +572,14 @@
 {#if sourceOpenFailure}<p role="alert">{sourceOpenFailure}</p>{/if}
 {#if onAddSelectedToPlaylist || (onSelect && controlledSelectionMode === undefined) || (onInvertSelection && showSelection)}<div class="playlist-selection-actions" role="group" aria-label="Track selection" bind:this={selectionToolbar}>
   {#if showSelection}
-    <span>{onAddSelectedToPlaylist ? (selectedPlaylistTracks.length ? `${selectedPlaylistTracks.length} tracks selected` : `${tracks.length} visible tracks`) : `${selectedTrackIds.length} tracks selected`}</span>
-    {#if onAddSelectedToPlaylist}<button type="button" onclick={selectAllPlaylistRows} disabled={!tracks.length}>Select visible</button>{/if}
-    {#if onInvertSelection || onAddSelectedToPlaylist}<button type="button" class="invert-selection" disabled={!selectionScopeKeys.length} onclick={() => onInvertSelection ? onInvertSelection(selectionScopeKeys, selectionScopeTracks) : selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist)}>Invert selection</button>{/if}
-    {#if selectedPlaylistTracks.length}<button type="button" onclick={() => { selectedForPlaylist = []; queueSelectedError = ""; queueSelectedRequest++; }}>Clear selection</button>{#if onAddSelectedToPlaylist}<button type="button" class="add-selected" onclick={() => void onAddSelectedToPlaylist?.(selectedPlaylistTracks)}>Add selected to playlist</button>{/if}{/if}
-    {#if onQueueSelected}<button type="button" class="queue-selected" disabled={!selectedPlaylistTracks.length} onclick={() => void queueSelectedTracks()}>Queue selected</button>{/if}
+    {#if onAddSelectedToPlaylist}
+      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
+    {:else}
+      <span>{selectedTrackIds.length} tracks selected</span>
+      {#if onInvertSelection}<button type="button" class="invert-selection" disabled={!selectionScopeKeys.length} onclick={() => onInvertSelection(selectionScopeKeys, selectionScopeTracks)}>Invert selection</button>{/if}
+      {#if controlledSelectionMode === undefined}<button type="button" class="cancel-selection" onclick={cancelPlaylistSelection}>Cancel</button>{/if}
+    {/if}
     {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
-    {#if controlledSelectionMode === undefined}<button type="button" class="cancel-selection" onclick={cancelPlaylistSelection}>Cancel</button>{/if}
   {:else if !hideSelectStart}
     <button type="button" class="start-selection" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
   {/if}
@@ -558,8 +631,8 @@
     {@const availabilityLabel = trackAvailabilityLabel(track, Boolean(playingTrack && current && !buffering && !failed && (playingFromStream ?? (!playingTrack.localPath || playingTrack.localAvailability === "missing"))))}
     {@const rowSelectionKey = selectionKey(track, index)}
     {@const selectedOccurrence = selectedTrackIds.includes(track.id) || selectedTrackIds.includes(rowSelectionKey) || selectedForPlaylist.includes(rowSelectionKey) || (!showSelection && selectedTrackId === track.id)}
-    <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence || phoneSelKeys.has(rowSelectionKey)} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => openActions(track, index, event)} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
-      {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) onSelect(track, event, index); }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
+    <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence || phoneSelKeys.has(rowSelectionKey)} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => { if ((event as PointerEvent).pointerType === "touch") { event.preventDefault(); return; } openActions(track, index, event); }} onmousedown={(event) => { if (showSelection && event.shiftKey) event.preventDefault(); }} onclick={(event) => { const t = event.target as HTMLElement; if ((showSelection || onAddSelectedToPlaylist) && (event.shiftKey || event.ctrlKey || event.metaKey) && !t.closest("input,button,a,select")) selectWithModifiers(rowSelectionKey, event); }} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
+      {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) { onSelect(track, event, index); return; } if (event.shiftKey && selectWithModifiers(rowSelectionKey, event)) { event.preventDefault(); return; } selectionAnchorKey = rowSelectionKey; }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
       {#if canReorderPlaylist && showSelection}<button type="button" class="playlist-reorder-handle" draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
       {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶{/if}</button>{/if}{#if presentation === "playlist"}{@render playbackStatus()}{/if}</div>{/if}
       <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track)} artworkLookup={trackArtworkLookup(track)} /></span>
@@ -643,6 +716,13 @@
 {/if}
 </div>
 
+{#if multiMenu}
+  <ActionMenu class="track-menu" label={`Actions for ${selectedForPlaylist.length} tracks`} title={`${selectedForPlaylist.length} tracks`} closeLabel="Close track actions" anchor={multiMenu.anchor} onClose={() => multiMenu = null}>
+    {#each [...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS] as id (id)}{#if selectionActions[id] && id !== "selectAll"}
+      <button type="button" onclick={() => { const run = selectionActions[id]; multiMenu = null; void run?.(); }}>{TRACK_ACTIONS.find(action => action.id === id)?.label}</button>
+    {/if}{/each}
+  </ActionMenu>
+{/if}
 {#if menu}
   {@const selected = menu}
   <TrackMenu {queueOnly} track={selected.track} anchor={selected.anchor} onClose={() => menu = null}

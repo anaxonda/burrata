@@ -142,7 +142,9 @@ pub fn release_arg(a: &Value) -> Result<ArtistReleaseRef, CommandError> {
     Ok(release)
 }
 pub fn cursor_arg(a: &Value) -> Result<Option<&str>, CommandError> {
+    // A first page sends `"cursor": null` (the page has no cursor yet); that is the same as no cursor.
     a.get("cursor")
+        .filter(|value| !value.is_null())
         .map(|value| {
             value.as_str().filter(|s| s.len() <= 100).ok_or_else(|| {
                 CommandError::invalid_argument("cursor must be a string of at most 100 characters")
@@ -155,6 +157,14 @@ pub fn cursor_arg(a: &Value) -> Result<Option<&str>, CommandError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_null_cursor_means_the_first_page() {
+        assert_eq!(cursor_arg(&json!({})).unwrap(), None);
+        assert_eq!(cursor_arg(&json!({"cursor": null})).unwrap(), None);
+        assert_eq!(cursor_arg(&json!({"cursor": "abc"})).unwrap(), Some("abc"));
+        assert!(cursor_arg(&json!({"cursor": 5})).is_err());
+    }
 
     #[test]
     fn malformed_arguments_are_rejected_with_the_contract_messages() {

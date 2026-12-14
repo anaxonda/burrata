@@ -2295,7 +2295,7 @@
           {@const ref = activeTopRef}
           {@const cursor = activeTopPage.nextCursor}
           {#if activeTopPage.error}
-            <p class="muted">Unavailable right now · <button onclick={() => void loadTopPage(ref, cursor)}>Retry</button></p>
+            <p class="muted">{activeTopPage.error === "Unavailable right now" || !activeTopPage.error ? "Unavailable right now" : `Unavailable right now: ${activeTopPage.error}`} · <button onclick={() => void loadTopPage(ref, cursor)}>Retry</button></p>
           {:else}
             <button use:autoPage={{key:`${artistCatalogKey(ref)}:${cursor}`,enabled:!restoringNavigationSnapshot,onMore:()=>loadTopPage(ref,cursor)}} onclick={() => void loadTopPage(ref, cursor)}>Load more top tracks</button>
           {/if}
