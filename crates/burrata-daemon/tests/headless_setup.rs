@@ -32,7 +32,14 @@ async fn a_headless_daemon_sets_a_validated_music_directory() {
     let (daemon, dir) = daemon(|config| config.remote_manage = true).await;
     let base = format!("http://{}", daemon.addr);
     let token = daemon.tokens.full.clone();
-    let music = dir.path().join("music");
+    // A fresh headless daemon has no folder picker: it starts with a working default
+    // under its data directory instead of refusing every download.
+    let default = daemon.service.ctx.store.settings().unwrap().music_directory;
+    assert!(
+        default.ends_with("/music") && std::path::Path::new(&default).is_dir(),
+        "{default}"
+    );
+    let music = dir.path().join("chosen-library");
     std::fs::create_dir_all(&music).unwrap();
     let canonical = std::fs::canonicalize(&music).unwrap();
 
@@ -44,14 +51,11 @@ async fn a_headless_daemon_sets_a_validated_music_directory() {
     )
     .await;
     assert_eq!(dry["isError"], false, "{dry}");
-    assert!(daemon
-        .service
-        .ctx
-        .store
-        .settings()
-        .unwrap()
-        .music_directory
-        .is_empty());
+    assert_eq!(
+        daemon.service.ctx.store.settings().unwrap().music_directory,
+        default,
+        "a dry run changes nothing"
+    );
 
     let set = call(
         &base,

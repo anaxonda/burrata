@@ -1175,6 +1175,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .map_err(|e| e.to_string())?;
         }
     }
+    if config.default_music_directory.is_none() && settings.music_directory.trim().is_empty() {
+        // A headless host has no folder picker: give it a working default under its data
+        // directory instead of refusing every download, and say so.
+        let default_dir = data_dir.join("music");
+        std::fs::create_dir_all(&default_dir)
+            .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
+        let resolved = std::fs::canonicalize(&default_dir)
+            .map_err(|e| format!("cannot resolve {}: {e}", default_dir.display()))?;
+        settings.music_directory = resolved.to_string_lossy().into_owned();
+        service
+            .ctx
+            .store
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "burrata-daemon: no music directory was set; downloads go to {} until you choose another (set it in Settings or with the set_settings tool)",
+            resolved.display()
+        );
+    }
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
     burrata_providers::verification_staging::inventory_interrupted(
         &service.ctx.store,
