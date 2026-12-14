@@ -474,33 +474,73 @@ describe("Share on network settings", () => {
     } finally { destroy?.(); destroy = undefined; vi.useRealTimers(); }
   });
 
-  it("shows only the switch, Pair and Party by default; everything technical is under one collapsed Advanced", async () => {
+  it("keeps device, guest and party actions outside the collapsed Advanced panel", async () => {
+    const guestLink = "https://burrata.example/#guest";
+    const partyLink = "https://burrata.example/#party=ABCDEFGH";
     handlers = {
       get_network_share: () => ({ ...ready, plainHttp: { enabled: false, reason: "no local network address was found" }, plainHttpEnabled: true }),
-      get_party: () => ({ active: true, settings: { allowPlayNext: true, skipMode: "off", voteThreshold: null, queueLimit: 5, rateLimitSeconds: 30, explicitFilter: false, autoStart: false, shareLibrary: false }, guests: [] }),
+      get_guest_access: () => ({ policy: null, guests: [], link: guestLink, qrSvg: "<svg></svg>", admission: null }),
+      list_collections: () => [],
+      get_party: () => ({
+        active: true,
+        settings: { allowPlayNext: true, skipMode: "off", voteThreshold: null, queueLimit: 5, rateLimitSeconds: 30, explicitFilter: false, autoStart: false, shareLibrary: false },
+        guests: [],
+        link: { link: partyLink, qrSvg: "<svg></svg>", expiresAt: Math.floor(Date.now() / 1000) + 600 },
+      }),
     };
     const target = render(NetworkShareSettings);
     await settle();
     const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
-    // Every collapsible other than Advanced itself sits inside it.
-    expect([...target.querySelectorAll("details")].filter((node) => node !== advanced && !advanced.contains(node))).toHaveLength(0);
+    const permissions = target.querySelector<HTMLDetailsElement>("[data-testid=guest-defaults]")!;
     expect(advanced.open).toBe(false);
-    const outside = (selector: string) => [...target.querySelectorAll(selector)].filter((node) => !advanced.contains(node));
-    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(["⋯", "+ Add a device", "Guest QR & link", "Show party screen (QR + now playing for a TV)", "End party"]);
+    expect(permissions.open).toBe(false);
+    expect(permissions.querySelector("summary")?.textContent).toBe("Guest permissions");
+    const outside = (selector: string) => [...target.querySelectorAll<HTMLElement>(selector)]
+      .filter((node) => !node.closest("details:not([open])"));
+    expect(outside("button").map((b) => b.textContent?.trim())).toEqual([
+      "⋯", "+ Add a device", "Guest QR & link", "Party QR & link",
+      "Show party screen (QR + now playing for a TV)", "End party",
+    ]);
     expect(outside("input")).toHaveLength(2);
     expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
     expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();
     expect(advanced.querySelector("[data-testid=plain-http-problem]")).not.toBeNull();
     const visible = target.cloneNode(true) as HTMLElement;
-    visible.querySelector("[data-testid=share-advanced]")!.remove();
+    for (const closed of visible.querySelectorAll("details:not([open])")) closed.remove();
     expect(visible.textContent).not.toMatch(/fingerprint|certificate|tailnet|HTTPS|port\b/i);
+
+    outside("button").find((button) => button.textContent?.trim() === "Guest QR & link")!.click();
+    await settle();
+    expect(target.querySelector('[aria-labelledby="guest-link-title"] a')?.getAttribute("href")).toBe(guestLink);
+    expect(calls.some(({ command }) => command === "set_guest_access")).toBe(false);
+    target.querySelector<HTMLButtonElement>('[aria-labelledby="guest-link-title"] [aria-label="Close"]')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-qr]")!.click();
+    await settle();
+    expect(target.querySelector("[data-testid=share-link]")?.textContent).toBe(partyLink);
   });
-  it("offers Start party before a party exists", async () => {
-    handlers = { get_network_share: () => ready, get_party: () => ({ active: false, settings: {} }) };
+  it("offers Start a party and opens its QR once the party starts", async () => {
+    let active = false;
+    const link = {
+      link: "https://burrata.example/#party=ABCDEFGH",
+      qrSvg: "<svg></svg>",
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    };
+    handlers = {
+      get_network_share: () => ready,
+      get_party: () => ({ active, settings: {}, link: active ? link : null }),
+      party_start: () => { active = true; return { active, link }; },
+    };
     const target = render(NetworkShareSettings);
     await settle();
-    expect(target.querySelector("[data-testid=party-start]")!.textContent).toBe("Start party");
+    const start = target.querySelector<HTMLButtonElement>("[data-testid=party-start]")!;
+    expect(start.textContent).toBe("Start a party");
     expect(target.querySelector("[data-testid=party-end]")).toBeNull();
+    start.click();
+    await settle();
+    expect(calls.filter(({ command }) => command === "party_start")).toHaveLength(1);
+    expect(target.querySelector("[data-testid=share-link]")?.textContent).toBe(link.link);
+    expect(target.querySelector("[data-testid=party-end]")?.textContent).toBe("End party");
   });
   it("Pair opens one QR and one numeric code", async () => {
     handlers = {
