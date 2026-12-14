@@ -35,6 +35,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "download_loaded_local_playlist",
   "download_on_server",
   "download_playlist",
+  "download_server_status",
   "explain_playback_failure",
   "export_lyrics",
   "export_mixxx_playlist",

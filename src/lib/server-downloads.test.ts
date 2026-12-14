@@ -80,6 +80,16 @@ describe("calls to the server's download tools", () => {
     expect(http.callTool).toHaveBeenLastCalledWith("enqueue_download", { trackId: "local:1", destination: "server", auto: true });
   });
 
+  it("dispatches a chosen Soulseek file to the server with that exact candidate", async () => {
+    const http = connect(() => ({ job: { id: "j", destination: "server" } }));
+    const candidate = { id: "slskd:peer/a.flac", provider: "slskd", source: { kind: "soulseek", username: "peer", filename: "a.flac" } } as never;
+    await enqueueOnServer(track, { candidate });
+    const [tool, args = {}] = http.callTool.mock.calls[http.callTool.mock.calls.length - 1]!;
+    expect(tool).toBe("enqueue_download");
+    expect(args).toMatchObject({ trackId: "local:1", destination: "server", candidate });
+    expect(args).not.toHaveProperty("auto");
+  });
+
   it("starts an album operation with a fresh operation id", async () => {
     const http = connect(() => ({ operationId: "o", kind: "album", name: "Alb", state: "matching" }));
     await downloadAlbumOnServer([{ id: "a" }, { id: "b" }], { name: "Alb" });

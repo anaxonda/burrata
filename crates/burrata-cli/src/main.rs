@@ -990,6 +990,8 @@ data commands (read-only):
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
+  download-server             the linked download server: name, address, reachable
+  download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
   bookmarks list [TEXT] [--track ID]   seek-bar bookmarks
@@ -2886,6 +2888,29 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             }
             mutating("download_on_server", args)
         }
+        "download-sources" => {
+            let opts = parse_opts(rest, &["--source"], &[])?;
+            let (Some(source), [id]) = (opts.val("--source"), opts.pos.as_slice()) else {
+                return Err("usage: download-sources --source monochrome|slskd|youtube|soundcloud|bandcamp TRACK_ID".into());
+            };
+            query(
+                "find_server_candidates",
+                Map::from_iter([
+                    ("trackId".into(), json!(id)),
+                    ("source".into(), json!(source)),
+                ]),
+                Shape::Record,
+                true,
+                None,
+            )
+        }
+        "download-server" if rest.is_empty() => query(
+            "download_server_status",
+            Map::new(),
+            Shape::Record,
+            true,
+            None,
+        ),
         "downloads" if rest == ["--on-server"] => query(
             "list_download_operations",
             Map::from_iter([("linked".into(), json!(true))]),
@@ -3593,6 +3618,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "list_saf_library_folders",
     "scan_saf_library_folder",
     "list_download_operations",
+    "download_server_status",
     "list_download_watches",
     "list_enrichment_suggestions",
     "list_favorite_track_ids",
@@ -4596,6 +4622,21 @@ mod tests {
             "p"
         );
         assert_eq!(call_of(&["downloads", "--on-server"]).args["linked"], true);
+        let status = call_of(&["download-server"]);
+        assert_eq!(status.tool, "download_server_status");
+        assert!(!is_mutating(&action_of(&["download-server"])));
+        let sources = call_of(&[
+            "download-sources",
+            "--source",
+            "slskd",
+            "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11",
+        ]);
+        assert_eq!(sources.tool, "find_server_candidates");
+        assert_eq!(sources.args["source"], "slskd");
+        assert_eq!(
+            sources.args["trackId"],
+            "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11"
+        );
     }
 
     #[test]
