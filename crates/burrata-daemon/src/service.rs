@@ -321,6 +321,7 @@ impl Handler for DaemonService {
                 | "revoke_paired_device"
                 | "set_device_sync_access"
                 | "update_paired_device"
+                | "list_paired_devices"
                 | "get_guest_access"
                 | "get_my_permissions"
                 | "set_guest_access"
@@ -329,7 +330,11 @@ impl Handler for DaemonService {
                 | "request_device_sync_access" => {
                     let device_tool = matches!(
                         spec.name.as_str(),
-                        "request_device_sync_access"
+                        // A headless server answers these itself: its own token store and web side.
+                        "get_network_share"
+                            | "create_share_invite"
+                            | "list_paired_devices"
+                            | "request_device_sync_access"
                             | "rename_this_device"
                             | "set_device_sync_access"
                             | "update_paired_device"

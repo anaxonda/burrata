@@ -276,6 +276,10 @@
       "reason": "",
       "status": "supported"
     },
+    "delete_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
     "delete_track_bookmark": {
       "reason": "",
       "status": "supported"
@@ -969,6 +973,10 @@
       "status": "supported"
     },
     "list_notes": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_paired_devices": {
       "reason": "",
       "status": "supported"
     },

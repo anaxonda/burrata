@@ -162,6 +162,13 @@ async fn the_connection_tools_reach_the_host_for_both_servers() {
             .await
             .unwrap();
         assert_eq!(prefs["visible"], true);
+        // allowFallback is optional: left out, the current choice (here: off) stays.
+        h.full(
+            &format!("set_{provider}_preferences"),
+            json!({"visible": false}),
+        )
+        .await
+        .unwrap();
         let art = h
             .full(
                 &format!("get_{provider}_track_artwork"),
@@ -189,6 +196,7 @@ async fn the_connection_tools_reach_the_host_for_both_servers() {
             format!("status {provider}"),
             format!("connect {provider} https://media.example me"),
             format!("preferences {provider} true false"),
+            format!("preferences {provider} false false"),
             format!("artwork {provider} {provider}:a.b"),
             format!("browse {provider} abba 5 10"),
             format!("refresh {provider}"),

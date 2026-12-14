@@ -582,6 +582,31 @@ pub(crate) async fn tool(
     let object = arguments.as_object().cloned().unwrap_or_default();
     match name {
         "get_network_share" => Ok(share.status().await),
+        "list_paired_devices" => {
+            // The device list is the status' clients: one shape on every host.
+            let status = share.status().await;
+            let items: Vec<Value> = status["clients"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| {
+                    let kind = if c["guest"].is_null() || c["guest"] == false {
+                        "device"
+                    } else {
+                        "guest"
+                    };
+                    serde_json::json!({
+                        "id": c["id"], "name": c["name"], "kind": kind, "tier": c["tier"],
+                        "permissions": c["access"], "lastSeenAt": c["lastUsedAt"],
+                        "connected": c["connected"], "expiresAt": c["expiresAt"],
+                        "syncAllowed": c["syncAllowed"], "syncRequested": c["syncRequested"],
+                    })
+                })
+                .collect();
+            let total = items.len();
+            Ok(serde_json::json!({"items": items, "total": total}))
+        }
         "get_server_visibility" => Ok(share.visibility().await),
         "set_server_visibility" => share
             .set_visibility(&arguments)

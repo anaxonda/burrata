@@ -6702,6 +6702,7 @@ impl AutomationService {
             "get_network_share"
             | "set_network_share"
             | "create_share_invite"
+            | "list_paired_devices"
             | "revoke_paired_device"
             | "set_device_sync_access"
             | "update_paired_device"
@@ -9308,7 +9309,10 @@ mod tests {
             .find(|tool| tool["name"] == "list_tracks_page")
             .unwrap();
         assert_eq!(tool_scope("list_tracks_page"), Some("read"));
-        assert_eq!(tool["inputSchema"]["required"], json!(["view"]));
+        // view, limit and offset all have defaults now, so nothing is required.
+        assert!(tool["inputSchema"]["required"]
+            .as_array()
+            .is_none_or(|required| required.is_empty()));
         assert_eq!(tool["inputSchema"]["properties"]["limit"]["maximum"], 200);
         assert_eq!(
             tool["inputSchema"]["properties"]["offset"]["maximum"],

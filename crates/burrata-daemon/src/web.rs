@@ -1801,48 +1801,50 @@ async fn create_invitation(
             "networkWide applies to guest invitations only",
         );
     }
-    let now = Instant::now();
-    if role == Role::Owner {
-        // A re-issued pairing code replaces the previous unused one.
-        state.web.invites.revoke_role(Role::Owner);
-    }
-    let (code, ttl) = state
-        .web
-        .invites
-        .issue_at(role, ttl, role == Role::Guest, now);
-    if role == Role::Guest {
-        state
-            .web
-            .invites
-            .update_guest_access(body.network_wide, ttl, now);
-    }
-    let urls: Vec<_> = state.web.primary_url().into_iter().collect();
-    // One link for browsers and apps: owners' links also carry the pinned fingerprint.
-    let served = urls
-        .first()
-        .and_then(|url| state.web.served_fingerprint(url));
-    let fragment = match (role, served.as_deref().or(state.web.fingerprint())) {
-        (Role::Owner, Some(fingerprint)) => format!("pair={code}&fp=SHA256:{fingerprint}"),
-        _ => format!("pair={code}"),
-    };
     json_response(
         StatusCode::OK,
+        state.web.issue_invitation(role, ttl, body.network_wide),
+    )
+}
+
+impl Web {
+    /// Issue a pairing code (owner, single use) or a guest code and describe it: the code, how long it
+    /// lasts, the links that pair without typing, the certificate fingerprint to pin. The one place both the
+    /// loopback `/v1/web/invitations` route and the `create_share_invite` tool get an invitation from.
+    pub fn issue_invitation(&self, role: Role, ttl: Duration, network_wide: Option<bool>) -> Value {
+        let state = self;
+        let now = Instant::now();
+        if role == Role::Owner {
+            // A re-issued pairing code replaces the previous unused one.
+            state.invites.revoke_role(Role::Owner);
+        }
+        let (code, ttl) = state.invites.issue_at(role, ttl, role == Role::Guest, now);
+        if role == Role::Guest {
+            state.invites.update_guest_access(network_wide, ttl, now);
+        }
+        let urls: Vec<_> = state.primary_url().into_iter().collect();
+        // One link for browsers and apps: owners' links also carry the pinned fingerprint.
+        let served = urls.first().and_then(|url| state.served_fingerprint(url));
+        let fragment = match (role, served.as_deref().or(state.fingerprint())) {
+            (Role::Owner, Some(fingerprint)) => format!("pair={code}&fp=SHA256:{fingerprint}"),
+            _ => format!("pair={code}"),
+        };
         json!({
             "role": role.as_str(),
             "code": code,
             "display": display_code(&code),
             "expiresInSeconds": ttl.as_secs(),
             "singleUse": role == Role::Owner,
-            "networkWide": state.web.invites.guest_open(now),
-            "networkWideExpiresInSeconds": state.web.invites.guest_open_remaining(now).map(|d| d.as_secs()),
+            "networkWide": state.invites.guest_open(now),
+            "networkWideExpiresInSeconds": state.invites.guest_open_remaining(now).map(|d| d.as_secs()),
             // Opening a URL with the fragment pairs without typing.
             "links": urls.iter().map(|url| format!("{url}/#{fragment}")).collect::<Vec<_>>(),
-            "appLink": (role == Role::Owner).then(|| state.web.app_link(&code)),
-            "fingerprint": served.as_deref().or(state.web.fingerprint()).map(|fp| format!("SHA256:{fp}")),
+            "appLink": (role == Role::Owner).then(|| state.app_link(&code)),
+            "fingerprint": served.as_deref().or(state.fingerprint()).map(|fp| format!("SHA256:{fp}")),
             "urls": urls,
-            "setup": state.web.setup(),
-        }),
-    )
+            "setup": state.setup(),
+        })
+    }
 }
 
 #[derive(Deserialize)]
