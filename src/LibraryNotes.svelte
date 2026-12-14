@@ -68,7 +68,7 @@
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
   {/snippet}
   <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} />
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} activeCount={Number(Boolean(kind))} onClear={() => kind = ""} />
     <small>{items.length} of {total} notes</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}

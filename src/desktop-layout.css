@@ -196,15 +196,6 @@
 .table-tools .hide-duplicates { font-size:12px; }
 .table-tools.compact-tools > span:not([aria-live]) { display:none; }
 .table-tools.compact-tools > span.track-count { display:inline-flex;flex:0 0 auto;max-width:110px;overflow:hidden;text-overflow:ellipsis;font-size:10px; }
-.duration-filter-tools { position:static;flex:none; }
-.duration-filter-tools > summary { display:flex;align-items:center;justify-content:center;gap:5px;list-style:none;min-height:34px;padding:5px 9px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);cursor:pointer;font-size:12px;white-space:nowrap; }
-.duration-filter-tools > summary::-webkit-details-marker { display:none; }
-.duration-filter-tools > summary::marker { content:""; }
-.active-filter-count { display:inline-flex;align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 4px;border-radius:99px;background:color-mix(in srgb,var(--accent) 24%,var(--surface));color:var(--text);font-size:10px; }
-.duration-filter-fields { box-sizing:border-box;position:absolute;z-index:30;top:calc(100% + 4px);right:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px;width:min(310px,calc(100% - 20px));padding:12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);box-shadow:0 10px 28px #0006; }
-.duration-filter-fields label { display:flex;flex-direction:column;gap:4px;margin:0;color:var(--muted);font-size:11px; }
-.duration-filter-fields input { box-sizing:border-box;width:100%;min-width:0;font-size:12px; }
-.duration-filter-fields .clear-duration-filters { grid-column:1/-1;justify-self:end;min-height:32px;padding:5px 9px;font-size:11px; }
 .table-tools.compact-tools > .sort-direction { display:inline-flex;align-items:center;justify-content:center;gap:4px;flex:none;min-width:59px;min-height:34px;padding:5px 7px;font-size:11px;white-space:nowrap; }
 .table-tools.compact-tools > .sort-direction > span:first-child { font-size:14px;line-height:1; }
 .load-more-row { display:flex;justify-content:center;padding:8px 10px; }
@@ -214,7 +205,6 @@
 @media(max-width:900px) {
   .table-tools.compact-tools > input[aria-label="Filter tracks"] { max-width:180px; }
   .table-tools.compact-tools .local-filter select { width:120px; }
-  .duration-filter-tools > summary { padding-right:7px;padding-left:7px; }
   .table-tools.compact-tools > .sort-direction { min-width:52px; }
   .table-tools.compact-tools > span.track-count { display:inline-flex;flex:0 0 60px;max-width:60px;overflow:hidden;text-overflow:ellipsis;font-size:10px; }
 }
@@ -232,7 +222,6 @@
   .table-tools.compact-tools .track-sort { flex:1 1 116px;min-width:116px; }
   .table-tools.compact-tools > .sort-direction { min-width:36px;padding-right:5px;padding-left:5px; }
   .table-tools.compact-tools > .sort-direction > span:last-child { display:none; }
-  .duration-filter-tools > summary { gap:3px;padding-right:5px;padding-left:5px; }
 }
 
 /* Desktop split panes respond to their remaining content width, not the window. */
@@ -435,13 +424,7 @@
 .playlist-hero-name { margin: 0; font-weight: 650; letter-spacing: -0.7px; }
 .playlist-scroll-intro .toolbar { padding-block: 8px; }
 .playlist-scroll-header .playlist-identity { flex-basis: 100%; }
-.table-tools.compact-tools > .duration-filter-tools .local-filter {
-  grid-column: 1 / -1;
-  display: grid;
-  gap: 4px;
-  font-size: 11px;
-}
-.table-tools.compact-tools > .duration-filter-tools .local-filter select { width: 100%; }
+
 /* Reserve one line for the controls that follow a scrolling album or playlist. */
 section .sticky-toolbar.compact-track-filter-bar {
   display: flex;

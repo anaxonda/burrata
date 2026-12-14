@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-  import { dismissDetails } from "./lib/dismiss";
+  import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
@@ -572,10 +572,7 @@
 {#snippet viewTools()}
     <div class="directory-view-tools" aria-label="Directory track view options">
       <TrackDownloadFilter bind:value={downloadAvailability} />
-      <details use:dismissDetails class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
-        <label>Minimum<input aria-label="Minimum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMinimum} oninput={filterChanged} /></label>
-        <label>Maximum<input aria-label="Maximum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMaximum} oninput={filterChanged} /></label>
-      </div></details>
+      <TrackDurationFilter expanded showClear={false} bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum directory track duration" maxLabel="Maximum directory track duration" onchange={filterChanged} />
       <div class="directory-sort-controls" role="group" aria-label="Directory sorting">
         <label>Sort by<select aria-label="Sort directory tracks" bind:value={sortField} onchange={refreshResults}>
           <option value="filename">Filename</option><option value="sourceOrder">Original order</option>
@@ -585,7 +582,6 @@
         </select></label>
         <button type="button" aria-label="Toggle directory sort direction" onclick={() => { sortDirection = sortDirection === "asc" ? "desc" : "asc"; refreshResults(); }}>{sortDirection === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
       </div>
-      {#if page}<span class="directory-file-count" aria-live="polite">{page.files.length}{page.total > page.files.length ? ` of ${page.total}` : ""}{page.total === 1 ? " file" : " files"}</span>{/if}
     </div>
 {/snippet}
 <svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu")) folderMenuOpen = false; }} />
@@ -628,7 +624,9 @@
 
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
-    <ListHeader bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} options={viewTools} />
+    <ListHeader bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} options={viewTools}
+      activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(durationMinimum) !== null || parseDurationBound(durationMaximum) !== null)}
+      onClear={() => { downloadAvailability = "all"; durationMinimum = ""; durationMaximum = ""; filterChanged(); }} />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if durationProblem}<p class="directory-error" role="alert">{durationProblem}</p>{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>
@@ -690,20 +688,11 @@
   .directory-breadcrumbs [aria-current] { font-weight:650; }
   .directory-view-tools { display:flex; align-items:center; gap:6px; flex-wrap:wrap; min-width:0; }
   .directory-view-tools > input { flex:1 1 220px; min-width:160px; max-width:340px; width:auto; }
-  .directory-view-tools > input,.directory-view-tools select,.directory-sort-controls > button,.directory-duration-filters > summary,.directory-duration-filters input { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
+  .directory-view-tools > input,.directory-view-tools select,.directory-sort-controls > button { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-sort-controls > label { display:flex; flex-direction:row; align-items:center; gap:5px; margin:0; color:var(--muted); font-size:.8rem; white-space:nowrap; }
   .directory-sort-controls > label select { min-width:132px; padding:0 8px; line-height:normal; overflow:visible; }
   .directory-sort-controls > button { white-space:nowrap; }
   .directory-sort-controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap; max-width:100%; }
-  .directory-file-count { flex:none; margin-left:auto; color:var(--muted); font-size:.8rem; white-space:nowrap; }
-  .directory-duration-filters { position:relative; flex:none; color:var(--muted); font-size:.8rem; }
-  .directory-duration-filters > summary { display:flex; align-items:center; cursor:pointer; padding:6px 8px; list-style:none; white-space:nowrap; }
-  .directory-duration-filters > summary::-webkit-details-marker { display:none; }
-  .directory-duration-filters > summary::after { content:"▾"; margin-left:8px; color:var(--muted); }
-  .directory-duration-filters[open] > summary::after { transform:rotate(180deg); }
-  .directory-duration-filters[open] > div { position:absolute; z-index:30; top:calc(100% + 4px); right:0; display:flex; gap:8px; flex-wrap:wrap; width:max-content; max-width:calc(100vw - 32px); padding:8px; }
-  .directory-duration-filters > div label { display:flex; flex-direction:column; align-items:stretch; gap:4px; margin:0; font-size:.75rem; color:var(--muted); }
-  .directory-duration-filters input { width:132px; }
   .directory-browser :global(.playlist-selection-actions) { box-sizing:border-box; min-height:34px; padding:0 0 6px; margin:0; border-bottom:0; }
   .directory-browser :global(.playlist-selection-actions button) { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-load-more { display:flex; justify-content:center; padding:8px; }
@@ -721,11 +710,6 @@
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
   .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }
   @container folder-pane (max-width:600px) {
-    .directory-duration-filters[open] { flex-basis:100%; }
-    .directory-duration-filters[open] > summary { width:max-content; }
-    .directory-duration-filters[open] > div { position:static; width:100%; max-width:100%; margin-top:4px; }
-    .directory-duration-filters > div label { flex:1 1 96px; min-width:0; }
-    .directory-duration-filters input { width:100%; min-width:0; }
   }
-  @media(max-width:600px) { .directory-browser { padding:8px; }.directory-toolbar { align-items:center; }.directory-view-tools > input { flex:1 1 100%; min-width:0; max-width:none; }.directory-file-count { margin-left:auto; } }
+  @media(max-width:600px) { .directory-browser { padding:8px; }.directory-toolbar { align-items:center; }.directory-view-tools > input { flex:1 1 100%; min-width:0; max-width:none; } }
 </style>

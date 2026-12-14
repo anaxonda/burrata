@@ -248,7 +248,8 @@
   const uploadActive = $derived(uploadApplicable && uploadedFilter !== "any");
   const activeFilterCount = $derived(
     Number(searchMode !== "online") + Number(searchMode === "online" && sourceChoice !== "all") + Number(mergeCatalogs) + Number(kind !== "all")
-    + Number(effectiveSort !== "sourceOrder") + Number(Boolean(minimumDuration.trim() || maximumDuration.trim())) + Number(downloadAvailability !== "all")
+    + Number(trackControlsApplicable && (parseDurationBound(minimumDuration) !== null || parseDurationBound(maximumDuration) !== null))
+    + Number(trackControlsApplicable && downloadAvailability !== "all")
     + Number(uploadActive));
 
   $effect(() => {

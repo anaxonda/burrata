@@ -7,6 +7,7 @@ import { proxy } from "../node_modules/svelte/src/internal/client/proxy.js";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RemotePlaylistDetail from "./RemotePlaylistDetail.svelte";
+import * as phoneLayout from "./lib/phone.svelte";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 import type { Track } from "./lib/types";
 
@@ -662,7 +663,7 @@ describe("RemotePlaylistDetail", () => {
     expect(target.querySelectorAll(".current")).toHaveLength(1);
     expect(target.querySelectorAll(".buffering")).toHaveLength(1);
 
-    const filters = target.querySelector<HTMLButtonElement>(".filter-toggle")!;
+    const filters = target.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
     expect(filters.getAttribute("aria-expanded")).toBe("false");
     filters.click(); await settle();
     const min = document.body.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
@@ -672,6 +673,41 @@ describe("RemotePlaylistDetail", () => {
     filters.click(); await settle();
     expect(min.value).toBe("1:30");
     expect(filters.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps remote playlist filters in the phone sheet and counts restrictions only", async () => {
+    const phone = vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    try {
+      const target = render(vi.fn(async () => ({
+        provider: "spotify", playlistId: "remote-id", title: "Remote mix",
+        tracks: [{ ...track("one", "One"), durationSeconds: 120 }], total: 1, complete: true,
+      })));
+      await settle();
+      const trigger = target.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+      trigger.click(); await settle();
+      const sheet = target.querySelector<HTMLDialogElement>('dialog[aria-label="Sort and filter"]')!;
+      const direction = sheet.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!;
+      const availability = sheet.querySelector<HTMLSelectElement>('[aria-label="Downloaded status"]')!;
+      const minimum = sheet.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
+      expect(sheet.querySelector(".filter-toggle")).toBeNull();
+      expect(sheet.querySelector('input[type="search"]')).toBeNull();
+      direction.value = "desc"; direction.dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      availability.value = "downloaded"; availability.dispatchEvent(new Event("change", { bubbles: true }));
+      minimum.value = "1:30"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      expect(document.getElementById(trigger.getAttribute("aria-describedby") ?? "")?.textContent).toBe("2 active filters");
+      [...sheet.querySelectorAll("button")].find(button => button.textContent === "Clear filters")!.click();
+      await settle();
+      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
+      expect(direction.value).toBe("desc");
+      expect(availability.value).toBe("all");
+      expect(minimum.value).toBe("");
+      [...sheet.querySelectorAll("button")].find(button => button.textContent === "Done")!.click();
+      await settle();
+      expect(target.querySelector("dialog.phone-sheet")).toBeNull();
+    } finally { phone.mockRestore(); }
   });
 
   it("keeps sort fields available when filters hide values from the complete playlist", async () => {

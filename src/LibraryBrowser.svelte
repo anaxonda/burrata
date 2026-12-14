@@ -493,7 +493,13 @@
     {#if !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
   </div>{/snippet}
   {#if !albumDetailView}
-    <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} />
+    <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar}
+      activeCount={trackView
+        ? Number(browserState.availability !== "all") + Number(parseDurationBound(browserState.minDuration) !== null || parseDurationBound(browserState.maxDuration) !== null)
+        : Number(Boolean(browserState.entitySource)) + Number(Boolean(showCatalogProviderFilter && browserState.entityAddedFrom)) + Number(Boolean(!artistListView && browserState.entityYear))}
+      onClear={() => trackView
+        ? change({ availability: "all", minDuration: "", maxDuration: "" })
+        : change({ entitySource: "", entityAddedFrom: "", entityYear: "" })} />
     {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
   {/if}
   {#if !albumDetailView}

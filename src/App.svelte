@@ -3166,7 +3166,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // narrows what is loaded rather than querying the whole library.
   let classicalOnly = $state(false);
   let notedOnly = $state(false);
-  const activeDurationFilterCount = $derived([durationMinimum, durationMaximum].filter(value => parseDurationBound(value) !== null).length + (view === "library" && classicalOnly ? 1 : 0) + ((view === "library" || view === "collections") && notedOnly ? 1 : 0));
+  const activeMainFilterCount = $derived(
+    Number(parseDurationBound(durationMinimum) !== null || parseDurationBound(durationMaximum) !== null)
+    + Number(localFilter !== "all")
+    + Number(view === "library" && classicalOnly)
+    + Number((view === "library" || view === "collections") && notedOnly)
+    + Number(view === "library" && librarySource !== "all")
+    + Number(view === "library" && settings.showLibraryCatalogFilter === true && Boolean(libraryAddedFrom)),
+  );
   let localPageTotal = $state(0), localPageLoading = $state(false);
   let playlistPlaybackAction = $state<"play" | "queue" | "shuffle" | null>(null);
   let playlistPlaybackRequest = 0;
@@ -11037,60 +11044,39 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#key activeWorkspaceTab}
     {#snippet listSearch()}
-            {#snippet listOptions()}
-            {#if view === "library"}
-              <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
-                <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />
-                Hide duplicates
-              </label>
-            {/if}
-            {#if view === "library"}
-              <LibrarySourcePicker value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />
-              {#if settings.showLibraryCatalogFilter === true}
-                <label class="library-source-filter">Added from<select aria-label="Added from" bind:value={libraryAddedFrom}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>
-              {/if}
-            {/if}
+      {#snippet listOptions()}
+        <label>Sort by
             <select class="track-sort" aria-label="Sort tracks" bind:value={sort} onchange={() => (descending = false)}>
               <option value="rank">Original order</option><option value="title" disabled={!mainSortAvailability.title}>{trackSortOptionLabel(mainSortAvailability, "title", "Title")}</option><option value="artist" disabled={!mainSortAvailability.artist}>{trackSortOptionLabel(mainSortAvailability, "artist", "Artist")}</option><option value="album" disabled={!mainSortAvailability.album}>{trackSortOptionLabel(mainSortAvailability, "album", "Album")}</option><option value="dateAdded" disabled={!mainSortAvailability.dateAdded}>{trackSortOptionLabel(mainSortAvailability, "dateAdded", "Date added")}</option><option value="plays" disabled={!mainSortAvailability.plays}>{trackSortOptionLabel(mainSortAvailability, "plays", "Plays")}</option><option value="views" disabled={!mainSortAvailability.views}>{trackSortOptionLabel(mainSortAvailability, "views", "Views")}</option><option value="bpm" disabled={!mainSortAvailability.bpm}>{trackSortOptionLabel(mainSortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!mainSortAvailability.key}>{trackSortOptionLabel(mainSortAvailability, "key", "Key")}</option><option value="durationSeconds" disabled={!mainSortAvailability.duration}>{trackSortOptionLabel(mainSortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!mainSortAvailability.releaseDate}>{trackSortOptionLabel(mainSortAvailability, "releaseDate", "Release date")}</option>
             </select>
-            {#if playlistHeroVisible || view === "library"}
-              <button class="sort-direction" aria-label="Toggle sort direction" title={descending ? "Descending" : "Ascending"} onclick={()=>descending=!descending}><span aria-hidden="true">{descending ? "↓" : "↑"}</span><span>{descending?"Desc":"Asc"}</span></button>
-              <details use:dismissDetails class="duration-filter-tools">
-                <summary class="dropdown-trigger" aria-label={activeDurationFilterCount ? `Duration filters, ${activeDurationFilterCount} active` : "Duration filters"}>Filters{#if activeDurationFilterCount}<span class="active-filter-count" aria-hidden="true">{activeDurationFilterCount}</span>{/if}</summary>
-                <div class="duration-filter-fields dropdown-menu">
-            <label class="local-filter">Availability
-              <select aria-label="Filter local recordings" bind:value={localFilter}>
-                <option value="all">All recordings</option>
-                <option value="local">On this device</option>
-                <option value="not-local">Not on this device</option>
-                <option value="missing">Missing files</option>
-              </select>
-            </label>
-
-                  {#if view === "library"}<label class="classical-filter" title="Show recognised classical movements and works among the loaded tracks. Load more tracks to search further."><input type="checkbox" aria-label="Classical works only" bind:checked={classicalOnly} /> Classical works only</label>{/if}
-                  <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
-                  <label>Minimum duration<input aria-label="Minimum duration" placeholder="seconds or mm:ss" bind:value={durationMinimum}/></label>
-                  <label>Maximum duration<input aria-label="Maximum duration" placeholder="seconds or mm:ss" bind:value={durationMaximum}/></label>
-                  {#if activeDurationFilterCount}<button type="button" class="clear-duration-filters" onclick={() => { durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false; }}>Clear filters</button>{/if}
-                </div>
-              </details>
-              <span class="track-count" title={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`} aria-label={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`}>{sorted.length}{localPageTotal>tracks.length?`/${localPageTotal}`:""}<span class="sr-only"> tracks</span></span>
-            {:else}
-            <label class="local-filter">Availability
-              <select aria-label="Filter local recordings" bind:value={localFilter}>
-                <option value="all">All recordings</option>
-                <option value="local">On this device</option>
-                <option value="not-local">Not on this device</option>
-                <option value="missing">Missing files</option>
-              </select>
-            </label>
-              <TrackDurationFilter bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
-              {#if view === "collections"}<label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>{/if}
-              <button aria-label="Toggle sort direction" onclick={()=>descending=!descending}>{descending?"Descending":"Ascending"}</button>
-              <span>{sorted.length}{localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks</span>
-            {/if}
-            {/snippet}
-            <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeDurationFilterCount + (localFilter !== "all" ? 1 : 0) + (sort !== "rank" ? 1 : 0)} options={listOptions} />
+        </label>
+        <label>Direction
+          <select aria-label="Sort direction" value={descending ? "desc" : "asc"} onchange={event => descending = event.currentTarget.value === "desc"}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
+        </label>
+        <label class="local-filter">Availability
+          <select aria-label="Filter local recordings" bind:value={localFilter}>
+            <option value="all">All recordings</option><option value="local">On this device</option><option value="not-local">Not on this device</option><option value="missing">Missing files</option>
+          </select>
+        </label>
+        {#if view === "library"}
+          <LibrarySourcePicker value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />
+          {#if settings.showLibraryCatalogFilter === true}
+            <label class="library-source-filter">Added from<select aria-label="Added from" bind:value={libraryAddedFrom}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>
+          {/if}
+        {/if}
+        <TrackDurationFilter expanded showClear={false} bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
+        {#if view === "library" || view === "collections"}
+          <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
+        {/if}
+        {#if view === "library"}
+          <label class="classical-filter" title="Show recognised classical movements and works among the loaded tracks. Load more tracks to search further."><input type="checkbox" aria-label="Classical works only" bind:checked={classicalOnly} /> Classical works only</label>
+          <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)"><input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} /> Hide duplicates</label>
+        {/if}
+      {/snippet}
+      <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeMainFilterCount} options={listOptions} onClear={() => {
+        localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
+        if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
+      }} />
     {/snippet}
     {#snippet collectionTopPlay()}
       {#if collectionPlay.current && !phoneHomeShown && !phone}{@const top = collectionPlay.current}<button type="button" class="header-collection-play" aria-label={`Play ${top.label}`} title={`Play ${top.label}`} disabled={top.disabled} onclick={top.play}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
@@ -11626,11 +11612,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <section class="history-page" aria-label="Listening history">
         <div class="history-export-action"><button onclick={()=>showPortableHistory=true}>Export history</button></div>
         <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
-          <label class="history-search">Search history<ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" /></label>
-          <button class="history-search-submit" disabled={historyBusy}>Search</button>
-          <details use:dismissDetails class="history-advanced-filters">
-            <summary class="dropdown-trigger" aria-label="Show history filters">Filters{#if historyProvider || historyStationId || historyFrom || historyTo || historyOrder !== "newest" || historySortField !== "sourceOrder" || historyMinDuration || historyMaxDuration}<span> · active</span>{/if}</summary>
-            <div class="history-advanced-fields dropdown-menu">
+          {#snippet historyOptions()}
           <label>Source<select aria-label="History source" bind:value={historyProvider} onchange={()=>{if(historyProvider!=="radio")historyStationId="";void loadHistory();}}><option value="">All sources</option><option value="radio">Radio</option><option value="non-radio">Other playback</option><option value="youtube">YouTube</option><option value="soundcloud">SoundCloud</option><option value="local">Local files</option></select></label>
           {#if historyProvider === "radio"}<label>Station<select aria-label="History station" bind:value={historyStationId} onchange={()=>void loadHistory()}><option value="">All stations</option>{#each radioStations as station}<option value={station.id}>{station.name}</option>{/each}</select></label>{/if}
           <label>From<input type="date" aria-label="History from date" bind:value={historyFrom}/></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo}/></label>
@@ -11640,8 +11622,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if historySortField!=="sourceOrder"}<label>Direction<select aria-label="Playback history sort direction" bind:value={historySortDirection} onchange={()=>void loadHistory()}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
           <label>Minimum duration<input aria-label="History minimum duration" bind:value={historyMinDuration} placeholder="seconds or mm:ss"/></label><label>Maximum duration<input aria-label="History maximum duration" bind:value={historyMaxDuration} placeholder="seconds or mm:ss"/></label>
               <button type="submit" class="history-apply-filters primary" disabled={historyBusy}>Apply filters</button>
-            </div>
-          </details>
+          {/snippet}
+          <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" options={historyOptions}
+            activeCount={Number(Boolean(historyProvider)) + Number(Boolean(historyStationId)) + Number(Boolean(historyFrom || historyTo))
+              + Number(historyDownloadAvailability !== "all")
+              + Number(parseDurationBound(historyMinDuration) !== null || parseDurationBound(historyMaxDuration) !== null)}
+            onClear={() => {
+              historyProvider = ""; historyStationId = ""; historyFrom = ""; historyTo = "";
+              historyMinDuration = ""; historyMaxDuration = ""; historyDownloadAvailability = "all";
+              void loadHistory();
+            }} />
+          <button class="history-search-submit" disabled={historyBusy}>Search</button>
         </form>
         <div class="detail-actions"><small>{historyTotal} plays</small><button class="danger" disabled={!historyItems.length} onclick={() => void run(async () => { await call("clear_playback_history"); await loadHistory(); })}>Clear history</button></div>
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} initialScroll={historyScroll} onScroll={(value)=>historyScroll=value}/>

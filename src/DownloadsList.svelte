@@ -124,7 +124,7 @@
   });
   const artists = $derived(facets.artists), albums = $derived(facets.albums), formats = $derived(facets.formats);
   const chosen = $derived(rows.filter(job => selected.has(job.id)));
-  const badge = $derived(activeFilterCount(status, filters) + (sort !== "newest" ? 1 : 0));
+  const badge = $derived(activeFilterCount(status, { ...filters, query: "" }));
   const groupLabel = (op: Operation) => {
     const done = op.counts.completed ?? 0, total = op.counts.requested ?? 0, bad = (op.counts.jobFailed ?? 0) + (op.counts.failed ?? 0);
     return `${op.kind === "playlist" ? "Playlist" : "Album"} · ${done}/${total} tracks${bad ? ` · ${bad} failed` : ""}`;
@@ -166,7 +166,8 @@
 </script>
 
 <section class="downloads-list" aria-label="Downloads">
-  <ListHeader bind:value={filters.query} listName="Downloads" activeCount={badge}>
+  <ListHeader bind:value={filters.query} listName="Downloads" activeCount={badge}
+    onClear={() => { status = "all"; Object.assign(filters, { ...NO_FILTERS, query: filters.query }); }}>
     {#snippet options()}
       <label>Status<select aria-label="Filter by status" bind:value={status}>{#each STATUS_FILTERS as option (option.id)}<option value={option.id}>{option.label}</option>{/each}</select></label>
       <label>Source<select aria-label="Filter by source" bind:value={filters.source}><option value="">Any</option>{#each facets.sources as value (value)}<option {value}>{providerLabel(value)}</option>{/each}</select></label>

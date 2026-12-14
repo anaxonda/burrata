@@ -17,6 +17,7 @@
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
   import CollectionActions from "./CollectionActions.svelte";
+  import { parseDurationBound } from "./lib/track-sort";
   import { dismissDetails } from "./lib/dismiss";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
@@ -436,10 +437,12 @@
         {#if onDirectionChange}<label class="sheet-row"><span>Direction</span><select aria-label="Sort direction" value={sortDirection} onchange={event => onDirectionChange?.(event.currentTarget.value as "asc" | "desc")}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
         {#if availabilityOptions.length}<label class="sheet-row"><span>Availability</span><select aria-label="Track availability" value={availabilityValue} onchange={event => onAvailabilityChange?.(event.currentTarget.value)}>{#each availabilityOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
       </div>
-      {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter inline {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
+      {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter expanded showClear={false} {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
   {/snippet}
   {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
-  <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions} />
+  <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions}
+    activeCount={Number(notedOnly) + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null) + Number(availabilityOptions.length > 0 && Boolean(availabilityValue && availabilityValue !== "all"))}
+    onClear={() => { notedOnly = false; onDurationChange?.("", ""); if (availabilityOptions.length) onAvailabilityChange?.("all"); }} />
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>

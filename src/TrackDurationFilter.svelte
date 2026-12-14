@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import MenuIcon from "./MenuIcon.svelte";
-  let { minDuration = $bindable(""), maxDuration = $bindable(""), minLabel = "Minimum track duration", maxLabel = "Maximum track duration", inline = false, includeDuration = true, extraFilters, extraFiltersActive = false, onchange }: {
-    minDuration?: string; maxDuration?: string; minLabel?: string; maxLabel?: string; inline?: boolean; includeDuration?: boolean; extraFilters?: Snippet; extraFiltersActive?: boolean; onchange?: (minimum: string, maximum: string) => void;
+  let { minDuration = $bindable(""), maxDuration = $bindable(""), minLabel = "Minimum track duration", maxLabel = "Maximum track duration", inline = false, expanded = false, showClear = true, includeDuration = true, extraFilters, extraFiltersActive = false, onchange }: {
+    minDuration?: string; maxDuration?: string; minLabel?: string; maxLabel?: string; inline?: boolean; expanded?: boolean; showClear?: boolean; includeDuration?: boolean; extraFilters?: Snippet; extraFiltersActive?: boolean; onchange?: (minimum: string, maximum: string) => void;
   } = $props();
   let open = $state(false);
   const panelId = $props.id();
-  let root: HTMLDivElement;
-  let panel: HTMLDivElement;
+  let root = $state<HTMLDivElement>();
+  let panel = $state<HTMLDivElement>();
   let popupLeft = $state(0), popupTop = $state(0), popupMaxHeight = $state(600);
   function portal(node: HTMLDivElement, _visible: boolean) {
     const parent = node.parentElement!;
@@ -39,6 +39,7 @@
     popupTop = Math.max(8, Math.min(below + height <= bottom ? below : anchor.top - height - 6, bottom - height));
   }
   onMount(() => {
+    if (expanded) return;
     const dismiss = (event: Event) => { if (!inline && open && !(event.target instanceof Node && panel?.contains(event.target))) open = false; };
     window.addEventListener("scroll", dismiss, true); window.addEventListener("resize", dismiss);
     return () => { window.removeEventListener("scroll", dismiss, true); window.removeEventListener("resize", dismiss); };
@@ -47,21 +48,32 @@
   function clear() { minDuration = ""; maxDuration = ""; onchange?.("", ""); }
 </script>
 
-<svelte:window onpointerdown={(event) => { if (open && root && event.target instanceof Node && !root.contains(event.target) && !panel?.contains(event.target)) open = false; }} onkeydown={(event) => { if (open && event.key === "Escape") { if (inline) event.preventDefault(); open = false; root.querySelector<HTMLButtonElement>(".filter-toggle")?.focus(); } }} />
-<div class="duration-filter" bind:this={root}>
-  <button type="button" class="filter-toggle dropdown-trigger" class:active={active || extraFiltersActive} aria-expanded={open} aria-controls={panelId} onclick={toggle}>Filters{#if active || extraFiltersActive}<span aria-label={extraFiltersActive ? "Additional filters active" : "Duration filter active"}> · {Number(active) + Number(extraFiltersActive)}</span>{/if}<MenuIcon name={open ? "arrow-up" : "arrow-down"} /></button>
-  <div id={panelId} class="duration-inputs dropdown-menu" class:inline bind:this={panel} use:portal={open && !inline} style:left={`${popupLeft}px`} style:top={`${popupTop}px`} style:max-height={`${popupMaxHeight}px`} hidden={!open}>
+<svelte:window onpointerdown={(event) => { if (open && root && event.target instanceof Node && !root.contains(event.target) && !panel?.contains(event.target)) open = false; }} onkeydown={(event) => { if (open && event.key === "Escape") { if (inline) event.preventDefault(); open = false; root?.querySelector<HTMLButtonElement>(".filter-toggle")?.focus(); } }} />
+{#snippet fields()}
     {#if extraFilters}<div class="extra-filters">{@render extraFilters()}</div>{/if}
     {#if includeDuration}
       <strong>Track duration</strong>
       <label>From<input aria-label={minLabel} inputmode="numeric" placeholder="mm:ss" bind:value={minDuration} oninput={(event) => onchange?.(event.currentTarget.value, maxDuration)} /></label>
       <label>To<input aria-label={maxLabel} inputmode="numeric" placeholder="mm:ss" bind:value={maxDuration} oninput={(event) => onchange?.(minDuration, event.currentTarget.value)} /></label>
-      <button class="clear-duration" type="button" disabled={!active} onclick={clear}>Clear duration</button>
+      {#if showClear}<button class="clear-duration" type="button" disabled={!active} onclick={clear}>Clear duration</button>{/if}
     {/if}
+{/snippet}
+{#if expanded}
+  <div class="duration-inputs expanded">{@render fields()}</div>
+{:else}
+<div class="duration-filter" bind:this={root}>
+  <button type="button" class="filter-toggle dropdown-trigger" class:active={active || extraFiltersActive} aria-expanded={open} aria-controls={panelId} onclick={toggle}>Filters{#if active || extraFiltersActive}<span aria-label={extraFiltersActive ? "Additional filters active" : "Duration filter active"}> · {Number(active) + Number(extraFiltersActive)}</span>{/if}<MenuIcon name={open ? "arrow-up" : "arrow-down"} /></button>
+  <div id={panelId} class="duration-inputs dropdown-menu" class:inline bind:this={panel} use:portal={open && !inline} style:left={`${popupLeft}px`} style:top={`${popupTop}px`} style:max-height={`${popupMaxHeight}px`} hidden={!open}>
+    {@render fields()}
   </div>
 </div>
+{/if}
 
 <style>
+  .duration-inputs.expanded { position: static; width: 100%; max-width: none; padding: 0; overflow: visible; }
+  .duration-inputs.expanded > label { min-width: 0; }
+  .duration-inputs.expanded input { font-size: 1rem; min-height: 40px; }
+  @media (pointer: coarse) { .duration-inputs.expanded input { min-height: 44px; } }
   .extra-filters { grid-column: 1 / -1; display: grid; gap: 7px; }
   .extra-filters :global(label) { display: grid; gap: 4px; margin: 0; color: var(--muted); font-size: 11px; }
   .extra-filters :global(select) { width: 100%; min-width: 0; }

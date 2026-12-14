@@ -157,7 +157,9 @@ import { compareTrackText } from "./lib/track-sort";
     </div>
   {/snippet}
   <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions} />
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions}
+      activeCount={Number(Boolean(onEntitySource && entitySource)) + Number(Boolean(source))}
+      onClear={() => { source = ""; onEntitySource?.(""); }} />
     <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load(query)}>Retry</button>{/if}

@@ -5830,19 +5830,21 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    const filterMenu = document.querySelector<HTMLDetailsElement>(".duration-filter-tools")!;
-    expect(filterMenu.open).toBe(false);
-    filterMenu.querySelector<HTMLElement>("summary")!.click();
+    const filterButton = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    const filterMenu = document.querySelector<HTMLDivElement>(".list-header-popover")!;
+    expect(filterMenu.hidden).toBe(true);
+    filterButton.click();
     await settle();
     const minimum = document.querySelector<HTMLInputElement>('[aria-label="Minimum duration"]')!;
     minimum.value = "90";
     minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    expect(filterMenu.querySelector("summary")?.getAttribute("aria-label")).toBe("Duration filters, 1 active");
-    filterMenu.querySelector<HTMLButtonElement>(".clear-duration-filters")!.click();
+    expect(document.getElementById(filterButton.getAttribute("aria-describedby") ?? "")?.textContent).toBe("1 active filter");
+    [...filterMenu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Clear filters")!.click();
     await settle();
     expect(minimum.value).toBe("");
-    expect(filterMenu.querySelector("summary")?.getAttribute("aria-label")).toBe("Duration filters");
+    expect(filterButton.hasAttribute("aria-describedby")).toBe(false);
+    expect(filterMenu.querySelector(".track-count")).toBeNull();
   });
 
   it("filters non-paged chart tracks by album and intersects the duration bound", async () => {
@@ -5933,9 +5935,9 @@ describe("saved recording navigation", () => {
     };
     for (const [requestId, view, label] of [["charts-duration", "charts", "Minimum duration"]] as const) {
       await go(requestId, { kind: "view", view });
-      const filters = document.querySelector<HTMLButtonElement>(".duration-filter .filter-toggle")!;
+      const filters = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
       const minimum = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
-      const fields = minimum.parentElement?.parentElement as HTMLDivElement;
+      const fields = minimum.closest<HTMLDivElement>(".list-header-popover")!;
       expect(filters.getAttribute("aria-expanded")).toBe("false");
       expect(fields.hidden).toBe(true);
       filters.click(); await settle();
@@ -6702,15 +6704,13 @@ describe("saved recording navigation", () => {
     await settle();
 
     const form = document.querySelector<HTMLFormElement>(".history-filters")!;
-    const advanced = form.querySelector<HTMLDetailsElement>(".history-advanced-filters")!;
-    expect(advanced.open).toBe(false);
+    const advanced = form.querySelector<HTMLDivElement>(".list-header-popover")!;
+    expect(advanced.hidden).toBe(true);
     expect(form.querySelector('[aria-label="Search playback history"]')).not.toBeNull();
-    expect(form.querySelector('[aria-label="History from date"]')?.closest("details")).toBe(advanced);
-    expect(advanced.querySelector("summary")?.getAttribute("aria-label")).toBe("Show history filters");
-
-    const summary = advanced.querySelector<HTMLElement>("summary")!;
+    const summary = form.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
     summary.click();
-    expect(advanced.open).toBe(true);
+    await tick();
+    expect(advanced.hidden).toBe(false);
     const source = advanced.querySelector<HTMLSelectElement>('[aria-label="History source"]')!;
     source.value = "youtube";
     source.dispatchEvent(new Event("change", { bubbles: true }));
@@ -6724,12 +6724,15 @@ describe("saved recording navigation", () => {
     });
     from.focus();
     from.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(advanced.open).toBe(false);
+    await tick();
+    expect(advanced.hidden).toBe(true);
     expect(document.activeElement).toBe(summary);
     summary.click();
-    expect(advanced.open).toBe(true);
+    await tick();
+    expect(advanced.hidden).toBe(false);
     document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    expect(advanced.open).toBe(false);
+    await tick();
+    expect(advanced.hidden).toBe(true);
   });
 
   it("searches history across the full result set before displaying its page", async () => {

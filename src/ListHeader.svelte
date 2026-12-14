@@ -5,7 +5,7 @@
   import type { Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
-  let { value = $bindable(""), listName, options, activeCount = 0, ariaLabel, oninput }: {
+  let { value = $bindable(""), listName, options, activeCount = 0, ariaLabel, oninput, onClear }: {
     value?: string;
     /** Name of the list, used in "Search in <name>". */
     listName: string;
@@ -16,26 +16,69 @@
     /** Accessible name when it should differ from the placeholder. */
     ariaLabel?: string;
     oninput?: () => void;
+    onClear?: () => void;
   } = $props();
   const phone = $derived(isPhone());
   let open = $state(false);
+  let trigger = $state<HTMLButtonElement>();
+  let popover = $state<HTMLDivElement>();
+  let floating = $state(false);
+  let panelTop = $state(0), panelLeft = $state(0);
+  function positionPopover() {
+    if (!floating || !trigger || !popover || !open) return;
+    const anchor = trigger.getBoundingClientRect();
+    const panel = popover.getBoundingClientRect();
+    const gap = 8;
+    panelLeft = Math.max(gap, Math.min(anchor.right - panel.width, window.innerWidth - gap - panel.width));
+    panelTop = Math.max(gap, Math.min(anchor.bottom + gap, window.innerHeight - gap - panel.height));
+  }
+  function close() { open = false; trigger?.focus(); }
+  $effect(() => {
+    if (phone || !popover || typeof popover.showPopover !== "function") return;
+    floating = true;
+    if (open) {
+      popover.showPopover();
+      positionPopover();
+    } else {
+      popover.hidePopover();
+    }
+  });
   const label = $derived(`Search in ${listName}`);
+  const countDescriptionId = $props.id();
 </script>
+
+<svelte:window onresize={positionPopover} onscroll={positionPopover}
+  onkeydown={event => { if (!phone && open && event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } }}
+  onpointerdown={event => { if (!phone && open && event.target instanceof Node && !popover?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
+
+{#snippet filterControls()}
+  <div class="list-option-controls">{@render options?.()}</div>
+{/snippet}
 
 <div class="list-header" role="search" data-testid="list-header">
   <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={ariaLabel ?? label} autocomplete="off" oninput={() => oninput?.()}
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
   {#if options}
     <span class="list-header-tools">
-      <button type="button" class="btn-icon list-header-options" aria-label="Sort and filter" aria-haspopup="dialog" aria-expanded={open} onclick={() => open = !open}>
+      <button type="button" class="btn-icon list-header-options" aria-label="Sort and filter" aria-describedby={activeCount > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => open = !open}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
-        {#if activeCount}<span class="list-header-badge" aria-hidden="true">{activeCount}</span>{/if}
+        {#if activeCount > 0}<span class="list-header-badge" aria-hidden="true">{activeCount}</span>{/if}
       </button>
-      {#if !phone}<div class="list-header-popover" role="dialog" aria-label="Sort and filter" hidden={!open}>{@render options()}</div>{/if}
+      {#if activeCount > 0}<span class="sr-only" id={countDescriptionId}>{activeCount} active {activeCount === 1 ? "filter" : "filters"}</span>{/if}
+      {#if !phone}
+        <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label="Sort and filter" hidden={!open}
+          style:top={floating ? `${panelTop}px` : undefined} style:left={floating ? `${panelLeft}px` : undefined}>
+          {@render filterControls()}
+          <div class="list-option-footer">
+            {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
+            <button type="button" onclick={close}>Done</button>
+          </div>
+        </div>
+      {/if}
     </span>
   {/if}
 </div>
-{#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={() => open = false}>{@render options()}</PhoneSheet>{/if}
+{#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" {onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
@@ -44,5 +87,17 @@
   .list-header-options { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
   .list-header-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10px; line-height: 16px; text-align: center; }
   .list-header-popover[hidden] { display: none; }
-  .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: grid; gap: 8px; min-width: 16rem; max-width: min(24rem, 90vw); padding: 10px; background: var(--panel, #1b1d20); border: 1px solid var(--border, #383d43); border-radius: 8px; }
+  .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
+  .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }
+  .list-option-controls { display: grid; gap: 8px; min-width: 0; padding: 2px; }
+  .list-header-popover .list-option-controls { min-height: 0; overflow: auto; }
+  .list-option-controls :global(label:not(:has(input[type="checkbox"]))) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; margin: 0; white-space: normal; }
+  .list-option-controls :global(label:has(input[type="checkbox"])) { display: flex; align-items: center; gap: 8px; min-height: 36px; margin: 0; }
+  .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(select) { min-width: 0; max-width: 100%; }
+  .list-option-controls :global(.duration-inputs > label) { justify-content: flex-start; }
+  .list-option-footer { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 8px; }
+  @media (max-width: 699px), (pointer: coarse) and (max-height: 500px) {
+    .list-option-controls :global(select), .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(button) { min-height: 44px; font-size: 1rem; }
+    .list-option-controls :global(label:has(input[type="checkbox"])) { min-height: 44px; }
+  }
 </style>

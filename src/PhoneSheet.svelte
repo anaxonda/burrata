@@ -5,8 +5,8 @@
    */
   import type { Snippet } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
-  let { label, title, onClose, onBack, children }: {
-    label: string; title: string; onClose: () => void; onBack?: () => void; children: Snippet;
+  let { label, title, onClose, onBack, closeLabel = "Cancel", onClear, children }: {
+    label: string; title: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; children: Snippet;
   } = $props();
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
@@ -18,15 +18,21 @@
     <h2>{title}</h2>
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
-  <button type="button" class="sheet-cancel" onclick={onClose}>Cancel</button>
+  <div class="phone-sheet-footer">
+    {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
+    <button type="button" class="sheet-cancel" onclick={onClose}>{closeLabel}</button>
+  </div>
 </dialog>
 
 <style>
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
-  .sheet-cancel { margin-top: 6px; }
-  .phone-sheet-list { display: grid; overflow-y: auto; overscroll-behavior: contain; }
+  .phone-sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .phone-sheet-title, .phone-sheet-footer { flex: none; }
+  .phone-sheet-footer { display: flex; gap: 8px; margin-top: 6px; }
+  .phone-sheet-footer button { flex: 1 1 0; width: auto; min-height: 44px; margin: 0; }
+  .phone-sheet-list { display: grid; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .phone-sheet-list :global(.sheet-group) { display: grid; padding: 4px 0; border-top: 1px solid var(--line); }
   .phone-sheet-list :global(.sheet-group:first-child) { border-top: 0; }
   .phone-sheet-list :global(.sheet-row) {

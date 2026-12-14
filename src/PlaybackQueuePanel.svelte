@@ -498,7 +498,7 @@
     </div>
   {/if}
   {#snippet queueOptions()}<TrackDownloadFilter bind:value={downloadAvailability} />{/snippet}
-  <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" options={queueOptions} />
+  <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" options={queueOptions} activeCount={Number(downloadAvailability !== "all")} onClear={() => downloadAvailability = "all"} />
   <div class="queue-content">
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">
