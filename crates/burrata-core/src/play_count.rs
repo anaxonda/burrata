@@ -26,10 +26,18 @@ pub fn parse_count_label(label: &str) -> Option<u64> {
         _ => (body, 1f64),
     };
     let digits = digits.trim();
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit() || c == ',' || c == '.') {
+    if digits.is_empty()
+        || !digits
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',' || c == '.')
+    {
         return None;
     }
-    let cleaned = if multiplier == 1.0 { digits.replace(',', "") } else { digits.to_owned() };
+    let cleaned = if multiplier == 1.0 {
+        digits.replace(',', "")
+    } else {
+        digits.to_owned()
+    };
     if cleaned.matches('.').count() > 1 || (multiplier == 1.0 && cleaned.contains('.')) {
         return None;
     }
@@ -41,7 +49,9 @@ pub fn parse_count_label(label: &str) -> Option<u64> {
 /// Like `parse_count_label`, but the label must say "plays" ("1.2M plays"), so a view or subscriber count is never read as plays.
 pub fn parse_plays_label(label: &str) -> Option<u64> {
     let trimmed = label.trim().to_ascii_lowercase();
-    (trimmed.ends_with(" plays") || trimmed.ends_with(" play")).then(|| parse_count_label(label)).flatten()
+    (trimmed.ends_with(" plays") || trimmed.ends_with(" play"))
+        .then(|| parse_count_label(label))
+        .flatten()
 }
 
 /// Records the count on a provenance object (created when it is null).
@@ -83,6 +93,9 @@ mod tests {
     fn set_play_count_writes_count_and_source() {
         let mut provenance = Value::Null;
         set_play_count(&mut provenance, 42, "lastfm");
-        assert_eq!(provenance, json!({"playCount": 42, "playCountSource": "lastfm"}));
+        assert_eq!(
+            provenance,
+            json!({"playCount": 42, "playCountSource": "lastfm"})
+        );
     }
 }

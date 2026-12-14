@@ -10221,7 +10221,10 @@ mod tests {
 
     #[test]
     fn lastfm_top_tracks_report_play_counts_when_present() {
-        let artist = ArtistRef { provider: "musicbrainz".into(), id: "fixture-artist".into() };
+        let artist = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "fixture-artist".into(),
+        };
         let recorded = json!({"toptracks": {"track": [
             {"name": "Popular", "playcount": "1234567", "listeners": "800"},
             {"name": "Unreported"},

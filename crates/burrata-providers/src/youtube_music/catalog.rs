@@ -1064,7 +1064,9 @@ fn row_play_count(row: &Value) -> Option<u64> {
     row["flexColumns"]
         .as_array()?
         .iter()
-        .filter_map(|column| column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array())
+        .filter_map(|column| {
+            column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array()
+        })
         .flatten()
         .filter_map(|run| run["text"].as_str())
         .find_map(burrata_core::play_count::parse_plays_label)
@@ -1254,7 +1256,11 @@ mod tests {
     #[test]
     fn top_song_rows_carry_their_play_count() {
         let mut row = track_row("abcdefghijk", "Song")["musicResponsiveListItemRenderer"].clone();
-        assert!(track(&row, None, None, None).unwrap().provenance.get("playCount").is_none());
+        assert!(track(&row, None, None, None)
+            .unwrap()
+            .provenance
+            .get("playCount")
+            .is_none());
         row["flexColumns"].as_array_mut().unwrap().push(json!(
             {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "1.2M plays"}]}}}
         ));
@@ -1262,8 +1268,13 @@ mod tests {
         assert_eq!(parsed.provenance["playCount"], 1_200_000);
         assert_eq!(parsed.provenance["playCountSource"], "youtubeMusic");
         // A bare album or view label is not a play count.
-        row["flexColumns"][2]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]["text"] = json!("1.2M views");
-        assert!(track(&row, None, None, None).unwrap().provenance.get("playCount").is_none());
+        row["flexColumns"][2]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]
+            ["text"] = json!("1.2M views");
+        assert!(track(&row, None, None, None)
+            .unwrap()
+            .provenance
+            .get("playCount")
+            .is_none());
     }
 
     #[test]
