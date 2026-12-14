@@ -2282,3 +2282,123 @@ async fn a_new_connection_flows_and_the_per_device_switch_turns_it_off() {
     let outcomes = phone.sync().status().unwrap()["connections"].to_string();
     assert!(outcomes.contains("kept-existing"), "{outcomes}");
 }
+
+/// Saving a connection wakes device sync: another device has it well before the 30 s tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_a_connection_reaches_the_group_immediately() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    sync_all(&[&desktop, &phone]).await;
+    desktop
+        .daemon
+        .service
+        .ctx
+        .connections
+        .set_credential("slskd", "slskd-saved-key", false)
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        if phone.keyring.get("slskd").unwrap().as_deref() == Some("slskd-saved-key") {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(12),
+            "not shared before the 30 s tick"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// The whole media-server sign-in travels (address, user and secret), not just the address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_media_server_sign_in_travels_whole() {
+    let n = node("Phone", false).await;
+    let host = Arc::new(FakeSignIns {
+        stored: Mutex::new(Vec::new()),
+    });
+    let builtin = BuiltinConnections {
+        store: n.store(),
+        manager: n.daemon.service.ctx.connections.clone(),
+        sign_ins: Some(host.clone()),
+    };
+    let item = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "owner-password".into(),
+        settings: json!({"endpoint": "http://192.168.1.5:8096", "username": "owner", "secretKind": "password"}),
+    };
+    assert_eq!(builtin.import(item, "Phone", false).await, "copied");
+    let stored = host.stored.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(stored.secret, "owner-password");
+    assert_eq!(stored.settings["endpoint"], "http://192.168.1.5:8096");
+    assert_eq!(stored.settings["username"], "owner");
+}
+
+fn peer_field(node: &Node, name: &str, field: &str) -> Value {
+    node.sync().status().unwrap()["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .map(|p| p[field].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// When one side stops a link the other side shows it stopped, with the reason, and a stop that
+/// was not a removal can be resumed from either end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_link_is_stopped_on_both_sides_and_can_be_resumed() {
+    let (phone, hub) = (node("Phone", false).await, node("Home server", true).await);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&phone, &hub, all()).await;
+    sync_all(&[&phone, &hub, &phone]).await;
+    phone.sync().stop("Home server").await.unwrap();
+    assert_eq!(peer_state(&phone, "Home server"), "stopped");
+    assert_eq!(peer_state(&hub, "Phone"), "stopped");
+    assert_eq!(peer_field(&hub, "Phone", "stoppedBy"), json!("them"));
+    assert_eq!(peer_field(&phone, "Home server", "stoppedBy"), json!("us"));
+    assert_eq!(peer_field(&hub, "Phone", "canLinkAgain"), json!(true));
+    // The hub cannot override the phone's own stop; the phone resumes and the hub follows.
+    assert_eq!(peer_field(&hub, "Phone", "canResume"), json!(false));
+    assert!(hub.sync().resume_link("Phone").await.is_err());
+    assert_eq!(peer_field(&phone, "Home server", "canResume"), json!(true));
+    phone.sync().resume_link("Home server").await.unwrap();
+    sync_all(&[&phone, &hub, &phone]).await;
+    assert_eq!(peer_state(&hub, "Phone"), "active");
+    assert_eq!(peer_state(&phone, "Home server"), "active");
+    assert!(peer_field(&phone, "Home server", "stoppedBy").is_null());
+}
+
+/// A removal is final for the removed device (it needs a fresh pairing), is visible as such on
+/// the removed side, and resume is refused for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_shows_removed_and_resume_is_refused_until_linked_again() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &hub, &phone, &hub]).await;
+    desktop.sync().remove_device("Phone").await.unwrap();
+    sync_all(&[&desktop, &hub, &phone, &hub]).await;
+    assert_eq!(peer_state(&hub, "Phone"), "stopped");
+    assert_eq!(peer_field(&hub, "Phone", "stoppedBy"), json!("removed"));
+    assert_eq!(peer_field(&hub, "Phone", "canResume"), json!(false));
+    assert_eq!(peer_field(&hub, "Phone", "canLinkAgain"), json!(true));
+    assert!(hub.sync().resume_link("Phone").await.is_err());
+    // The phone learns at its next contact and shows why.
+    sync_all(&[&phone, &hub]).await;
+    assert_eq!(peer_state(&phone, "Home server"), "stopped");
+    assert_eq!(
+        peer_field(&phone, "Home server", "stoppedBy"),
+        json!("removed")
+    );
+    // Link again: forget the removal, pair afresh.
+    hub.sync().forget_removal("Phone").unwrap();
+    assert!(hub.sync().resume_link("Phone").await.is_err());
+    assert_eq!(peer_field(&hub, "Phone", "canLinkAgain"), json!(true));
+}

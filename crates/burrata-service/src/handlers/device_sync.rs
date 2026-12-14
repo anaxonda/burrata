@@ -52,6 +52,7 @@ pub(super) fn call<'a>(
                         | "approveDevice"
                         | "allowHub"
                         | "forgetRemoval"
+                        | "resume"
                 ) {
                     service.require_local()?;
                 }
@@ -111,6 +112,7 @@ pub(super) fn call<'a>(
                         &str_arg(&a, "peer", 128)?,
                         string_array(&a, "providers", 16)?,
                     ),
+                    "resume" => service.resume_link(&str_arg(&a, "peer", 128)?).await,
                     "forgetRemoval" => service.forget_removal(&str_arg(&a, "peer", 128)?),
                     "syncNow" => {
                         service

@@ -195,6 +195,13 @@
     else void apply(false, false, port);
   }
 
+  let linkNote = $state("");
+  async function linkAgain(peerId: string) {
+    // A removal made earlier would refuse the fresh pairing: take it back first (a stop needs nothing).
+    try { await call("start_device_sync", { action: "forgetRemoval", peer: peerId }); } catch { /* it was a stop, not a removal */ }
+    linkNote = "Now link it again from Share on network and confirm the code.";
+    await refresh();
+  }
   async function run(tool: string, args: Record<string, unknown>, failure = "That did not work."): Promise<boolean> {
     busy = true;
     error = "";
@@ -434,6 +441,16 @@
               <span class="devices-blocked" data-testid="device-blocked">{row.blocked.reason}. {row.blocked.waiting}.</span>
               {#if row.blocked.fix === "turnOnSharing"}
                 <button type="button" class="devices-fix" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
+              {/if}
+            {/if}
+            {#if linkNote && row.peer?.state === "stopped"}<span class="devices-blocked" data-testid="device-link-note">{linkNote}</span>{/if}
+            {#if row.peer?.state === "stopped" && row.peer.stoppedReason}
+              <span class="devices-blocked" data-testid="device-stopped-reason">{row.peer.stoppedReason}.</span>
+              {#if row.peer.canResume}
+                <button type="button" class="devices-fix" data-testid="device-resume" disabled={busy} onclick={() => void run("start_device_sync", { action: "resume", peer: row.peer!.peerId })}>Resume</button>
+              {/if}
+              {#if row.peer.canLinkAgain}
+                <button type="button" class="devices-fix" data-testid="device-link-again" disabled={busy} onclick={() => void linkAgain(row.peer!.peerId)}>Link again</button>
               {/if}
             {/if}
             {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}

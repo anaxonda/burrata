@@ -112,6 +112,7 @@ impl ProviderSessionHost for KeeperProviderSession {
             };
             match self.keeper.keep_captured(provider, captured).await {
                 Ok(_) => {
+                    burrata_providers::connections::connections_changed();
                     self.set_message(String::new());
                     Ok(self.status())
                 }

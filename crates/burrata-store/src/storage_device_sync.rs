@@ -1223,6 +1223,18 @@ impl Store {
         Ok(())
     }
 
+    /// Start a stopped link again; its clock is reset so nothing is skipped.
+    pub fn sync_peer_resume(&self, peer_id: &str) -> Result<bool> {
+        Ok(self
+            .lock_connection()?
+            .execute(
+                "UPDATE sync_peers SET state='active', last_error=NULL, vv='{}' WHERE peer_id=?1",
+                [peer_id],
+            )
+            .map_err(err)?
+            > 0)
+    }
+
     pub fn sync_peer_stop(&self, peer_id: &str) -> Result<bool> {
         Ok(self
             .lock_connection()?

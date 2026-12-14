@@ -23,6 +23,21 @@ const APPLICATION_CREDENTIALS: &[&str] = &[
     "jellyfin_notify",
 ];
 
+/// Something that device sync shares changed on this device (a sign-in or credential was saved).
+/// Device sync listens so it can seal the change for the group now instead of at the next tick.
+fn connections_bus() -> &'static tokio::sync::watch::Sender<u64> {
+    static BUS: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> = std::sync::OnceLock::new();
+    BUS.get_or_init(|| tokio::sync::watch::channel(0).0)
+}
+
+pub fn connections_changed() {
+    connections_bus().send_modify(|n| *n = n.wrapping_add(1));
+}
+
+pub fn watch_connections_changed() -> tokio::sync::watch::Receiver<u64> {
+    connections_bus().subscribe()
+}
+
 /// Reset only this application's registered keyring identities. Isolated
 /// profiles suppress the shared credential lookup without deleting it.
 pub fn reset_profile_credentials(
@@ -561,6 +576,9 @@ impl ConnectionManager {
         self.invalidate_credential_errors(Some(username));
         let result = self.write_credential(provider, username, secret, session_only);
         self.invalidate_credential_errors(Some(username));
+        if result.is_ok() && !session_only {
+            connections_changed();
+        }
         result
     }
 

@@ -84,6 +84,8 @@ pub enum KeeperError {
     /// The provider did not accept the session; nothing was stored or changed.
     Rejected,
     Unavailable(String),
+    /// The platform withdrew the sign-in (cancelled or superseded) before it was stored.
+    Cancelled,
     Store(StoreError),
 }
 
@@ -97,6 +99,7 @@ impl std::fmt::Display for KeeperError {
             KeeperError::Malformed => f.write_str("The session is not in a usable form"),
             KeeperError::Rejected => f.write_str("The provider did not accept this session"),
             KeeperError::Unavailable(reason) => write!(f, "Could not check the session: {reason}"),
+            KeeperError::Cancelled => f.write_str("The sign-in was cancelled"),
             KeeperError::Store(error) => write!(f, "{error}"),
         }
     }
@@ -198,8 +201,24 @@ impl SessionKeeper {
         provider: Provider,
         credential: SecretString,
     ) -> Result<KeptAccount, KeeperError> {
+        self.verify_and_keep_guarded(provider, credential, &|| true)
+            .await
+    }
+
+    /// Like `verify_and_keep`, but `still_current` is asked after the provider has answered and
+    /// before anything is written; if it says no (the platform's sign-in generation moved on, the
+    /// user cancelled) nothing is stored and `Cancelled` is returned.
+    pub async fn verify_and_keep_guarded(
+        &self,
+        provider: Provider,
+        credential: SecretString,
+        still_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<KeptAccount, KeeperError> {
         check_shape(provider, &credential)?;
         let verified = self.verifier.verify(provider, &credential).await?;
+        if !still_current() {
+            return Err(KeeperError::Cancelled);
+        }
         let account_id = verified.account_id;
         let credential = verified.credential.unwrap_or(credential);
         if !account_id_valid(provider, &account_id) {

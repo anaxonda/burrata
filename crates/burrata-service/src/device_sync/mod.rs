@@ -882,6 +882,8 @@ impl DeviceSyncService {
     }
 
     /// A connection on this device was added or changed: share it now instead of at the next tick.
+    /// (Sign-in and credential saves signal this themselves through
+    /// `burrata_providers::connections::connections_changed`.)
     pub fn connections_changed(&self) {
         self.wake.notify_one();
     }
@@ -896,6 +898,92 @@ impl DeviceSyncService {
             .map_err(fail)?;
         self.publish_device()?;
         Ok(json!({"providers": providers}))
+    }
+
+    fn stopped_by(&self, id: &str) -> String {
+        if self.store.sync_device_removed(id).unwrap_or(false) {
+            return "removed".into();
+        }
+        self.store
+            .sync_meta(&format!("stopped-by:{id}"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "us".into())
+    }
+
+    /// Tell each device whose link this device stopped, until it has heard.
+    async fn send_stop_notices(&self) {
+        let Ok(me) = self.device_id() else { return };
+        for key in self
+            .store
+            .sync_meta_keys("stop-notice:")
+            .unwrap_or_default()
+        {
+            let id = key.trim_start_matches("stop-notice:").to_owned();
+            let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{id}")) else {
+                continue;
+            };
+            let Ok(client) = self.dial(&dir) else {
+                continue;
+            };
+            let sent = client
+                .call_tool("device_sync_peer", json!({"op":"unlink","deviceId": me}))
+                .await;
+            // A device that already dropped us (removed, unknown) has also heard enough.
+            if sent.is_ok() {
+                let _ = self.store.sync_delete_meta(&key);
+            }
+        }
+    }
+
+    /// Start a stopped link again when the stop was not a removal done by a person on this
+    /// device. The other device is asked to resume too; if it is away, it resumes when it next
+    /// hears from this one. A person-removed device needs "Link again" (fresh pairing).
+    pub async fn resume_link(&self, who: &str) -> Result<Value, CommandError> {
+        let link = self
+            .store
+            .sync_peers()
+            .map_err(fail)?
+            .into_iter()
+            .find(|p| p.peer_id == who || p.name.eq_ignore_ascii_case(who))
+            .ok_or_else(|| {
+                CommandError::new(ErrorCode::NotFound, "no sync link with that device")
+            })?;
+        if self
+            .store
+            .sync_device_removed(&link.peer_id)
+            .map_err(fail)?
+        {
+            return Err(fail(
+                "this device was removed from the group: use Link again to pair it afresh",
+            ));
+        }
+        if self.stopped_by(&link.peer_id) != "us" {
+            return Err(fail(
+                "the other device stopped this link: resume it there, or use Link again",
+            ));
+        }
+        self.store.sync_peer_resume(&link.peer_id).map_err(fail)?;
+        let _ = self
+            .store
+            .sync_delete_meta(&format!("stop-notice:{}", link.peer_id));
+        let _ = self
+            .store
+            .sync_delete_meta(&format!("stopped-by:{}", link.peer_id));
+        let mut told = false;
+        if let (Ok(Some(dir)), Ok(me)) = (
+            self.store.sync_meta(&format!("peer_ref:{}", link.peer_id)),
+            self.device_id(),
+        ) {
+            if let Ok(client) = self.dial(&dir) {
+                told = client
+                    .call_tool("device_sync_peer", json!({"op":"resume","deviceId": me}))
+                    .await
+                    .is_ok();
+            }
+        }
+        let _ = self.sync_now(None).await;
+        Ok(json!({"state": "active", "peerId": link.peer_id, "otherDeviceTold": told}))
     }
 
     /// Remove a device from the group: its sync stops everywhere and nothing
@@ -1047,6 +1135,7 @@ impl DeviceSyncService {
         for id in targets {
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
             let _ = self.store.sync_peer_stop(&id);
+            let _ = self.store.sync_set_meta(&format!("stopped-by:{id}"), "removed");
             for meta in [
                 format!("member:{id}"),
                 format!("approved:{id}"),
@@ -1130,6 +1219,27 @@ impl DeviceSyncService {
                 let id = args["deviceId"].as_str().unwrap_or_default();
                 self.require_link_owner(&caller, id)?;
                 self.store.sync_peer_stop(id).map_err(fail)?;
+                let _ = self
+                    .store
+                    .sync_set_meta(&format!("stopped-by:{id}"), "them");
+                let _ = self.store.sync_peer_progress(
+                    id,
+                    None,
+                    0,
+                    Some("The other device stopped this link"),
+                );
+                Ok(json!({"ok": true}))
+            }
+            "resume" => {
+                let id = args["deviceId"].as_str().unwrap_or_default();
+                self.require_link_owner(&caller, id)?;
+                if self.store.sync_device_removed(id).map_err(fail)? {
+                    return Err(fail(
+                        "device sync link is not active: this device was removed from the group",
+                    ));
+                }
+                self.store.sync_peer_resume(id).map_err(fail)?;
+                let _ = self.store.sync_delete_meta(&format!("stopped-by:{id}"));
                 Ok(json!({"ok": true}))
             }
             _ => Err(CommandError::invalid_argument(
@@ -1652,6 +1762,16 @@ impl DeviceSyncService {
                 "device sync link is not active: this device was removed from the group",
             ));
         }
+        if self
+            .store
+            .sync_peer(&id)
+            .map_err(fail)?
+            .is_some_and(|p| p.state == "stopped")
+        {
+            return Err(fail(
+                "device sync link is not active: the other device stopped this link",
+            ));
+        }
         let link = self.link(&id)?;
         let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
             serde_json::from_value(a["ops"].clone())
@@ -2115,8 +2235,20 @@ impl DeviceSyncService {
             let result = self.exchange_with(&p).await;
             let error = result.as_ref().err().map(|e| e.message.clone());
             if let Some(message) = &error {
-                if message.contains("link is not active") {
+                if message.contains("link is not active")
+                    || message.contains("no longer accepts this device")
+                {
                     self.store.sync_peer_stop(&p.peer_id).map_err(fail)?;
+                    let why = if message.contains("removed from the group")
+                        || message.contains("no longer accepts this device")
+                    {
+                        "removed"
+                    } else {
+                        "them"
+                    };
+                    let _ = self
+                        .store
+                        .sync_set_meta(&format!("stopped-by:{}", p.peer_id), why);
                 }
                 self.store
                     .sync_peer_progress(&p.peer_id, None, 0, Some(message))
@@ -2229,6 +2361,7 @@ impl DeviceSyncService {
     async fn after_exchange(&self) {
         self.sweep_admissions();
         self.apply_removals();
+        self.send_stop_notices().await;
         let _ = self.publish_device();
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
@@ -2429,16 +2562,14 @@ impl DeviceSyncService {
                 CommandError::new(ErrorCode::NotFound, "no sync link with that device")
             })?;
         self.store.sync_peer_stop(&link.peer_id).map_err(fail)?;
-        if let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{}", link.peer_id)) {
-            if let Ok(client) = self.dial(&dir) {
-                let _ = client
-                    .call_tool(
-                        "device_sync_peer",
-                        json!({"op":"unlink","deviceId": self.device_id()?}),
-                    )
-                    .await;
-            }
-        }
+        let _ = self
+            .store
+            .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
+        // The other device is told now, or at the next contact if it cannot be reached.
+        let _ = self
+            .store
+            .sync_set_meta(&format!("stop-notice:{}", link.peer_id), "1");
+        self.send_stop_notices().await;
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
@@ -2498,6 +2629,15 @@ impl DeviceSyncService {
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),
+                // Why a stopped link stopped, and what can be done about it.
+                "stoppedBy": (p.state == "stopped").then(|| self.stopped_by(&p.peer_id)),
+                "canResume": p.state == "stopped" && self.stopped_by(&p.peer_id) == "us",
+                "canLinkAgain": p.state == "stopped",
+                "stoppedReason": (p.state == "stopped").then(|| match self.stopped_by(&p.peer_id).as_str() {
+                    "removed" => "This device was removed from the sync group",
+                    "them" => "The other device stopped this link",
+                    _ => "You stopped this link",
+                }),
                 "introducedBy": self.store.sync_meta(&format!("introduced:{}", p.peer_id)).ok().flatten()
                     .and_then(|id| self.store.sync_peer(&id).ok().flatten().map(|m| m.name)),
             }));
@@ -2545,10 +2685,12 @@ impl DeviceSyncService {
     pub fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let service = Arc::clone(self);
         tokio::spawn(async move {
+            let mut changed = burrata_providers::connections::watch_connections_changed();
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(TICK) => {}
                     _ = service.wake.notified() => {}
+                    _ = changed.changed() => {}
                 }
                 let _ = service.sync_now(None).await;
             }

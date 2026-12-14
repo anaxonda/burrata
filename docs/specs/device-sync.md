@@ -369,3 +369,14 @@ dial at once. Until then the desktop must be visible for a phone link to sync, a
 ## Note conflicts keep both texts
 
 When two devices changed the same note (or a bookmark's note) at once, the later edit still wins the record, but the other text is appended to it as "Note (from <device name>)" and the conflict is logged (`sync_conflicts`, the newest 200). Both devices do the same merge, so they end with identical text, and a text that is already contained is not appended or logged again. `get_device_sync_status` returns `conflictLog {total, items}` (newest 20); Devices and Sharing shows "N conflicts resolved" with the details. Nothing is deleted; the table is additive.
+
+## Stopped and removed links (both sides agree)
+
+- Stopping a link tells the other device. If it cannot be reached the notice is kept and sent at
+  every later exchange until it arrives; a stopped device that is contacted answers "not active",
+  so the caller marks the link stopped with the reason. No side shows a dead peer as active.
+- Status per link: `stoppedBy` (`us`, `them`, `removed`), `stoppedReason` (words for the person),
+  `canResume` (a stop that was not a removal) and `canLinkAgain`.
+- `resume` restarts a stopped link on both ends (refused for a removed device). "Link again"
+  clears an earlier removal on this device (`forgetRemoval`) and then needs a fresh pairing from
+  Share on network with the code confirmed.

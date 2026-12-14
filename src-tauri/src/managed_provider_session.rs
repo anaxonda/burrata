@@ -3259,6 +3259,8 @@ impl ManagedProviderSession {
         if changed {
             self.invalidate_playback_session(provider);
         }
+        // Device sync shares this sign-in with the group now, not at the next tick.
+        burrata_providers::connections::connections_changed();
         persisted
     }
 }
