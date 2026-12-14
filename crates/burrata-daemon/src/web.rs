@@ -871,8 +871,9 @@ impl Web {
         label: &str,
         tier: Tier,
     ) -> Result<(Device, String), String> {
-        let suffix = &Uuid::new_v4().simple().to_string()[..6];
-        let (info, token) = self.devices.create(&owner_name(label, suffix), tier)?;
+        let (info, token) = self
+            .devices
+            .create(&owner_name(&self.devices, label), tier)?;
         Ok((
             Device {
                 id: info.id,
@@ -902,7 +903,7 @@ impl Web {
                 let expires =
                     Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
                 let (info, token) = self.devices.create_expiring(
-                    &owner_name(label, suffix),
+                    &owner_name(&self.devices, label),
                     tier,
                     Some(expires),
                 )?;
@@ -994,14 +995,25 @@ fn guest_lifetime(duration: crate::guest_access::GuestDuration) -> (Option<DateT
     )
 }
 
-fn owner_name(label: &str, suffix: &str) -> String {
+/// A browser's name in the device list: the label it sent ("Firefox on Android"), with " (2)",
+/// " (3)" only when another device already has that name. Without a label, "Browser".
+fn owner_name(devices: &TokenStore, label: &str) -> String {
     let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
-    let label = label.trim();
-    if label.is_empty() {
-        format!("Browser {suffix}")
-    } else {
-        format!("{label} {suffix}")
+    let base = match label.trim() {
+        "" => "Browser",
+        text => text,
+    };
+    let taken: Vec<String> = devices
+        .list()
+        .map(|all| all.into_iter().map(|d| d.name.to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut name = base.to_owned();
+    let mut n = 2;
+    while taken.contains(&name.to_lowercase()) {
+        name = format!("{base} ({n})");
+        n += 1;
     }
+    name
 }
 
 pub fn role_of(device: &Device) -> Role {
@@ -2242,6 +2254,26 @@ pub fn advertised_urls(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browsers_are_named_by_their_label_and_numbered_only_when_names_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = TokenStore::open(dir.path()).unwrap();
+        assert_eq!(
+            owner_name(&devices, "Firefox on Android"),
+            "Firefox on Android"
+        );
+        devices.create("Firefox on Android", Tier::Control).unwrap();
+        assert_eq!(
+            owner_name(&devices, "firefox on android"),
+            "firefox on android (2)"
+        );
+        assert_eq!(
+            owner_name(&devices, "Firefox on Android"),
+            "Firefox on Android (2)"
+        );
+        assert_eq!(owner_name(&devices, "  "), "Browser");
+    }
+
     struct Fake(Result<String, String>);
     #[async_trait::async_trait]
     impl crate::tailscale::TailnetIdentity for Fake {

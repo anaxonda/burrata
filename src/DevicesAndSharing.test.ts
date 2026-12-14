@@ -73,7 +73,7 @@ describe("Devices and Sharing", () => {
     await settle();
     const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
     expect(rows).toEqual([
-      ["Phone", "Syncing · Can control this"],
+      ["Phone", "Syncing · Can play music here"],
       ["Studio server", "Remote · Syncing"],
       ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],

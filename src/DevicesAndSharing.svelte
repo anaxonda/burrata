@@ -478,7 +478,7 @@
             {:else}
               <span class="devices-name">{row.name}</span>
             {/if}
-            <span class="devices-status" data-testid="device-status">{row.status}</span>
+            <span class="devices-status" data-testid="device-status" title={row.statusTip || undefined}>{row.status}</span>
             {#if row.peer?.hub}<span class="devices-hub" data-testid="device-hub">Hub (keeps everything in step)</span>{/if}
             {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Last synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
             {#if row.blocked}
