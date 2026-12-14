@@ -1,0 +1,156 @@
+//! `fromView` on a `playback_command` play: the host builds the queue from its own store.
+//!
+//! The UI used to send every row of a long list (megabytes of JSON) just to start one track, which
+//! a daemon's request-body limit rejects and which the phone cannot afford. Now it sends the view
+//! (the same arguments as `list_tracks_page`) plus the track to start, and every host (desktop IPC,
+//! daemon HTTP, phone) expands it here, in one place, into the full queue in the view's own order.
+
+use burrata_store::storage::Store;
+use serde_json::{json, Value};
+
+use crate::{CommandError, ErrorCode};
+
+const PAGE: usize = 1000;
+
+/// Replaces `command["fromView"]` with `tracks` and `index`. A command without `fromView` is untouched.
+pub fn expand_play_from_view(store: &Store, command: &mut Value) -> Result<(), CommandError> {
+    let Some(view) = command
+        .as_object_mut()
+        .and_then(|object| object.remove("fromView"))
+    else {
+        return Ok(());
+    };
+    let text = |key: &str| view.get(key).and_then(Value::as_str);
+    let number = |key: &str| {
+        view.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+    };
+    let name =
+        text("view").ok_or_else(|| CommandError::invalid_argument("fromView.view is required"))?;
+    let store_view = match name {
+        "library" | "favorites" | "shortlist" => name,
+        "collection" | "collections" => "collection",
+        _ => {
+            return Err(CommandError::invalid_argument(
+                "fromView.view is not a playable list",
+            ))
+        }
+    };
+    let start_id = text("startTrackId")
+        .ok_or_else(|| CommandError::invalid_argument("fromView.startTrackId is required"))?;
+    let sort_field = text("sortField").map(|field| match field {
+        "rank" => "sourceOrder",
+        "durationSeconds" => "duration",
+        other => other,
+    });
+    let has_note = view
+        .get("hasNote")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut tracks = Vec::new();
+    loop {
+        let (page, total, _, sort_pending) = store
+            .list_tracks_page_filtered(
+                store_view,
+                text("collectionId"),
+                PAGE,
+                tracks.len(),
+                text("query"),
+                sort_field,
+                text("direction"),
+                number("minDurationSeconds"),
+                number("maxDurationSeconds"),
+                text("availability"),
+                text("provider"),
+                text("addedFrom"),
+                has_note,
+            )
+            .map_err(CommandError::failed)?;
+        if sort_pending {
+            return Err(CommandError::failed(
+                "The sort order is still being prepared. Try again in a moment.",
+            ));
+        }
+        let empty = page.is_empty();
+        tracks.extend(page);
+        if empty || tracks.len() >= total {
+            break;
+        }
+    }
+    let index = tracks
+        .iter()
+        .position(|track| track.id == start_id)
+        .ok_or_else(|| {
+            CommandError::new(ErrorCode::NotFound, "That track is no longer in this list.")
+        })?;
+    let tracks = tracks
+        .into_iter()
+        .map(|track| serde_json::to_value(track).unwrap_or_else(|_| json!({})))
+        .collect();
+    command["tracks"] = Value::Array(tracks);
+    command["index"] = json!(index);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burrata_core::models::Track;
+
+    fn store_with(count: usize) -> (Store, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("burrata-play-view-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(
+            &dir.join("library.sqlite"),
+            std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        for n in 0..count {
+            store
+                .save_track(&Track {
+                    id: format!("catalog:t{n:05}"),
+                    provider: "catalog".into(),
+                    provider_id: format!("t{n:05}"),
+                    artist: "Artist".into(),
+                    title: format!("Song {n:05}"),
+                    ..Track::default()
+                })
+                .unwrap();
+        }
+        (store, dir)
+    }
+
+    #[test]
+    fn the_host_expands_the_whole_view_past_one_page() {
+        let (store, dir) = store_with(2500);
+        let mut command = json!({"action":"play","position":0,"fromView":{
+            "view":"library","sortField":"title","direction":"asc","startTrackId":"catalog:t02300"}});
+        expand_play_from_view(&store, &mut command).unwrap();
+        let tracks = command["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 2500, "the queue is not cut");
+        assert_eq!(command["index"], 2300);
+        assert_eq!(tracks[2300]["id"], "catalog:t02300");
+        assert!(command.get("fromView").is_none());
+        assert_eq!(command["position"], 0);
+        let mut descending = json!({"action":"play","fromView":{
+            "view":"library","sortField":"title","direction":"desc","startTrackId":"catalog:t02300"}});
+        expand_play_from_view(&store, &mut descending).unwrap();
+        assert_eq!(descending["index"], 199);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_start_track_and_a_plain_command_are_handled() {
+        let (store, dir) = store_with(3);
+        let mut gone =
+            json!({"action":"play","fromView":{"view":"library","startTrackId":"catalog:nope"}});
+        assert!(expand_play_from_view(&store, &mut gone).is_err());
+        let mut plain = json!({"action":"play","tracks":[],"index":0});
+        expand_play_from_view(&store, &mut plain).unwrap();
+        assert_eq!(plain, json!({"action":"play","tracks":[],"index":0}));
+        let mut bad = json!({"action":"play","fromView":{"view":"history","startTrackId":"x"}});
+        assert!(expand_play_from_view(&store, &mut bad).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

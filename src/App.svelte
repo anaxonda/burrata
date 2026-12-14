@@ -3,8 +3,6 @@
   import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
   import PhoneListRow from "./PhoneListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
-  import { transport } from "./lib/transport";
-  import { windowPlayQueue } from "./lib/play-window";
   import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
     startupWarning?: string;
@@ -2986,10 +2984,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if ((command.action === "play" || command.action === "queue") && Array.isArray((command as { tracks?: Track[] }).tracks)) {
       command = { ...command, tracks: await withCatalogRadioSongs((command as { tracks: Track[] }).tracks) } as typeof command;
     }
-    if (command.action === "play" && Array.isArray(command.tracks) && transport().capabilities().web) {
-      const windowed = windowPlayQueue(command.tracks as Track[], command.index ?? 0);
-      if (windowed.tracks.length !== command.tracks.length) command = { ...command, tracks: windowed.tracks, index: windowed.index } as typeof command;
-    }
     const restoresReplacement = command.action === "restore_queue" && nativeSnapshot?.queueUndo?.token === command.token
       && Boolean(nativeSnapshot?.queueUndo?.droppedCount);
     if (["play", "select", "pause", "resume", "stop", "next", "previous", "seek", "restore"].includes(command.action)
@@ -5797,6 +5791,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       // Native resolves the reviewed portable identity itself under its queue
       // ownership, so a failed lookup can advance the occurrence safely.
       const candidate = !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
+      // A long library list is expanded by the host from its own store (same arguments as the list page),
+      // on desktop, web and phone alike, so the request never carries the rows and the queue is never cut.
+      const fromViewPlay = (displayedTracks === undefined || (displayedTracks.length === sorted.length && displayedTracks.every((item, at) => item === sorted[at]))) && !fromQueue && ["library","favorites","collections"].includes(view) && !classicalOnly
+        && index >= 0 && list.length > 1 && !list.some(item => item.provider === "radio_song") && !capabilities().browserAudio;
       const canSelectFromNativeQueue = index >= 0 && sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -5805,7 +5803,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const occurrence = nativeQueueSelectIdentity(index, list);
         if (!occurrence) { error = "The playback queue identity is unavailable. Refresh the queue and try again."; return; }
         await nativeCommand({action:"select",index,...occurrence,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,...trace});
-      } else await nativeCommand({action:"play",tracks:list.length ? list : [t],index:index >= 0 ? index : 0,candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
+      } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:{...localPageOptions(),startTrackId:t.id}} : {}),candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
       return;
 
   }

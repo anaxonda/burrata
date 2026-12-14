@@ -4090,6 +4090,8 @@ async fn playback_command(
 ) -> Result<serde_json::Value> {
     // The UI names the playlist and each row's position; entry occurrence ids
     // come from the store so entry notes survive later reorders.
+    burrata_service::play_view::expand_play_from_view(&state.store, &mut command)
+        .map_err(|error| error.message)?;
     burrata_service::notes::resolve_queue_sources(&state.store, &mut command);
     state.playback.execute(command).await
 }

@@ -139,4 +139,24 @@ describe("PartyKiosk", () => {
     await tick();
     expect(q(target, "kiosk-lyrics")).not.toBeNull();
   });
+
+  it("closes itself when the party it was showing ends, but still says so when opened with no party", async () => {
+    h.state = full();
+    const target = document.createElement("div");
+    document.body.append(target);
+    const onclose = vi.fn();
+    const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs: 20 } });
+    destroy = () => unmount(instance);
+    await settle();
+    expect(onclose).not.toHaveBeenCalled();
+    h.state = { active: false };
+    await new Promise((r) => setTimeout(r, 80));
+    await settle();
+    expect(onclose).toHaveBeenCalled();
+    destroy(); destroy = undefined;
+    h.state = { active: false };
+    const second = await open({ active: false });
+    expect(second.target.textContent).toContain("No party is running.");
+    expect(second.onclose).not.toHaveBeenCalled();
+  });
 });

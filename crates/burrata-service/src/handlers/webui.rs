@@ -1105,6 +1105,7 @@ pub(super) fn call<'a>(
                     .cloned()
                     .filter(Value::is_object)
                     .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                crate::play_view::expand_play_from_view(&ctx.store, &mut command)?;
                 resolve_queue_sources(&ctx.store, &mut command);
                 let result = native(ctx)?.execute(command).await.map_err(failed)?;
                 let mut result = result;

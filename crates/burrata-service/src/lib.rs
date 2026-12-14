@@ -39,6 +39,7 @@ pub mod local_import;
 pub mod media_server;
 pub mod notes;
 pub mod ownership;
+pub mod play_view;
 pub mod policy;
 pub mod radio_song;
 mod registry;
