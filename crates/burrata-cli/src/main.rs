@@ -2897,7 +2897,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 "find_server_candidates",
                 Map::from_iter([
                     ("trackId".into(), json!(id)),
-                    ("providerId".into(), json!(source)),
+                    ("source".into(), json!(source)),
                 ]),
                 Shape::Record,
                 true,
@@ -4632,7 +4632,7 @@ mod tests {
             "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11",
         ]);
         assert_eq!(sources.tool, "find_server_candidates");
-        assert_eq!(sources.args["providerId"], "slskd");
+        assert_eq!(sources.args["source"], "slskd");
         assert_eq!(
             sources.args["trackId"],
             "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11"

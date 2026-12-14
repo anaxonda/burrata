@@ -740,6 +740,14 @@ async fn server_tools_take_a_track_id_of_any_length_and_name_the_accepted_source
         .await
         .unwrap();
     assert_eq!(dry["dryRun"], true, "{dry}");
+    // `source` is the documented name and soulseek is accepted for slskd.
+    let named = h
+        .read_only(
+            "find_server_candidates",
+            json!({"trackId": track.id, "source": "soulseek"}),
+        )
+        .await;
+    assert_eq!(named, through_server_tool);
     // A 36 character recording id passed as providerId is refused with the accepted values,
     // not a length error; a missing track is its own error.
     let uuid = "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11";
