@@ -36,6 +36,28 @@ const LASTFM_RECORDING_PROOF_TTL: u64 = 30 * 24 * 60 * 60;
 const LASTFM_ARTIST_RETRY_CACHE: &str = "artists.lastfm-artist.retry.v1";
 const MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE: &str = "albums.search.musicbrainz.v2";
 
+/// An explicit MusicBrainz alias match folds casing and canonical Unicode
+/// composition only. It never transliterates or removes punctuation/accents.
+pub fn exact_musicbrainz_alias(name: &str, alias: &str) -> bool {
+    let normalizer = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+    !name.trim().is_empty()
+        && normalizer.normalize(&name.trim().to_lowercase())
+            == normalizer.normalize(&alias.trim().to_lowercase())
+}
+
+fn vetted_musicbrainz_alias(value: &Value) -> Option<&str> {
+    if value["ended"].as_bool() == Some(true)
+        || value["type"]
+            .as_str()
+            .is_some_and(|kind| kind != "Artist name")
+    {
+        return None;
+    }
+    value["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty() && name.chars().count() <= 120)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistNameAlias {
@@ -3715,17 +3737,38 @@ impl ArtistService {
         name: &str,
     ) -> Result<(Vec<ArtistSearchResult>, bool), String> {
         let escaped = name.replace('\\', r"\\").replace('"', r#"\""#);
-        let query = format!("artist:\"{escaped}\"");
+        let query = format!("artist:\"{escaped}\" OR alias:\"{escaped}\"");
         let cache_key = format!("artist-name:{query}");
-        let data = self
-            .musicbrainz_json(
-                "artist",
-                &[("query", query), ("limit", "25".into())],
-                "artists.navigation.name-search.v1",
-                &cache_key,
-                SEARCH_TTL,
-            )
-            .await?;
+        let regular_key = format!("{}:1:25", name.to_lowercase());
+        let regular = self
+            .store
+            .get_provider_cache("artists.search.musicbrainz", &regular_key)?;
+        let complete_alias_page = regular.filter(|data| {
+            data["artists"].as_array().is_some_and(|rows| {
+                data["count"].as_u64() == Some(rows.len() as u64)
+                    && rows.iter().any(|row| {
+                        row["aliases"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(vetted_musicbrainz_alias)
+                            .any(|alias| exact_musicbrainz_alias(name, alias))
+                    })
+            })
+        });
+        let data = match complete_alias_page {
+            Some(data) => data,
+            None => {
+                self.musicbrainz_json(
+                    "artist",
+                    &[("query", query), ("limit", "25".into())],
+                    "artists.navigation.name-search.v1",
+                    &cache_key,
+                    SEARCH_TTL,
+                )
+                .await?
+            }
+        };
         let items = data["artists"]
             .as_array()
             .ok_or("MusicBrainz did not return artist results")?;
@@ -3736,6 +3779,52 @@ impl ArtistService {
         let complete =
             data["count"].as_u64() == Some(items.len() as u64) && items.len() == rows.len();
         Ok((rows, complete))
+    }
+
+    pub fn cached_navigation_musicbrainz_aliases(
+        &self,
+        artist: &ArtistRef,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        if artist.provider != "musicbrainz" || !valid_crosswalk_mbid(&artist.id) {
+            return Ok(Vec::new());
+        }
+        let Some(profile) = self
+            .store
+            .get_provider_cache("artists.profile.musicbrainz", &artist.id)?
+        else {
+            return Ok(Vec::new());
+        };
+        if profile["id"].as_str() != Some(artist.id.as_str()) {
+            return Ok(Vec::new());
+        }
+        let Some(primary) = profile["name"].as_str() else {
+            return Ok(Vec::new());
+        };
+        let mut aliases: Vec<_> = profile["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| {
+                Some((
+                    !value["primary"].as_bool().unwrap_or(false),
+                    vetted_musicbrainz_alias(value)?,
+                ))
+            })
+            .collect();
+        if !crate::catalog_artist_corroboration::name_matches(primary, &[], name)
+            && !aliases
+                .iter()
+                .any(|(_, alias)| exact_musicbrainz_alias(name, alias))
+        {
+            return Ok(Vec::new());
+        }
+        aliases.sort_by_key(|(non_primary, _)| *non_primary);
+        Ok(std::iter::once(primary)
+            .chain(aliases.into_iter().map(|(_, alias)| alias))
+            .filter(|alias| !crate::catalog_artist_corroboration::name_matches(name, &[], alias))
+            .map(str::to_owned)
+            .collect())
     }
 
     pub async fn navigation_musicbrainz_releases(
@@ -5148,7 +5237,7 @@ fn parse_musicbrainz_artist(value: &Value) -> Option<ArtistSearchResult> {
             .flatten()
             .filter_map(|alias| {
                 Some(ArtistNameAlias {
-                    name: alias["name"].as_str()?.to_owned(),
+                    name: vetted_musicbrainz_alias(alias)?.to_owned(),
                     locale: alias["locale"].as_str().map(str::to_owned),
                     primary: alias["primary"].as_bool().unwrap_or(false),
                 })

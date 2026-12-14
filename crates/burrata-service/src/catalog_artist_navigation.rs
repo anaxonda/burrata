@@ -457,13 +457,28 @@ fn referenced_artists(provider: &str, seed: &Seed) -> Vec<ArtistRef> {
         .collect()
 }
 
+fn vetted_alias_match(seed: &Seed, row: &ArtistSearchResult, anchor_aliases: &[String]) -> bool {
+    if corroboration::name_matches(&seed.name, &[], &row.name) {
+        return false;
+    }
+    if row.artist.provider == "musicbrainz" {
+        return row
+            .name_aliases
+            .iter()
+            .any(|alias| artists::exact_musicbrainz_alias(&seed.name, &alias.name));
+    }
+    anchor_aliases
+        .iter()
+        .any(|alias| artists::exact_musicbrainz_alias(&row.name, alias))
+}
+
 async fn gather_provider_candidates(
     state: &NavigationSources<'_>,
     seed: &Seed,
     provider: &str,
     write_cache: bool,
 ) -> Result<(Vec<Candidate>, bool), String> {
-    let (mut rows, complete) = if provider == "musicbrainz" {
+    let (mut rows, mut complete) = if provider == "musicbrainz" {
         bounded(
             "MusicBrainz artist name search",
             state.artists.navigation_musicbrainz_name_search(&seed.name),
@@ -472,6 +487,20 @@ async fn gather_provider_candidates(
     } else {
         candidates(state, provider, &seed.name).await?
     };
+    let aliases = state
+        .artists
+        .cached_navigation_musicbrainz_aliases(&seed.artist, &seed.name)?;
+    // Keep the normal search first; broaden only for a provider-backed name
+    // and bound the additional search to one name per candidate provider.
+    if let Some(alias) = aliases.first() {
+        match candidates(state, provider, alias).await {
+            Ok((more, alias_complete)) => {
+                rows.extend(more);
+                complete &= alias_complete;
+            }
+            Err(_) => complete = false,
+        }
+    }
     let missing: Vec<_> = referenced_artists(provider, seed)
         .into_iter()
         .filter(|target| !rows.iter().any(|row| row.artist == *target))
@@ -501,7 +530,9 @@ async fn gather_provider_candidates(
         if row.artist.provider != provider
             || !provider_identity(provider, &row.artist.id)
             || (write_cache && row.artist_type.as_deref() == Some("Label"))
-            || (write_cache && !corroboration::name_matches(&seed.name, &[], &row.name))
+            || (write_cache
+                && !corroboration::name_matches(&seed.name, &[], &row.name)
+                && !vetted_alias_match(seed, &row, &aliases))
             || !seen.insert(row.artist.id.clone())
         {
             continue;
@@ -510,7 +541,10 @@ async fn gather_provider_candidates(
     }
     let same_name_count = matching
         .iter()
-        .filter(|row| corroboration::name_matches(&seed.name, &[], &row.name))
+        .filter(|row| {
+            corroboration::name_matches(&seed.name, &[], &row.name)
+                || vetted_alias_match(seed, row, &aliases)
+        })
         .count();
     let mut roster: Vec<Candidate> = Vec::new();
 
@@ -557,12 +591,14 @@ async fn gather_provider_candidates(
         let cached = cached_map.remove(&idx);
         let official_channel = row.artist_type.as_deref() == Some("Official")
             || row.name.trim_end().ends_with("- Topic");
+        let verified_alias_match = vetted_alias_match(seed, &row, &aliases);
         roster.push(Candidate {
             artist: row.artist,
             name: row.name,
             is_label: row.artist_type.as_deref() == Some("Label")
                 || cached.as_ref().is_some_and(|item| item.is_label),
             official_channel,
+            verified_alias_match,
             same_name_count_in_provider: if complete {
                 same_name_count
             } else {
@@ -572,7 +608,9 @@ async fn gather_provider_candidates(
         });
     }
 
-    Ok((roster, complete && same_name_count == 1))
+    let provider_unique =
+        complete && same_name_count == 1 && !roster.iter().any(|row| row.verified_alias_match);
+    Ok((roster, provider_unique))
 }
 
 fn include_linked_catalogs(
@@ -1280,6 +1318,131 @@ mod tests {
     }
 
     #[test]
+    fn vetted_musicbrainz_aliases_work_in_both_directions_without_transliteration() {
+        let mb = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "11111111-1111-4111-8111-111111111111".into(),
+        };
+        let yt = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC1234567890123456789012".into(),
+        };
+        for (primary, alias, near) in [
+            (
+                "Αλίκη Βουγιουκλάκη",
+                "Aliki Vougiouklaki",
+                "Aliki Vougiouklak",
+            ),
+            ("坂本 龍一", "Ryuichi Sakamoto", "Ryūichi Sakamoto"),
+            ("Bulat Okudzhava", "Булат Окуджава", "Булат Акуджава"),
+        ] {
+            let to_mb = Seed {
+                artist: yt.clone(),
+                name: alias.into(),
+                aliases: vec![],
+                catalog: CatalogEvidence::default(),
+            };
+            let mut mb_row = search_row(
+                "musicbrainz",
+                mb.id.clone(),
+                primary.into(),
+                String::new(),
+                None,
+                false,
+            );
+            mb_row.name_aliases.push(artists::ArtistNameAlias {
+                name: alias.into(),
+                locale: None,
+                primary: true,
+            });
+            assert!(vetted_alias_match(&to_mb, &mb_row, &[]));
+            let from_mb = Seed {
+                artist: mb.clone(),
+                name: primary.into(),
+                aliases: vec![near.into()],
+                catalog: CatalogEvidence::default(),
+            };
+            let mut yt_row = search_row(
+                "youtube-music",
+                yt.id.clone(),
+                alias.into(),
+                String::new(),
+                None,
+                false,
+            );
+            assert!(vetted_alias_match(&from_mb, &yt_row, &[alias.into()]));
+            yt_row.name = near.into();
+            assert!(!vetted_alias_match(&from_mb, &yt_row, &[alias.into()]));
+        }
+    }
+
+    #[test]
+    fn exact_musicbrainz_alias_without_strong_evidence_stays_possible() {
+        let artist = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC1234567890123456789012".into(),
+        };
+        let release = |title: &str| ReleaseEvidence {
+            title: title.into(),
+            year: None,
+            track_count: None,
+            single: false,
+        };
+        let seed = CatalogEvidence {
+            releases: vec![
+                release("First Distinctive Album"),
+                release("Second Distinctive Album"),
+            ],
+            unique_in_anchor_search: Some(true),
+            ..Default::default()
+        };
+        let mut row = Candidate {
+            artist: artist.clone(),
+            name: "Aliki Vougiouklaki".into(),
+            is_label: false,
+            official_channel: false,
+            same_name_count_in_provider: 1,
+            verified_alias_match: true,
+            catalog: Some(CatalogEvidence::default()),
+        };
+        let decide = |rows: &[Candidate]| {
+            corroboration::resolve_with_settings(
+                "Αλίκη Βουγιουκλάκη",
+                &[],
+                None,
+                "youtube-music",
+                true,
+                false,
+                &seed,
+                rows,
+                &ArtistLinkingSettings::default(),
+            )
+        };
+        assert_eq!(
+            decide(&[row.clone()]),
+            Resolution::Possible {
+                artists: vec![artist.clone()]
+            }
+        );
+        row.catalog.as_mut().unwrap().releases = seed.releases.clone();
+        assert!(matches!(
+            decide(&[row.clone()]),
+            Resolution::Linked {
+                evidence: Proof::R2 { .. },
+                ..
+            }
+        ));
+        let mut competing = row.clone();
+        competing.artist.id = "UCabcdefghijklmnopqrstuv".into();
+        assert_eq!(
+            decide(&[row, competing.clone()]),
+            Resolution::Possible {
+                artists: vec![artist, competing.artist]
+            }
+        );
+    }
+
+    #[test]
     fn reverse_page_discards_a_cached_link_after_manual_unlink() {
         let dir = tempfile::tempdir().unwrap();
         let store =
@@ -1440,6 +1603,7 @@ mod tests {
             },
             name: "Javier Ruibal".into(),
             same_name_count_in_provider: 1,
+            verified_alias_match: false,
             catalog: Some(CatalogEvidence {
                 releases: vec![ReleaseEvidence {
                     title: "Padre Coraje".into(),

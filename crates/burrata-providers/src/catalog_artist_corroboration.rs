@@ -77,6 +77,8 @@ pub struct Candidate {
     pub is_label: bool,
     pub official_channel: bool,
     pub same_name_count_in_provider: usize,
+    /// Exact provider-verified MusicBrainz alias, established by the caller.
+    pub verified_alias_match: bool,
     pub catalog: Option<CatalogEvidence>,
 }
 
@@ -479,7 +481,7 @@ fn cross_reference_sources(
         hits.insert(shared_url.clone());
     }
     if candidate.official_channel
-        && name_matches(name, aliases, &candidate.name)
+        && (candidate.verified_alias_match || name_matches(name, aliases, &candidate.name))
         && candidate_shared_releases_r2 >= 2
     {
         hits.insert(format!("official-channel:{}", candidate.artist.id));
@@ -813,7 +815,17 @@ fn corroborate_candidate(
     if !isrcs.is_empty() {
         return (Some(Proof::I { isrcs }), Vec::new());
     }
-    if rules.min_shared_releases > 0 && releases.len() >= rules.min_shared_releases as usize {
+    let min_releases = if candidate.verified_alias_match {
+        rules.min_shared_releases.max(2)
+    } else {
+        rules.min_shared_releases
+    };
+    let min_tracks = if candidate.verified_alias_match {
+        rules.min_shared_tracks.max(3)
+    } else {
+        rules.min_shared_tracks
+    };
+    if rules.min_shared_releases > 0 && releases.len() >= min_releases as usize {
         let proof = if releases.len() >= 2 {
             Proof::R2 {
                 releases: releases.into_iter().take(2).collect(),
@@ -825,7 +837,7 @@ fn corroborate_candidate(
         };
         return (Some(proof), Vec::new());
     }
-    if rules.min_shared_tracks > 0 && tracks.len() >= rules.min_shared_tracks as usize {
+    if rules.min_shared_tracks > 0 && tracks.len() >= min_tracks as usize {
         let proof = if tracks.len() >= 3 {
             Proof::T3 {
                 recordings: tracks.into_iter().take(3).collect(),
@@ -836,6 +848,9 @@ fn corroborate_candidate(
             }
         };
         return (Some(proof), Vec::new());
+    }
+    if candidate.verified_alias_match {
+        return (None, Vec::new());
     }
     let contradictions = if rules.auto_unlink_on_contradiction {
         contradiction_signals(name, aliases, seed, cat, &[])
@@ -877,6 +892,7 @@ pub fn corroborate(
         is_label: false,
         official_channel: false,
         same_name_count_in_provider: 0,
+        verified_alias_match: false,
     };
     corroborate_candidate(
         name,
@@ -938,7 +954,7 @@ pub fn resolve_with_settings(
         if candidate.is_label
             || candidate.artist.provider != provider
             || candidate.artist.id.is_empty()
-            || !name_matches(name, &[], &candidate.name)
+            || (!candidate.verified_alias_match && !name_matches(name, &[], &candidate.name))
             || !seen.insert(&candidate.artist.id)
         {
             continue;
@@ -1139,6 +1155,7 @@ mod tests {
             is_label: false,
             official_channel: false,
             same_name_count_in_provider: 0,
+            verified_alias_match: false,
             catalog: Some(CatalogEvidence {
                 releases,
                 recordings: vec![],
@@ -1288,6 +1305,7 @@ mod tests {
         };
         let unique_zero_overlap = Candidate {
             same_name_count_in_provider: 1,
+            verified_alias_match: false,
             ..candidate(
                 "javier-unique",
                 "Javier Ruibal",
@@ -1302,6 +1320,7 @@ mod tests {
         // Generic single-word "Mono" is refused by U even when unique.
         let mono_cand = Candidate {
             same_name_count_in_provider: 1,
+            verified_alias_match: false,
             ..candidate("mono-1", "Mono", vec![release("Saturno", 2010, 9)])
         };
         assert!(matches!(
@@ -1337,6 +1356,7 @@ mod tests {
         };
         let mut wrong_country_year = Candidate {
             same_name_count_in_provider: 1,
+            verified_alias_match: false,
             ..candidate(
                 "wrong-1",
                 "Javier Ruibal",
@@ -1369,6 +1389,7 @@ mod tests {
             is_label: false,
             official_channel: false,
             same_name_count_in_provider: 1,
+            verified_alias_match: false,
             catalog: None,
         };
         assert!(matches!(
@@ -1535,6 +1556,7 @@ mod tests {
         };
         let empty_overlap_six = Candidate {
             same_name_count_in_provider: 1,
+            verified_alias_match: false,
             ..candidate("c6", "Kavehl", vec![release("Other Album", 2020, 8)])
         };
         let balanced = resolve_with_settings(
