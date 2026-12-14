@@ -274,7 +274,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import SettingRow from "./SettingRow.svelte";
   import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
-  import ServerDownloads from "./ServerDownloads.svelte";
+  import DownloadsList from "./DownloadsList.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
   import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
   import { isActivePhase } from "./lib/server-download-phase";
@@ -454,7 +454,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackInfoSearch from "./TrackInfoSearch.svelte";
   import PhonePlayerTabs from "./PhonePlayerTabs.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
-  import DownloadActivity from "./DownloadActivity.svelte";
   import DownloadReorganizationPreview, { type OrganizeProgress } from "./DownloadReorganizationPreview.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
@@ -6078,9 +6077,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await run(async () => { const result = await call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("set_automation_permissions", { ...automationPermissions }); automationPermissions = { ...automationPermissions, ...result.permissions }; });
   }
   function openPlayerPanel(panel: "info" | "queue" | "downloads" | null, track?: Track) {
-    if (panel === "downloads") showFullNowPlaying = false;
+    // Downloads is a page of its own now, not a popup over the player.
+    if (panel === "downloads") { showFullNowPlaying = false; infoTrack = null; showPlayingInfo = false; showQueue = false; showDownloads = false; void navigate("downloads"); return; }
     infoTrack = panel === "info" ? track ?? null : null;
-    showPlayingInfo = panel === "info"; showQueue = panel === "queue"; showDownloads = panel === "downloads";
+    showPlayingInfo = panel === "info"; showQueue = panel === "queue"; showDownloads = false;
   }
   /** A live station track has no song identity of its own; scope its Plays to the song now airing. */
   const visibleSummarySongKey = $derived.by(() => {
@@ -8311,19 +8311,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       else setNotice("This playlist has no saved tracks to queue.");
     } catch (failure) { error = String(failure); }
   }
-  let downloadSortField = $state<TrackSortField>("sourceOrder"),downloadSortDirection = $state<SortDirection>("asc"),downloadMinDuration=$state(""),downloadMaxDuration=$state("");
-  const sortedDownloadJobs=$derived.by(()=>{
-    const byId=new Map(jobs.map(job=>[job.id,job]));
-    const rows=filterTracks(jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId).map(job=>({...job.track,id:job.id})),{minDurationSeconds:parseDurationBound(downloadMinDuration)??undefined,maxDurationSeconds:parseDurationBound(downloadMaxDuration)??undefined});
-    return sortTracks(rows,downloadSortField,downloadSortDirection).map(track=>byId.get(track.id)!);
-  });
   // A paged first page cannot establish that a field is globally absent from the
   // active history query. Keep all choices available until every matching play
   // has been loaded; then derive availability from the complete loaded result.
   const historySortAvailability = $derived(historyHasMore
     ? allTrackSortFieldsAvailable()
     : trackSortAvailability(historyItems.map(item => item.track)));
-  const downloadSortAvailability = $derived(trackSortAvailability(sortedDownloadJobs.map(job => job.track)));
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));
@@ -11513,58 +11506,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
       </section>
     {:else if view === "downloads"}
-      <div class="toolbar">
-        <span>{sortedDownloadJobs.length} jobs</span>
-        <label>Sort downloads<select aria-label="Sort download jobs" bind:value={downloadSortField}><option value="sourceOrder">Original order</option><option value="title" disabled={!downloadSortAvailability.title}>{trackSortOptionLabel(downloadSortAvailability, "title", "Title")}</option><option value="artist" disabled={!downloadSortAvailability.artist}>{trackSortOptionLabel(downloadSortAvailability, "artist", "Artist")}</option><option value="album" disabled={!downloadSortAvailability.album}>{trackSortOptionLabel(downloadSortAvailability, "album", "Album")}</option><option value="duration" disabled={!downloadSortAvailability.duration}>{trackSortOptionLabel(downloadSortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!downloadSortAvailability.releaseDate}>{trackSortOptionLabel(downloadSortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!downloadSortAvailability.dateAdded}>{trackSortOptionLabel(downloadSortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!downloadSortAvailability.bpm}>{trackSortOptionLabel(downloadSortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!downloadSortAvailability.key}>{trackSortOptionLabel(downloadSortAvailability, "key", "Key")}</option><option value="plays" disabled={!downloadSortAvailability.plays}>{trackSortOptionLabel(downloadSortAvailability, "plays", "Plays")}</option><option value="views" disabled={!downloadSortAvailability.views}>{trackSortOptionLabel(downloadSortAvailability, "views", "Views")}</option></select></label><label>Direction<select aria-label="Download sort direction" bind:value={downloadSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label><TrackDurationFilter bind:minDuration={downloadMinDuration} bind:maxDuration={downloadMaxDuration} minLabel="Download minimum duration" maxLabel="Download maximum duration" />
-        <button onclick={() => void refreshJobs()}>Refresh queue</button>
-        {#if soulseekConfigured}<button onclick={() => showSavedSoulseekSearches = true}>Saved Soulseek searches…</button>{/if}
-      </div>
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
-      <ServerDownloads heading="Downloads" limit={100} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
-      <section class="queue">
-        <VirtualResults items={sortedDownloadJobs} itemKey={(job) => job.id} estimateHeight={() => 112} scrollKey={`downloads:${downloadSortField}:${downloadSortDirection}:${downloadMinDuration}:${downloadMaxDuration}`} regionKey="download-jobs" scrollRootSelector=".queue" ariaLabel="Download job rows">
-          {#snippet children(job)}
-            {@const statusId = `download-job-status-${encodeURIComponent(job.id)}`}
-            <article class="job">
-            <div>
-              <strong>{downloadTitle(job)}</strong>
-              {#if (job.track.provenance as Record<string,unknown>)?.soulseekDownloadWatchKind === "upgrade"}<small>Lossless upgrade · your saved copy stays available until ready</small>{/if}
-              <p>{job.track.artist || "Artist not identified"}{#if job.track.version} · {job.track.version}{/if}</p>
-              <p>{downloadSourceLabel(job)}{#if downloadPeer(job)} · {downloadPeer(job)}{/if}</p>
-              {#if downloadTransferDetail(job)}<p>{downloadTransferDetail(job)}</p>{/if}
-              <small id={statusId}>{downloadStateLabel(job.state)}{#if job.state === "downloading"} · {Math.round(job.progress)}%{/if}</small>
-              {#if job.state === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`} aria-describedby={statusId}></progress>{/if}
-              {#if job.error}<p class="error-text">{job.error}</p>{/if}
-            </div>
-            <div>
-              {#if ["failed", "cancelled", "interrupted"].includes(job.state)}<button
-                  onclick={() =>
-                    void run(async () => {
-                      await call("retry_download", { jobId: job.id });
-                      await refreshJobs();
-                    })}>Retry</button
-                >{:else if job.state !== "completed"}<button
-                  onclick={() =>
-                    void run(async () => {
-                      await call("cancel_download", { jobId: job.id });
-                      await refreshJobs();
-                    })}>Cancel</button
-                >{/if}{#if job.outputPath && supports("open_in_file_manager")}<button
-                  onclick={() =>
-                    void run(() =>
-                      call("open_in_file_manager", { path: job.outputPath }),
-                    )}>Show file</button
-                >{/if}
-            </div>
-          </article>{/snippet}
-        </VirtualResults>
-        {#if !sortedDownloadJobs.length && !activeDownloadWatchCount}<div class="empty">
-          <span>↓</span>
-          <h2>Your queue is clear</h2>
-          <p>Choose a recording, compare its sources, then start a download.</p>
-        </div>{/if}
-      </section>
+      <DownloadsList refreshKey={jobs} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}
@@ -12317,7 +12261,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onRemove={(jobId) => void run(async () => { await call("remove_download_job", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#snippet playerPanel()}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->

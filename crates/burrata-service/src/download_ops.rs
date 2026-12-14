@@ -1305,6 +1305,85 @@ impl DownloadService {
         Ok(status_full(ctx, &op))
     }
 
+    /// Hand finished downloads to the library connector again (Lidarr add-album and scan, then
+    /// Jellyfin) when their earlier handoff failed or never ran. Idempotent: an already imported
+    /// download is reported, not repeated, and a handoff that is still running is refused.
+    pub async fn retry_import(
+        &self,
+        ctx: &ServiceCtx,
+        job_id: Option<&str>,
+        operation_id: Option<&str>,
+        dry_run: bool,
+    ) -> Result<Value, CommandError> {
+        let ids: Vec<String> = match (job_id, operation_id) {
+            (Some(job), None) => vec![job.to_owned()],
+            (None, Some(op_id)) => {
+                let op = self.find(op_id).ok_or_else(|| {
+                    CommandError::new(ErrorCode::NotFound, "Download operation was not found")
+                })?;
+                let inner = op
+                    .inner
+                    .lock()
+                    .map_err(|_| CommandError::failed("Operation state unavailable"))?;
+                inner
+                    .tracks
+                    .iter()
+                    .filter_map(|t| t.job_id.clone())
+                    .collect()
+            }
+            _ => return Err(CommandError::invalid_argument("Give jobId or operationId")),
+        };
+        let connector = self
+            .connector
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .ok_or_else(|| CommandError::failed("This host has no library connector"))?;
+        let mut jobs = Vec::new();
+        for id in &ids {
+            let job = ctx
+                .store
+                .get_job_if_exists(id)
+                .map_err(CommandError::failed)?
+                .ok_or_else(|| CommandError::new(ErrorCode::NotFound, "Download was not found"))?;
+            if job.state == "completed" && job.output_path.is_some() {
+                jobs.push(job);
+            }
+        }
+        if jobs.is_empty() {
+            return Err(CommandError::failed(
+                "Only a finished download with its file can be imported again",
+            ));
+        }
+        let job_ids: Vec<String> = jobs.iter().map(|job| job.id.clone()).collect();
+        let plan = connector
+            .plan_retry(&job_ids, !dry_run)
+            .map_err(CommandError::failed)?;
+        if !plan.running.is_empty() || (!dry_run && connector.busy()) {
+            return Err(CommandError::failed(
+                "A library import is already running for this download; wait for it to finish",
+            ));
+        }
+        if dry_run || plan.rerun.is_empty() {
+            return Ok(json!({"plan": plan, "retried": false}));
+        }
+        let rerun: Vec<&DownloadJob> = jobs
+            .iter()
+            .filter(|job| plan.rerun.contains(&job.id))
+            .collect();
+        let kind = if rerun.iter().any(|job| {
+            job.track.provider == "linked-recording" || self.album_operation(job).is_some()
+        }) {
+            DownloadKind::Album
+        } else {
+            DownloadKind::Track
+        };
+        let outcome = connector
+            .on_download_finished(Self::event_for(&rerun, kind))
+            .await;
+        Ok(json!({"plan": plan, "retried": true, "result": outcome}))
+    }
+
     /// Answer "7 of 10 ready": `importNow` cancels the transfers still waiting,
     /// so the finished tracks are handed to Lidarr; `keepWaiting` asks again later.
     pub async fn resolve_album_import(

@@ -1332,6 +1332,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remove_unavailable_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_from_collection": {
       "reason": "",
       "status": "supported"
@@ -1493,6 +1497,10 @@
       "status": "supported"
     },
     "retry_download": {
+      "reason": "",
+      "status": "supported"
+    },
+    "retry_download_import": {
       "reason": "",
       "status": "supported"
     },
