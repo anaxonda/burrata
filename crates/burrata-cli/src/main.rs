@@ -990,6 +990,7 @@ data commands (read-only):
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
+  soulseek-share [off|library|chosen [TRACK_ID...]] [--dry-run]   what is shared on Soulseek (hard links; default off)
   download-server             the linked download server: name, address, reachable
   download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
   settings get [key]          app settings (host paths hidden), or one setting
@@ -2904,6 +2905,33 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 None,
             )
         }
+        "soulseek-share" => {
+            let opts = parse_opts(rest, &[], &["--dry-run"])?;
+            let Some((mode, ids)) = opts.pos.split_first() else {
+                return Ok(query(
+                    "get_soulseek_share",
+                    Map::new(),
+                    Shape::Record,
+                    true,
+                    None,
+                ));
+            };
+            if !matches!(mode.as_str(), "off" | "library" | "chosen")
+                || (mode != "chosen" && !ids.is_empty())
+            {
+                return Err(
+                    "usage: soulseek-share [off|library|chosen [TRACK_ID...]] [--dry-run]".into(),
+                );
+            }
+            let mut args = json!({"mode": mode});
+            if mode == "chosen" && !ids.is_empty() {
+                args["trackIds"] = json!(ids);
+            }
+            if opts.has("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("set_soulseek_share", args)
+        }
         "download-server" if rest.is_empty() => query(
             "download_server_status",
             Map::new(),
@@ -3586,6 +3614,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_sidebar_layout",
     "get_slskd_search",
     "get_slskd_shares",
+    "get_soulseek_share",
     "get_station_details",
     "get_track",
     "get_track_detections",
@@ -4623,6 +4652,15 @@ mod tests {
             "p"
         );
         assert_eq!(call_of(&["downloads", "--on-server"]).args["linked"], true);
+        assert_eq!(call_of(&["soulseek-share"]).tool, "get_soulseek_share");
+        let share = call_of(&["soulseek-share", "chosen", "t1", "t2", "--dry-run"]);
+        assert_eq!(share.tool, "set_soulseek_share");
+        assert_eq!(
+            share.args,
+            json!({"mode":"chosen","trackIds":["t1","t2"],"dryRun":true})
+        );
+        assert!(is_mutating(&action_of(&["soulseek-share", "off"])));
+        assert!(!is_mutating(&action_of(&["soulseek-share"])));
         let status = call_of(&["download-server"]);
         assert_eq!(status.tool, "download_server_status");
         assert!(!is_mutating(&action_of(&["download-server"])));
