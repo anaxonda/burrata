@@ -540,7 +540,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         // Which granted-folder files are gone is checked off the database lock, in the background.
         let check = store.clone();
         std::thread::spawn(move || {
-            burrata_service::saf_library::refresh_availability(&check);
+            // The host can still be coming up right after launch (a folder opened too early reads as missing), so a
+            // file reported missing is checked again a few times before it is left flagged.
+            for wait in [0u64, 3, 10, 30] {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                if burrata_service::saf_library::refresh_availability(&check) == 0 {
+                    break;
+                }
+            }
         });
     }
     if let Some(exporter) = &config.storage_exporter {

@@ -103,7 +103,7 @@ pub(super) fn call<'a>(
                             .push(format!("A recording could not be saved: {e}")),
                     }
                 }
-                json!({"artist":page.artist,"items":saved,"nextCursor":page.next_cursor,"source":page.source,"warnings":page.warnings})
+                artist_track_page_json(&page, saved)
             }
             "get_artist_collaborations" => {
                 let artist = artist_arg(&a)?;
@@ -154,4 +154,44 @@ pub(super) fn call<'a>(
         };
         Ok(result)
     })
+}
+
+/// The shared tool's answer for an artist's recordings. The desktop host decodes it into `ArtistTrackPage`, so it must
+/// carry every field of that type (a missing `catalogSearchAvailable` made the desktop artist Tracks tab fail).
+fn artist_track_page_json(
+    page: &burrata_providers::artists::ArtistTrackPage,
+    saved: Vec<serde_json::Value>,
+) -> serde_json::Value {
+    json!({
+        "artist": page.artist,
+        "items": saved,
+        "nextCursor": page.next_cursor,
+        "source": page.source,
+        "warnings": page.warnings,
+        "catalogSearchAvailable": page.catalog_search_available,
+    })
+}
+
+#[cfg(test)]
+mod artist_track_page_tests {
+    use super::artist_track_page_json;
+    use burrata_providers::artists::{ArtistRef, ArtistTrackPage};
+
+    #[test]
+    fn the_answer_decodes_back_into_the_typed_page_the_desktop_host_uses() {
+        let page = ArtistTrackPage {
+            artist: ArtistRef {
+                provider: "musicbrainz".into(),
+                id: "a".into(),
+            },
+            items: vec![],
+            next_cursor: None,
+            source: "MusicBrainz".into(),
+            warnings: vec![],
+            catalog_search_available: true,
+        };
+        let value = artist_track_page_json(&page, vec![]);
+        let back: ArtistTrackPage = serde_json::from_value(value).expect("typed page");
+        assert!(back.catalog_search_available);
+    }
 }
