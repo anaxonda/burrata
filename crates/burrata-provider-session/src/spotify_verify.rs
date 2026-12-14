@@ -225,6 +225,12 @@ impl SpotifyVerifier {
             }
         };
         let mut hashes = Vec::new();
+        // The track-credit query is only ever the pinned, reviewed hash.
+        if name == "queryNpvArtist" {
+            return pinned_hash(name)
+                .map(|h| vec![h.to_owned()])
+                .unwrap_or_default();
+        }
         if let Some(item) = registry.get(name) {
             for key in ["hash", "previous_hash"] {
                 if let Some(hash) = item.get(key).and_then(Value::as_str) {
@@ -451,6 +457,14 @@ fn pinned_hash(name: &str) -> Option<&'static str> {
         "profileAttributes" => PINNED_PROFILE_ATTRIBUTES_HASH,
         "libraryV3" => "973e511ca44261fda7eebac8b653155e7caee3675abb4fb110cc1b8c78b091c3",
         "fetchPlaylist" => "346811f856fb0b7e4f6c59f8ebea78dd081c6e2fb01b77c954b26259d5fc6763",
+        "searchUsers" => "8f358dd82e62f61dd4ceaa9f8cd0889e644c9b707f1b724fbfb356a757cb7e5a",
+        "queryArtistMinimal" => "53d3f76582c49ad0a05dc685955f20dc2a5f2209b192e5446e5e4e623ce23a48",
+        "queryArtistDiscographyAll" => {
+            "5e07d323febb57b4a56a42abbf781490e58764aa45feb6e3dc0591564fc56599"
+        }
+        "getListsContents" => "130589ef0ac5ffc096b08ab11c031292812f91620665af1a339112ca3016c5c1",
+        "getAlbum" => "11c9cad9cb24c4f9e25ef9456f68621cfd6006a90f679e729c1d2f2fd70dfe16",
+        "queryNpvArtist" => "e1ae46a21911a3075c1aa29bf09a6c60f9a45b6a2b1132429f10ad06c299b5d7",
         "searchDesktop" => "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49",
         "addToPlaylist" | "removeFromPlaylist" | "moveItemsInPlaylist" => {
             "47b2a1234b17748d332dd0431534f22450e9ecbb3d5ddcdacbd83368636a0990"

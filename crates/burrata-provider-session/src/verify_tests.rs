@@ -699,3 +699,84 @@ fn the_youtube_verification_playlist_is_created_private_and_only_for_the_confirm
         "OUTCOME_UNKNOWN"
     );
 }
+
+#[test]
+fn a_channels_public_playlists_are_listed_only_when_the_playlists_tab_is_confirmed() {
+    let resolved_playlists = json!({"endpoint": {"browseEndpoint": {"browseId": CHANNEL, "params": "EglwbGF5bGlzdHM="}}}).to_string();
+    let page = |returned: &str| {
+        json!({"metadata": {"channelMetadataRenderer": {"externalId": returned}},
+            "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"selected": true,
+                "endpoint": {"browseEndpoint": {"browseId": CHANNEL}, "commandMetadata": {"webCommandMetadata": {"url": format!("/channel/{CHANNEL}/playlists")}}},
+                "content": {"sectionListRenderer": {"contents": [{"itemSectionRenderer": {"contents": [{"gridRenderer": {"targetId": "browse-feed1",
+                    "items": [{"gridPlaylistRenderer": {"playlistId": "PLaaaaaaaaaaaa", "title": {"simpleText": "Mix"}, "videoCount": "4"}},
+                              {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "CTOKEN"}}}}]}}]}}]}}}}]}}})
+        .to_string()
+    };
+    let session = verified_session();
+    let http = routes_with(vec![
+        (
+            "navigation/resolve_url#/playlists",
+            Ok((200, resolved_playlists.clone())),
+        ),
+        ("v1/browse?#browseId", Ok((200, page(CHANNEL)))),
+    ]);
+    let out = block(client(&http, &session).list_channel_playlists(CHANNEL, None)).unwrap();
+    assert_eq!(out["items"][0]["id"], "PLaaaaaaaaaaaa");
+    assert_eq!(out["items"][0]["total"], 4);
+    assert_eq!(out["complete"], false);
+    assert!(out["nextCursor"]
+        .as_str()
+        .unwrap()
+        .starts_with("yt-library-v1:"));
+    // A page that names another channel is refused.
+    let http = routes_with(vec![
+        (
+            "navigation/resolve_url#/playlists",
+            Ok((200, resolved_playlists)),
+        ),
+        (
+            "v1/browse?#browseId",
+            Ok((200, page("UCsomeoneelse00000000000"))),
+        ),
+    ]);
+    let error = block(client(&http, &session).list_channel_playlists(CHANNEL, None)).unwrap_err();
+    assert_eq!(error.code, "PROVIDER_CHANGED");
+    // Input that is not a public channel is refused before any browse.
+    let http = routes_with(vec![]);
+    assert_eq!(
+        block(client(&http, &session).list_channel_playlists("https://example.com/x", None))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+}
+
+#[test]
+fn search_finds_tracks_playlists_and_channels_with_account_bound_cursors() {
+    let results = json!({"contents": [{"videoRenderer": {"videoId": "aaaaaaaaaaa", "title": {"runs": [{"text": "Adagio"}]},
+        "ownerText": {"runs": [{"text": "A Channel"}]}, "lengthText": {"simpleText": "10:00"}}},
+        {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXT"}}}}]})
+    .to_string();
+    let http = routes_with(vec![("v1/search?", Ok((200, results)))]);
+    let session = verified_session();
+    let page = block(client(&http, &session).search("adagio", Some("track"), None, None)).unwrap();
+    assert_eq!(page["items"][0]["id"], "aaaaaaaaaaa");
+    assert_eq!(page["items"][0]["data"]["durationSeconds"], 600);
+    let cursor = page["nextCursor"].as_str().unwrap().to_owned();
+    assert!(
+        block(client(&http, &session).search("adagio", Some("track"), None, Some(&cursor))).is_ok()
+    );
+    // A cursor for another query or kind is refused.
+    assert_eq!(
+        block(client(&http, &session).search("other", Some("track"), None, Some(&cursor)))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        block(client(&http, &session).search("adagio", Some("playlist"), None, Some(&cursor)))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+}

@@ -28,14 +28,14 @@ impl From<VerifyError> for ReadError {
     }
 }
 
-fn changed(message: &str) -> ReadError {
+pub(crate) fn changed(message: &str) -> ReadError {
     ReadError {
         code: "PROVIDER_CHANGED",
         message: message.to_owned(),
     }
 }
 
-fn unsupported(message: &str) -> ReadError {
+pub(crate) fn unsupported(message: &str) -> ReadError {
     ReadError {
         code: "UNSUPPORTED",
         message: message.to_owned(),
@@ -43,7 +43,7 @@ fn unsupported(message: &str) -> ReadError {
 }
 
 /// The first value that is present and not null or an empty string (the worker's `first`).
-fn first<'a>(values: &[Option<&'a Value>]) -> Option<&'a Value> {
+pub(crate) fn first<'a>(values: &[Option<&'a Value>]) -> Option<&'a Value> {
     values
         .iter()
         .flatten()
@@ -51,23 +51,23 @@ fn first<'a>(values: &[Option<&'a Value>]) -> Option<&'a Value> {
         .find(|v| !v.is_null() && v.as_str() != Some(""))
 }
 
-fn get<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+pub(crate) fn get<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     path.iter().try_fold(value, |v, key| v.get(*key))
 }
 
-fn last_segment(value: Option<&Value>) -> Option<String> {
+pub(crate) fn last_segment(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .and_then(|s| s.split(':').next_back())
         .map(str::to_owned)
 }
 
-fn text(value: Option<&Value>) -> Option<String> {
+pub(crate) fn text(value: Option<&Value>) -> Option<String> {
     value.and_then(Value::as_str).map(str::to_owned)
 }
 
 /// The first image URL found by looking through the usual nesting keys.
-fn images(value: Option<&Value>) -> Option<String> {
+pub(crate) fn images(value: Option<&Value>) -> Option<String> {
     let value = value?;
     match value {
         Value::Array(items) => items.iter().find_map(|item| images(Some(item))),
@@ -91,7 +91,7 @@ fn images(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn number(value: Option<&Value>) -> Option<f64> {
+pub(crate) fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse().ok(),
@@ -129,7 +129,7 @@ fn duration_seconds(data: &Value) -> Option<f64> {
     .find(|v| v.is_finite() && *v > 0.0 && *v <= 86_400.0)
 }
 
-fn catalog_count(value: Option<&Value>) -> Option<u64> {
+pub(crate) fn catalog_count(value: Option<&Value>) -> Option<u64> {
     match value? {
         Value::Number(n) => n.as_u64(),
         Value::String(s) => {
@@ -153,7 +153,7 @@ fn catalog_count(value: Option<&Value>) -> Option<u64> {
     }
 }
 
-fn is_id22(value: &str) -> bool {
+pub(crate) fn is_id22(value: &str) -> bool {
     value.len() == 22 && value.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
@@ -444,7 +444,7 @@ pub fn spotify_playlist(data: &Value, owner: Option<&Value>, self_id: &str) -> O
     }))
 }
 
-fn urlencode(value: &str) -> String {
+pub(crate) fn urlencode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -464,7 +464,7 @@ pub struct SpotifyReader<'a> {
 }
 
 impl SpotifyReader<'_> {
-    async fn account_and_token(&self) -> Result<(String, String), ReadError> {
+    pub(crate) async fn account_and_token(&self) -> Result<(String, String), ReadError> {
         let token = self
             .verifier
             .access_token(self.http, self.cookie_header, self.now_ms)
@@ -647,7 +647,7 @@ impl SpotifyReader<'_> {
     }
 }
 
-fn is_playlist_id(id: &str) -> bool {
+pub(crate) fn is_playlist_id(id: &str) -> bool {
     (10..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
@@ -780,7 +780,7 @@ impl SpotifyReader<'_> {
         Ok(self.receipt(&account, "moveTracks", playlist_id))
     }
 
-    async fn catalog(&self, token: &str, url: &str) -> Result<Value, ReadError> {
+    pub(crate) async fn catalog(&self, token: &str, url: &str) -> Result<Value, ReadError> {
         let response = self
             .http
             .send(crate::http::HttpRequest {

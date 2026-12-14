@@ -1210,31 +1210,610 @@ impl YoutubeClient<'_> {
         )
     }
 
-    /// Track search (the only kind the app's matching uses).
-    pub async fn search_tracks(&self, query: &str, limit: Option<u64>) -> Result<Value, ReadError> {
+    /// Search for tracks, playlists or channels. Continuation cursors are bound to the account,
+    /// the query and the kind.
+    pub async fn search(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: Option<u64>,
+        cursor: Option<&str>,
+    ) -> Result<Value, ReadError> {
         let query = query.trim();
         if query.is_empty() || query.len() > 500 {
             return Err(err("UNSUPPORTED", "YouTube search text is invalid."));
         }
+        let kind = kind
+            .filter(|k| ["track", "playlist", "channel"].contains(k))
+            .unwrap_or("track");
         let (account, refreshed) = self.open().await?;
         let ctx = self.context(&refreshed)?;
-        let body = Self::call(&ctx, "search", json!({"query": query})).await?;
-        let mut items = Vec::new();
-        walk(&body, 0, &mut |value| {
-            if let Some(x) = value.get("videoRenderer") {
-                if let Some(id) = x.get("videoId").and_then(Value::as_str) {
-                    let title = text(x.get("title"));
-                    let channel = text(x.get("ownerText").or_else(|| x.get("shortBylineText")));
-                    let url = format!("https://www.youtube.com/watch?v={id}");
-                    let secs = duration(&text(x.get("lengthText")));
-                    let art = image(x.get("thumbnail"));
-                    items.push(json!({"id": id, "kind": "track", "title": title, "subtitle": channel, "url": url, "artworkUrl": art,
-                        "data": {"id": id, "provider": "youtube", "trackId": id, "title": title, "artist": "", "channelName": channel,
-                                 "album": "", "durationSeconds": secs, "url": url, "artworkUrl": art, "available": true}}));
+        let body = match cursor.filter(|c| !c.is_empty()) {
+            Some(raw) => {
+                let bad = || {
+                    err(
+                        "UNSUPPORTED",
+                        "YouTube search cursor does not match this account and query.",
+                    )
+                };
+                let (_, map) = decode_cursor(&["yt-search-v1:"], raw).ok_or_else(bad)?;
+                let token = map
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty() && t.len() <= 16_384);
+                let ok = map.len() == 5
+                    && map.get("accountId").and_then(Value::as_str) == Some(account.as_str())
+                    && map.get("query").and_then(Value::as_str) == Some(query)
+                    && map.get("kind").and_then(Value::as_str) == Some(kind)
+                    && map.get("origin").and_then(Value::as_str) == Some(ORIGIN);
+                match (ok, token) {
+                    (true, Some(t)) => {
+                        Self::call(&ctx, "search", json!({"continuation": t})).await?
+                    }
+                    _ => return Err(bad()),
                 }
             }
-        });
+            None => {
+                let mut request = json!({"query": query});
+                match kind {
+                    "playlist" => request["params"] = json!("EgIQAw%3D%3D"),
+                    "channel" => request["params"] = json!("EgIQAg%3D%3D"),
+                    _ => {}
+                }
+                Self::call(&ctx, "search", request).await?
+            }
+        };
+        let mut items: Vec<Value> = Vec::new();
+        if kind == "track" {
+            walk(&body, 0, &mut |value| {
+                if let Some(x) = value.get("videoRenderer") {
+                    if let Some(id) = x.get("videoId").and_then(Value::as_str) {
+                        let title = text(x.get("title"));
+                        let channel = text(x.get("ownerText").or_else(|| x.get("shortBylineText")));
+                        let url = format!("https://www.youtube.com/watch?v={id}");
+                        let secs = duration(&text(x.pointer("/lengthText")));
+                        let art = image(x.get("thumbnail"));
+                        items.push(json!({"id": id, "kind": "track", "title": title, "subtitle": channel, "url": url, "artworkUrl": art,
+                            "data": {"id": id, "provider": "youtube", "trackId": id, "title": title, "artist": "", "channelName": channel,
+                                     "album": "", "durationSeconds": secs, "url": url, "artworkUrl": art, "available": true}}));
+                    }
+                }
+            });
+        } else if kind == "playlist" {
+            items = decode_playlists(&body);
+        } else {
+            walk(&body, 0, &mut |value| {
+                if let Some(x) = value.get("channelRenderer") {
+                    if let Some(id) = x.get("channelId").and_then(Value::as_str) {
+                        items.push(json!({"id": id, "kind": "channel", "title": text(x.get("title")), "subtitle": text(x.get("subscriberCountText")),
+                            "url": format!("{ORIGIN}/channel/{id}"), "artworkUrl": image(x.get("thumbnail")),
+                            "data": {"provider": "youtube", "channelId": id}}));
+                    }
+                }
+                if let Some(x) = value.get("lockupViewModel") {
+                    let id = first_str(&[x.get("contentId")]);
+                    if let Some(id) = id.filter(|i| i.starts_with("UC")) {
+                        let metadata = x
+                            .pointer("/metadata/lockupMetadataViewModel")
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        items.push(json!({"id": id, "kind": "channel", "title": view_text(metadata.get("title")), "subtitle": "",
+                            "url": format!("{ORIGIN}/channel/{id}"), "artworkUrl": image(x.get("contentImage")),
+                            "data": {"provider": "youtube", "channelId": id}}));
+                    }
+                }
+            });
+            let mut seen = HashSet::new();
+            items.retain(|row| seen.insert(row["id"].as_str().unwrap_or("").to_owned()));
+        }
         items.truncate(limit.unwrap_or(20).clamp(1, 50) as usize);
-        Ok(json!({"accountId": account, "items": items, "nextCursor": null}))
+        let next = next_token(&body).map(|t| encode_cursor("yt-search-v1:", &json!({"accountId": account, "query": query, "kind": kind, "origin": ORIGIN, "token": t})));
+        Ok(json!({"accountId": account, "items": items, "nextCursor": next}))
     }
+
+    /// A channel's public playlists (the Playlists tab), identified by id, handle or URL.
+    pub async fn list_channel_playlists(
+        &self,
+        owner: &str,
+        cursor: Option<&str>,
+    ) -> Result<Value, ReadError> {
+        let (account, refreshed) = self.open().await?;
+        let ctx = self.context(&refreshed)?;
+        let scope = owner.to_owned();
+        let phase_err = |m: &str| err("PROVIDER_CHANGED", m);
+        let (body, previous, target, channel) = match cursor.filter(|c| !c.is_empty()) {
+            Some(raw) => {
+                let bad = || {
+                    err(
+                        "UNSUPPORTED",
+                        "YouTube library cursor does not match this account and source.",
+                    )
+                };
+                let (_, map) = decode_cursor(&["yt-library-v1:"], raw).ok_or_else(bad)?;
+                let token = map
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty() && t.len() <= 16_384);
+                let target = map.get("targetId").and_then(Value::as_str).filter(|t| {
+                    !t.is_empty()
+                        && t.len() <= 256
+                        && t.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+                });
+                let channel = map.get("channelId").and_then(Value::as_str).filter(|c| {
+                    c.len() == 24
+                        && c.starts_with("UC")
+                        && c.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                });
+                let ok = map.len() == 6
+                    && map.get("accountId").and_then(Value::as_str) == Some(account.as_str())
+                    && map.get("ownerId").and_then(Value::as_str) == Some(scope.as_str())
+                    && map.get("origin").and_then(Value::as_str) == Some(ORIGIN);
+                match (ok, token, target, channel) {
+                    (true, Some(t), Some(g), Some(c)) => (
+                        Self::call(&ctx, "browse", json!({"continuation": t})).await?,
+                        Some(t.to_owned()),
+                        Some(g.to_owned()),
+                        c.to_owned(),
+                    ),
+                    _ => return Err(bad()),
+                }
+            }
+            None => {
+                let raw = owner.trim();
+                let valid_handle = |h: &str| {
+                    !h.is_empty()
+                        && h.len() <= 100
+                        && h.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                };
+                let owner_path = if raw.to_lowercase().starts_with("http://")
+                    || raw.to_lowercase().starts_with("https://")
+                {
+                    let rest = raw.strip_prefix("https://").ok_or_else(|| {
+                        err(
+                            "UNSUPPORTED",
+                            "Only public YouTube channel URLs are supported.",
+                        )
+                    })?;
+                    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+                    if !["www.youtube.com", "youtube.com", "music.youtube.com"].contains(&host)
+                        || raw.contains(['?', '#'])
+                    {
+                        return Err(err(
+                            "UNSUPPORTED",
+                            "Only public YouTube channel URLs are supported.",
+                        ));
+                    }
+                    let path = format!("/{}", path.trim_end_matches('/'));
+                    let path = path.strip_suffix("/playlists").unwrap_or(&path).to_owned();
+                    if path.strip_prefix("/channel/UC").is_some_and(|c| {
+                        (20..=30).contains(&c.len())
+                            && c.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    }) || path.strip_prefix("/@").is_some_and(valid_handle)
+                    {
+                        path
+                    } else {
+                        String::new()
+                    }
+                } else if raw.starts_with("UC")
+                    && (22..=32).contains(&raw.len())
+                    && raw
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    format!("/channel/{raw}")
+                } else if raw.strip_prefix('@').is_some_and(valid_handle) {
+                    format!("/{raw}")
+                } else {
+                    String::new()
+                };
+                if owner_path.is_empty() {
+                    return Err(err("UNSUPPORTED", "YouTube channel owner is invalid."));
+                }
+                let resolved = Self::call(
+                    &ctx,
+                    "navigation/resolve_url",
+                    json!({"url": format!("{ORIGIN}{owner_path}/playlists")}),
+                )
+                .await?;
+                let endpoint = resolved
+                    .pointer("/endpoint/browseEndpoint")
+                    .or_else(|| resolved.get("browseEndpoint"));
+                let browse_id = endpoint
+                    .and_then(|e| e.get("browseId"))
+                    .and_then(Value::as_str)
+                    .filter(|b| b.len() == 24 && b.starts_with("UC"));
+                let expected = owner_path.strip_prefix("/channel/");
+                let browse_id = browse_id
+                    .filter(|b| expected.is_none_or(|e| e == *b))
+                    .ok_or_else(|| {
+                        err(
+                            "PROVIDER_CHANGED",
+                            "YouTube channel could not be resolved to the requested channel.",
+                        )
+                    })?;
+                let params = endpoint
+                    .and_then(|e| e.get("params"))
+                    .and_then(Value::as_str)
+                    .filter(|p| {
+                        !p.is_empty()
+                            && p.len() <= 2048
+                            && p.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'=' | b'-')
+                            })
+                    })
+                    .ok_or_else(|| {
+                        err(
+                            "PROVIDER_CHANGED",
+                            "YouTube did not provide a valid public channel playlist selector.",
+                        )
+                    })?;
+                (
+                    Self::call(
+                        &ctx,
+                        "browse",
+                        json!({"browseId": browse_id, "params": params}),
+                    )
+                    .await?,
+                    None,
+                    None,
+                    browse_id.to_owned(),
+                )
+            }
+        };
+        let page = channel_playlist_page(&body, previous.as_deref(), &channel, target.as_deref())
+            .map_err(|m| phase_err(m))?;
+        let items: Vec<Value> = page.rows.iter().map(|row| json!({
+            "id": row["id"], "provider": "youtube",
+            "title": if row["title"].as_str().unwrap_or("").is_empty() { json!("Untitled playlist") } else { row["title"].clone() },
+            "url": row["url"], "ownerId": channel, "ownerName": row["subtitle"].as_str().filter(|s| !s.is_empty()),
+            "artworkUrl": row["artworkUrl"], "total": row["data"]["total"], "canEdit": false,
+        })).collect();
+        let next = page.token.as_ref().map(|t| encode_cursor("yt-library-v1:", &json!({"accountId": account, "ownerId": scope, "origin": ORIGIN, "token": t, "targetId": page.target, "channelId": channel})));
+        let mut out = json!({"accountId": account, "items": items, "nextCursor": next,
+            "channelScope": {"ownerId": scope, "channelId": channel}, "complete": page.complete});
+        if page.truncated {
+            out["truncated"] = json!(true);
+        }
+        Ok(out)
+    }
+}
+
+struct ChannelPage {
+    rows: Vec<Value>,
+    token: Option<String>,
+    target: Option<String>,
+    complete: bool,
+    truncated: bool,
+}
+
+fn continuation_item_token(item: &Value) -> Option<String> {
+    if let Some(t) = item
+        .pointer("/nextContinuationData/continuation")
+        .and_then(Value::as_str)
+    {
+        return Some(t.to_owned());
+    }
+    next_token(item)
+}
+
+fn channel_playlist_page(
+    body: &Value,
+    previous: Option<&str>,
+    channel: &str,
+    expected_target: Option<&str>,
+) -> Result<ChannelPage, &'static str> {
+    let grid_keys = [
+        "gridRenderer",
+        "richGridRenderer",
+        "gridContinuation",
+        "richGridContinuation",
+    ];
+    let mut grids = 0usize;
+    let mut cards = 0usize;
+    let mut invalid_cards = 0usize;
+    let mut target: Option<String> = None;
+    let mut rows: Vec<Value> = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut continuation_grid: Option<Value> = None;
+    let roots: Vec<Value>;
+    let tabs = body
+        .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
+        .and_then(Value::as_array);
+    if previous.is_none() && tabs.is_some() {
+        let selected: Vec<&Value> = tabs
+            .into_iter()
+            .flatten()
+            .filter(|t| t.pointer("/tabRenderer/selected") == Some(&json!(true)))
+            .collect();
+        if selected.len() != 1 {
+            return Err("YouTube channel playlist tab was not recognized.");
+        }
+        let tab = &selected[0]["tabRenderer"];
+        let browse_id = tab
+            .pointer("/endpoint/browseEndpoint/browseId")
+            .and_then(Value::as_str);
+        let tab_path = tab
+            .pointer("/endpoint/commandMetadata/webCommandMetadata/url")
+            .and_then(Value::as_str);
+        let handle_path = |p: &str| {
+            p.strip_prefix('/')
+                .and_then(|r| r.split_once('/'))
+                .is_some_and(|(h, rest)| {
+                    h.starts_with('@')
+                        && h.len() > 1
+                        && h.len() <= 101
+                        && rest.trim_end_matches('/') == "playlists"
+                })
+        };
+        let playlist_path = tab_path.is_some_and(|p| {
+            p.trim_end_matches('/') == format!("/channel/{channel}/playlists") || handle_path(p)
+        });
+        let tab_matches = if tab_path.is_some() {
+            playlist_path
+        } else {
+            tab.get("tabIdentifier").and_then(Value::as_str) == Some("playlists")
+        };
+        let returned = body
+            .pointer("/metadata/channelMetadataRenderer/externalId")
+            .and_then(Value::as_str);
+        if returned != Some(channel) || browse_id != Some(channel) || !tab_matches {
+            return Err("YouTube did not confirm this channel's public Playlists tab.");
+        }
+        roots = tab
+            .pointer("/content/sectionListRenderer/contents")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or("YouTube channel playlist section was not recognized.")?;
+    } else {
+        let grid = body
+            .pointer("/continuationContents/gridContinuation")
+            .or_else(|| body.pointer("/continuationContents/richGridContinuation"));
+        if let Some(g) = grid.filter(|g| {
+            expected_target.is_some()
+                && g.get("targetId").and_then(Value::as_str) == expected_target
+                && g.get("items").is_some_and(Value::is_array)
+        }) {
+            continuation_grid = Some(g.clone());
+        } else {
+            let actions: Vec<&Value> = body
+                .get("onResponseReceivedActions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.get("appendContinuationItemsAction"))
+                .collect();
+            let matching: Vec<&&Value> = actions
+                .iter()
+                .filter(|a| a.get("targetId").and_then(Value::as_str) == expected_target)
+                .collect();
+            if expected_target.is_none_or(str::is_empty)
+                || matching.len() != 1
+                || !matching[0]
+                    .get("continuationItems")
+                    .is_some_and(Value::is_array)
+            {
+                return Err(
+                    "YouTube channel playlist continuation was not recognized for this source.",
+                );
+            }
+            continuation_grid = Some(
+                json!({"items": matching[0]["continuationItems"], "targetId": matching[0]["targetId"]}),
+            );
+        }
+        let g = continuation_grid.clone().unwrap_or(Value::Null);
+        if let (Some(t), Some(e)) = (g.get("targetId").and_then(Value::as_str), expected_target) {
+            if t != e {
+                return Err("YouTube channel playlist continuation changed source.");
+            }
+        }
+        roots = vec![json!({"gridContinuation": g})];
+    }
+    fn consume(
+        grid: &Value,
+        grids: &mut usize,
+        cards: &mut usize,
+        invalid: &mut usize,
+        target: &mut Option<String>,
+        rows: &mut Vec<Value>,
+        tokens: &mut Vec<String>,
+    ) -> Result<(), &'static str> {
+        *grids += 1;
+        if let Some(t) = grid.get("targetId").and_then(Value::as_str) {
+            if target.as_deref().is_some_and(|x| x != t) {
+                return Err("YouTube returned ambiguous channel playlist sources.");
+            }
+            *target = Some(t.to_owned());
+        }
+        let items = grid
+            .get("items")
+            .or_else(|| grid.get("contents"))
+            .and_then(Value::as_array)
+            .ok_or("YouTube channel playlist grid was not recognized.")?;
+        let read_token = |item: &Value, tokens: &mut Vec<String>| -> Result<(), &'static str> {
+            let t = continuation_item_token(item)
+                .filter(|t| !t.is_empty() && t.len() <= 16_384)
+                .ok_or("YouTube channel playlist continuation was not recognized.")?;
+            tokens.push(t);
+            Ok(())
+        };
+        for item in items {
+            if item.get("continuationItemRenderer").is_some()
+                || item.get("continuationItemViewModel").is_some()
+                || item.get("nextContinuationData").is_some()
+            {
+                read_token(item, tokens)?;
+            } else {
+                let lockup = item.get("lockupViewModel");
+                let is_card = item.get("playlistRenderer").is_some()
+                    || item.get("gridPlaylistRenderer").is_some()
+                    || lockup.is_some_and(|l| {
+                        l.get("contentType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains("playlist")
+                    });
+                if is_card {
+                    let card = item
+                        .get("playlistRenderer")
+                        .or_else(|| item.get("gridPlaylistRenderer"))
+                        .or(lockup)
+                        .unwrap_or(&Value::Null);
+                    let privacy = card
+                        .get("privacy")
+                        .or_else(|| card.get("privacyStatus"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if card.get("isPublic") == Some(&json!(false))
+                        || privacy == "private"
+                        || privacy == "unlisted"
+                    {
+                        continue;
+                    }
+                    *cards += 1;
+                    let decoded: Vec<Value> = decode_playlists(item)
+                        .into_iter()
+                        .filter(|r| {
+                            r["id"].as_str().is_some_and(is_playlist_id)
+                                && r["title"].as_str().is_some_and(|t| !t.trim().is_empty())
+                        })
+                        .collect();
+                    // decode_playlists walks into children; keep only this card's own row.
+                    if decoded.is_empty() {
+                        *invalid += 1
+                    } else {
+                        rows.extend(decoded.into_iter().take(1))
+                    }
+                }
+            }
+        }
+        for item in grid
+            .get("continuations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            read_token(item, tokens)?;
+        }
+        Ok(())
+    }
+    fn walk_sections(
+        value: &Value,
+        depth: usize,
+        keys: &[&str],
+        visited: &mut usize,
+        f: &mut dyn FnMut(&Value) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        *visited += 1;
+        if *visited > 20_000 || depth > 32 {
+            return Err("YouTube channel playlist response exceeded the structural limit.");
+        }
+        if let Some(items) = value.as_array() {
+            for child in items {
+                walk_sections(child, depth + 1, keys, visited, f)?;
+            }
+            return Ok(());
+        }
+        if !value.is_object() {
+            return Ok(());
+        }
+        for key in keys {
+            if let Some(grid) = value.get(*key).filter(|g| !g.is_null()) {
+                return f(grid);
+            }
+        }
+        for key in ["sectionListRenderer", "itemSectionRenderer"] {
+            if let Some(contents) = value
+                .get(key)
+                .and_then(|w| w.get("contents"))
+                .filter(|c| c.is_array())
+            {
+                walk_sections(contents, depth + 1, keys, visited, f)?;
+            }
+        }
+        Ok(())
+    }
+    let mut visited = 0usize;
+    let (grids_ref, cards_ref, invalid_ref, target_ref, rows_ref, tokens_ref) = (
+        &mut grids,
+        &mut cards,
+        &mut invalid_cards,
+        &mut target,
+        &mut rows,
+        &mut tokens,
+    );
+    walk_sections(
+        &Value::Array(roots),
+        0,
+        &grid_keys,
+        &mut visited,
+        &mut |g| {
+            consume(
+                g,
+                grids_ref,
+                cards_ref,
+                invalid_ref,
+                target_ref,
+                rows_ref,
+                tokens_ref,
+            )
+        },
+    )?;
+    if grids == 0 {
+        return Err("YouTube channel playlist grid was not recognized.");
+    }
+    if grids != 1 {
+        return Err("YouTube returned ambiguous channel playlist grids.");
+    }
+    if tokens.len() > 1 {
+        return Err(if tokens.iter().collect::<HashSet<_>>().len() == 1 {
+            "YouTube repeated a channel playlist continuation."
+        } else {
+            "YouTube returned ambiguous channel playlist pages."
+        });
+    }
+    let token = tokens.first().cloned();
+    if token.is_some() && token.as_deref() == previous {
+        return Err("YouTube repeated a channel playlist page.");
+    }
+    if cards > 0 && rows.is_empty() {
+        return Err("YouTube channel playlist cards were not recognized.");
+    }
+    let mut unique: Vec<Value> = Vec::new();
+    for row in rows {
+        if let Some(slot) = unique.iter_mut().find(|r| r["id"] == row["id"]) {
+            *slot = row;
+        } else {
+            unique.push(row);
+        }
+    }
+    let target_id = target
+        .or_else(|| {
+            continuation_grid
+                .as_ref()
+                .and_then(|g| g.get("targetId").and_then(Value::as_str).map(str::to_owned))
+        })
+        .or_else(|| expected_target.map(str::to_owned));
+    if token.is_some()
+        && !target_id.as_deref().is_some_and(|t| {
+            t.len() <= 256
+                && !t.is_empty()
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
+        })
+    {
+        return Err("YouTube channel playlist continuation has no valid source binding.");
+    }
+    Ok(ChannelPage {
+        rows: unique,
+        complete: token.is_none() && invalid_cards == 0,
+        truncated: invalid_cards > 0,
+        token,
+        target: target_id,
+    })
 }

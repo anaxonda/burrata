@@ -217,3 +217,173 @@ async fn live_youtube_read() {
     }
     println!("youtube read: of the first 30, {owned_count} show this channel as owner and {editable_count} are editable");
 }
+
+/// Read-only: catalog and profile reads on both providers, printing counts only.
+#[tokio::test]
+#[ignore = "live: reads the saved sessions' catalog and profiles"]
+async fn live_catalog_read() {
+    use burrata_provider_session::spotify_read::SpotifyReader;
+    use burrata_provider_session::spotify_verify::SpotifyVerifier;
+    use burrata_provider_session::validate::YoutubeSession;
+    use burrata_provider_session::youtube_playlists::YoutubeClient;
+    let dir = std::env::var("BURRATA_LIVE_DATA_DIR").expect("set BURRATA_LIVE_DATA_DIR");
+    let text = std::fs::read_to_string(
+        std::path::Path::new(&dir).join("managed-provider-session/session.json"),
+    )
+    .expect("saved session list");
+    let state: PersistedSession = serde_json::from_str(&text).expect("session list");
+    let cookie = keyring::Entry::new(SERVICE, &format!("spotify:{}", state.session_id))
+        .expect("entry")
+        .get_password()
+        .expect("spotify session");
+    let http = burrata_service::session_http::ReqwestHttp::new().expect("http client");
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    };
+    let verifier = SpotifyVerifier::default();
+    let r = SpotifyReader {
+        verifier: &verifier,
+        http: &http,
+        cookie_header: &cookie,
+        now_ms: now(),
+    };
+    let n = |v: &serde_json::Value| v.as_array().map_or(0, Vec::len);
+    let show = |what: &str,
+                result: Result<
+        serde_json::Value,
+        burrata_provider_session::spotify_read::ReadError,
+    >| match result {
+        Ok(v) => {
+            println!("catalog read: {what} ok, {} items", n(&v["items"]));
+            Some(v)
+        }
+        Err(e) => {
+            println!("catalog read: {what} failed ({}: {})", e.code, e.message);
+            None
+        }
+    };
+    let tracks = show(
+        "spotify track search",
+        r.search(
+            "rachmaninoff piano concerto",
+            Some("track"),
+            Some(10.0),
+            None,
+        )
+        .await,
+    );
+    let artists = show(
+        "spotify artist search",
+        r.search("rachmaninoff", Some("artist"), Some(5.0), None)
+            .await,
+    );
+    let _ = show(
+        "spotify album search",
+        r.search(
+            "rachmaninoff piano concertos",
+            Some("album"),
+            Some(5.0),
+            None,
+        )
+        .await,
+    );
+    let _ = show(
+        "spotify profile search",
+        r.search("spotify", Some("profile"), Some(5.0), None).await,
+    );
+    if let Some(t) = tracks
+        .as_ref()
+        .and_then(|v| v["items"][0]["id"].as_str().map(str::to_owned))
+    {
+        let _ = show("spotify getTrack", r.get_track(&t).await);
+    }
+    if let Some(a) = artists
+        .as_ref()
+        .and_then(|v| v["items"][0]["id"].as_str().map(str::to_owned))
+    {
+        match r.get_artist(&a).await {
+            Ok(v) => println!(
+                "catalog read: spotify getArtist ok, name length {}",
+                v["artist"]["title"].as_str().map_or(0, str::len)
+            ),
+            Err(e) => println!(
+                "catalog read: spotify getArtist failed ({}: {})",
+                e.code, e.message
+            ),
+        }
+        let albums = show(
+            "spotify getArtistAlbums",
+            r.get_artist_albums(&a, None, None).await,
+        );
+        let _ = show(
+            "spotify getArtistTracks",
+            r.get_artist_tracks(&a, None).await,
+        );
+        if let Some(al) = albums
+            .as_ref()
+            .and_then(|v| v["items"][0]["id"].as_str().map(str::to_owned))
+        {
+            match r.get_album(&al).await {
+                Ok(v) => println!(
+                    "catalog read: spotify getAlbum ok, tracks {}",
+                    v["album"]["data"]["totalTracks"]
+                ),
+                Err(e) => println!(
+                    "catalog read: spotify getAlbum failed ({}: {})",
+                    e.code, e.message
+                ),
+            }
+            let _ = show(
+                "spotify getAlbumTracks",
+                r.get_album_tracks(&al, None, None).await,
+            );
+        }
+    }
+    // The signed-in user's own public profile (their own id, read-only).
+    if let Ok(page) = r.list_playlists(Some(1), None).await {
+        if let Some(owner) = page["accountId"].as_str() {
+            let _ = show(
+                "spotify own public profile playlists",
+                r.list_owner_playlists(owner, Some(25.0), None).await,
+            );
+        }
+    }
+    let secret = keyring::Entry::new(SERVICE, &format!("youtube:{}", state.session_id))
+        .expect("entry")
+        .get_password()
+        .expect("youtube session");
+    let session: YoutubeSession = serde_json::from_str(&secret).expect("session shape");
+    let yt = YoutubeClient {
+        http: &http,
+        session: &session,
+        now_ms: now(),
+    };
+    for kind in ["track", "playlist", "channel"] {
+        match yt
+            .search("rachmaninoff piano concerto", Some(kind), Some(10), None)
+            .await
+        {
+            Ok(v) => println!(
+                "catalog read: youtube {kind} search ok, {} items",
+                n(&v["items"])
+            ),
+            Err(e) => println!(
+                "catalog read: youtube {kind} search failed ({}: {})",
+                e.code, e.message
+            ),
+        }
+    }
+    match yt.list_channel_playlists(&session.account_id, None).await {
+        Ok(v) => println!(
+            "catalog read: youtube own channel public playlists ok, {} items",
+            n(&v["items"])
+        ),
+        Err(e) => println!(
+            "catalog read: youtube own channel public playlists failed ({}: {})",
+            e.code, e.message
+        ),
+    }
+}
