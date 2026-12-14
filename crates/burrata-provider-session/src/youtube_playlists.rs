@@ -613,6 +613,252 @@ fn editable_header(root: &Value, playlist_id: &str, account_id: &str) -> bool {
     found
 }
 
+/// The sidebar of a modern playlist page: who owns it and its privacy, when the page names this
+/// playlist in its own controls and the owner is the active channel.
+fn sidebar_identity(body: &Value, id: &str, account: &str) -> Option<(String, String)> {
+    let items = body
+        .pointer("/sidebar/playlistSidebarRenderer/items")?
+        .as_array()?;
+    let primary: Vec<&Value> = items
+        .iter()
+        .filter_map(|x| x.get("playlistSidebarPrimaryInfoRenderer"))
+        .collect();
+    let secondary: Vec<&Value> = items
+        .iter()
+        .filter_map(|x| x.get("playlistSidebarSecondaryInfoRenderer"))
+        .collect();
+    if primary.len() != 1 || secondary.len() != 1 || !target_bound(body, id, primary[0]) {
+        return None;
+    }
+    let owners: Vec<&str> = secondary[0]
+        .pointer("/videoOwner/videoOwnerRenderer/title/runs")?
+        .as_array()?
+        .iter()
+        .filter_map(|r| {
+            r.pointer("/navigationEndpoint/browseEndpoint/browseId")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    if owners.len() != 1 || owners[0] != account || !owners[0].starts_with("UC") {
+        return None;
+    }
+    let selected: Vec<&Value> = primary[0]
+        .pointer("/privacyForm/dropdownFormFieldRenderer/dropdown/dropdownRenderer/entries")?
+        .as_array()?
+        .iter()
+        .filter_map(|e| e.get("privacyDropdownItemRenderer"))
+        .filter(|e| e.get("isSelected") == Some(&json!(true)))
+        .collect();
+    if selected.len() != 1 {
+        return None;
+    }
+    let privacy = match selected[0]
+        .pointer("/icon/iconType")
+        .and_then(Value::as_str)?
+    {
+        "PRIVACY_PRIVATE" => "private",
+        "PRIVACY_PUBLIC" => "public",
+        "PRIVACY_UNLISTED" => "unlisted",
+        _ => return None,
+    };
+    Some((owners[0].to_owned(), privacy.to_owned()))
+}
+
+fn target_bound(body: &Value, id: &str, primary: &Value) -> bool {
+    let target = |x: &str| x == id || x == format!("VL{id}");
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(p) = primary.get("playlistId").and_then(Value::as_str) {
+        ids.push(p.to_owned());
+    }
+    let mut candidates: Vec<Option<&Value>> = vec![primary.get("navigationEndpoint")];
+    if let Some(runs) = primary.pointer("/title/runs").and_then(Value::as_array) {
+        candidates.extend(runs.iter().map(|r| r.get("navigationEndpoint")));
+    }
+    for e in candidates.into_iter().flatten() {
+        if let Some(b) = e
+            .pointer("/browseEndpoint/browseId")
+            .and_then(Value::as_str)
+        {
+            ids.push(b.to_owned());
+        }
+        if let Some(w) = e
+            .pointer("/watchEndpoint/playlistId")
+            .and_then(Value::as_str)
+        {
+            ids.push(w.to_owned());
+        }
+    }
+    let mut invalid = false;
+    for root in [body.get("header"), body.get("sidebar")]
+        .into_iter()
+        .flatten()
+    {
+        walk(root, 0, &mut |v| {
+            for key in [
+                "playlistHeaderRenderer",
+                "musicPlaylistEditHeaderRenderer",
+                "musicEditablePlaylistDetailHeaderRenderer",
+            ] {
+                if let Some(p) = v
+                    .get(key)
+                    .and_then(|h| h.get("playlistId"))
+                    .and_then(Value::as_str)
+                {
+                    ids.push(p.to_owned());
+                }
+            }
+            if let Some(edit) = v.get("playlistEditEndpoint") {
+                match edit.get("playlistId").and_then(Value::as_str) {
+                    Some(p) if !p.is_empty() => ids.push(p.to_owned()),
+                    _ => invalid = true,
+                }
+            }
+        });
+    }
+    !invalid && !ids.is_empty() && ids.iter().all(|i| target(i))
+}
+
+/// An owned, private playlist the page explicitly shows as empty (no rows, no continuation).
+fn explicit_empty(body: &Value, id: &str, account: &str, total: Option<u64>) -> bool {
+    if total != Some(0) {
+        return false;
+    }
+    let Some((_, privacy)) = sidebar_identity(body, id, account) else {
+        return false;
+    };
+    if privacy != "private" {
+        return false;
+    }
+    let items = body
+        .pointer("/sidebar/playlistSidebarRenderer/items")
+        .and_then(Value::as_array);
+    let primary = items.and_then(|i| {
+        i.iter()
+            .find_map(|x| x.get("playlistSidebarPrimaryInfoRenderer"))
+    });
+    let stat = primary.and_then(|p| p.pointer("/stats/0"));
+    let stat_text = stat
+        .and_then(|s| {
+            s.get("simpleText")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| {
+                    s.get("runs").and_then(Value::as_array).map(|r| {
+                        r.iter()
+                            .filter_map(|x| x.get("text").and_then(Value::as_str))
+                            .collect::<String>()
+                    })
+                })
+        })
+        .unwrap_or_default()
+        .to_lowercase();
+    let stat_text = stat_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !(stat_text == "no videos" || stat_text == "0 videos" || stat_text == "0 video") {
+        return false;
+    }
+    let tabs = body
+        .pointer("/contents/twoColumnBrowseResultsRenderer/tabs")
+        .and_then(Value::as_array);
+    let selected: Vec<&Value> = tabs
+        .into_iter()
+        .flatten()
+        .filter(|t| t.pointer("/tabRenderer/selected") == Some(&json!(true)))
+        .collect();
+    if selected.len() != 1 {
+        return false;
+    }
+    let sections = selected[0]
+        .pointer("/tabRenderer/content/sectionListRenderer/contents")
+        .and_then(Value::as_array);
+    let member_items = sections
+        .filter(|s| s.len() == 1)
+        .and_then(|s| s[0].pointer("/itemSectionRenderer/contents"))
+        .and_then(Value::as_array);
+    if !member_items.is_some_and(|m| {
+        m.iter().all(|x| {
+            x.get("messageRenderer").is_some() && x.as_object().is_some_and(|o| o.len() == 1)
+        })
+    }) {
+        return false;
+    }
+    let mut dirty = false;
+    walk(&selected[0]["tabRenderer"]["content"], 0, &mut |v| {
+        if let Some(o) = v.as_object() {
+            for (k, child) in o {
+                if k.to_lowercase().contains("continuation")
+                    || [
+                        "playlistVideoRenderer",
+                        "playlistPanelVideoRenderer",
+                        "musicResponsiveListItemRenderer",
+                    ]
+                    .contains(&k.as_str())
+                    || (k == "lockupViewModel"
+                        && child.get("contentType").and_then(Value::as_str)
+                            == Some("LOCKUP_CONTENT_TYPE_VIDEO"))
+                {
+                    dirty = true;
+                }
+            }
+        }
+    });
+    if body.get("continuationContents").is_some() {
+        dirty = true;
+    }
+    !dirty
+}
+
+/// The page's own edit controls name this playlist and the edit API (used together with proof
+/// that the active channel owns it): the evidence that editing it is allowed.
+fn empty_add_evidence(body: &Value, id: &str) -> bool {
+    let (mut matched, mut api_ok, mut bad, mut metadata) = (0usize, 0usize, 0usize, 0usize);
+    walk(body, 0, &mut |v| {
+        if let Some(edit) = v.get("playlistEditEndpoint") {
+            match edit.get("playlistId").and_then(Value::as_str) {
+                Some(p) if p == id || p == format!("VL{id}") => {
+                    matched += 1;
+                    if v.pointer("/commandMetadata/webCommandMetadata/apiUrl")
+                        .and_then(Value::as_str)
+                        == Some("/youtubei/v1/browse/edit_playlist")
+                    {
+                        api_ok += 1;
+                    }
+                    if let Some(actions) = edit.get("actions").and_then(Value::as_array) {
+                        if actions.iter().any(|a| {
+                            matches!(
+                                a.get("action").and_then(Value::as_str),
+                                Some(
+                                    "ACTION_SET_PLAYLIST_PRIVACY"
+                                        | "ACTION_SET_PLAYLIST_NAME"
+                                        | "ACTION_SET_PLAYLIST_DESCRIPTION"
+                                )
+                            )
+                        }) {
+                            metadata += 1;
+                        }
+                    }
+                }
+                // Rows carry save-to-other-list commands (for example Watch Later); they name
+                // other playlists and are not used. Only a command with no playlist is malformed.
+                Some(p) if !p.is_empty() => {}
+                _ => bad += 1,
+            }
+        }
+    });
+    matched > 0 && api_ok == matched && bad == 0 && metadata > 0
+}
+
+/// Whether adding to this playlist is allowed for the active channel.
+fn can_edit_page(body: &Value, id: &str, account: &str, total: Option<u64>) -> bool {
+    if ["LM", "SE", "LL", "WL"].contains(&id) {
+        return false;
+    }
+    editable_header(body, id, account)
+        || (id.starts_with("PL")
+            && (explicit_empty(body, id, account, total)
+                || sidebar_identity(body, id, account).is_some())
+            && empty_add_evidence(body, id))
+}
+
 fn header_privacy_and_owner(body: &Value, id: &str) -> (Option<String>, Option<String>) {
     let (mut privacy, mut owner) = (None, None);
     walk(body, 0, &mut |value| {
@@ -864,7 +1110,17 @@ impl YoutubeClient<'_> {
         } else {
             exact_total(&body)
         };
-        let (privacy, owner_id) = header_privacy_and_owner(&body, playlist_id);
+        let (mut privacy, mut owner_id) = header_privacy_and_owner(&body, playlist_id);
+        if continuation.is_none() {
+            if let Some((o, p)) = sidebar_identity(&body, playlist_id, &account) {
+                if privacy.as_ref().is_none_or(|x| *x == p)
+                    && owner_id.as_ref().is_none_or(|x| *x == o)
+                {
+                    privacy = Some(p);
+                    owner_id = Some(o);
+                }
+            }
+        }
         let entries = playlist_entries(&body);
         let cumulative = offset + entries.len() as u64;
         let next_token = next_token(body.get("contents").unwrap_or(&Value::Null))
@@ -891,7 +1147,7 @@ impl YoutubeClient<'_> {
             ));
         }
         let next = next_token.map(|t| encode_cursor("yt-playlist-v2:", &json!({"accountId": account, "playlistId": playlist_id, "origin": ORIGIN, "token": t, "expectedTotal": total, "offset": cumulative})));
-        let can_edit = !system && editable_header(&body, playlist_id, &account);
+        let can_edit = !system && can_edit_page(&body, playlist_id, &account, total);
         let name = if title.is_empty() {
             match playlist_id {
                 "LM" => "Liked Music".to_owned(),
@@ -928,8 +1184,8 @@ impl YoutubeClient<'_> {
             json!({"browseId": format!("VL{playlist_id}"), "params": "wgYCCAA="}),
         )
         .await?;
-        let editable = editable_header(&first, playlist_id, account);
         let total = exact_total(&first);
+        let editable = can_edit_page(&first, playlist_id, account, total);
         let mut live = playlist_entries(&first);
         let mut cursor = next_token(first.get("contents").unwrap_or(&Value::Null));
         let mut seen: HashSet<String> = HashSet::new();
@@ -1208,6 +1464,68 @@ impl YoutubeClient<'_> {
         Ok(
             json!({"accountId": account, "playlistId": id, "title": title, "status": "CREATED_REQUIRES_READBACK", "url": format!("{ORIGIN}/playlist?list={id}")}),
         )
+    }
+
+    /// Create a private empty playlist with a caller-chosen title (qualification only; the
+    /// product creates the fixed verification playlist). Returns the new playlist id.
+    pub async fn create_private_playlist(
+        &self,
+        account_id: &str,
+        title: &str,
+    ) -> Result<Value, ReadError> {
+        if title.is_empty() || title.len() > 150 {
+            return Err(err("UNSUPPORTED", "Playlist title is invalid."));
+        }
+        let (account, refreshed) = self.open().await?;
+        if account != account_id {
+            return Err(err(
+                "ACCOUNT_CHANGED",
+                "Confirm the same YouTube channel first.",
+            ));
+        }
+        let ctx = self.context(&refreshed)?;
+        let created = Self::call(
+            &ctx,
+            "playlist/create",
+            json!({"title": title, "privacyStatus": "PRIVATE", "videoIds": []}),
+        )
+        .await
+        .map_err(|_| err("OUTCOME_UNKNOWN", "Playlist creation may have succeeded."))?;
+        let id = created
+            .get("playlistId")
+            .and_then(Value::as_str)
+            .filter(|i| i.starts_with("PL") && is_playlist_id(i))
+            .ok_or_else(|| err("OUTCOME_UNKNOWN", "Playlist creation may have succeeded."))?;
+        Ok(json!({"accountId": account, "playlistId": id}))
+    }
+
+    /// Delete a playlist the active channel owns, only when its title starts with `title_prefix`
+    /// (so a qualification run can remove exactly the playlist it made and nothing else).
+    pub async fn delete_owned_playlist(
+        &self,
+        playlist_id: &str,
+        title_prefix: &str,
+    ) -> Result<Value, ReadError> {
+        if !is_playlist_id(playlist_id)
+            || ["LM", "SE", "LL", "WL"].contains(&playlist_id)
+            || title_prefix.len() < 8
+        {
+            return Err(err("UNSUPPORTED", "Refusing to delete this playlist."));
+        }
+        let page = self.get_playlist(playlist_id, None).await?;
+        let title = page["playlist"]["title"].as_str().unwrap_or("");
+        if !title.starts_with(title_prefix) || page["playlist"]["ownerId"] != page["accountId"] {
+            return Err(err(
+                "UNSUPPORTED",
+                "Refusing to delete a playlist that is not the qualification playlist.",
+            ));
+        }
+        let (_, refreshed) = self.open().await?;
+        let ctx = self.context(&refreshed)?;
+        Self::call(&ctx, "playlist/delete", json!({"playlistId": playlist_id}))
+            .await
+            .map_err(|_| err("OUTCOME_UNKNOWN", "Playlist deletion may have succeeded."))?;
+        Ok(json!({"deleted": playlist_id}))
     }
 
     /// Search for tracks, playlists or channels. Continuation cursors are bound to the account,

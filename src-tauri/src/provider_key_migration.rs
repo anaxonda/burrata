@@ -4,7 +4,7 @@
 //! only if that comparison fails (the new entry, never the old one). YouTube keeps the same name
 //! under both schemes (`youtube:{session_id}`), so it needs no migration.
 
-pub(crate) trait KeyStore {
+pub(crate) trait KeyStore: Send + Sync {
     fn read(&self, name: &str) -> Result<Option<String>, String>;
     fn write(&self, name: &str, value: &str) -> Result<(), String>;
     fn remove(&self, name: &str) -> Result<(), String>;
@@ -75,6 +75,10 @@ impl KeyStore for OsKeyStore {
         crate::subsonic::os_keyring_entry(self.0, name)
             .map_err(|e| e.to_string())?
             .delete_credential()
+            .or_else(|e| match e {
+                keyring::Error::NoEntry => Ok(()),
+                other => Err(other),
+            })
             .map_err(|e| e.to_string())
     }
 }
@@ -82,16 +86,16 @@ impl KeyStore for OsKeyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::RefCell, collections::HashMap};
+    use std::{collections::HashMap, sync::Mutex};
 
     #[derive(Default)]
     struct Memory {
-        entries: RefCell<HashMap<String, String>>,
+        entries: Mutex<HashMap<String, String>>,
         corrupt_writes: bool,
     }
     impl KeyStore for Memory {
         fn read(&self, name: &str) -> Result<Option<String>, String> {
-            Ok(self.entries.borrow().get(name).cloned())
+            Ok(self.entries.lock().unwrap().get(name).cloned())
         }
         fn write(&self, name: &str, value: &str) -> Result<(), String> {
             let stored = if self.corrupt_writes {
@@ -99,11 +103,11 @@ mod tests {
             } else {
                 value.to_owned()
             };
-            self.entries.borrow_mut().insert(name.to_owned(), stored);
+            self.entries.lock().unwrap().insert(name.to_owned(), stored);
             Ok(())
         }
         fn remove(&self, name: &str) -> Result<(), String> {
-            self.entries.borrow_mut().remove(name);
+            self.entries.lock().unwrap().remove(name);
             Ok(())
         }
     }
@@ -168,7 +172,7 @@ mod tests {
             migrate_spotify_key(&store, SESSION, ACCOUNT),
             Ok(Migration::NothingToMove)
         );
-        assert!(store.entries.borrow().is_empty());
+        assert!(store.entries.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -176,7 +180,8 @@ mod tests {
         let mut store = Memory::default();
         store
             .entries
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(format!("spotify:{SESSION}"), COOKIE.to_owned());
         store.corrupt_writes = true;
         assert_eq!(

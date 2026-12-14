@@ -2,6 +2,8 @@
 //!
 //! Provider credentials stay inside a browser session or the OS keyring. Rust sees only bounded,
 //! normalized provider results.
+#[path = "desktop_session_store.rs"]
+mod desktop_session_store;
 #[path = "native_credential_read.rs"]
 mod native_credential_read;
 #[path = "provider_key_migration.rs"]
@@ -12,6 +14,7 @@ use crate::{
     browser_bridge::{BrowserBridge, ProviderTransport},
     tools,
 };
+use burrata_provider_session::keeper::SessionKeeper;
 use burrata_provider_session::verifier::HttpVerifier;
 use burrata_provider_session::*;
 use serde::Serialize;
@@ -169,7 +172,11 @@ pub struct ManagedProviderSession {
     native_youtube_pending: Mutex<Option<(SecretString, String, String)>>,
     native_credential_storage: Mutex<String>,
     youtube_handoff_pairing: Mutex<Option<YoutubeHandoffPairing>>,
-    state: Mutex<SessionState>,
+    state: Arc<Mutex<SessionState>>,
+    /// The shared keeper over this controller's keyring and state (one store, one state).
+    #[allow(dead_code)]
+    // flows move onto it one at a time; see docs/specs/provider-sessions.md
+    keeper: Option<Arc<SessionKeeper>>,
 }
 
 impl ManagedProviderSession {
@@ -958,6 +965,36 @@ impl ManagedProviderSession {
         let background_opt_in = persisted.background_opt_in;
         let has_confirmed_account = persisted_has_confirmed_provider(&persisted.accounts);
         let native_stopped = persisted.native_stopped;
+        let verifier = burrata_service::session_http::ReqwestHttp::new()
+            .ok()
+            .map(|http| Arc::new(HttpVerifier::with_system_clock(Arc::new(http))));
+        let state = Arc::new(Mutex::new(SessionState {
+            persisted,
+            mode: native_initial_mode(
+                native_enabled,
+                background_opt_in,
+                has_confirmed_account,
+                native_stopped,
+            )
+            .into(),
+            child: None,
+            last_activity: Instant::now(),
+            background_opt_in,
+        }));
+        let keeper = verifier.clone().map(|verifier| {
+            let save_dir = data_dir.clone();
+            Arc::new(SessionKeeper::new(
+                Arc::new(desktop_session_store::KeyringCredentialStore::new(
+                    Arc::new(provider_key_migration::OsKeyStore(NATIVE_KEYRING_SERVICE)),
+                )),
+                Arc::new(desktop_session_store::ControllerSessionState {
+                    state: state.clone(),
+                    save: Arc::new(move |persisted| persist_session(&save_dir, persisted)),
+                }),
+                None,
+                verifier,
+            ))
+        });
         let session = Arc::new(Self {
             app,
             bridge,
@@ -968,9 +1005,8 @@ impl ManagedProviderSession {
             native_requested,
             active_jobs: AtomicUsize::new(0),
             native_jobs: Arc::new(Semaphore::new(2)),
-            verifier: burrata_service::session_http::ReqwestHttp::new()
-                .ok()
-                .map(|http| Arc::new(HttpVerifier::with_system_clock(Arc::new(http)))),
+            verifier,
+            keeper,
             native_credential_reads: Arc::new(Semaphore::new(1)),
             native_credential_load: tokio::sync::Mutex::new(()),
             native_generation: AtomicU64::new(0),
@@ -984,19 +1020,7 @@ impl ManagedProviderSession {
             native_youtube_pending: Mutex::new(None),
             native_credential_storage: Mutex::new("not-confirmed".into()),
             youtube_handoff_pairing: Mutex::new(None),
-            state: Mutex::new(SessionState {
-                persisted,
-                mode: native_initial_mode(
-                    native_enabled,
-                    background_opt_in,
-                    has_confirmed_account,
-                    native_stopped,
-                )
-                .into(),
-                child: None,
-                last_activity: Instant::now(),
-                background_opt_in,
-            }),
+            state,
         });
         Self::start_idle_monitor(&session);
         session

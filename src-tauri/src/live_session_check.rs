@@ -397,3 +397,159 @@ async fn live_catalog_read() {
         ),
     }
 }
+
+/// Approved one-off: create a private test playlist, edit it through the Rust path, read back
+/// after every step, delete it, and confirm it is gone. Touches nothing else.
+#[tokio::test]
+#[ignore = "live: writes one private test playlist on the signed-in YouTube account"]
+async fn live_youtube_test_playlist() {
+    use burrata_provider_session::validate::YoutubeSession;
+    use burrata_provider_session::youtube_playlists::YoutubeClient;
+    use serde_json::{json, Value};
+    const TITLE: &str = "Burrata test (delete me)";
+    let dir = std::env::var("BURRATA_LIVE_DATA_DIR").expect("set BURRATA_LIVE_DATA_DIR");
+    let text = std::fs::read_to_string(
+        std::path::Path::new(&dir).join("managed-provider-session/session.json"),
+    )
+    .expect("saved session list");
+    let state: PersistedSession = serde_json::from_str(&text).expect("session list");
+    let secret = keyring::Entry::new(SERVICE, &format!("youtube:{}", state.session_id))
+        .expect("entry")
+        .get_password()
+        .expect("youtube session");
+    let session: YoutubeSession = serde_json::from_str(&secret).expect("session shape");
+    let http = burrata_service::session_http::ReqwestHttp::new().expect("http client");
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    };
+    let yt = || YoutubeClient {
+        http: &http,
+        session: &session,
+        now_ms: now(),
+    };
+    let account = session.account_id.clone();
+    let show = |step: &str, page: &Value| {
+        let entries: Vec<String> = page["entries"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|e| format!("{}", e["trackId"].as_str().unwrap_or("?")))
+                    .collect()
+            })
+            .unwrap_or_default();
+        println!(
+            "TESTPL {step}: title={:?} visibility={:?} canEdit={} total={} entries={entries:?}",
+            page["playlist"]["title"],
+            page["playlist"]["visibility"],
+            page["playlist"]["canEdit"],
+            page["total"]
+        );
+    };
+    // Two real tracks to add.
+    let found = yt()
+        .search(
+            "rachmaninoff piano concerto 2 adagio",
+            Some("track"),
+            Some(5),
+            None,
+        )
+        .await
+        .expect("search");
+    let ids: Vec<String> = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["id"].as_str().map(str::to_owned))
+        .take(2)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    // A leftover from an earlier attempt is reused (never a second one), found by exact title.
+    let mut existing: Option<String> = None;
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let page = yt()
+            .list_playlists(cursor.as_deref())
+            .await
+            .expect("library");
+        for item in page["items"].as_array().into_iter().flatten() {
+            if item["title"] == TITLE && existing.is_none() {
+                existing = item["id"].as_str().map(str::to_owned);
+            }
+        }
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    let id = match existing {
+        Some(id) => id,
+        None => yt()
+            .create_private_playlist(&account, TITLE)
+            .await
+            .expect("create")["playlistId"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    };
+    println!("TESTPL created (id length {})", id.len());
+    let outcome = async {
+        let p0 = yt().get_playlist(&id, None).await.map_err(|e| format!("{}: {}", e.code, e.message))?;
+        show("after create", &p0);
+        let entries0 = p0["entries"].as_array().cloned().unwrap_or_default();
+        let add = json!([{"type":"add","trackId":ids[0]},{"type":"add","trackId":ids[1]}]);
+        yt().apply_playlist_edits(&id, &entries0, add.as_array().unwrap()).await.map_err(|e| format!("add {}: {}", e.code, e.message))?;
+        let p1 = yt().get_playlist(&id, None).await.map_err(|e| format!("{}: {}", e.code, e.message))?;
+        show("after add 2", &p1);
+        let e1 = p1["entries"].as_array().cloned().unwrap_or_default();
+        if e1.len() == 2 {
+            let mv = json!([{"type":"moveBefore","entryId":e1[1]["entryId"],"trackId":e1[1]["trackId"],"successorEntryId":e1[0]["entryId"]}]);
+            yt().apply_playlist_edits(&id, &e1, mv.as_array().unwrap()).await.map_err(|e| format!("move {}: {}", e.code, e.message))?;
+            let p2 = yt().get_playlist(&id, None).await.map_err(|e| format!("{}: {}", e.code, e.message))?;
+            show("after move", &p2);
+            let e2 = p2["entries"].as_array().cloned().unwrap_or_default();
+            let rm = json!([{"type":"remove","entryId":e2[1]["entryId"],"trackId":e2[1]["trackId"]}]);
+            yt().apply_playlist_edits(&id, &e2, rm.as_array().unwrap()).await.map_err(|e| format!("remove {}: {}", e.code, e.message))?;
+            let p3 = yt().get_playlist(&id, None).await.map_err(|e| format!("{}: {}", e.code, e.message))?;
+            show("after remove", &p3);
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(message) = &outcome {
+        println!("TESTPL step failed: {message}");
+    }
+    let deleted = yt().delete_owned_playlist(&id, TITLE).await;
+    println!(
+        "TESTPL delete: {}",
+        match &deleted {
+            Ok(_) => "ok".to_owned(),
+            Err(e) => format!("{}: {}", e.code, e.message),
+        }
+    );
+    // Confirm it is gone from the library list.
+    let mut cursor: Option<String> = None;
+    let mut still_there = false;
+    let mut pages = 0;
+    loop {
+        let page = yt()
+            .list_playlists(cursor.as_deref())
+            .await
+            .expect("library");
+        if page["items"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|i| i["id"] == id.as_str()))
+        {
+            still_there = true;
+        }
+        pages += 1;
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() || pages > 20 {
+            break;
+        }
+    }
+    println!("TESTPL library check: playlist present after delete = {still_there} ({pages} pages)");
+    assert!(outcome.is_ok() && deleted.is_ok() && !still_there);
+}
