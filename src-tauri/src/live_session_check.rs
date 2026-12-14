@@ -141,3 +141,65 @@ async fn live_spotify_read() {
         }
     }
 }
+
+/// Read-only: the number of playlists in the signed-in YouTube library and the entry count of
+/// the first one. Prints counts only.
+#[tokio::test]
+#[ignore = "live: reads the saved YouTube session's playlists"]
+async fn live_youtube_read() {
+    use burrata_provider_session::validate::YoutubeSession;
+    use burrata_provider_session::youtube_playlists::YoutubeClient;
+    let dir = std::env::var("BURRATA_LIVE_DATA_DIR").expect("set BURRATA_LIVE_DATA_DIR");
+    let text = std::fs::read_to_string(
+        std::path::Path::new(&dir).join("managed-provider-session/session.json"),
+    )
+    .expect("saved session list");
+    let state: PersistedSession = serde_json::from_str(&text).expect("session list");
+    let secret = keyring::Entry::new(SERVICE, &format!("youtube:{}", state.session_id))
+        .expect("keyring entry")
+        .get_password()
+        .expect("stored YouTube session");
+    let session: YoutubeSession = serde_json::from_str(&secret).expect("session shape");
+    let http = burrata_service::session_http::ReqwestHttp::new().expect("http client");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let client = YoutubeClient { http: &http, session: &session, now_ms: now };
+    let mut count = 0usize;
+    let mut cursor: Option<String> = None;
+    let mut ids: Vec<String> = Vec::new();
+    for _ in 0..20 {
+        let page = match client.list_playlists(cursor.as_deref()).await {
+            Ok(page) => page,
+            Err(error) => {
+                println!("youtube read: playlists failed ({}: {})", error.code, error.message);
+                return;
+            }
+        };
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        ids.extend(items.iter().filter_map(|i| i["id"].as_str().map(str::to_owned)));
+        count += items.len();
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    println!("youtube read: {count} playlists listed");
+    let mut editable_count = 0usize;
+    let mut owned_count = 0usize;
+    for id in ids.iter().take(30) {
+        match client.get_playlist(id, None).await {
+            Ok(page) => {
+                if page["playlist"]["canEdit"] == true {
+                    editable_count += 1;
+                }
+                if page["playlist"]["ownerId"] == session.account_id.as_str() {
+                    owned_count += 1;
+                }
+            }
+            Err(error) => println!("youtube read: playlist failed ({}: {})", error.code, error.message),
+        }
+    }
+    println!("youtube read: of the first 30, {owned_count} show this channel as owner and {editable_count} are editable");
+}

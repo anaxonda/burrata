@@ -201,7 +201,7 @@ pub fn safe_channel_resolution_url(value: &str) -> Option<String> {
     Some(format!("{WWW}/{}/{}", decoded[0], encode(&decoded[1])))
 }
 
-fn percent_decode(segment: &str) -> Option<String> {
+pub(crate) fn percent_decode(segment: &str) -> Option<String> {
     let bytes = segment.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -218,7 +218,7 @@ fn percent_decode(segment: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     let mut out = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -291,14 +291,17 @@ impl Cookies {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     /// The Music client against the session's own origin.
     Music,
     /// The stable web client against www.youtube.com (account list, handle resolution).
     Web,
+    /// WEB against www with the profile selector only and no API key in the URL: playlist
+    /// library, browse, edit and search.
+    General,
 }
 
-struct Session<'a> {
+pub(crate) struct Session<'a> {
     http: &'a dyn Http,
     cookies: Cookies,
     cookie_header: String,
@@ -318,7 +321,7 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn request(
+    pub(crate) fn request(
         &self,
         method: &'static str,
         path: &str,
@@ -328,7 +331,7 @@ impl Session<'_> {
         resolve_url: bool,
     ) -> HttpRequest {
         let (origin, name, id, version) = match kind {
-            Kind::Web => (
+            Kind::Web | Kind::General => (
                 WWW.to_owned(),
                 "WEB".to_owned(),
                 "1".to_owned(),
@@ -377,7 +380,7 @@ impl Session<'_> {
             headers.push(("X-Youtube-Bootstrap-Logged-In".into(), "true".into()));
         }
         let query = if path.starts_with("/youtubei/") {
-            if self.api_key.is_empty() {
+            if self.api_key.is_empty() || kind == Kind::General {
                 "?prettyPrint=false".to_owned()
             } else {
                 format!("?key={}&prettyPrint=false", encode(&self.api_key))
@@ -432,7 +435,7 @@ impl Session<'_> {
         }
     }
 
-    async fn call(
+    pub(crate) async fn call(
         &self,
         endpoint: &str,
         body: Value,
@@ -527,6 +530,35 @@ fn active_header(menu: &Value) -> Option<Value> {
 }
 
 /// Verify a YouTube session: returns the channel id and the session with its client context.
+/// A request context for an already verified session (its page context is filled in).
+pub(crate) fn session_for<'a>(
+    http: &'a dyn Http,
+    session: &YoutubeSession,
+    now_ms: u64,
+) -> Option<Session<'a>> {
+    let cookies = Cookies::parse(&session.cookie_header)?;
+    Some(Session {
+        http,
+        cookies,
+        cookie_header: session.cookie_header.clone(),
+        origin: session.origin.clone(),
+        now_ms,
+        client_name: session.client_name.clone(),
+        client_header: client_id(&session.client_name)
+            .map_or("1", |c| c.1)
+            .to_owned(),
+        client_version: session.client_version.clone(),
+        api_key: String::from(session.api_key.as_str()),
+        visitor_data: session.visitor_data.clone(),
+        data_sync_id: session.data_sync_id.clone().unwrap_or_default(),
+        auth_user: session.auth_user.clone(),
+        hl: session.hl.clone(),
+        gl: session.gl.clone(),
+        logged_in: "unknown",
+        selected_brand: None,
+    })
+}
+
 pub async fn verify(
     http: &dyn Http,
     session: &YoutubeSession,

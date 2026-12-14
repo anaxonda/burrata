@@ -13,6 +13,7 @@ pub mod validate;
 pub mod verifier;
 #[cfg(test)]
 mod verify_tests;
+pub mod youtube_playlists;
 pub mod youtube_verify;
 pub use validate::*;
 

@@ -395,3 +395,307 @@ fn a_refusing_registry_is_an_outage_not_a_rejected_session() {
     );
     assert!(matches!(result, Err(VerifyError::Unavailable(_))));
 }
+
+// ---- YouTube playlists over recorded answers ----
+
+use crate::validate::YoutubeSession;
+use crate::youtube_playlists::YoutubeClient;
+
+const LIST: &str = "PLabcdefghijklmnop";
+
+fn verified_session() -> YoutubeSession {
+    let mut session: YoutubeSession = serde_json::from_str(&youtube_credential().0).unwrap();
+    session.account_id = CHANNEL.to_owned();
+    session
+}
+
+fn video(index: usize, id: &str, set: &str, title: &str) -> Value {
+    json!({"playlistVideoRenderer": {"videoId": id, "setVideoId": set, "isPlayable": true,
+        "title": {"runs": [{"text": title}]}, "lengthText": {"simpleText": format!("{}:10", index + 2)},
+        "shortBylineText": {"runs": [{"text": "A Channel"}]}}})
+}
+
+fn playlist_page(
+    editable: bool,
+    owner: &str,
+    rows: Vec<Value>,
+    total: &str,
+    token: Option<&str>,
+) -> String {
+    let mut contents = rows;
+    if let Some(token) = token {
+        contents.push(json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": token}}}}));
+    }
+    json!({
+        "header": {"playlistHeaderRenderer": {"playlistId": LIST, "isEditable": editable, "privacy": "PRIVATE",
+            "title": {"simpleText": "Concertos"},
+            "ownerEndpoint": {"browseEndpoint": {"browseId": owner}}}},
+        "sidebar": {"playlistSidebarRenderer": {"items": [{"playlistSidebarPrimaryInfoRenderer": {"stats": [{"simpleText": total}]}}]}},
+        "contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"selected": true, "content": {"sectionListRenderer": {"contents": [
+            {"itemSectionRenderer": {"contents": [{"playlistVideoListRenderer": {"playlistId": LIST, "contents": contents}}]}}]}}}}]}}
+    })
+    .to_string()
+}
+
+fn continuation_page(rows: Vec<Value>) -> String {
+    json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": rows}}]}).to_string()
+}
+
+fn client<'a>(http: &'a Recorded, session: &'a YoutubeSession) -> YoutubeClient<'a> {
+    YoutubeClient {
+        http,
+        session,
+        now_ms: 1_800_000_000_000,
+    }
+}
+
+fn routes_with(extra: Vec<(&'static str, Result<(u16, String), String>)>) -> Arc<Recorded> {
+    let mut routes = extra;
+    routes.extend(youtube_routes());
+    Recorded::new(routes)
+}
+
+#[test]
+fn a_playlist_is_read_across_pages_with_entry_ids_and_the_account_is_checked_first() {
+    let first = playlist_page(
+        true,
+        CHANNEL,
+        vec![video(0, "aaaaaaaaaaa", "s1", "Allegro")],
+        "2 videos",
+        Some("TOKEN_ONE"),
+    );
+    let second = continuation_page(vec![video(1, "bbbbbbbbbbb", "s2", "Adagio")]);
+    let http = routes_with(vec![
+        ("v1/browse?#TOKEN_ONE", Ok((200, second))),
+        ("v1/browse?#VLPLabcdefghijklmnop", Ok((200, first))),
+    ]);
+    let session = verified_session();
+    let page = block(client(&http, &session).get_playlist(LIST, None)).unwrap();
+    assert_eq!(page["accountId"], CHANNEL);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["playlist"]["title"], "Concertos");
+    assert_eq!(page["playlist"]["canEdit"], true);
+    assert_eq!(page["playlist"]["visibility"], "private");
+    assert_eq!(page["entries"][0]["entryId"], "s1");
+    assert_eq!(page["entries"][0]["durationSeconds"], 130);
+    let cursor = page["nextCursor"].as_str().unwrap().to_owned();
+    let page2 = block(client(&http, &session).get_playlist(LIST, Some(&cursor))).unwrap();
+    assert_eq!(page2["entries"][0]["trackId"], "bbbbbbbbbbb");
+    assert_eq!(page2["complete"], true);
+    // The cookie is only ever a header, and only to YouTube hosts.
+    for request in http.requests() {
+        assert!(
+            request.url.starts_with("https://www.youtube.com/")
+                || request.url.starts_with("https://music.youtube.com/")
+        );
+    }
+    // A cursor from another playlist is refused.
+    let wrong = cursor.replace("PLabcdefghijklmnop", "PLzzzzzzzzzzzzzzzz");
+    assert_eq!(
+        block(client(&http, &session).get_playlist(LIST, Some(&wrong)))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+}
+
+#[test]
+fn the_library_lists_playlists_with_a_continuation() {
+    let library = json!({"contents": {"twoColumnBrowseResultsRenderer": {"tabs": [{"tabRenderer": {"selected": true, "content": {"sectionListRenderer": {"contents": [
+        {"itemSectionRenderer": {"contents": [{"lockupViewModel": {"contentId": LIST, "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+            "metadata": {"lockupMetadataViewModel": {"title": {"content": "Concertos"}}}}},
+            {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "LIBTOKEN"}}}}]}}]}}}}]}}});
+    let http = routes_with(vec![(
+        "v1/browse?#FEplaylist_aggregation",
+        Ok((200, library.to_string())),
+    )]);
+    let session = verified_session();
+    let page = block(client(&http, &session).list_playlists(None)).unwrap();
+    assert_eq!(page["items"][0]["id"], LIST);
+    assert_eq!(page["items"][0]["title"], "Concertos");
+    assert!(page["nextCursor"]
+        .as_str()
+        .unwrap()
+        .starts_with("yt-library-v1:"));
+}
+
+fn edit_routes(live: String, outcome: &str) -> Arc<Recorded> {
+    routes_with(vec![
+        ("browse/edit_playlist", Ok((200, outcome.to_owned()))),
+        ("v1/browse?#VLPLabcdefghijklmnop", Ok((200, live))),
+    ])
+}
+
+fn two_rows() -> Vec<Value> {
+    vec![
+        video(0, "aaaaaaaaaaa", "s1", "Allegro"),
+        video(1, "bbbbbbbbbbb", "s2", "Adagio"),
+    ]
+}
+
+fn snapshot() -> Vec<Value> {
+    vec![
+        json!({"entryId": "s1", "trackId": "aaaaaaaaaaa"}),
+        json!({"entryId": "s2", "trackId": "bbbbbbbbbbb"}),
+    ]
+}
+
+#[test]
+fn a_reviewed_edit_is_sent_only_after_the_snapshot_and_ownership_check() {
+    let ok = json!({"status": "STATUS_SUCCEEDED", "playlistEditResults": [
+        {"playlistEditVideoAddedResultData": {"videoId": "ccccccccccc", "setVideoId": "s3"}}]})
+    .to_string();
+    let http = edit_routes(
+        playlist_page(true, CHANNEL, two_rows(), "2 videos", None),
+        &ok,
+    );
+    let session = verified_session();
+    let actions = vec![
+        json!({"type": "add", "trackId": "ccccccccccc"}),
+        json!({"type": "remove", "entryId": "s1", "trackId": "aaaaaaaaaaa"}),
+    ];
+    let done =
+        block(client(&http, &session).apply_playlist_edits(LIST, &snapshot(), &actions)).unwrap();
+    assert_eq!(done["applied"], 2);
+    assert_eq!(done["added"], 1);
+    let sent = http
+        .requests()
+        .into_iter()
+        .find(|r| r.url.contains("edit_playlist"))
+        .unwrap();
+    let body = String::from_utf8(sent.body.unwrap()).unwrap();
+    assert!(
+        body.contains("ACTION_ADD_VIDEO")
+            && body.contains("ACTION_REMOVE_VIDEO")
+            && body.contains("removedVideoId")
+    );
+}
+
+#[test]
+fn an_edit_is_refused_and_nothing_is_sent_when_the_playlist_changed_or_is_not_owned() {
+    let ok = json!({"status": "STATUS_SUCCEEDED"}).to_string();
+    let session = verified_session();
+    let actions = vec![json!({"type": "add", "trackId": "ccccccccccc"})];
+    // Changed after preview.
+    let http = edit_routes(
+        playlist_page(true, CHANNEL, vec![two_rows().remove(0)], "1 video", None),
+        &ok,
+    );
+    let error = block(client(&http, &session).apply_playlist_edits(LIST, &snapshot(), &actions))
+        .unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    assert!(!http
+        .requests()
+        .iter()
+        .any(|r| r.url.contains("edit_playlist")));
+    // Not editable by this channel.
+    let http = edit_routes(
+        playlist_page(
+            true,
+            "UCsomeoneelse00000000000",
+            two_rows(),
+            "2 videos",
+            None,
+        ),
+        &ok,
+    );
+    let error = block(client(&http, &session).apply_playlist_edits(LIST, &snapshot(), &actions))
+        .unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED");
+    assert!(!http
+        .requests()
+        .iter()
+        .any(|r| r.url.contains("edit_playlist")));
+    // System collections and malformed actions never reach the network.
+    let http = edit_routes(String::new(), &ok);
+    assert_eq!(
+        block(client(&http, &session).apply_playlist_edits("LM", &[], &actions))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+    let bad = vec![json!({"type": "add", "trackId": "ccccccccccc", "extra": 1})];
+    let http = edit_routes(
+        playlist_page(true, CHANNEL, two_rows(), "2 videos", None),
+        &ok,
+    );
+    assert_eq!(
+        block(client(&http, &session).apply_playlist_edits(LIST, &snapshot(), &bad))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+    assert!(!http
+        .requests()
+        .iter()
+        .any(|r| r.url.contains("edit_playlist")));
+}
+
+#[test]
+fn an_unconfirmed_edit_answer_is_an_unknown_outcome_never_a_success() {
+    let session = verified_session();
+    let actions = vec![json!({"type": "add", "trackId": "ccccccccccc"})];
+    // Succeeded, but the added video's occurrence id is missing from the answer.
+    let http = edit_routes(
+        playlist_page(true, CHANNEL, two_rows(), "2 videos", None),
+        &json!({"status": "STATUS_SUCCEEDED"}).to_string(),
+    );
+    let error = block(client(&http, &session).apply_playlist_edits(LIST, &snapshot(), &actions))
+        .unwrap_err();
+    assert_eq!(error.code, "OUTCOME_UNKNOWN");
+    let http = edit_routes(
+        playlist_page(true, CHANNEL, two_rows(), "2 videos", None),
+        &json!({"status": "STATUS_FAILED"}).to_string(),
+    );
+    assert_eq!(
+        block(client(&http, &session).apply_playlist_edits(LIST, &snapshot(), &actions))
+            .unwrap_err()
+            .code,
+        "OUTCOME_UNKNOWN"
+    );
+}
+
+#[test]
+fn a_session_now_on_another_channel_reads_and_edits_nothing() {
+    let mut session = verified_session();
+    session.account_id = "UCanotherchannel0000000".to_owned();
+    let http = routes_with(vec![]);
+    let error = block(client(&http, &session).list_playlists(None)).unwrap_err();
+    assert_eq!(error.code, "ACCOUNT_CHANGED");
+    assert!(!http.requests().iter().any(|r| r.url.contains("v1/browse")));
+}
+
+#[test]
+fn the_youtube_verification_playlist_is_created_private_and_only_for_the_confirmed_channel() {
+    let http = routes_with(vec![(
+        "playlist/create",
+        Ok((
+            200,
+            json!({"playlistId": "PLnewverification01"}).to_string(),
+        )),
+    )]);
+    let session = verified_session();
+    let created =
+        block(client(&http, &session).create_verification_playlist(CHANNEL, None)).unwrap();
+    assert_eq!(created["status"], "CREATED_REQUIRES_READBACK");
+    let sent = http
+        .requests()
+        .into_iter()
+        .find(|r| r.url.contains("playlist/create"))
+        .unwrap();
+    let body = String::from_utf8(sent.body.unwrap()).unwrap();
+    assert!(body.contains("\"privacyStatus\":\"PRIVATE\""));
+    let other = block(
+        client(&http, &session).create_verification_playlist("UCsomeoneelse00000000000", None),
+    )
+    .unwrap_err();
+    assert_eq!(other.code, "ACCOUNT_CHANGED");
+    // A creation answer without a playlist id is an unknown outcome, never a retry.
+    let http = routes_with(vec![("playlist/create", Ok((200, "{}".into())))]);
+    assert_eq!(
+        block(client(&http, &session).create_verification_playlist(CHANNEL, None))
+            .unwrap_err()
+            .code,
+        "OUTCOME_UNKNOWN"
+    );
+}
