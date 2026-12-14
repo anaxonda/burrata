@@ -2,7 +2,7 @@
 //! download policy. Folder and policy changes edit the managed deployment and
 //! restart it, so they are manage-scoped and previewable.
 use crate::{
-    args::{require_no_arguments, str_arg},
+    args::{optional_str_arg, require_no_arguments, str_arg},
     support::{dry_run_requested, planned_change},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
@@ -94,63 +94,21 @@ async fn shares(ctx: &ServiceCtx) -> Result<Value, CommandError> {
     }))
 }
 
-const SHARE_PREFERENCE: &str = "soulseekShare";
-
 fn share_config(ctx: &ServiceCtx) -> Result<(String, Vec<String>), CommandError> {
-    let stored = ctx
-        .store
-        .get_json_preference(SHARE_PREFERENCE)
-        .map_err(CommandError::failed)?
-        .unwrap_or_else(|| json!({}));
-    let mode = match stored["mode"].as_str() {
-        Some(mode @ ("library" | "chosen")) => mode.to_owned(),
-        _ => "off".to_owned(),
-    };
-    let ids = stored["trackIds"]
-        .as_array()
-        .map(|ids| {
-            ids.iter()
-                .filter_map(|id| id.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok((mode, ids))
+    crate::share_sync::config(&ctx.store).map_err(CommandError::failed)
 }
 
 fn music_directory(ctx: &ServiceCtx) -> Result<std::path::PathBuf, CommandError> {
-    let settings = ctx.store.settings().map_err(CommandError::failed)?;
-    if settings.music_directory.trim().is_empty() {
-        return Err(CommandError::failed("Set a music folder first"));
-    }
-    Ok(std::path::PathBuf::from(settings.music_directory))
+    crate::share_sync::music_directory(&ctx.store).map_err(CommandError::failed)
 }
 
-/// The (library file, name in the share) pairs for a mode.
 fn wanted_links(
     ctx: &ServiceCtx,
     music: &std::path::Path,
     mode: &str,
     ids: &[String],
 ) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf)>, CommandError> {
-    if mode == "off" {
-        return Ok(vec![]);
-    }
-    let chosen: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
-    Ok(ctx
-        .store
-        .list_assets()
-        .map_err(CommandError::failed)?
-        .into_iter()
-        .filter(|asset| {
-            mode == "library"
-                || chosen.contains(asset.recording_id.as_str())
-                || chosen.contains(asset.id.as_str())
-        })
-        .filter_map(|asset| {
-            let path = std::path::PathBuf::from(&asset.path);
-            soulseek_share::share_name(music, &asset.id, &path).map(|name| (path, name))
-        })
-        .collect())
+    crate::share_sync::wanted_links(&ctx.store, music, mode, ids).map_err(CommandError::failed)
 }
 
 fn managed_farm_share(farm: &std::path::Path) -> Option<slskd::ManagedShareFolder> {
@@ -207,8 +165,10 @@ async fn share_status(ctx: &ServiceCtx) -> Result<Value, CommandError> {
     Ok(json!({
         "mode": mode,
         "chosenTracks": ids.len(),
+        "chosen": ids,
         "linkedFiles": linked,
         "managed": managed,
+        "enabled": ctx.connections.slskd().ok().flatten().is_some(),
         "sharedWithSoulseek": registered,
         "guidance": if managed {
             "Only the files you chose are shared, as hard links to your library (no extra disk space). Turning sharing on the first time restarts the local Soulseek service."
@@ -230,18 +190,48 @@ pub(super) fn call<'a>(
                 share_status(ctx).await
             }
             "set_soulseek_share" => {
-                let mode = str_arg(&a, "mode", 16)?;
+                let (current_mode, current_ids) = share_config(ctx)?;
+                let adding = if a.get("addTrackIds").is_some() {
+                    crate::args::string_array(&a, "addTrackIds", 5000)?
+                } else {
+                    vec![]
+                };
+                let removing = if a.get("removeTrackIds").is_some() {
+                    crate::args::string_array(&a, "removeTrackIds", 5000)?
+                } else {
+                    vec![]
+                };
+                let editing = !adding.is_empty() || !removing.is_empty();
+                let mode = match optional_str_arg(&a, "mode", 16)? {
+                    Some(mode) => mode,
+                    None if editing => current_mode.clone(),
+                    None => {
+                        return Err(CommandError::invalid_argument(
+                            "Give a mode, or addTrackIds/removeTrackIds",
+                        ))
+                    }
+                };
                 if !matches!(mode.as_str(), "off" | "library" | "chosen") {
                     return Err(CommandError::invalid_argument(
                         "mode must be off, library or chosen",
                     ));
                 }
-                let (_, current_ids) = share_config(ctx)?;
-                let ids = if a.get("trackIds").is_some() {
+                if editing && mode != "chosen" {
+                    return Err(CommandError::invalid_argument(
+                        "Adding or removing single tracks needs mode chosen; pass mode chosen to switch",
+                    ));
+                }
+                let mut ids = if a.get("trackIds").is_some() {
                     crate::args::string_array(&a, "trackIds", 5000)?
                 } else {
                     current_ids
                 };
+                ids.retain(|id| !removing.contains(id));
+                for id in adding {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
                 let music = music_directory(ctx)?;
                 let farm = soulseek_share::farm_path(&music);
                 let wanted = wanted_links(ctx, &music, &mode, &ids)?;
@@ -272,9 +262,7 @@ pub(super) fn call<'a>(
                 .await
                 .map_err(|e| CommandError::failed(e.to_string()))?
                 .map_err(CommandError::failed)?;
-                ctx.store
-                    .set_json_preference(SHARE_PREFERENCE, &json!({"mode": mode, "trackIds": ids}))
-                    .map_err(CommandError::failed)?;
+                crate::share_sync::save(&ctx.store, &mode, &ids).map_err(CommandError::failed)?;
                 if managed.is_some() {
                     let register = mode != "off";
                     let register_farm = farm.clone();

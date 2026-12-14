@@ -198,6 +198,7 @@ fn task_contexts() -> Vec<&'static TaskContext> {
 
 /// Run a migrated tool. Callers check [`handles`] first.
 pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Value, CommandError> {
+    crate::share_sync::ensure_started(&ctx.store);
     let secrets = crate::catalog::registry()
         .lookup(name)
         .map(|spec| crate::secrets::secret_values(&spec.input_schema, &arguments))
