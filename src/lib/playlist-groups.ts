@@ -4,6 +4,42 @@ import type { PlaylistSection } from "./playlist-sections";
 export type GroupableCollection = { id: string; sourceProvider?: string | null };
 export type GroupableImport = { id: string; provider: string; collectionId: string };
 
+export type PlaylistOrganization = {
+  folders: { id: string; name: string; parentId?: string | null; position: number }[];
+  playlists: { collectionId: string; folderId?: string | null; position: number }[];
+  orderedRootIds?: string[];
+};
+
+export function organizePlaylists<C extends GroupableCollection>(
+  collections: C[], organization: PlaylistOrganization, sections: PlaylistSection[],
+  assignments: Record<string, string>, downloadsId: string, favoritesId?: string,
+) {
+  const folders = new Map(organization.folders.map(folder => [folder.id, folder]));
+  const placements = new Map(organization.playlists.map(placement => [placement.collectionId, placement]));
+  const roots = new Set(organization.orderedRootIds);
+  const sectionIds = new Set(sections.map(section => section.id));
+  const position = (id: string) => {
+    const placement = placements.get(id);
+    return placement && (placement.folderId || roots.has(id)) ? placement.position : Infinity;
+  };
+  const compareIds = (a: string, b: string) => position(a) - position(b);
+  const ordered = [...collections].sort((a, b) => compareIds(a.id, b.id));
+  const folderEntries = new Map<string, C[]>();
+  const moved = new Set<string>();
+  for (const collection of ordered) {
+    if (isTopPlaylistId(collection.id, downloadsId, favoritesId) || sectionIds.has(assignments[collection.id] ?? "")) continue;
+    const folderId = placements.get(collection.id)?.folderId;
+    if (!folderId || !folders.has(folderId)) continue;
+    const entries = folderEntries.get(folderId) ?? [];
+    entries.push(collection);
+    folderEntries.set(folderId, entries);
+    moved.add(collection.id);
+  }
+  return { ordered, moved, folderEntries, compareIds,
+    folders: [...folders.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
+  };
+}
+
 export const KNOWN_PLAYLIST_SOURCES = [
   { id: "beatport", label: "Beatport", mark: "B" },
   { id: "traxsource", label: "Traxsource", mark: "T" },

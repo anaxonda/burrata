@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupPlaylistsBySource } from "./playlist-groups";
+import { groupPlaylistsBySource, organizePlaylists } from "./playlist-groups";
 
 describe("groupPlaylistsBySource", () => {
   const base = { sections: [{ id: "s1", name: "Gym" }], assignments: { c4: "s1" }, downloadsId: "dl", favoritesPlaylistId: "fav" };
@@ -30,4 +30,21 @@ describe("groupPlaylistsBySource", () => {
     expect(personal.map(item => item.id)).toEqual(["z", "b", "a", "y", "m"]);
     expect(groups.find(group => group.id === "spotify")!.collections.map(item => item.id)).toEqual(["b", "y"]);
   });
+});
+
+
+it("shares explicit root and folder order while keeping sidebar sections in charge", () => {
+  const result = organizePlaylists([
+    { id: "implicit" }, { id: "second" }, { id: "first" }, { id: "inside" }, { id: "section" },
+  ], {
+    folders: [{ id: "parent", name: "Parent", position: 0 }],
+    playlists: [
+      { collectionId: "implicit", position: 0 },
+      { collectionId: "first", position: 1 }, { collectionId: "second", position: 2 },
+      { collectionId: "inside", folderId: "parent", position: 1 },
+      { collectionId: "section", folderId: "parent", position: 0 },
+    ], orderedRootIds: ["first", "second"],
+  }, [{ id: "existing", name: "Existing" }], { section: "existing" }, "downloads");
+  expect(result.ordered.filter(item => !result.moved.has(item.id) && item.id !== "section").map(item => item.id)).toEqual(["first", "second", "implicit"]);
+  expect(result.folderEntries.get("parent")).toEqual([{ id: "inside" }]);
 });

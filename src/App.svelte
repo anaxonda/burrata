@@ -181,7 +181,7 @@
   import CollectionActions from "./CollectionActions.svelte";
   import { collectionPlay } from "./lib/collection-play.svelte";
   import PlaylistSections from "./PlaylistSections.svelte";
-  import { groupPlaylistsBySource } from "./lib/playlist-groups";
+  import { groupPlaylistsBySource, organizePlaylists, type PlaylistOrganization } from "./lib/playlist-groups";
   import WorkspaceTabs from "./WorkspaceTabs.svelte";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { inspectArtworkImages } from "./lib/artwork-diagnostics";
@@ -294,10 +294,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   const loadRemotePlaylistDetail = () => import("./RemotePlaylistDetail.svelte").then(module => module.default);
   import type {PlaylistSection} from "./lib/playlist-sections";
   const DOWNLOADS_PLAYLIST_ID="00000000-0000-4000-8000-000000000001";
-  type PlaylistOrganization = {
-    folders: { id: string; name: string; parentId?: string | null; position: number }[];
-    playlists: { collectionId: string; folderId?: string | null; position: number }[];
-  };
   let playlistOrganization = $state<PlaylistOrganization>({ folders: [], playlists: [] });
   let sidebarLayout=$state<{sections:PlaylistSection[];assignments:Record<string,string>;names?:Record<string,string>;showAccountPlaylists?:{spotify?:boolean;youtube?:boolean}}>({sections:[],assignments:{}});
   let radioStations=$state<RadioStation[]>([]);
@@ -8441,34 +8437,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const binding=remotePlaylistBindings.find(binding=>binding.collectionId===item.id || binding.sourceCollectionId===item.id);
     return {...item,...(binding ? {ownerName:binding.ownerName,ownerId:binding.ownerId} : {}),name:sidebarLayout.names?.[item.id]??(binding?item.name.replace(/ \(remote copy\)$/," ").trim():item.name)};
   }));
-  const organizedPhonePlaylists = $derived.by(() => {
-    const folders = new Map(playlistOrganization.folders.map(folder => [folder.id, folder]));
-    const placements = new Map(playlistOrganization.playlists.map(placement => [placement.collectionId, placement]));
-    const sidebarSectionIds = new Set(sidebarLayout.sections.map(section => section.id));
-    const folderEntries = new Map<string, typeof namedCollections>();
-    const ordered = [...namedCollections].sort((a, b) =>
-      (placements.get(a.id)?.position ?? Infinity) - (placements.get(b.id)?.position ?? Infinity));
-    const moved = new Set<string>();
-    for (const collection of ordered) {
-      if (collection.id === DOWNLOADS_PLAYLIST_ID || collection.id === playlistPreferences.favoritesPlaylistId ||
-          sidebarSectionIds.has(sidebarLayout.assignments[collection.id] ?? "")) continue;
-      const folderId = placements.get(collection.id)?.folderId;
-      if (!folderId || !folders.has(folderId)) continue;
-      const entries = folderEntries.get(folderId) ?? [];
-      entries.push(collection);
-      folderEntries.set(folderId, entries);
-      moved.add(collection.id);
-    }
-    return {
-      ordered,
-      moved,
-      folderEntries,
-      folders: [...folders.values()].sort((a, b) => a.position - b.position || a.id.localeCompare(b.id)),
-    };
-  });
+  const organizedPhonePlaylists = $derived(organizePlaylists(
+    namedCollections, playlistOrganization, sidebarLayout.sections, sidebarLayout.assignments,
+    DOWNLOADS_PLAYLIST_ID, playlistPreferences.favoritesPlaylistId,
+  ));
   const phonePlaylistGroups = $derived(groupPlaylistsBySource({
     collections: organizedPhonePlaylists.ordered.filter(item => !organizedPhonePlaylists.moved.has(item.id)),
-    browserImports: sidebarImports.filter(item => !organizedPhonePlaylists.moved.has(item.collectionId)),
+    browserImports: sidebarImports.filter(item => !organizedPhonePlaylists.moved.has(item.collectionId)).sort((a, b) => organizedPhonePlaylists.compareIds(a.collectionId, b.collectionId)),
     localPlaylistIds, sections: sidebarLayout.sections, assignments: sidebarLayout.assignments,
     downloadsId: DOWNLOADS_PLAYLIST_ID, favoritesPlaylistId: playlistPreferences.favoritesPlaylistId,
   }));
@@ -9572,8 +9547,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     });
     deferred(() => { void ensureLoudnessSettings(); });
 
-    void call<typeof sidebarLayout>("get_sidebar_layout").then(layout=>{if(layout?.sections&&layout?.assignments)sidebarLayout=layout;}).catch(()=>{});
-    void call<PlaylistPreferences>("get_playlist_preferences").then(value=>{playlistPreferences=value;return refreshFavorites();}).catch(()=>{});
+    void refreshPlaylistOrganization().then(() => refreshFavorites()).catch(() => {});
     deferred(() => {
       if (supports("get_radio_history_setting")) void call<boolean>("get_radio_history_setting").then(value=>includeRadioHistory=value).catch(()=>{});
       void call<RadioStation[]>("get_radio_stations").then(stations=>{radioStations=stations??[];}).catch(()=>{});
@@ -11018,7 +10992,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
-  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} {sharing} onSharing={phoneSharing} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} {sharing} onSharing={phoneSharing} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarLayout.showAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
@@ -11181,6 +11155,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}
       {@const ownCollections = organizedPhonePlaylists.ordered.filter(item => item.id !== DOWNLOADS_PLAYLIST_ID && item.id !== playlistPreferences.favoritesPlaylistId && shows(item.name))}
+      {@const favoritesName = namedCollections.find(item => item.id === playlistPreferences.favoritesPlaylistId)?.name ?? sidebarLayout.names?.favorites ?? "Liked Songs"}
       {@const accountSources = (["spotify", "youtube"] as const).filter(source => sidebarLayout.showAccountPlaylists?.[source])}
       {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
         <div class="phone-playlist-row">
@@ -11203,7 +11178,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
         <header class="phone-playlists-header"><ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
-        {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
+        {#if shows(favoritesName)}{@render playlistRow("favorites", favoritesName, null, "♥ ")}{/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
         {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
         <PlaylistSections showUnsorted={false} sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} artworkById={phonePlaylistArtwork}
@@ -12125,7 +12100,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </aside>{/if}
       </div>
     {/if}
-  {#if portablePlaylistTarget}<PortablePlaylist collection={portablePlaylistTarget} {call} initialMode={portablePlaylistInitialMode} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>portablePlaylistTarget=null} />{/if}
+  {#if portablePlaylistTarget}<PortablePlaylist collection={portablePlaylistTarget} {call} initialMode={portablePlaylistInitialMode} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>{portablePlaylistTarget=null;void refreshPlaylistOrganization();}} />{/if}
   {#if playlistMirrorSettingsTarget}<PlaylistMirrorSettings collections={playlistMirrorCollections()} initialCollectionId={playlistMirrorSettingsTarget.collectionId} {call} onClose={()=>playlistMirrorSettingsTarget=null} onSaved={()=>{void syncMirrors();}} />{/if}
 {#if selectedAnalysisOpen}
     <dialog class="download-dialog analysis-review" use:activateDownloadDialog={closeSelectedAnalysis} aria-labelledby="selected-analysis-title" aria-modal="true" tabindex="-1" onclick={(event) => {

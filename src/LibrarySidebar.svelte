@@ -11,7 +11,7 @@
   import ProviderLogo from "./ProviderLogo.svelte";
   import StationArtwork from "./StationArtwork.svelte";
   import PhoneListRow from "./PhoneListRow.svelte";
-  import { groupPlaylistsBySource, normalizePlaylistProvider, playlistSourceLabel } from "./lib/playlist-groups";
+  import { groupPlaylistsBySource, normalizePlaylistProvider, organizePlaylists, playlistSourceLabel, type PlaylistOrganization } from "./lib/playlist-groups";
   import { isPhone } from "./lib/phone.svelte";
   import { playlistSecondary, radioSecondary } from "./lib/phone-list";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
@@ -35,6 +35,7 @@
     radioStations=[], activeRadioStationId="", playingRadioStationId="", radioPaused=false, onRadioStation=()=>{}, onAddRadio=()=>{},
     sections=[], assignments={}, onCreateSection=()=>{}, onRenameSection=()=>{}, onDeleteSection=()=>{}, onMovePlaylist=()=>{}, onCreatePlaylist=()=>{},
     collections,
+    organization = { folders: [], playlists: [] },
     browserImports,
     localPlaylistIds = [],
     activeCollectionId,
@@ -77,6 +78,7 @@
     sections?:PlaylistSection[];assignments?:Record<string,string>;
     onCreateSection?:(name:string)=>void;onRenameSection?:(id:string,name:string)=>void;onDeleteSection?:(id:string)=>void;onMovePlaylist?:(id:string,sectionId:string|null)=>void;onCreatePlaylist?:(sectionId?:string)=>void;
     collections: Collection[];
+    organization?: PlaylistOrganization;
     browserImports: BrowserImport[];
     localPlaylistIds?: string[];
     activeCollectionId: string;
@@ -310,7 +312,12 @@
 
   function closeDrawer() { drawerRequested = false; }
 
-  const grouped = $derived(groupPlaylistsBySource({ collections, browserImports, localPlaylistIds, sections, assignments, downloadsId, favoritesPlaylistId }));
+  const organized = $derived(organizePlaylists(collections, organization, sections, assignments, downloadsId, favoritesPlaylistId));
+  const grouped = $derived(groupPlaylistsBySource({
+    collections: organized.ordered.filter(item => !organized.moved.has(item.id)),
+    browserImports: browserImports.filter(item => !organized.moved.has(item.collectionId)).sort((a, b) => organized.compareIds(a.collectionId, b.collectionId)),
+    localPlaylistIds, sections, assignments, downloadsId, favoritesPlaylistId,
+  }));
   const sourceGroups = $derived(grouped.groups);
   // Online sources stay out of the way until the user imports from them or
   // signs in; they remain reachable under "More sources".
@@ -499,7 +506,22 @@
           {/if}
         {/each}
       </div>
-      <PlaylistSections bind:this={playlistSections} showUnsorted={false} collapseByDefault={collapseDefaults} filterActive={Boolean(playlistFilter.trim())} {sections} {assignments} artworkById={playlistArtwork} collections={collections.filter(item=>!isTopPlaylist(item.id) && matchesPlaylist(item.name, item.ownerName, item.ownerId))} {activeCollectionId} onPlaylist={(id)=>{onPlaylist(id);closeDrawer();}} onPlaylistContext={(id,event)=>onPlaylistContext?.(id,event)} {onCreateSection} {onRenameSection} {onDeleteSection} {onMovePlaylist} {onCreatePlaylist}/>
+      <PlaylistSections bind:this={playlistSections} showUnsorted={false} collapseByDefault={collapseDefaults} filterActive={Boolean(playlistFilter.trim())} {sections} {assignments} artworkById={playlistArtwork} collections={organized.ordered.filter(item=>!isTopPlaylist(item.id) && matchesPlaylist(item.name, item.ownerName, item.ownerId))} {activeCollectionId} onPlaylist={(id)=>{onPlaylist(id);closeDrawer();}} onPlaylistContext={(id,event)=>onPlaylistContext?.(id,event)} {onCreateSection} {onRenameSection} {onDeleteSection} {onMovePlaylist} {onCreatePlaylist}/>
+      {#snippet playlistFolders(parentId: string | null)}
+        {#each organized.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
+          <details class="source-group" open={!collapseDefaults || Boolean(playlistFilter.trim())}>
+            <summary class="source-heading"><span class="source-name">{folder.name}</span></summary>
+            {#each (organized.folderEntries.get(folder.id) ?? []).filter(item => matchesPlaylist(item.name, folder.name, item.ownerName, item.ownerId)) as item (item.id)}
+              <button draggable="true" ondragstart={(event)=>dragPlaylist(event,item.id)} class="playlist-card collection-card" class:active={activeCollectionId === item.id} onclick={() => { onPlaylist(item.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(item.id, event); closeDrawer(); } }}>
+                <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={item.artworkUrl} urls={playlistArtwork[item.id] ?? []} /></span>
+                <span class="playlist-copy"><strong>{item.name}</strong><small>{item.trackCount} {item.trackCount === 1 ? "track" : "tracks"}</small></span>
+              </button>
+            {/each}
+            {@render playlistFolders(folder.id)}
+          </details>
+        {/each}
+      {/snippet}
+      {@render playlistFolders(null)}
       <div class="source-groups" aria-label="Imported playlists by source">
         {#snippet sourceGroup(source: (typeof sourceGroups)[number])}
           <details class="source-group" open={!collapseDefaults && source.count > 0}>
