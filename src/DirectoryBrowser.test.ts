@@ -491,7 +491,7 @@ describe("DirectoryBrowser", () => {
     expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortField: "artist", offset: 0, query: "live set", durationMin: 62, durationMax: 62 }));
     target.querySelector<HTMLButtonElement>('[aria-label="Toggle directory sort direction"]')!.click(); await settle();
     expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortDirection: "desc", offset: 0 }));
-    expect(target.textContent).toContain("1 of 17 files");
+    expect(target.querySelector(".directory-load-more button")?.textContent).toBe("Load more files (16 remaining)");
     const previousBrowseCount = call.mock.calls.filter(([command]) => command === "browse_directory_browser").length;
     minimum.value = "not a duration"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelector('[role="alert"]')?.textContent).toContain("Enter duration in seconds or mm:ss.");

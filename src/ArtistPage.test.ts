@@ -462,7 +462,7 @@ describe("ArtistPage", () => {
     await vi.advanceTimersByTimeAsync(1);
     await settle();
     expect(mbReads()).toHaveLength(2);
-    expect(target.textContent).toContain("Some releases couldn't load");
+    expect(target.querySelector(".catalog-provider-details")?.textContent).toContain("Retry");
     expect(target.textContent).not.toContain("HTTP 503");
     expect(target.querySelector(".release-card")?.textContent).toContain("Spotify album");
   });
