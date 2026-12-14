@@ -132,6 +132,15 @@ pub struct DaemonConfig {
     /// A hub relays sync between devices and, by default, does not receive
     /// connection secrets. `None`: a hub unless this is an embedded app.
     pub sync_hub: Option<bool>,
+    /// The window a host opens to sign in to Spotify or YouTube (Android's WebView). A server
+    /// has none and signs in by importing a captured browser session.
+    pub login_surface: Option<Arc<dyn burrata_provider_session::traits::LoginSurface>>,
+    /// What the UI is told about where Spotify and YouTube sign-ins are stored
+    /// (`"android-keystore"` on Android); `None` derives it from the credential store in use.
+    pub credential_storage_label: Option<&'static str>,
+    /// The HTTP the provider checks use; `None` is the shared reqwest client. Tests inject
+    /// recorded answers so nothing reaches Spotify or YouTube.
+    pub provider_http: Option<Arc<dyn burrata_provider_session::http::Http>>,
 }
 
 impl std::fmt::Debug for DaemonConfig {
@@ -177,6 +186,9 @@ impl DaemonConfig {
             chain: chain::ChainConfig::default(),
             secrets_file: None,
             credentials: None,
+            login_surface: None,
+            credential_storage_label: None,
+            provider_http: None,
             sync_name: None,
             sync_hub: None,
         }
@@ -697,6 +709,39 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         media_secrets,
     );
     burrata_service::media_server::register_with(&acquisition, &subsonic, &jellyfin);
+    // Spotify and YouTube sign-ins: the shared keeper (no Node worker), verified over HTTP.
+    let session_keeper = {
+        let http: Arc<dyn burrata_provider_session::http::Http> = match &config.provider_http {
+            Some(http) => http.clone(),
+            None => Arc::new(burrata_service::session_http::ReqwestHttp::new()?),
+        };
+        let verifier =
+            Arc::new(burrata_provider_session::verifier::HttpVerifier::with_system_clock(http));
+        let storage_kind =
+            config
+                .credential_storage_label
+                .unwrap_or(if config.credentials.is_some() {
+                    "host-store"
+                } else {
+                    "encrypted-file"
+                });
+        let keeper = Arc::new(burrata_provider_session::keeper::SessionKeeper::new(
+            Arc::new(provider_session_stores::ConnectorBackedCredentials::new(
+                credentials.clone(),
+                storage_kind,
+            )),
+            Arc::new(provider_session_stores::JsonSessionState::in_dir(&data_dir)),
+            config.login_surface.clone(),
+            verifier,
+        ));
+        (keeper, storage_kind)
+    };
+    let provider_session_host: Arc<dyn burrata_service::ProviderSessionHost> =
+        Arc::new(burrata_service::keeper_host::KeeperProviderSession::new(
+            session_keeper.0.clone(),
+            session_keeper.1,
+            config.login_surface.is_some(),
+        ));
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
         Arc::new(sync_peers::StoredPeerDirectory::new(
@@ -709,9 +754,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 store: store.clone(),
                 manager: connections.clone(),
                 sign_ins: Some(Arc::new(
-                    burrata_service::media_server::MediaServerSignIns {
-                        subsonic: subsonic.clone(),
-                        jellyfin: jellyfin.clone(),
+                    burrata_service::device_sync::session_sign_ins::SessionSignIns {
+                        servers: burrata_service::media_server::MediaServerSignIns {
+                            subsonic: subsonic.clone(),
+                            jellyfin: jellyfin.clone(),
+                        },
+                        keeper: session_keeper.0.clone(),
                     },
                 )),
             },
@@ -752,7 +800,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         // `playback.rs`).
         remote_playlists: None,
         provider_reads: Some(Arc::new(Default::default())),
-        provider_session: None,
+        provider_session: Some(provider_session_host),
         autotag: Some(autotag),
         browser: None,
         playlist_enrichment: None,

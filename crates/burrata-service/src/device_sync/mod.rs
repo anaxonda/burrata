@@ -3,6 +3,7 @@
 //! end-to-end sealed connection secrets.
 pub mod connections;
 pub mod seal;
+pub mod session_sign_ins;
 
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};

@@ -1,0 +1,194 @@
+//! `ProviderSessionHost` over the shared `SessionKeeper`, for hosts with no Node worker: the
+//! headless server (sign-in by import) and Android (sign-in through its WebView). The desktop
+//! keeps its own host until it moves onto the keeper.
+use crate::{hosts::ProviderSessionHost, BoxFuture};
+use burrata_provider_session::keeper::SessionKeeper;
+use burrata_provider_session::traits::{CancelToken, CapturedLogin, Provider};
+use burrata_provider_session::SecretString;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+pub struct KeeperProviderSession {
+    keeper: Arc<SessionKeeper>,
+    /// `"encrypted-file"`, `"os-keyring"` or `"android-keystore"`.
+    credential_storage: &'static str,
+    window: bool,
+    last_message: Arc<Mutex<String>>,
+    cancel: Mutex<Option<CancelToken>>,
+}
+
+impl KeeperProviderSession {
+    /// `window` says whether this host can open a sign-in window.
+    pub fn new(keeper: Arc<SessionKeeper>, credential_storage: &'static str, window: bool) -> Self {
+        Self {
+            keeper,
+            credential_storage,
+            window,
+            last_message: Arc::new(Mutex::new(String::new())),
+            cancel: Mutex::new(None),
+        }
+    }
+
+    fn account(&self, provider: Provider) -> Option<String> {
+        self.keeper.account(provider).ok().flatten()
+    }
+
+    fn set_message(&self, text: String) {
+        if let Ok(mut message) = self.last_message.lock() {
+            *message = text;
+        }
+    }
+}
+
+fn parse(provider: &str) -> Result<Provider, String> {
+    Provider::parse(provider).ok_or_else(|| "Choose Spotify or YouTube".to_string())
+}
+
+impl ProviderSessionHost for KeeperProviderSession {
+    fn status(&self) -> Value {
+        let spotify = self.account(Provider::Spotify);
+        let youtube = self.account(Provider::Youtube);
+        let signed_in = spotify.is_some() || youtube.is_some();
+        let message = self
+            .last_message
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
+        let message = if !message.is_empty() {
+            message
+        } else if signed_in {
+            "Signed in".to_string()
+        } else {
+            "Not signed in".to_string()
+        };
+        json!({
+            "enabled": true,
+            "nativeLoginAvailable": self.window,
+            "running": signed_in,
+            "mode": if signed_in { "native-ready" } else { "stopped" },
+            "spotifyAccountId": spotify,
+            "youtubeAccountId": youtube,
+            "pendingYoutubeAccountId": Value::Null,
+            "pendingYoutubeDisplayName": Value::Null,
+            "accountRevisions": {},
+            "connectionSeen": false,
+            "message": message,
+            "transport": "rust-http",
+            "credentialStorage": self.credential_storage,
+            "youtubeLoginPage": Value::Null,
+            "youtubeReconnectRequired": false,
+        })
+    }
+
+    fn import_session<'a>(
+        &'a self,
+        provider: &'a str,
+        cookie_header: &'a str,
+        page_context: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let provider = parse(provider)?;
+            let captured = CapturedLogin {
+                provider,
+                cookie_header: SecretString(cookie_header.to_owned()),
+                page_context: page_context.map(str::to_owned),
+            };
+            match self.keeper.keep_captured(provider, captured).await {
+                Ok(_) => {
+                    self.set_message(String::new());
+                    Ok(self.status())
+                }
+                Err(error) => {
+                    let text =
+                        crate::device_sync::session_sign_ins::keeper_error_text(provider, &error);
+                    self.set_message(text.clone());
+                    Err(text)
+                }
+            }
+        })
+    }
+
+    fn start_login(&self, provider: &str) -> Result<Value, String> {
+        let provider = parse(provider)?;
+        if !self.window {
+            return Err(
+                "This device has no sign-in window. Import a signed-in browser session instead."
+                    .into(),
+            );
+        }
+        let cancel = CancelToken::default();
+        if let Ok(mut slot) = self.cancel.lock() {
+            if let Some(previous) = slot.replace(cancel.clone()) {
+                previous.cancel();
+            }
+        }
+        let keeper = self.keeper.clone();
+        let message = self.last_message.clone();
+        tokio::spawn(async move {
+            let text = match keeper.sign_in(provider, cancel).await {
+                Ok(_) => String::new(),
+                Err(error) => {
+                    crate::device_sync::session_sign_ins::keeper_error_text(provider, &error)
+                }
+            };
+            if let Ok(mut slot) = message.lock() {
+                *slot = text;
+            }
+        });
+        self.set_message(format!(
+            "Signing in to {}",
+            crate::device_sync::session_sign_ins::provider_label(provider)
+        ));
+        Ok(self.status())
+    }
+
+    fn confirm_account<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        // The keeper verifies the account as part of signing in; there is nothing left to confirm.
+        Box::pin(async move {
+            parse(provider)?;
+            Ok(self.status())
+        })
+    }
+
+    fn start_background(&self) -> Result<Value, String> {
+        Ok(self.status())
+    }
+
+    fn stop(&self) -> Result<Value, String> {
+        if let Ok(mut slot) = self.cancel.lock() {
+            if let Some(cancel) = slot.take() {
+                cancel.cancel();
+            }
+        }
+        Ok(self.status())
+    }
+
+    fn return_youtube_login_to_music(&self) -> BoxFuture<'_, Result<Value, String>> {
+        Box::pin(async { Err("Not needed on this device".to_string()) })
+    }
+
+    fn preview_verification_playlist_intent(&self, _provider: &str) -> Result<Value, String> {
+        Err("Verification playlists are not available on this device yet".into())
+    }
+
+    fn apply_verification_playlist_intent<'a>(
+        &'a self,
+        _provider: &'a str,
+        _intent_id: &'a str,
+        _review_token: &'a str,
+        _contract_hash: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async {
+            Err("Verification playlists are not available on this device yet".to_string())
+        })
+    }
+
+    fn create_verification_playlist<'a>(
+        &'a self,
+        _provider: &'a str,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async {
+            Err("Verification playlists are not available on this device yet".to_string())
+        })
+    }
+}

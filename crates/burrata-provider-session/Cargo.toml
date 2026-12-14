@@ -11,3 +11,5 @@ serde.workspace = true
 serde_json.workspace = true
 url = "2"
 async-trait = "0.1"
+sha1 = "0.10"
+hmac = "0.12"

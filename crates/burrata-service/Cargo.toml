@@ -28,6 +28,7 @@ zeroize = "1"
 ring = "0.17"
 burrata-remote.workspace = true
 async-trait = "0.1"
+burrata-provider-session.workspace = true
 base64 = "0.22"
 dirs = "7"
 rusqlite = { version = "0.32", features = ["bundled", "collation", "functions", "backup", "hooks"] }
