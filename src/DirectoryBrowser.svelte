@@ -650,7 +650,7 @@
     {#if canAddByPath}
       <form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
         <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
-        <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add folder</button>
+        <button type="submit" class="primary" disabled={rootBusy || !typedPath.trim()}>Add folder</button>
       </form>
     {/if}
     {#if !canPickFolder && !canAddByPath}

@@ -721,7 +721,7 @@
     <section class="backup-card" aria-labelledby="reset-title">
       <h3 id="reset-title">Reset Burrata</h3>
       <div class="actions settings-actions">
-        {#if resetSettings}<button type="button" disabled={!resetAvailable} onclick={() => openReset("settings")}>Reset settings…</button>{/if}
+        {#if resetSettings}<button type="button" class="danger" disabled={!resetAvailable} onclick={() => openReset("settings")}>Reset settings…</button>{/if}
         {#if factoryReset}<button type="button" class="reset-destructive" disabled={!factoryResetAvailable} onclick={() => openReset("factory")}>Factory reset…</button>{/if}
       </div>
     </section>

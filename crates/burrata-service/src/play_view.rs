@@ -5,10 +5,11 @@
 //! (the same arguments as `list_tracks_page`) plus the track to start, and every host (desktop IPC,
 //! daemon HTTP, phone) expands it here, in one place, into the full queue in the view's own order.
 
+use burrata_core::models::Track;
 use burrata_store::storage::Store;
 use serde_json::{json, Value};
 
-use crate::{CommandError, ErrorCode};
+use crate::{CommandError, ErrorCode, ServiceCtx};
 
 const PAGE: usize = 1000;
 
@@ -93,10 +94,46 @@ pub fn expand_play_from_view(store: &Store, command: &mut Value) -> Result<(), C
     Ok(())
 }
 
+/// `expand_play_from_view` for a host with a service context: also gives each radio-identified song in
+/// the queue its catalog recording first (the same step the UI applies to a list it sends itself).
+pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<(), CommandError> {
+    let expanded = command.get("fromView").is_some();
+    expand_play_from_view(&ctx.store, command)?;
+    if !expanded {
+        return Ok(());
+    }
+    let Some(tracks) = command.get("tracks").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    let radio: Vec<(usize, Track)> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| track.get("provider").and_then(Value::as_str) == Some("radio_song"))
+        .filter_map(|(at, track)| Some((at, serde_json::from_value(track.clone()).ok()?)))
+        .collect();
+    let resolved = futures_util::future::join_all(radio.iter().map(|(at, track)| async move {
+        let resolution = crate::radio_song::resolve(
+            &ctx.store,
+            &ctx.artists,
+            &ctx.acquisition,
+            &ctx.connections,
+            track,
+        )
+        .await;
+        (*at, resolution)
+    }))
+    .await;
+    for (at, resolution) in resolved {
+        if let crate::radio_song::Resolution::Resolved(track) = resolution {
+            command["tracks"][at] = serde_json::to_value(track).unwrap_or_else(|_| json!({}));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burrata_core::models::Track;
 
     fn store_with(count: usize) -> (Store, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("burrata-play-view-{}", uuid::Uuid::new_v4()));

@@ -5794,7 +5794,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       // A long library list is expanded by the host from its own store (same arguments as the list page),
       // on desktop, web and phone alike, so the request never carries the rows and the queue is never cut.
       const fromViewPlay = (displayedTracks === undefined || (displayedTracks.length === sorted.length && displayedTracks.every((item, at) => item === sorted[at]))) && !fromQueue && ["library","favorites","collections"].includes(view) && !classicalOnly
-        && index >= 0 && list.length > 1 && !list.some(item => item.provider === "radio_song") && !capabilities().browserAudio;
+        && index >= 0 && list.length > 1 && !capabilities().browserAudio;
       const canSelectFromNativeQueue = index >= 0 && sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -11064,7 +11064,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="browser-help">Public tracklists are imported directly when available. Otherwise Burrata sends the source to your connected companion browser; use the companion to import the latest version. Your browser handles sign-in or verification.</p>
         <div class="toolbar">
           <input aria-label="Chart, playlist or album URL" bind:value={browserUrl} placeholder="Chart, Spotify playlist, Bandcamp album or playlist, Shazam or Last.fm URL" />
-          <button disabled={!browserUrl.trim() || Boolean(browserRequest)} onclick={() => void requestBrowserImport()}>Import URL</button>
+          <button class="primary" disabled={!browserUrl.trim() || Boolean(browserRequest)} onclick={() => void requestBrowserImport()}>Import URL</button>
           <button onclick={() => void run(refreshBrowser)}>Refresh connection</button>
         </div>
         <p role="status">{browserCompanionStatus(browserStatus)}{browserStatus?.pendingCount ? ` · ${browserStatus.pendingCount} pending` : ""}{browserMessage ? ` · ${browserMessage}` : ""}</p>
@@ -11092,7 +11092,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {:else}
             <details><summary>Track preview</summary>{#each collectionImportPreview.sample as item}<p>{item.artist} — {item.title}{item.version ? ` (${item.version})` : ""}</p>{/each}</details>
           {/if}
-          <button onclick={()=>void applyCollectionImportPreview()}>Apply import</button><button onclick={()=>collectionImportPreview=null}>Cancel</button>
+          <button class="primary" onclick={()=>void applyCollectionImportPreview()}>Apply import</button><button class="secondary" onclick={()=>collectionImportPreview=null}>Cancel</button>
         </section>{/if}
         {#if browserRequest}<button onclick={() => { browserRequest = ""; browserMessage = "The browser request may still finish. You can submit another URL."; }}>Allow another request</button>{/if}
         {#if browserImports.length}<details open><summary>Saved browser imports</summary><div class="browser-imports">
@@ -11507,11 +11507,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <label>Sort tracks<select aria-label="Sort playback history tracks" bind:value={historySortField} onchange={()=>void loadHistory()}><option value="sourceOrder">Play order</option><option value="title" disabled={!historySortAvailability.title}>{trackSortOptionLabel(historySortAvailability, "title", "Title")}</option><option value="artist" disabled={!historySortAvailability.artist}>{trackSortOptionLabel(historySortAvailability, "artist", "Artist")}</option><option value="album" disabled={!historySortAvailability.album}>{trackSortOptionLabel(historySortAvailability, "album", "Album")}</option><option value="duration" disabled={!historySortAvailability.duration}>{trackSortOptionLabel(historySortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!historySortAvailability.releaseDate}>{trackSortOptionLabel(historySortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!historySortAvailability.dateAdded}>{trackSortOptionLabel(historySortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!historySortAvailability.bpm}>{trackSortOptionLabel(historySortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!historySortAvailability.key}>{trackSortOptionLabel(historySortAvailability, "key", "Key")}</option><option value="plays" disabled={!historySortAvailability.plays}>{trackSortOptionLabel(historySortAvailability, "plays", "Plays")}</option><option value="views" disabled={!historySortAvailability.views}>{trackSortOptionLabel(historySortAvailability, "views", "Views")}</option></select></label>
           {#if historySortField!=="sourceOrder"}<label>Direction<select aria-label="Playback history sort direction" bind:value={historySortDirection} onchange={()=>void loadHistory()}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
           <label>Minimum duration<input aria-label="History minimum duration" bind:value={historyMinDuration} placeholder="seconds or mm:ss"/></label><label>Maximum duration<input aria-label="History maximum duration" bind:value={historyMaxDuration} placeholder="seconds or mm:ss"/></label>
-              <button type="submit" class="history-apply-filters" disabled={historyBusy}>Apply filters</button>
+              <button type="submit" class="history-apply-filters primary" disabled={historyBusy}>Apply filters</button>
             </div>
           </details>
         </form>
-        <div class="detail-actions"><small>{historyTotal} plays</small><button disabled={!historyItems.length} onclick={() => void run(async () => { await call("clear_playback_history"); await loadHistory(); })}>Clear history</button></div>
+        <div class="detail-actions"><small>{historyTotal} plays</small><button class="danger" disabled={!historyItems.length} onclick={() => void run(async () => { await call("clear_playback_history"); await loadHistory(); })}>Clear history</button></div>
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} initialScroll={historyScroll} onScroll={(value)=>historyScroll=value}/>
         {:else}<div class="empty"><h2>{historyBusy?"Loading history…":historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"}</h2><p>Songs appear here when audio starts.</p></div>{/if}
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
@@ -11630,9 +11630,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if collectionId === DOWNLOADS_PLAYLIST_ID}
             <button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>
             {#if desktop()}
-              <button disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
+              <button class="danger" disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
               {#if downloadsRedownloadConfirmation}
-                <button disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
+                <button class="primary" disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
                 <button onclick={() => downloadsRedownloadConfirmation = null}>Cancel re-download</button>
               {:else}
                 <button disabled={Boolean(busy) || batchRunning} onclick={() => void previewAbsentDownloads()}>Re-download all not on disk</button>
@@ -11822,7 +11822,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {/if}
             {#if localSortPending}<span aria-live="polite">{tracks.length ? "Preparing results… Showing the previous view." : "Preparing results…"}</span>{/if}
             {#if checked.length}<input aria-label="New playlist for selection" bind:value={newCollection} placeholder="New playlist name" />
-              <button disabled={!newCollection.trim()} onclick={() => void createAndAddPlaylist()}>Create & add</button>{/if}
+              <button class="primary" disabled={!newCollection.trim()} onclick={() => void createAndAddPlaylist()}>Create & add</button>{/if}
             {#if checked.length}<button onclick={()=>queueArtistTracks(tracks.filter(track=>checked.includes(track.id)),"append")}>Add {checked.length} to queue</button><button aria-label="Select all filtered tracks" onclick={() => { checked = sorted.map(t => t.id); mergeConfirmed = false; }}>Select all</button><button
                 onclick={() => void addSelected()}
                 disabled={!collectionId}
@@ -11832,7 +11832,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 onclick={() => void queueSelected(undefined, undefined, undefined, currentSavedPlaylistContext())}
                 >Download selected</button
               >
-              {#if view === "collections"}<button onclick={() => void removeSelectedFromPlaylist()}>Remove {checked.length} from playlist</button>{/if}
+              {#if view === "collections"}<button class="danger" onclick={() => void removeSelectedFromPlaylist()}>Remove {checked.length} from playlist</button>{/if}
               <button
                 onclick={() => {
                   checked = [];

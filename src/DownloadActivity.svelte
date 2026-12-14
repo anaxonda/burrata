@@ -158,7 +158,7 @@
 
         <div class="job-actions">
           {#if onFindSource && job.candidate.provider === "slskd" && ["waiting_for_peer", "stalled", "failed", "interrupted"].includes(job.state)}<button onclick={() => onFindSource?.(job)}>Find another source</button>{/if}
-          {#if retryable(job.state)}<button class="retry" onclick={() => onRetry(job.id)}>Retry</button>{#if onRemove}<button class="remove" onclick={() => onRemove?.(job.id)}>Remove</button>{/if}{:else if job.state !== "completed"}<button onclick={() => onCancel(job.id)}>Cancel</button>{/if}
+          {#if retryable(job.state)}<button class="retry" onclick={() => onRetry(job.id)}>Retry</button>{#if onRemove}<button class="remove danger" onclick={() => onRemove?.(job.id)}>Remove</button>{/if}{:else if job.state !== "completed"}<button onclick={() => onCancel(job.id)}>Cancel</button>{/if}
           {#if job.outputPath}<button class="show-file" onclick={() => onShowFile(job.outputPath!)}>Show file</button>{/if}
         </div>
       </article>
