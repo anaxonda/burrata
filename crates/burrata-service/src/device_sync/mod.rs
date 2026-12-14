@@ -2526,6 +2526,9 @@ impl DeviceSyncService {
             let _ = self.publish_device();
         });
         self.send_stop_notices().await;
+        // Every exchange re-checks the group's Liked Songs playlist, so a member that already
+        // held the record (an older build, a record that came first) adopts it too.
+        let _ = on_store(&self.store, |s| s.sync_reconcile_favorites()).await;
         // The group's Liked Songs playlist was adopted: bring the hearts in line with it.
         if self
             .store

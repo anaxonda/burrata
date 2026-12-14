@@ -260,3 +260,8 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
 
 - `playback_command` play accepts `fromView` (list-page arguments plus `startTrackId`) instead of `tracks`: the host expands the full queue from its own store (desktop, daemon HTTP and phone share `burrata_service::play_view`). Not yet a standalone MCP/CLI tool (`play_from_view`); agents and the CLI still send `tracks`. Sorts whose availability is still pending fail with a retryable message.
 - `cache_asset_artwork` is answered in the browser adapter by probing the daemon asset route; the automation endpoint still has no click/scroll tools for UI checks.
+- Device sync status does not say which connections this device would offer (`export` is async), so a
+  missing Jellyfin or Navidrome sign-in cannot be told apart from "not signed in here". Add an
+  `offering` provider list (names only) to `get_device_sync_status`.
+- A removal marker is permanent by design, so the via-hub supersede does not apply to a removed
+  device; "Link again" (`forgetRemoval` then pairing) is the recovery.
