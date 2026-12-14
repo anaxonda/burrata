@@ -88,6 +88,24 @@ impl Http for Spotify {
                 "content": {"totalCount": 3, "items": [track("u1", "II. Adagio sostenuto"), track("u2", "I. Moderato"), gone]}
             }}}));
         }
+        if body.contains("addToPlaylist")
+            || body.contains("removeFromPlaylist")
+            || body.contains("moveItemsInPlaylist")
+        {
+            return ok(json!({"data": {"ok": true}}));
+        }
+        if request.url == "https://api.spotify.com/v1/me/playlists" {
+            return ok(json!({"id": "AAAAAAAAAAAAAAAAAAAAAA"}));
+        }
+        if request
+            .url
+            .starts_with("https://api.spotify.com/v1/playlists/")
+        {
+            return ok(
+                json!({"id": "AAAAAAAAAAAAAAAAAAAAAA", "owner": {"id": "31abcdefg"}, "name": "Burrata verification",
+                "public": false, "collaborative": false, "tracks": {"total": 0, "items": [], "next": null}}),
+            );
+        }
         Err(format!("unexpected request {}", request.url))
     }
 }
@@ -214,4 +232,115 @@ fn the_cookie_header_goes_only_to_open_spotify_com() {
         assert!(!url.contains("sp_dc") && !body.contains("sp_dc"));
     }
     let _ = Arc::new(0);
+}
+
+fn mutations(http: &Spotify) -> Vec<String> {
+    http.seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, b)| {
+            b.contains("ToPlaylist") || b.contains("FromPlaylist") || b.contains("ItemsInPlaylist")
+        })
+        .map(|(_, b)| b.clone())
+        .collect()
+}
+
+#[test]
+fn adding_removing_and_moving_send_the_expected_mutations() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    let r = reader(&verifier, &http);
+    let id = "37i9dQZF1DXcBWIGoYBM5M";
+    let receipt =
+        block(r.add_tracks(id, &["spotify:track:4uLU6hMCjMI75M1A2tKUQC".into()])).unwrap();
+    assert_eq!(receipt["receipt"]["operation"], "addTracks");
+    block(r.remove_tracks(id, &["u1".into()])).unwrap();
+    block(r.move_tracks(id, &["u2".into()], Some("u1"))).unwrap();
+    block(r.move_tracks(id, &["u2".into()], None)).unwrap();
+    let sent = mutations(&http);
+    assert_eq!(sent.len(), 4);
+    assert!(sent[0].contains("BOTTOM_OF_PLAYLIST") && sent[0].contains("playlistItemUris"));
+    assert!(sent[1].contains("\"uids\":[\"u1\"]"));
+    assert!(sent[2].contains("BEFORE_UID"));
+    assert!(sent[3].contains("BOTTOM_OF_PLAYLIST"));
+}
+
+#[test]
+fn bad_write_inputs_are_refused_before_any_request() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    let r = reader(&verifier, &http);
+    let id = "37i9dQZF1DXcBWIGoYBM5M";
+    assert_eq!(
+        block(r.add_tracks(id, &["spotify:album:x".into()]))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        block(r.add_tracks(id, &[])).unwrap_err().code,
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        block(r.remove_tracks("bad id", &["u".into()]))
+            .unwrap_err()
+            .code,
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        block(r.move_tracks(id, &[], None)).unwrap_err().code,
+        "UNSUPPORTED"
+    );
+    assert_eq!(
+        block(r.create_verification_playlist("31abcdefg", Some("not-a-uuid")))
+            .unwrap_err()
+            .code,
+        "ACCOUNT_CHANGED"
+    );
+    assert!(http.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_verification_playlist_is_created_private_and_read_back_empty() {
+    let http = Spotify {
+        seen: Mutex::new(Vec::new()),
+    };
+    let verifier = SpotifyVerifier::default();
+    let r = reader(&verifier, &http);
+    let created = block(r.create_verification_playlist("31abcdefg", None)).unwrap();
+    assert_eq!(created["status"], "CREATED_REQUIRES_READBACK");
+    let sent = http
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(u, _)| u.ends_with("/me/playlists"))
+        .unwrap()
+        .1
+        .clone();
+    assert!(sent.contains("\"public\":false") && sent.contains("\"collaborative\":false"));
+    let verified =
+        block(r.verify_verification_playlist("31abcdefg", "AAAAAAAAAAAAAAAAAAAAAA", None)).unwrap();
+    assert_eq!(verified["total"], 0);
+    // A different signed-in account never creates or verifies anything.
+    assert_eq!(
+        block(r.create_verification_playlist("someoneelse", None))
+            .unwrap_err()
+            .code,
+        "ACCOUNT_CHANGED"
+    );
+    assert_eq!(
+        http.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(u, _)| u.ends_with("/me/playlists"))
+            .count(),
+        1
+    );
 }

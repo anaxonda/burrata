@@ -646,3 +646,276 @@ impl SpotifyReader<'_> {
         }))
     }
 }
+
+fn is_playlist_id(id: &str) -> bool {
+    (10..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn verification_title(intent: Option<&str>) -> Option<String> {
+    match intent {
+        None => Some("Burrata verification".to_owned()),
+        Some(id) => {
+            let b = id.as_bytes();
+            let shape_ok = b.len() == 36
+                && b.iter().enumerate().all(|(i, c)| match i {
+                    8 | 13 | 18 | 23 => *c == b'-',
+                    _ => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
+                })
+                && b[14] == b'4'
+                && matches!(b[19], b'8' | b'9' | b'a' | b'b');
+            shape_ok.then(|| format!("Burrata verification {id}"))
+        }
+    }
+}
+
+fn account_changed() -> ReadError {
+    ReadError {
+        code: "ACCOUNT_CHANGED",
+        message: "Confirm the same Spotify account before creating the verification playlist."
+            .into(),
+    }
+}
+
+/// What a write did, so a caller never has to guess after a failure.
+impl SpotifyReader<'_> {
+    async fn mutate(&self, token: &str, name: &str, variables: Value) -> Result<(), ReadError> {
+        self.verifier
+            .graphql(self.http, token, name, variables, self.now_ms)
+            .await
+            .map(|_| ())
+            .map_err(ReadError::from)
+    }
+
+    fn receipt(&self, account: &str, operation: &str, playlist_id: &str) -> Value {
+        json!({
+            "accountId": account,
+            "receipt": {"provider": "spotify", "operation": operation, "playlistId": playlist_id,
+                        "submittedAt": self.now_ms},
+        })
+    }
+
+    /// Append tracks (100 at most, as `spotify:track:` URIs) to the end of a playlist.
+    pub async fn add_tracks(
+        &self,
+        playlist_id: &str,
+        track_uris: &[String],
+    ) -> Result<Value, ReadError> {
+        if !is_playlist_id(playlist_id) {
+            return Err(unsupported("Spotify playlist ID is invalid."));
+        }
+        let valid = |u: &String| {
+            u.strip_prefix("spotify:track:").is_some_and(|id| {
+                (10..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+        };
+        if track_uris.is_empty() || track_uris.len() > 100 || !track_uris.iter().all(valid) {
+            return Err(unsupported("Track URIs must be Spotify track IDs."));
+        }
+        let (account, token) = self.account_and_token().await?;
+        self.mutate(
+            &token,
+            "addToPlaylist",
+            json!({
+                "playlistUri": format!("spotify:playlist:{playlist_id}"),
+                "playlistItemUris": track_uris,
+                "newPosition": {"moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null},
+            }),
+        )
+        .await?;
+        Ok(self.receipt(&account, "addTracks", playlist_id))
+    }
+
+    fn entry_ids_ok(ids: &[String]) -> bool {
+        !ids.is_empty() && ids.len() <= 100 && ids.iter().all(|x| x.len() <= 180)
+    }
+
+    /// Remove playlist entries by their entry (uid) ids.
+    pub async fn remove_tracks(
+        &self,
+        playlist_id: &str,
+        entry_ids: &[String],
+    ) -> Result<Value, ReadError> {
+        if !is_playlist_id(playlist_id) {
+            return Err(unsupported("Spotify playlist ID is invalid."));
+        }
+        if !Self::entry_ids_ok(entry_ids) {
+            return Err(unsupported("Playlist entry IDs are invalid."));
+        }
+        let (account, token) = self.account_and_token().await?;
+        self.mutate(
+            &token,
+            "removeFromPlaylist",
+            json!({
+                "playlistUri": format!("spotify:playlist:{playlist_id}"), "uids": entry_ids,
+            }),
+        )
+        .await?;
+        Ok(self.receipt(&account, "removeTracks", playlist_id))
+    }
+
+    /// Move entries before another entry, or to the end when `before_entry_id` is `None`.
+    pub async fn move_tracks(
+        &self,
+        playlist_id: &str,
+        entry_ids: &[String],
+        before_entry_id: Option<&str>,
+    ) -> Result<Value, ReadError> {
+        if !is_playlist_id(playlist_id) {
+            return Err(unsupported("Spotify playlist ID is invalid."));
+        }
+        if !Self::entry_ids_ok(entry_ids) {
+            return Err(unsupported("Playlist entry IDs are invalid."));
+        }
+        if before_entry_id.is_some_and(|b| b.len() > 180) {
+            return Err(unsupported("The destination entry ID is invalid."));
+        }
+        let (account, token) = self.account_and_token().await?;
+        let position = match before_entry_id.filter(|b| !b.is_empty()) {
+            Some(uid) => json!({"moveType": "BEFORE_UID", "fromUid": uid}),
+            None => json!({"moveType": "BOTTOM_OF_PLAYLIST", "fromUid": null}),
+        };
+        self.mutate(&token, "moveItemsInPlaylist", json!({
+            "playlistUri": format!("spotify:playlist:{playlist_id}"), "uids": entry_ids, "newPosition": position,
+        })).await?;
+        Ok(self.receipt(&account, "moveTracks", playlist_id))
+    }
+
+    async fn catalog(&self, token: &str, url: &str) -> Result<Value, ReadError> {
+        let response = self
+            .http
+            .send(crate::http::HttpRequest {
+                method: "GET",
+                url: url.to_owned(),
+                headers: vec![
+                    ("Authorization".into(), format!("Bearer {token}")),
+                    ("Accept".into(), "application/json".into()),
+                ],
+                body: None,
+                timeout: std::time::Duration::from_secs(15),
+            })
+            .await
+            .map_err(|e| ReadError {
+                code: "PROVIDER_CHANGED",
+                message: e,
+            })?;
+        match response.status {
+            401 => Err(ReadError {
+                code: "SIGN_IN_REQUIRED",
+                message: "Spotify rejected the signed-in session. Sign in to Spotify, then retry."
+                    .into(),
+            }),
+            403 => Err(ReadError {
+                code: "API_DENIED",
+                message: "Spotify denied this catalog request.".into(),
+            }),
+            429 => Err(ReadError {
+                code: "RATE_LIMITED",
+                message: "Spotify is rate limiting requests. Try again shortly.".into(),
+            }),
+            404 => Err(ReadError {
+                code: "API_DENIED",
+                message: "Spotify does not expose this item through the current API.".into(),
+            }),
+            s if !(200..300).contains(&s) => Err(ReadError {
+                code: "PROVIDER_CHANGED",
+                message: format!("Spotify catalog request failed ({s})."),
+            }),
+            _ => Ok(response.json().unwrap_or(Value::Null)),
+        }
+    }
+
+    /// Create the private, empty qualification playlist. A failure after the request was sent is
+    /// reported as an unknown outcome: the caller must inspect the library, never retry.
+    pub async fn create_verification_playlist(
+        &self,
+        account_id: &str,
+        intent: Option<&str>,
+    ) -> Result<Value, ReadError> {
+        let title = verification_title(intent).ok_or_else(account_changed)?;
+        let (account, token) = self.account_and_token().await?;
+        if account != account_id {
+            return Err(account_changed());
+        }
+        let unknown = |message: &str| ReadError {
+            code: "MUTATION_OUTCOME_UNKNOWN",
+            message: message.to_owned(),
+        };
+        let response = self
+            .http
+            .send(crate::http::HttpRequest {
+                method: "POST",
+                url: "https://api.spotify.com/v1/me/playlists".into(),
+                headers: vec![
+                    ("Authorization".into(), format!("Bearer {token}")),
+                    ("Content-Type".into(), "application/json".into()),
+                    ("Accept".into(), "application/json".into()),
+                ],
+                body: Some(json!({"name": title, "public": false, "collaborative": false}).to_string().into_bytes()),
+                timeout: std::time::Duration::from_secs(15),
+            })
+            .await
+            .map_err(|_| unknown("Playlist creation may have succeeded. Do not retry creation; inspect the provider library."))?;
+        let id = response
+            .json()
+            .and_then(|b| b.get("id").and_then(Value::as_str).map(str::to_owned))
+            .filter(|id| is_id22(id))
+            .filter(|_| response.ok())
+            .ok_or_else(|| unknown("Playlist creation response could not be verified. Do not retry creation; inspect the provider library."))?;
+        Ok(json!({
+            "accountId": account, "playlistId": id, "title": title,
+            "status": "CREATED_REQUIRES_READBACK",
+            "url": format!("https://open.spotify.com/playlist/{id}"),
+        }))
+    }
+
+    /// Read back the created playlist and confirm it is owned, private and empty.
+    pub async fn verify_verification_playlist(
+        &self,
+        account_id: &str,
+        playlist_id: &str,
+        intent: Option<&str>,
+    ) -> Result<Value, ReadError> {
+        let title = verification_title(intent).ok_or_else(|| ReadError {
+            code: "ACCOUNT_CHANGED",
+            message: "Verification requires the confirmed account and exact created playlist ID."
+                .into(),
+        })?;
+        let (account, token) = self.account_and_token().await?;
+        if account != account_id || !is_id22(playlist_id) {
+            return Err(ReadError {
+                code: "ACCOUNT_CHANGED",
+                message:
+                    "Verification requires the confirmed account and exact created playlist ID."
+                        .into(),
+            });
+        }
+        let raw = self
+            .catalog(
+                &token,
+                &format!("https://api.spotify.com/v1/playlists/{playlist_id}"),
+            )
+            .await?;
+        let page = raw.get("items").or_else(|| raw.get("tracks"));
+        let empty = page.is_some_and(|p| {
+            p.get("total").and_then(Value::as_u64) == Some(0)
+                && p.get("items")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+                && p.get("next").is_some_and(Value::is_null)
+        });
+        let ok = raw.get("id").and_then(Value::as_str) == Some(playlist_id)
+            && get(&raw, &["owner", "id"]).and_then(Value::as_str) == Some(account.as_str())
+            && raw.get("name").and_then(Value::as_str) == Some(title.as_str())
+            && raw.get("public") == Some(&json!(false))
+            && raw.get("collaborative") == Some(&json!(false))
+            && empty;
+        if !ok {
+            return Err(changed("The created playlist could not be verified as owned, private, and empty. Do not retry creation."));
+        }
+        Ok(json!({
+            "accountId": account,
+            "playlist": {"id": playlist_id, "title": title, "ownerId": account, "visibility": "private", "canEdit": true},
+            "total": 0, "entries": [], "nextCursor": null, "complete": true,
+        }))
+    }
+}
