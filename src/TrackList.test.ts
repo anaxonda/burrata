@@ -2,7 +2,7 @@
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+const sources = import.meta.glob("./*.svelte", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
 import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS } from "./lib/track-actions";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
@@ -81,8 +81,8 @@ describe("TrackList", () => {
     expect([...target.querySelectorAll<HTMLInputElement>("input.select-track")].flatMap((b, i) => b.checked ? [i] : [])).toEqual([1]);
   });
   it("draws the selection bar and the track menu from the one action list", () => {
-    const bar = readFileSync("src/SelectionBar.svelte", "utf8");
-    const list = readFileSync("src/TrackList.svelte", "utf8");
+    const bar = sources["./SelectionBar.svelte"]!;
+    const list = sources["./TrackList.svelte"]!;
     expect(bar).toContain("lib/track-actions");
     expect(list).toContain("<SelectionBar");
     expect(list).toContain("lib/track-actions");
@@ -90,8 +90,7 @@ describe("TrackList", () => {
     expect([...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS].sort()).toEqual(TRACK_ACTIONS.map(action => action.id).sort());
     expect(TRACK_ACTIONS.slice(0, 6).map(action => action.label)).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Like", "Download…"]);
     // No list keeps its own ad-hoc selection buttons.
-    for (const file of readdirSync("src").filter(name => name.endsWith(".svelte") && !["SelectionBar.svelte", "SearchPanel.svelte"].includes(name))) {
-      const text = readFileSync(`src/${file}`, "utf8");
+    for (const [file, text] of Object.entries(sources).filter(([name]) => !["./SelectionBar.svelte", "./SearchPanel.svelte"].includes(name))) {
       expect(text, file).not.toMatch(/>Queue selected<\/button>|>Add selected to playlist<\/button>/);
     }
   });
