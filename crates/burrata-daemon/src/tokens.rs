@@ -522,6 +522,24 @@ impl TokenStore {
         Ok(TokenInfo::from(&record))
     }
 
+    /// Stop guest listening in one write, preserving paired devices and the party.
+    pub(crate) fn revoke_listening_guests(&self) -> Result<(), String> {
+        let mut state = self.lock()?;
+        let before = state.file.tokens.len();
+        state.file.tokens.retain(|record| {
+            !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX)
+        });
+        if state.file.tokens.len() == before {
+            return Ok(());
+        }
+        let persisted = self.persist(&mut state);
+        if persisted.is_err() {
+            state.revocation_pending = true;
+        }
+        self.revoked.send_modify(|generation| *generation += 1);
+        persisted
+    }
+
     /// Resolves once the device is no longer live: revoked at once, or expired
     /// (checked every few seconds). Open streams and event connections race
     /// this so a revoked device loses them immediately, not only new requests.

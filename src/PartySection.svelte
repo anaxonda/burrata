@@ -49,12 +49,12 @@
       <span>Party</span>
       {#if party?.active}
         <span class="party-actions">
-          <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Guest QR &amp; link</button>
+          <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Party QR &amp; link</button>
           <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show party screen (QR + now playing for a TV)</button>
           <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
       {:else}
-        <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start party</button>
+        <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start a party</button>
       {/if}
     </div>
     {#if party?.settings}<div class="setting-row">

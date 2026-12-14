@@ -156,11 +156,16 @@ impl GuestPermissions {
 /// Tools any permissioned guest needs to start (its own limited settings view).
 const BASELINE: &[&str] = &["get_settings", "get_my_permissions"];
 /// Library tools that stay open with a selected-playlists library: the playlist views, checked by id.
-const SELECTED_LIBRARY_TOOLS: &[&str] = &["list_playlists", "get_playlist", "get_playlist_artwork"];
+const SELECTED_LIBRARY_TOOLS: &[&str] = &[
+    "list_playlists",
+    "list_collections",
+    "get_playlist",
+    "get_playlist_artwork",
+    "list_tracks_page",
+];
 const SEARCH_TOOLS: &[&str] = &[
     "list_search_sources",
     "search_source",
-    "poll_search_source",
     "catalog_artist_suggestions",
 ];
 const QUEUE_TOOLS: &[&str] = &["queue_tracks", "play_tracks_queued"];
@@ -267,9 +272,14 @@ pub fn gate(
             Reach::None => Err(denied("The host has not shared their library with guests")),
             Reach::All => Ok(()),
             Reach::Selected if SELECTED_LIBRARY_TOOLS.contains(&name) => {
-                let ids = arg_ids(args, &["playlistId", "collectionIds"]);
-                if name == "list_playlists"
-                    || (!ids.is_empty() && ids.iter().all(|id| perms.library.covers(id)))
+                let ids = arg_ids(args, &["playlistId", "collectionIds", "collectionId"]);
+                let playlist_page = name != "list_tracks_page"
+                    || (matches!(args["view"].as_str(), Some("collection" | "collections"))
+                        && !args["hasNote"].as_bool().unwrap_or_default());
+                if matches!(name, "list_playlists" | "list_collections")
+                    || (playlist_page
+                        && !ids.is_empty()
+                        && ids.iter().all(|id| perms.library.covers(id)))
                 {
                     Ok(())
                 } else {
@@ -381,22 +391,6 @@ pub fn gate(
 /// (the guest's token is read-only, but these control tools were just allowed by a switch).
 pub fn needs_full_principal(spec: &CommandSpec) -> bool {
     spec.scope != Scope::Read
-}
-
-/// Trim a result to what the guest may see: with selected playlists only those are listed.
-pub fn filter_result(perms: &GuestPermissions, tool: &str, result: &mut Value) {
-    if tool == "list_playlists" && perms.library.mode == Reach::Selected {
-        if let Some(items) = result.get_mut("items").and_then(Value::as_array_mut) {
-            items.retain(|item| {
-                item["playlist"]["id"]
-                    .as_str()
-                    .is_some_and(|id| perms.library.covers(id))
-            });
-            let kept = items.len();
-            result["total"] = Value::from(kept);
-            result["hasMore"] = Value::Bool(false);
-        }
-    }
 }
 
 /// Whether a permissioned guest may stream (or, with `download`, keep a copy of) `track_id`.
@@ -797,16 +791,35 @@ mod tests {
     }
 
     #[test]
-    fn selected_playlists_filter_the_list() {
-        let mut p = GuestPermissions::default();
-        p.library = PlaylistAccess {
-            mode: Reach::Selected,
-            playlists: vec!["p1".into()],
+    fn selected_guest_can_only_page_tracks_in_shared_collections() {
+        let p = GuestPermissions {
+            library: PlaylistAccess {
+                mode: Reach::Selected,
+                playlists: vec!["p1".into()],
+            },
+            ..GuestPermissions::default()
         };
-        let mut result = json!({"items":[{"playlist":{"id":"p1"}},{"playlist":{"id":"p2"}}],"total":2,"hasMore":false});
-        filter_result(&p, "list_playlists", &mut result);
-        assert_eq!(result["items"].as_array().unwrap().len(), 1);
-        assert_eq!(result["total"], 1);
+        assert!(ok(&p, "list_collections", json!({})));
+        assert!(ok(
+            &p,
+            "list_tracks_page",
+            json!({"view":"collections","collectionId":"p1"})
+        ));
+        assert!(!ok(
+            &p,
+            "list_tracks_page",
+            json!({"view":"collections","collectionId":"p2"})
+        ));
+        assert!(!ok(
+            &p,
+            "list_tracks_page",
+            json!({"view":"library","collectionId":"p1"})
+        ));
+        assert!(!ok(
+            &p,
+            "list_tracks_page",
+            json!({"view":"collections","collectionId":"p1","hasNote":true})
+        ));
     }
 
     #[test]

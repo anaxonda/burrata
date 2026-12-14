@@ -6,6 +6,9 @@
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
   const partyCode = partyCodeFromHash(hash);
+  const guestEntry = hash === "#guest";
+  let guestEntryOpen = $state(false);
+  let guestEntryRequiresCode = $state(false);
   /** A scanned link carries the code (and the certificate fingerprint apps pin) in the address. */
   const linkCode = typeof location !== "undefined" ? new URLSearchParams(hash.replace(/^#/, "")).get("pair") ?? "" : "";
   let code = $state(linkCode);
@@ -30,7 +33,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function submit(input: { code?: string; guest?: boolean }) {
+  async function submit(input: { code?: string; guest?: boolean; guest_entry?: boolean }) {
     busy = true;
     error = "";
     try {
@@ -77,7 +80,9 @@
     void fetchStatus()
       .then((status) => {
         guestOpen = status.guestOpen;
-        if (!partyCode && wasInParty()) {
+        guestEntryOpen = status.guestEntryOpen === true;
+        guestEntryRequiresCode = status.guestEntryRequiresCode === true;
+        if (!guestEntry && !partyCode && wasInParty()) {
           partyNotice = status.party ? "You are no longer in this party. Ask the host for the link again." : "The party has ended";
         }
       })
@@ -106,6 +111,28 @@
       </label>
       <button type="submit" disabled={busy || !name.trim()}>Join</button>
     </form>
+    {#if error}<p role="alert">{error}</p>{/if}
+  </main>
+{:else if guestEntry}
+  <main class="pair-browser" data-testid="guest-join">
+    <h1>Listen as a guest</h1>
+    {#if existingSession}
+      <p>Joining replaces your paired session in this browser.</p>
+      <button type="button" onclick={() => {
+        history.replaceState(null, "", location.pathname + location.search);
+        if (existingSession) onPaired(existingSession);
+      }}>Keep current session</button>
+    {/if}
+    {#if guestEntryOpen}
+      <form onsubmit={(event) => { event.preventDefault(); void submit({ guest_entry: true, ...(guestEntryRequiresCode ? { code } : {}) }); }}>
+        {#if guestEntryRequiresCode}
+          <label>Guest code <input bind:value={code} autocomplete="one-time-code" required maxlength="16" /></label>
+        {/if}
+        <button type="submit" disabled={busy}>Continue as guest</button>
+      </form>
+    {:else}
+      <p>Guest sharing is closed. Ask your host to open it.</p>
+    {/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </main>
 {:else if partyNotice}

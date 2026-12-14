@@ -237,8 +237,12 @@ pub(super) fn call<'a>(
                     .store
                     .list_browser_imports()
                     .map_err(CommandError::failed)?;
-                let total = collections.len();
-                let page = collections
+                let visible = collections
+                    .into_iter()
+                    .filter(|collection| super::visible_playlist(&collection.id))
+                    .collect::<Vec<_>>();
+                let total = visible.len();
+                let page = visible
                     .into_iter()
                     .skip(offset)
                     .take(limit)

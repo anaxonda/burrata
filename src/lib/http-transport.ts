@@ -438,6 +438,8 @@ export interface WebSession {
 export interface WebStatus {
   ui: boolean;
   guestOpen: boolean;
+  guestEntryOpen?: boolean;
+  guestEntryRequiresCode?: boolean;
   secure: boolean;
   /** A party is on (public: a guest whose session stopped asks whether it ended). */
   party?: boolean;
@@ -460,7 +462,7 @@ export async function fetchStatus(base = "", fetchImpl: typeof fetch = (...a) =>
 
 /** Redeem a pairing/guest code (or join as a guest when the network is open). */
 export async function pairBrowser(
-  input: { code?: string; guest?: boolean; name?: string; client?: string },
+  input: { code?: string; guest?: boolean; guest_entry?: boolean; name?: string; client?: string },
   base = "",
   fetchImpl: typeof fetch = (...a) => fetch(...a),
 ): Promise<WebSession> {

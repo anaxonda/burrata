@@ -19,7 +19,7 @@
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
-  let { intervalMs = 3000 }: { intervalMs?: number } = $props();
+  let { intervalMs = 3000, guestLinkOpen = $bindable(false) }: { intervalMs?: number; guestLinkOpen?: boolean } = $props();
 
   let status = $state<ShareStatus>({ running: false });
   let sync = $state<DeviceSyncStatus | null>(null);
@@ -37,7 +37,7 @@
   /** Devices known when the Add panel opened: a new one afterwards gets the short question. */
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
-  let askSync = $state(false);
+  let askSync = $state(true);
   /** True when this host answers get_server_visibility: the one "Visible on" header carries the Tailscale and Local network switches. */
   let visibilityTools = $state(false);
   /** Servers of this Tailscale account found on the tailnet: one click, no code. */
@@ -365,7 +365,7 @@
     if (!(await ensureSharing())) return;
     known = deviceKeys(rows);
     justAdded = null;
-    askSync = false;
+    askSync = true;
     askControl = true;
     adding = true;
     void call<{ servers: { name: string; address: string }[] }>("list_tailnet_servers").then((found) => (tailnet = found.servers ?? [])).catch(() => (tailnet = []));
@@ -401,7 +401,7 @@
     if (!another) return closeAdd();
     known = deviceKeys(rows);
     justAdded = null;
-    askSync = false;
+    askSync = true;
     askControl = true;
     round += 1;
   }
@@ -415,21 +415,6 @@
     <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
   </div>{/if}
-  {#if ownName}
-    <div class="setting-row own-name" data-testid="own-device-name-row">
-      {#if editingName === null}
-        <span>Name: <strong data-testid="own-device-name">{ownName.name}</strong></span>
-        <button type="button" aria-label="Rename this device" data-testid="own-name-edit" onclick={() => (editingName = ownName?.name ?? "")}>✎</button>
-      {:else}
-        <form class="devices-rename" onsubmit={(event) => { event.preventDefault(); void saveOwnName(); }}>
-          <input aria-label="This device's name" data-testid="own-name-input" maxlength="64" placeholder={ownName.default} bind:value={editingName} />
-          <button type="submit" disabled={busy}>Save</button>
-          <button type="button" onclick={() => (editingName = null)}>Cancel</button>
-        </form>
-      {/if}
-    </div>
-  {/if}
-  {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
       <h3 id="network-share-confirm-title">What sharing exposes</h3>
@@ -587,8 +572,8 @@
   {/if}
   <div class="setting-row"><button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button></div>
 
+  <GuestAccessSection running={status.running} {busy} bind:showLink={guestLinkOpen} {ensureSharing} />
   <PartySection running={status.running} {busy} bind:party {ensureSharing} />
-  <GuestAccessSection running={status.running} {busy} />
 
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if status.offSavePending}
@@ -601,6 +586,22 @@
 
   <details class="network-share-advanced" data-testid="share-advanced">
     <summary>Advanced</summary>
+  {#if ownName}
+    <div class="setting-row own-name" data-testid="own-device-name-row">
+      {#if editingName === null}
+        <span>Name: <strong data-testid="own-device-name">{ownName.name}</strong></span>
+        <button type="button" aria-label="Rename this device" data-testid="own-name-edit" onclick={() => (editingName = ownName?.name ?? "")}>✎</button>
+      {:else}
+        <form class="devices-rename" onsubmit={(event) => { event.preventDefault(); void saveOwnName(); }}>
+          <input aria-label="This device's name" data-testid="own-name-input" maxlength="64" placeholder={ownName.default} bind:value={editingName} />
+          <button type="submit" disabled={busy}>Save</button>
+          <button type="button" onclick={() => (editingName = null)}>Cancel</button>
+        </form>
+      {/if}
+    </div>
+  {/if}
+  {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
+
     <div class="setting-row">
       <label for="network-share-port">Port</label>
       <select id="network-share-port" value={choice} disabled={busy} onchange={(event) => choosePort(event.currentTarget.value)}>

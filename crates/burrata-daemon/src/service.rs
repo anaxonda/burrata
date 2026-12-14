@@ -339,6 +339,9 @@ impl Handler for DaemonService {
                             | "set_device_sync_access"
                             | "update_paired_device"
                             | "get_my_permissions"
+                            | "get_guest_access"
+                            | "set_guest_access"
+                            | "give_guest_lasting_access"
                             | "revoke_paired_device"
                     );
                     let control = self
