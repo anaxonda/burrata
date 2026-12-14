@@ -315,12 +315,12 @@
           availabilityTimer=setTimeout(()=>void poll(),150);
         } catch (cause) {
           if (destroyed || revision !== availabilityRevision) return;
-          availabilityState="failed"; availabilityError=`Sort availability could not be checked: ${String(cause)}`; availabilityJobId="";
+          availabilityState="failed"; availabilityError="Sort availability could not be checked. Options remain enabled."; availabilityJobId="";
         }
       };
       availabilityTimer=setTimeout(()=>void poll(),0);
     } catch (cause) {
-      if (!destroyed && revision === availabilityRevision) { availabilityState="failed"; availabilityError=`Sort availability could not be checked: ${String(cause)}`; }
+      if (!destroyed && revision === availabilityRevision) { availabilityState="failed"; availabilityError="Sort availability could not be checked. Options remain enabled."; }
     }
   }
   function isSortFieldAvailable(field: string): boolean {

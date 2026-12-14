@@ -10969,7 +10969,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#key activeWorkspaceTab}
     {#snippet collectionTopPlay()}
-      {#if collectionPlay.current && !phoneHomeShown}{@const top = collectionPlay.current}<button type="button" class="header-collection-play" aria-label={`Play ${top.label}`} title={`Play ${top.label}`} disabled={top.disabled} onclick={top.play}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
+      {#if collectionPlay.current && !phoneHomeShown && !phone}{@const top = collectionPlay.current}<button type="button" class="header-collection-play" aria-label={`Play ${top.label}`} title={`Play ${top.label}`} disabled={top.disabled} onclick={top.play}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
     {/snippet}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
       <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>

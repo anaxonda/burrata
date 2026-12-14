@@ -96,11 +96,14 @@ function statusLine(row: Omit<DeviceRow, "status">): string {
   return parts.join(" · ");
 }
 
-/** "Waiting for Pixel (last seen 09:14)" for a link that is paused. */
-function waitingLine(name: string, lastSeen?: string | null): string {
+/** "Waiting for Pixel to connect · last seen 02:14" (with the date when not today), local time, for a link that is paused. */
+function waitingLine(name: string, lastSeen?: string | null, now: Date = new Date()): string {
   const at = lastSeen ? new Date(lastSeen) : null;
-  const time = at && !Number.isNaN(at.getTime()) ? ` (last seen ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : "";
-  return `Waiting for ${name}${time}`;
+  if (!at || Number.isNaN(at.getTime())) return `Waiting for ${name} to connect`;
+  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const today = at.toDateString() === now.toDateString();
+  const when = today ? time : `${at.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+  return `Waiting for ${name} to connect · last seen ${when}`;
 }
 
 function blockedOf(peer: SyncPeerRow | null): DeviceRow["blocked"] {

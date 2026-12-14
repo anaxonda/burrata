@@ -112,7 +112,7 @@ impl ProviderSessionHost for KeeperProviderSession {
         let provider = parse(provider)?;
         if !self.window {
             return Err(
-                "This device has no sign-in window. Import a signed-in browser session instead."
+                "This device has no sign-in window. Sign in on a device that has one (the desktop or Android app), then sync it to this server."
                     .into(),
             );
         }
@@ -161,6 +161,17 @@ impl ProviderSessionHost for KeeperProviderSession {
             }
         }
         Ok(self.status())
+    }
+
+    fn sign_out<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let provider = parse(provider)?;
+            self.keeper.sign_out(provider).await.map_err(|error| {
+                crate::device_sync::session_sign_ins::keeper_error_text(provider, &error)
+            })?;
+            self.set_message(String::new());
+            Ok(self.status())
+        })
     }
 
     fn return_youtube_login_to_music(&self) -> BoxFuture<'_, Result<Value, String>> {

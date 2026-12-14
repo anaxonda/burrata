@@ -132,6 +132,13 @@ async function phoneWalk({ P, check, sleep }) {
   check("mini-player is compact (<=80px)", mini0 <= 80, String(mini0));
   const tabs = await P.eval(`[...document.querySelectorAll('.phone-tab')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]})`);
   check("5 tabs, each >=48px", tabs.length === 5 && tabs.every(([w,h]) => w >= 48 && h >= 48), JSON.stringify(tabs));
+  // A tap never moves the row: no transform at rest, the title stays at the same x (also while it becomes the playing row).
+  const rowBox = () => P.eval(`(()=>{const li=document.querySelector('li[data-track-index="2"]');const t=li.querySelector('.track-title, strong, .row-title');return JSON.stringify({transform:getComputedStyle(li).transform,x:Math.round(li.getBoundingClientRect().x*10)/10,title:t&&Math.round(t.getBoundingClientRect().x*10)/10})})()`);
+  const rowBefore = JSON.parse(await rowBox());
+  await P.tap('li[data-track-index="2"]');
+  const rowSamples = [];
+  for (let i = 0; i < 8; i++) { rowSamples.push(JSON.parse(await rowBox())); await sleep(120); }
+  check("tapping a row causes no horizontal movement", rowBefore.transform === "none" && rowSamples.every((r) => r.transform === "none" && r.x === rowBefore.x && r.title === rowBefore.title), JSON.stringify([rowBefore, rowSamples.find((r) => r.transform !== "none" || r.x !== rowBefore.x || r.title !== rowBefore.title) ?? "steady"]));
   // play a row by tapping it
   await P.tap('li[data-track-index="2"]');
   await P.waitFor(`window.__burrataWebPlayer.diagnostics().currentTime>0.5`, "playback", 20000);
@@ -276,6 +283,25 @@ try {
     await D.waitFor(`document.querySelectorAll('li[data-track-index]').length>=${HAVE_SEED ? 6 : 0}`, "desktop rows").catch(() => {});
     await sleep(1000);
     await D.shot(`desktop-${width}x${height}`);
+  }
+  // The sharing indicator never changes the playback bar's height: with it, in its widest (party) form, and without it.
+  for (const width of [412, 570, 1280]) {
+    await D.emulate({ width, height: 900, touch: false });
+    await D.goto(`${BASE}/#pair=${pairCode()}`);
+    await D.waitFor("!!window.__burrataWebPlayer", "player for the playbar height check");
+    await D.waitFor(`!!document.querySelector('footer.player .share-indicator-button')`, "share indicator", 15000).catch(() => {});
+    await sleep(800);
+    const measure = () => D.eval(`Math.round(document.querySelector('footer.player').getBoundingClientRect().height*10)/10`);
+    const withIcon = await measure();
+    const present = await D.eval(`!!document.querySelector('footer.player .share-indicator-button')`);
+    await D.eval(`(()=>{const b=document.querySelector('footer.player .share-indicator-button');if(b){b.dataset.state='party';b.insertAdjacentHTML('beforeend','<span>Party</span><span>12</span>')}})()`);
+    await sleep(200);
+    const party = await measure();
+    await D.eval(`document.querySelector('footer.player .share-indicator-button')?.remove()`);
+    await sleep(200);
+    const without = await measure();
+    check(`playback bar height is the same with sharing on and off at ${width}px`, present && withIcon === without && party === without, `with ${withIcon}, party ${party}, without ${without}, indicator ${present}`);
+    await D.shot(`playbar-share-${width}`);
   }
 } catch (e) {
   console.error(e.stack || e);

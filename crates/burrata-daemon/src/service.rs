@@ -203,7 +203,11 @@ impl Handler for DaemonService {
     }
 
     fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-        if spec.drives_ui() {
+        // The provider sign-in window is the host's own login surface (Android's WebView). A host
+        // with none answers the call itself with a hint to sign in on a device and sync.
+        let own_login_window =
+            spec.name == "start_managed_provider_login" && self.ctx.provider_session.is_some();
+        if spec.drives_ui() && !own_login_window {
             return Err(unsupported(&format!(
                 "{} (it drives the desktop window)",
                 spec.name

@@ -1833,8 +1833,8 @@
       "status": "supported"
     },
     "start_managed_provider_login": {
-      "reason": "start_managed_provider_login (it drives the desktop window) is not available in the headless daemon",
-      "status": "unsupported"
+      "reason": "not probed here (opens the host's own sign-in window); same shared handler as the daemon",
+      "status": "supported"
     },
     "start_organize_downloads": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",

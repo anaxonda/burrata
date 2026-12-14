@@ -279,7 +279,7 @@
       if (!drop || !panel) return;
       const hit = document.elementsFromPoint(event.clientX, event.clientY).find(el => el instanceof HTMLElement && el.matches("article[data-queue-index]") && panel.contains(el)) as HTMLElement | undefined;
       const target = hit ? Number(hit.dataset.queueIndex) : -1;
-      if (target >= 0 && target !== at) void moveSelection([at], target);
+      if (target >= 0 && target !== at) void moveSelection(selecting && selectedRows.includes(at) ? [...selectedRows].sort((a, b) => a - b) : [at], target);
     };
     const up = (event: PointerEvent) => finish(event, true), cancel = (event: PointerEvent) => finish(event, false);
     node.addEventListener("pointerdown", down); node.addEventListener("pointermove", move);

@@ -491,7 +491,7 @@
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 5; }
   .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
   .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
-  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; color: var(--text); }
+  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--button-radius); color: var(--text); }
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; --sticky-bleed: 0px; padding-block-start: 0; }
   .album-detail.owns-scroll > :global(.album-hero) { margin-block-start: var(--album-top-inset); }
