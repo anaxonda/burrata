@@ -32,8 +32,7 @@ android {
         jniLibs { useLegacyPackaging = true }
     }
     androidResources { noCompress += listOf("zip") }
-    // Release signing is opt-in: CI exports these only when the repo secrets exist.
-    // Without them the release variant is left unsigned and CI ships the debug-signed APK.
+    // CI requires the release keystore for release builds; debug builds use a separate key.
     val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")
     if (!releaseKeystore.isNullOrBlank()) {
         signingConfigs {

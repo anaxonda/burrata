@@ -164,6 +164,41 @@ with tempfile.TemporaryDirectory(prefix="burrata-feed-fixture-") as temp:
     failed_rpm = subprocess.run(["bash", str(ASSEMBLER)], cwd=workspace, env=env, capture_output=True)
     assert failed_rpm.returncode != 0
     rpm_record.write_text(json.dumps(rpm_evidence))
+
+    android_dir = incoming / f"burrata-android-release-aarch64-{commit}"
+    android_dir.mkdir()
+    apk_name = "burrata-aarch64.apk"
+    source_name = "android-helper-source.tar.gz"
+    android_files = []
+    for name, content in [(apk_name, b"APK fixture"), (source_name, b"corresponding source fixture")]:
+        (android_dir / name).write_bytes(content)
+        android_files.append({"file": name, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+    inventory_path = android_dir / "android-inventory.json"
+    android_inventory = {"commit": commit, "mode": "release",
+                         "signerSha256": "6579f625" + "0" * 56, "artifacts": android_files}
+
+    def reject_android(message):
+        result = subprocess.run(["bash", str(ASSEMBLER)], cwd=workspace, env=env, capture_output=True, text=True)
+        assert result.returncode != 0 and message in result.stderr, result.stderr
+
+    reject_android("Expected one verified Android inventory")
+    for override in ({"mode": "debug"}, {"commit": "c" * 40}, {"signerSha256": ""}):
+        inventory_path.write_text(json.dumps(android_inventory | override))
+        reject_android("Android build identity or signer does not match")
+    inventory_path.write_text(json.dumps(android_inventory))
+    apk = android_dir / apk_name
+    apk.write_bytes(b"bad fixture")
+    reject_android("Android artifact does not match its inventory")
+    apk.write_bytes(b"APK fixture")
+    source = android_dir / source_name
+    source.write_bytes(b"tampered source")
+    reject_android("Android artifact does not match its inventory")
+    source.write_bytes(b"corresponding source fixture")
+    extra_apk = android_dir / "unexpected.apk"
+    extra_apk.write_bytes(b"unexpected APK")
+    reject_android("Uninventoried Android APK")
+    extra_apk.unlink()
+
     damaged = next(incoming.glob("*/installers/*.deb"))
     original = damaged.read_bytes()
     damaged.write_bytes(b"incorrect installer")
@@ -174,10 +209,11 @@ with tempfile.TemporaryDirectory(prefix="burrata-feed-fixture-") as temp:
     damaged.write_bytes(original)
     subprocess.run(["bash", str(ASSEMBLER)], cwd=workspace, env=env, check=True)
     main_output = workspace / "release-artifacts"
-    assert {p.name for p in main_output.iterdir()} == installer_names | {"signed.xpi", "chromium.zip", "SHA256SUMS.txt"}
+    assert {p.name for p in main_output.iterdir()} == installer_names | {apk_name, "signed.xpi", "chromium.zip", "SHA256SUMS.txt"}
     output = workspace / "support-artifacts"
     assert not any(output.glob("*.xpi")) and not any(output.glob("*chromium.zip"))
     assert (output / "RELEASE_ACCEPTANCE.md").is_file()
+    assert list(output.glob("*-android-helper-source.tar.gz"))[0].read_bytes() == b"corresponding source fixture"
     assert len(list(output.glob("*-STREAM_DOWNLOAD_LICENSE_MIT.txt"))) == 3
     assert len(list(output.glob("*-stream-download-0.24.4-burrata-patched.tar.gz"))) == 3
     for directory in (main_output, output):

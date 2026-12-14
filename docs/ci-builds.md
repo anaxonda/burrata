@@ -88,6 +88,7 @@ Only projected JSON is uploaded. Each receipt identifies the commit, run and ins
 ## Releases
 
 Tagged releases (`push` of a `v*` tag, or a dispatch with `tag`) run the same workflow and create a **draft** prerelease only.
++- The draft requires the signed Android arm64 APK and its corresponding source archive from the tagged commit. The APK is a main download; the source archive and Android inventory go in the supporting downloads. Missing signing inputs fail the Android job rather than substituting a debug APK.
 - The draft fails before contacting GitHub if the `BURRATA_ACOUSTID_CLIENT_KEY` repository secret is missing or invalid.
 - Version notes come from `docs/releases/<version>.md` **in the tagged commit**. Commit them before tagging.
 

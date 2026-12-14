@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Keep verified desktop installers in the main release and split support files."""
+"""Keep verified installers and browser companions in the main release."""
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -21,7 +22,7 @@ def checksums(directory):
     (directory / "SHA256SUMS.txt").write_text("".join(entries), encoding="utf-8")
 
 
-def split(main, support):
+def split(main, support, commit):
     if support.exists():
         raise ValueError("Supporting output already exists")
     files = list(main.iterdir())
@@ -72,6 +73,32 @@ def split(main, support):
             raise ValueError("Companion does not match its inventory")
         downloads[source] = name
 
+    android_inventories = list(main.glob("*-android-inventory.json"))
+    prefix = f"burrata-android-release-aarch64-{commit}-"
+    if android_inventories != [main / (prefix + "android-inventory.json")]:
+        raise ValueError("Expected one verified Android inventory for the release commit")
+    android = json.loads(android_inventories[0].read_text(encoding="utf-8"))
+    if (android["commit"] != commit or android["mode"] != "release"
+            or not re.fullmatch(r"6579f625[0-9a-f]{56}", android["signerSha256"], re.I)):
+        raise ValueError("Android build identity or signer does not match the release")
+    sources = "android-helper-source.tar.gz"
+    items = android["artifacts"]
+    if len(items) != 2 or sum(item["file"] == sources for item in items) != 1:
+        raise ValueError("Expected one signed universal APK and its corresponding source")
+    for item in items:
+        name = item["file"]
+        if Path(name).name != name or (name != sources and not name.endswith(".apk")):
+            raise ValueError("Invalid Android artifact name")
+        source = main / (prefix + name)
+        if source.stat().st_size != item["bytes"] or digest(source) != item["sha256"]:
+            raise ValueError("Android artifact does not match its inventory")
+        if name != sources:
+            if name in downloads.values() or (main / name).exists():
+                raise ValueError("Android installer name collides with another release asset")
+            downloads[source] = name
+    if {p for p in files if p.suffix == ".apk"} != {p for p in downloads if p.suffix == ".apk"}:
+        raise ValueError("Uninventoried Android APK")
+
     # Validate everything before moving anything. Helper executables and ZIPs
     # are support assets; only verified installers and companions stay in main.
     support.mkdir()
@@ -87,4 +114,4 @@ def split(main, support):
 
 
 if __name__ == "__main__":
-    split(Path(sys.argv[1]), Path(sys.argv[2]))
+    split(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

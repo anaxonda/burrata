@@ -1,12 +1,12 @@
 name: Android
 
 # Builds the Android shell (aarch64) with the NDK and uploads the APK as an artifact.
-# Debug-signed unless the release keystore secrets are present.
+# Debug-signed by default; release requires the keystore secrets and fails closed without them.
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: Build the release variant (signed only when the keystore secrets exist)
+        description: Build the release variant (requires the keystore secrets; fails if missing)
         type: boolean
         required: false
         default: false
@@ -16,6 +16,9 @@ on:
         type: boolean
         required: false
         default: false
+      source_ref:
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -39,6 +42,24 @@ jobs:
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
+      - name: Record Android source commit
+        id: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Validate release signing inputs
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.release }}" = "true" ]; then
+            missing=""
+            [ -n "$ANDROID_KEYSTORE_B64" ] || missing="$missing ANDROID_KEYSTORE_B64"
+            [ -n "$ANDROID_KEY_PASSWORD" ] || missing="$missing ANDROID_KEY_PASSWORD"
+            [ -n "$ANDROID_KEY_ALIAS" ] || missing="$missing ANDROID_KEY_ALIAS"
+            if [ -n "$missing" ]; then
+              echo "Release signing requested but missing secret(s):$missing" >&2
+              exit 1
+            fi
+          fi
       - uses: actions/setup-node@v6
         with:
           node-version: "24.21.0"
@@ -60,7 +81,7 @@ jobs:
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
-      # Native helpers (ffmpeg/ffprobe/fpcalc and CPython) are not in git: build once, cache by recipe.
+      # Native helpers are not in git: build once, cache by recipe and source.
       - name: Cache native helpers
         id: helpers
         uses: actions/cache@v4
@@ -68,19 +89,29 @@ jobs:
           path: |
             android-shell/gen/android/app/src/main/jniLibs
             android-shell/gen/android/app/src/main/assets/pybundle.zip
-          key: android-helpers-${{ hashFiles('scripts/android/build-ffmpeg.sh', 'android-shell/scripts/prepare-python.sh', 'android-shell/scripts/pylauncher.c', 'android-shell/native/**', 'scripts/release/locked-tools.json') }}
+            android-shell/native/ffmpeg-android.json
+          key: android-helpers-${{ env.NDK_VERSION }}-${{ hashFiles('scripts/android/build-ffmpeg.sh', 'scripts/android/build-recognizer.sh', 'src-tauri/recognizer/**', 'android-shell/scripts/prepare-python.sh', 'android-shell/scripts/pylauncher.c', 'android-shell/native/fpcalc_android.cpp', 'scripts/release/locked-tools.json') }}
       - name: Build native helpers
         if: steps.helpers.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends cmake nasm pkg-config zip
           bash android-shell/scripts/prepare-python.sh
           bash scripts/android/build-ffmpeg.sh
+          bash scripts/android/build-recognizer.sh
       - name: Decide signing mode
         id: sign
         run: |
-          if [ "${{ inputs.release }}" = "true" ] && [ -n "$ANDROID_KEYSTORE_B64" ] && [ -n "$ANDROID_KEY_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
-            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/burrata-release.jks"
+          set -euo pipefail
+          if [ "${{ inputs.release }}" = "true" ]; then
+            (umask 077; printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/burrata-release.jks")
+            digest="$(keytool -exportcert -keystore "$RUNNER_TEMP/burrata-release.jks" \
+              -storepass:env ANDROID_KEY_PASSWORD -alias "$ANDROID_KEY_ALIAS" | sha256sum | cut -d' ' -f1)"
+            if [[ ! "${digest^^}" =~ ^6579F625[0-9A-F]{56}$ ]]; then
+              echo "unexpected configured release certificate" >&2
+              exit 1
+            fi
             echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/burrata-release.jks" >> "$GITHUB_ENV"
+            echo "certificate=$digest" >> "$GITHUB_OUTPUT"
             echo "mode=release" >> "$GITHUB_OUTPUT"
           else
             echo "mode=debug" >> "$GITHUB_OUTPUT"
@@ -96,28 +127,76 @@ jobs:
       - name: Remove keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/burrata-release.jks"
-      - name: Verify the APK signature
+      - name: Verify and collect universal APKs
+        env:
+          RELEASE_CERTIFICATE: ${{ steps.sign.outputs.certificate }}
         run: |
+          set -euo pipefail
           APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
-          find src-tauri/target/android-gradle -name '*.apk' | sort
-          apk="$(find src-tauri/target/android-gradle -name '*.apk' -path '*universal*' | head -1)"
-          echo "checking $apk"
-          # Only public certificate data is printed.
-          "$APKSIGNER" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signer.txt" 2>&1 || true
-          cat "$RUNNER_TEMP/signer.txt"
-          if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
-            digest="$(grep -iE "SHA-256 digest" "$RUNNER_TEMP/signer.txt" | head -1 | sed 's/.*: //' | tr 'a-f' 'A-F' | tr -d ':')"
-            echo "release signer digest begins ${digest:0:8}"
-            case "$digest" in 6579F625*) ;; *) echo "unexpected release signing certificate"; exit 1;; esac
+          mapfile -d '' apks < <(find src-tauri/target/android-gradle -type f -name '*.apk' -path '*universal*' -print0 | sort -z)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "no universal APK found" >&2
+            exit 1
           fi
-      - name: Collect APK
-        run: |
           mkdir -p out
-          find src-tauri/target/android-gradle -name '*.apk' -path '*universal*' -exec cp {} out/ \;
-          ls -l out
-          test -n "$(ls out)"
+          for apk in "${apks[@]}"; do
+            echo "checking $apk"
+            # Only public certificate data is printed.
+            if ! "$APKSIGNER" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signer.txt" 2>&1; then
+              cat "$RUNNER_TEMP/signer.txt"
+              echo "APK signature verification failed for $apk" >&2
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/signer.txt"
+            if [ "${{ steps.sign.outputs.mode }}" = "release" ]; then
+              mapfile -t digests < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: (.*)$/\1/p' "$RUNNER_TEMP/signer.txt")
+              if [ "${#digests[@]}" -ne 1 ] || [ "${digests[0]^^}" != "${RELEASE_CERTIFICATE^^}" ]; then
+                echo "unexpected release signing certificate for $apk" >&2
+                exit 1
+              fi
+            fi
+            target="out/${apk##*/}"
+            if [ -e "$target" ]; then
+              echo "duplicate universal APK filename: $target" >&2
+              exit 1
+            fi
+            python3 scripts/android/check-apk-inventory.py "$apk"
+            "${APKSIGNER%/*}/zipalign" -c -P 16 4 "$apk"
+            cp -- "$apk" "$target"
+          done
+      - name: Package release helper source
+        if: steps.sign.outputs.mode == 'release'
+        run: |
+          bash scripts/android/package-corresponding-source.sh "$RUNNER_TEMP/android-helper-source"
+          tar -C "$RUNNER_TEMP" -czf out/android-helper-source.tar.gz android-helper-source
+      - name: Record Android artifact inventory
+        env:
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SIGNING_MODE: ${{ steps.sign.outputs.mode }}
+          SIGNER_CERTIFICATE: ${{ steps.sign.outputs.certificate }}
+        working-directory: out
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          files = sorted(Path(".").glob("*.apk"))
+          mode = os.environ["SIGNING_MODE"]
+          if mode == "release":
+              files.append(Path("android-helper-source.tar.gz"))
+          artifacts = []
+          for path in files:
+              digest = hashlib.sha256()
+              with path.open("rb") as source:
+                  for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              artifacts.append({"file": path.name, "bytes": path.stat().st_size, "sha256": digest.hexdigest()})
+          Path("android-inventory.json").write_text(json.dumps({
+              "commit": os.environ["SOURCE_COMMIT"], "mode": mode,
+              "signerSha256": os.environ["SIGNER_CERTIFICATE"], "artifacts": artifacts,
+          }, indent=2) + "\n")
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: burrata-android-${{ steps.sign.outputs.mode }}-aarch64
-          path: out/*.apk
+          name: burrata-android-${{ steps.sign.outputs.mode }}-aarch64-${{ steps.source.outputs.commit }}
+          path: out/
           if-no-files-found: error

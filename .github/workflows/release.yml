@@ -1,4 +1,4 @@
-name: Tagged desktop prerelease
+name: Tagged prerelease
 
 on:
   push:
@@ -609,8 +609,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  android:
+    needs: prepare
+    if: needs.prepare.outputs.publish_draft == 'true'
+    uses: ./.github/workflows/android.yml
+    with:
+      release: true
+      source_ref: ${{ needs.prepare.outputs.commit }}
+    secrets: inherit
+
   draft:
-    needs: [prepare, build, extension, rpm-installed]
+    needs: [prepare, build, extension, rpm-installed, android]
     if: needs.prepare.outputs.publish_draft == 'true'
     runs-on: ubuntu-22.04
     permissions:
@@ -647,7 +656,7 @@ jobs:
           shopt -s nullglob
           assets=(release-artifacts/*)
           support_assets=(support-artifacts/*)
-          test "${#assets[@]}" = 8
+          test "${#assets[@]}" = 9
           test "${#support_assets[@]}" -gt 0
           support_url="$(gh release create "support-$RELEASE_TAG" "${support_assets[@]}" --draft --prerelease --target "$RELEASE_COMMIT" --title "Burrata $RELEASE_TAG supporting downloads" --notes "Optional helper updates, matching dependency sources, licenses and acceptance evidence for Burrata $RELEASE_TAG. Source commit: $RELEASE_COMMIT. Main installers and browser companions are on the repository Releases page. This draft is not automatically published.")"
           notes_file="$(mktemp)"

@@ -49,7 +49,7 @@ on:
         required: false
         default: false
       android_release:
-        description: With android, build the release variant (signed only when the keystore secrets exist)
+        description: With android, build the release variant (requires the release keystore secrets)
         type: boolean
         required: false
         default: false

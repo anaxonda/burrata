@@ -8,18 +8,25 @@ here="$(cd "$(dirname "$0")/../.." && pwd)"
 out="${1:?usage: package-corresponding-source.sh OUT_DIR}"; mkdir -p "$out/sources"
 dl="${ANDROID_FFMPEG_DL:-$here/.cache/android-ffmpeg-src}"
 python3 - "$here" "$dl" "$out" <<'PY'
-import hashlib, json, pathlib, shutil, sys
+import hashlib, json, pathlib, shutil, subprocess, sys
 here, dl, out = map(pathlib.Path, sys.argv[1:4])
 lock = json.loads((here / "scripts/release/locked-tools.json").read_text())
-items = {"ffmpeg": lock["ffmpeg"]["source"], **{k: lock[k] for k in ("zlib", "openssl", "lame", "opus")}}
+items = {"ffmpeg": lock["ffmpeg"]["source"], **{k: lock[k] for k in ("zlib", "openssl", "lame", "opus")},
+         "chromaprint": {**lock["fpcalc"], "url": lock["fpcalc"]["upstream"]}}
 notices = ["Burrata Android helper sources", ""]
 for name, spec in items.items():
     url = spec["url"]; want = spec["sha256"]; f = dl / url.rsplit("/", 1)[1]
-    if not f.is_file():
-        raise SystemExit(f"missing {f}; run scripts/android/build-ffmpeg.sh first")
-    if hashlib.sha256(f.read_bytes()).hexdigest() != want:
+    target = out / "sources" / f.name
+    if f.is_file():
+        shutil.copy2(f, target)
+    else:
+        subprocess.run(["curl", "-fsSL", "--retry", "3", "--output", str(target), url], check=True)
+    digest = hashlib.sha256()
+    with target.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    if digest.hexdigest() != want:
         raise SystemExit(f"checksum mismatch for {f.name}")
-    shutil.copy2(f, out / "sources" / f.name)
     notices.append(f"{name} {spec.get('version', lock['ffmpeg']['version'])}: {f.name} sha256 {want} license {spec.get('license', 'LGPL-2.1-or-later (see FFmpeg legal)')}")
 notices += ["", "FFmpeg is built LGPL v3 or later (no --enable-gpl, no --enable-nonfree) as the static executables",
             "libffmpeg.so and libffprobe.so. To relink with a modified library, rebuild with scripts/android/build-ffmpeg.sh",
@@ -37,5 +44,6 @@ libburrata-recognize.so is Burrata's song recognizer, licensed GPL-3.0-or-later,
 fingerprint algorithm (GPL-3.0). Its complete source, with Cargo.lock pinning every dependency, is
 sources/burrata-recognizer-source.tar.gz. To rebuild: scripts/android/build-recognizer.sh.
 TXT
-cp "$here/scripts/android/build-ffmpeg.sh" "$here/android-shell/native/ffmpeg-android.json" "$here/scripts/release/locked-tools.json" "$out/"
+cp "$here/scripts/android/build-ffmpeg.sh" "$here/android-shell/native/ffmpeg-android.json" \
+   "$here/android-shell/native/fpcalc_android.cpp" "$here/scripts/release/locked-tools.json" "$out/"
 echo "corresponding source written to $out"
