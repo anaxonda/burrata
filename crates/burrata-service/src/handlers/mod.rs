@@ -160,12 +160,17 @@ async fn run_off_workers(
     // Task-locals do not follow a task onto another thread: carry over who is calling (this crate's own
     // caller, plus any a host registered with `register_task_context`).
     let caller = crate::device_sync::CALLER.try_with(Clone::clone).ok();
+    // Preserve even an empty allowlist. Missing scope means unrestricted visibility.
+    let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
         .iter()
         .filter_map(|c| (c.capture)().map(|v| (*c, v)))
         .collect();
     tokio::task::spawn_blocking(move || {
         let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
+        if let Some(ids) = visible {
+            work = Box::pin(VISIBLE_PLAYLIST_IDS.scope(ids, work));
+        }
         for (context, value) in carried {
             work = (context.wrap)(value, work);
         }
