@@ -129,6 +129,58 @@ object SafLibrary {
     } catch (e: Exception) { "ERR: ${e.message}" }
   }
 
+  /** Child document of `parentDocId` with this display name, or null. */
+  private fun findChild(resolver: android.content.ContentResolver, tree: android.net.Uri, parentDocId: String, name: String): String? {
+    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentDocId)
+    resolver.query(
+      children,
+      arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+      null, null, null,
+    )?.use { c ->
+      while (c.moveToNext()) if (c.getString(1) == name) return c.getString(0)
+    }
+    return null
+  }
+
+  /**
+   * Write (create or replace) a file at a `/`-separated relative path below a granted folder from a local file,
+   * creating missing sub-folders. `ok` or `ERR: ...`. Needs a write grant on the folder.
+   */
+  @JvmStatic
+  fun writeFile(context: Context, id: String, relativePath: String, sourcePath: String): String {
+    val app = context.applicationContext
+    val uriText = uriOf(app, id) ?: return "ERR: unknown folder"
+    if (!granted(app, uriText)) return "ERR: access to the folder was lost; choose it again"
+    val parts = relativePath.split('/').filter { it.isNotEmpty() }
+    if (parts.isEmpty() || parts.any { it == ".." || it == "." }) return "ERR: invalid file name"
+    val resolver = app.contentResolver
+    val tree = android.net.Uri.parse(uriText)
+    return try {
+      var parent = DocumentsContract.getTreeDocumentId(tree)
+      for (dir in parts.dropLast(1)) {
+        val existing = findChild(resolver, tree, parent, dir)
+        parent = existing ?: run {
+          val created = DocumentsContract.createDocument(
+            resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parent), DocumentsContract.Document.MIME_TYPE_DIR, dir,
+          ) ?: return "ERR: could not create the folder $dir"
+          DocumentsContract.getDocumentId(created)
+        }
+      }
+      val name = parts.last()
+      val existing = findChild(resolver, tree, parent, name)
+      val target = if (existing != null) DocumentsContract.buildDocumentUriUsingTree(tree, existing)
+      else DocumentsContract.createDocument(
+        resolver, DocumentsContract.buildDocumentUriUsingTree(tree, parent), "audio/x-mpegurl", name,
+      ) ?: return "ERR: could not create $name"
+      // "wt" truncates a replaced file; the stream is closed (and flushed) before returning.
+      resolver.openOutputStream(target, "wt")?.use { out -> File(sourcePath).inputStream().use { it.copyTo(out) } }
+        ?: return "ERR: could not open $name for writing"
+      "ok"
+    } catch (e: SecurityException) {
+      "ERR: this folder was granted read-only; choose it again to allow writing"
+    } catch (e: Exception) { "ERR: ${e.message}" }
+  }
+
   /** Release the grant and forget the folder. */
   @JvmStatic
   fun remove(context: Context, id: String): String {

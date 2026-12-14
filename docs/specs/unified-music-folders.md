@@ -23,7 +23,10 @@ ordinary library tracks, so every track action works.
 2. UI: one "Music folders" list in Settings > Library (picker per platform: desktop folder picker, Android SAF
    picker), one Folders view (roots, sub-folders, files; breadcrumb and back), artist/album links from local files,
    remove the separate Android folder UI.
-3. Android playlist files: a SAF write method on the host and a "Playlist folder" choice from the same list.
+3. Android playlist files (implemented): `SafLibraryHost::write` (Kotlin `SafLibrary.writeFile`), setting `playlistFolderId`,
+   and a one-way copy of the managed `.m3u`/`.m3u8` files from the local mirror directory into the chosen granted folder
+   after every `sync_playlists` (unchanged files skipped). The folder is chosen with the same picker as Music folders.
+   Not bidirectional: edits made to the copies are not read back.
 4. Export menu fold: one "Playlist file" entry with "Save as file..." (M3U8 / Mixxx) and "Keep a copy up to date".
 
 ## Acceptance

@@ -436,6 +436,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ConnectionsSetup from "./ConnectionsSetup.svelte";
   import LocalPlaylistFiles from "./LocalPlaylistFiles.svelte";
   import MusicFolders from "./MusicFolders.svelte";
+  import PlaylistFolderSetting from "./PlaylistFolderSetting.svelte";
   import MetadataReview from "./MetadataReview.svelte";
   import type { ArtistCreditDraft } from "./ArtistCreditEditor.svelte";
 
@@ -952,6 +953,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     soulseekWaitForSource: false, autoPickDownloadSource: false,
     soulseekLosslessUpgrades: false,
     playlistMirroringEnabled: true,
+    playlistFolderId: "",
     compactPlaybackBar: true,
     ytDlpPath: "yt-dlp",
     ffmpegPath: "ffmpeg",
@@ -4229,7 +4231,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await navigate("library", false);
   }
   async function syncMirrors() {
-    if (!desktop()) return;
+    if (!desktop() && !untrack(() => settings.playlistFolderId)) return;
     try {
       const result = await call<{ synchronized: number; repairedTrackMetadata?: number; warnings: string[]; mirrorsDirectory?: string; pausedMirrors?: string[]; sources?: {collectionId?: string | null}[] }>("sync_playlists");
       mirrorStatus = result.warnings?.join(" · ") ?? "";
@@ -9370,7 +9372,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await call("save_settings",{settings:{...fresh,...changes}});
       if (keys.includes("matchingLevel") || keys.includes("flexibleMatching")) invalidateLegacyArtistAssets();
       if(keys.includes("musicDirectory")) persistedMusicDirectory=changes.musicDirectory as string;
-      if(keys.includes("playlistDirectories")) void syncMirrors();
+      if(keys.includes("playlistDirectories") || keys.includes("playlistFolderId")) void syncMirrors();
       if(keys.includes("playlistMirroringEnabled") && changes.playlistMirroringEnabled !== false) void syncMirrors();
       if (keys.includes("djXmlTargetMusicRoot") || keys.includes("musicDirectory")) void syncMirrors();
       setNotice(message);
@@ -11258,6 +11260,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <section class="settings-group" aria-labelledby="playlist-files-settings-title">
           <h2 id="playlist-files-settings-title">Playlist files</h2>
           <SettingRow label="Keep playlist files (M3U) in sync" hint="Written to Music/Playlists." infoLabel="About playlist files" info="Automatically read and update playlists, Liked Songs, and listening history as M3U8 files in your Music/Playlists folder. Off leaves existing files in place. Manual playlist import and export remain available."><input type="checkbox" class="setting-switch" id="playlist-mirroring-setting" disabled={Boolean(busy)} checked={settings.playlistMirroringEnabled !== false} onchange={(event) => { settings.playlistMirroringEnabled = event.currentTarget.checked; void saveSettingsFields(["playlistMirroringEnabled"], "Playlist mirroring preference saved."); }} /></SettingRow>
+          <PlaylistFolderSetting {call} folderId={settings.playlistFolderId ?? ""} onChange={(id) => { settings.playlistFolderId = id; void saveSettingsFields(["playlistFolderId"], id ? "Playlist folder saved." : "Playlist files are no longer copied."); }} />
           <SettingRow label="Playlists to sync" hint="Per-playlist options for saved files." indent wrap={false}><button onclick={() => playlistMirrorSettingsTarget = { collectionId: null }}>Choose playlists to sync…</button></SettingRow>
           {#if mirrorStatus.includes("DJ XML")}<p role="status">{mirrorStatus}</p>{/if}
           <PlaylistSettings part="exports" preferences={playlistPreferences} collections={visibleCollections} {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onYtdlpSearchDefaultChange={(enabled)=>includeYtdlpSearchDefault=enabled} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} />
