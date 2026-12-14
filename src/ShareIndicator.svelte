@@ -81,11 +81,20 @@
         footer.style.removeProperty("--share-w");
         const scrubber = footer.querySelector<HTMLElement>(".player-scrubber");
         const time = scrubber?.querySelector<HTMLElement>(".time");
-        if (!scrubber || !time || scrubber.offsetParent === null) {
+        const row = scrubber?.getBoundingClientRect();
+        if (!scrubber || !time || !row || row.width === 0) {
           for (const key of ["left", "top", "right", "transform"]) node.style.removeProperty(key);
           return;
         }
-        const row = scrubber.getBoundingClientRect();
+        if (row.left < bar.left - 1) {
+          // Landscape: the seek row spans the whole screen under a two-column Now Playing, so the bar's own column has no
+          // time row. Use the empty top-right corner of the controls column, level with the collapse chevron.
+          node.style.left = "auto";
+          node.style.right = "12px";
+          node.style.top = "calc(env(safe-area-inset-top, 0px) + 22px)";
+          node.style.transform = "none";
+          return;
+        }
         const clock = time.getBoundingClientRect();
         node.style.left = `${Math.round(row.left - bar.left + row.width / 2 - node.offsetWidth / 2)}px`;
         node.style.top = `${Math.round(clock.top - bar.top + clock.height / 2)}px`;
