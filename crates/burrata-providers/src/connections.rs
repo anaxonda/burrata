@@ -25,21 +25,45 @@ const APPLICATION_CREDENTIALS: &[&str] = &[
 
 /// Something that device sync shares changed on this device (a sign-in or credential was saved).
 /// Device sync listens so it can seal the change for the group now instead of at the next tick.
-fn connections_bus() -> &'static tokio::sync::watch::Sender<u64> {
-    static BUS: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> = std::sync::OnceLock::new();
-    BUS.get_or_init(|| tokio::sync::watch::channel(0).0)
+/// A signal is addressed to one library (its store); key 0 reaches every listener (callers that
+/// do not hold the store).
+fn bus_for(key: usize) -> tokio::sync::watch::Sender<u64> {
+    static BUS: std::sync::OnceLock<Mutex<HashMap<usize, tokio::sync::watch::Sender<u64>>>> =
+        std::sync::OnceLock::new();
+    let mut map = BUS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    map.entry(key)
+        .or_insert_with(|| tokio::sync::watch::channel(0).0)
+        .clone()
+}
+
+pub fn store_key(store: &Arc<Store>) -> usize {
+    Arc::as_ptr(store) as usize
 }
 
 pub fn connections_changed() {
-    connections_bus().send_modify(|n| *n = n.wrapping_add(1));
+    bus_for(0).send_modify(|n| *n = n.wrapping_add(1));
 }
 
-pub fn watch_connections_changed() -> tokio::sync::watch::Receiver<u64> {
-    connections_bus().subscribe()
+pub fn connections_changed_for(store: &Arc<Store>) {
+    bus_for(store_key(store)).send_modify(|n| *n = n.wrapping_add(1));
 }
 
-/// Reset only this application's registered keyring identities. Isolated
-/// profiles suppress the shared credential lookup without deleting it.
+/// Receivers for this library's signals and the everyone signal.
+pub fn watch_connections_changed(
+    store: &Arc<Store>,
+) -> (
+    tokio::sync::watch::Receiver<u64>,
+    tokio::sync::watch::Receiver<u64>,
+) {
+    (
+        bus_for(store_key(store)).subscribe(),
+        bus_for(0).subscribe(),
+    )
+}
+
 pub fn reset_profile_credentials(
     store: &Store,
     default_profile: bool,
@@ -577,7 +601,7 @@ impl ConnectionManager {
         let result = self.write_credential(provider, username, secret, session_only);
         self.invalidate_credential_errors(Some(username));
         if result.is_ok() && !session_only {
-            connections_changed();
+            connections_changed_for(&self.store);
         }
         result
     }

@@ -1749,6 +1749,7 @@ impl DeviceSyncService {
         if ops.len() > BATCH * 2 {
             return Err(CommandError::invalid_argument("too many ops"));
         }
+        let sealed_in = ops.iter().any(|op| op.kind == KIND_SEALED && !op.deleted);
         let ops_in = ops.len();
         let peer_vv: BTreeMap<String, String> =
             serde_json::from_value(a["vv"].clone()).unwrap_or_default();
@@ -1765,6 +1766,10 @@ impl DeviceSyncService {
         })
         .await?;
         let applied = began.elapsed();
+        if sealed_in {
+            // Secrets sealed for this device are stored: open them now, not at the next tick.
+            self.wake.notify_one();
+        }
         {
             let (id, peer_vv) = (id.clone(), peer_vv.clone());
             on_store(&self.store, move |s| {
@@ -2539,6 +2544,10 @@ impl DeviceSyncService {
                 sealed += 1;
             }
         }
+        if sealed > 0 {
+            // New sealed records travel with the next exchange: run one now.
+            self.wake.notify_one();
+        }
         Ok(sealed)
     }
 
@@ -2788,12 +2797,14 @@ impl DeviceSyncService {
     pub fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let service = Arc::clone(self);
         tokio::spawn(async move {
-            let mut changed = burrata_providers::connections::watch_connections_changed();
+            let (mut changed, mut changed_any) =
+                burrata_providers::connections::watch_connections_changed(&service.store);
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(TICK) => {}
                     _ = service.wake.notified() => {}
                     _ = changed.changed() => {}
+                    _ = changed_any.changed() => {}
                 }
                 let _ = service.sync_now(None).await;
             }
