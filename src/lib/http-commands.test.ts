@@ -103,6 +103,8 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   import_saf_library_folder: { folderId: "f1", limit: 100 },
   remove_saf_library_folder: { folderId: "f1" },
   get_device_sync_status: {},
+  get_device_name: {},
+  set_device_name: { name: "Studio" },
   start_device_sync: { action: "request", peer: "p1" },
   stop_device_sync: { peer: "p1" },
   create_collection: { name: "Mix" },

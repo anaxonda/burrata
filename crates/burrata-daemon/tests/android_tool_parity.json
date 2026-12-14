@@ -516,6 +516,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_device_name": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_device_sync_status": {
       "reason": "",
       "status": "supported"
@@ -1606,6 +1610,10 @@
     },
     "set_backup_schedule": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
+    "set_device_name": {
+      "reason": "",
       "status": "supported"
     },
     "set_device_sync_access": {

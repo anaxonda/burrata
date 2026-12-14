@@ -202,6 +202,9 @@ const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 /// A first sync that outlasts this wait carries on in the background loop.
 const FIRST_SYNC_WAIT_MS: u64 = 20_000;
 
+/// Store preference holding the owner's chosen name for this device.
+const DEVICE_NAME_KEY: &str = "deviceName";
+
 pub struct DeviceSyncService {
     store: Arc<Store>,
     peers: Arc<dyn PeerDirectory>,
@@ -1083,7 +1086,7 @@ impl DeviceSyncService {
                     .collect::<String>();
                 let seq = self.my_seq();
                 Ok(json!({
-                    "deviceId": id, "name": self.name, "protocol": PROTOCOL, "hub": self.hub, "seq": seq,
+                    "deviceId": id, "name": self.own_name(), "protocol": PROTOCOL, "hub": self.hub, "seq": seq,
                     "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
                     "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
                     "proof": keys.sign(&hello_message(&challenge, &id, self.hub, seq)),
@@ -1197,7 +1200,7 @@ impl DeviceSyncService {
         self.store
             .sync_set_meta("admit_pending", &Value::Array(pending).to_string())
             .map_err(fail)?;
-        Ok(json!({"hubId": self.device_id()?, "hubName": self.name, "token": token}))
+        Ok(json!({"hubId": self.device_id()?, "hubName": self.own_name(), "token": token}))
     }
 
     /// Member side: hubs this device could hand to a new member, minted now.
@@ -1607,7 +1610,7 @@ impl DeviceSyncService {
             .sync_set_meta(&format!("link:{}", req.peer_id), &req.token_device)
             .map_err(fail)?;
         Ok(
-            json!({"ok": true, "name": self.name, "deviceId": self.device_id()?, "categories": categories, "groupId": group,
+            json!({"ok": true, "name": self.own_name(), "deviceId": self.device_id()?, "categories": categories, "groupId": group,
                 "endorsement": endorsement, "endorser": my_id}),
         )
     }
@@ -1735,7 +1738,8 @@ impl DeviceSyncService {
         let mut last = "Enter the other device's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
-            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name).await
+            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.own_name())
+                .await
             {
                 Ok(device) => {
                     let id = self.peers.add(
@@ -1824,12 +1828,14 @@ impl DeviceSyncService {
         let keys = self.keys()?;
         let id = self.device_id()?;
         let seq = self.my_seq();
-        Ok(json!({"op":"request","deviceId": id,"name": self.name,
+        Ok(
+            json!({"op":"request","deviceId": id,"name": self.own_name(),
             "categories": categories,"nonce": nonce,
             "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
             "hub": self.hub, "seq": seq,
             "rolesig": keys.sign(&hello_message(nonce, &id, self.hub, seq)),
-            "groupId": self.store.sync_group_id_if_any().map_err(fail)?}))
+            "groupId": self.store.sync_group_id_if_any().map_err(fail)?}),
+        )
     }
 
     pub async fn start(
@@ -2215,7 +2221,7 @@ impl DeviceSyncService {
         if self.store.sync_device_removed(&id).map_err(fail)? {
             return Ok(()); // a removed device does not publish itself back in
         }
-        let mut record = json!({"name": self.name, "pubkey": keys.public_hex(),
+        let mut record = json!({"name": self.own_name(), "pubkey": keys.public_hex(),
             "sigkey": keys.sign_public_hex(), "hub": self.hub,
             "receivesConnections": self.receives_connections(),
             "connectionProviders": self.connection_providers(),
@@ -2360,7 +2366,7 @@ impl DeviceSyncService {
                     .and_then(|plain| ConnItem::from_plain_json(&plain))
                 {
                     // Never overwrites a sign-in this device already has.
-                    Ok(item) => self.connections.import(item, &self.name, false).await,
+                    Ok(item) => self.connections.import(item, &self.own_name(), false).await,
                     Err(_) => "unreadable".to_owned(),
                 }
             };
@@ -2411,9 +2417,40 @@ impl DeviceSyncService {
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
-    /// This device's own name, as other devices and Devices and Sharing see it.
-    pub fn device_name(&self) -> &str {
-        &self.name
+    /// This device's own name, as other devices and Devices and Sharing see it:
+    /// the one the owner chose, else the host's default.
+    pub fn device_name(&self) -> String {
+        self.own_name()
+    }
+
+    fn own_name(&self) -> String {
+        self.store
+            .get_json_preference(DEVICE_NAME_KEY)
+            .ok()
+            .flatten()
+            .and_then(|value| value.as_str().map(str::trim).map(str::to_owned))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// `get_device_name`: the name in use, the default, and whether it is custom.
+    pub fn device_name_view(&self) -> Value {
+        let name = self.own_name();
+        json!({"name": name, "default": self.name, "custom": name != self.name})
+    }
+
+    /// `set_device_name`: an empty name goes back to the default.
+    pub fn set_device_name(&self, name: &str) -> Result<Value, CommandError> {
+        let name = name.trim();
+        if name.chars().count() > 64 || name.contains(char::is_control) {
+            return Err(CommandError::invalid_argument(
+                "name must be text of at most 64 characters",
+            ));
+        }
+        self.store
+            .set_json_preference(DEVICE_NAME_KEY, &json!(name))
+            .map_err(CommandError::failed)?;
+        Ok(self.device_name_view())
     }
 
     /// Status for `get_device_sync_status`. Never carries secrets.
@@ -2483,7 +2520,7 @@ impl DeviceSyncService {
             .collect();
         let (conflict_total, conflict_items) = self.store.sync_conflict_log(20).map_err(fail)?;
         Ok(json!({
-            "deviceId": self.device_id()?, "name": self.name, "hub": self.hub,
+            "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
             "knownDevices": known,
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()

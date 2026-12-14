@@ -727,7 +727,7 @@ fn engine(
 fn device_label(ctx: &ServiceCtx) -> String {
     ctx.device_sync
         .as_ref()
-        .map(|sync| sync.device_name().to_owned())
+        .map(|sync| sync.device_name())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(crate::playback::server_name)
 }
