@@ -76,7 +76,7 @@ const expand = (value: unknown, track: unknown): unknown => {
   return value;
 };
 describe("one code path: the web transport passes the UI's arguments through", () => {
-  const cases = Object.entries(UI_REQUESTS.commands as Record<string, Case>).flatMap(([command, entry]) =>
+  const cases = Object.entries(UI_REQUESTS.commands as unknown as Record<string, Case>).flatMap(([command, entry]) =>
     (entry.perTrack ? DUAL_PATH_FIXTURES.map((fixture) => [fixture.name, fixture.track] as const) : [["-", null] as const]).map(([kind, track]) => ({ command, kind, entry, request: expand(entry.args, track) as Record<string, unknown> })),
   );
   it.each(cases)("$command ($kind)", ({ command, entry, request }) => {

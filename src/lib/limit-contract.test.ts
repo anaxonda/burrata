@@ -7,8 +7,11 @@
  * This test reads every `call("command", { ... limit: N ... })` in the UI sources, resolves N when it is a
  * number, a named constant of the same file or a `Math.min` of those, and compares it with that maximum.
  */
+// @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+// @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { join } from "node:path";
+const nodeEnv = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process.env;
 import { describe, expect, it } from "vitest";
 import commands from "../../crates/burrata-service/data/commands.json";
 import { toolFor } from "./http-commands";
@@ -93,7 +96,7 @@ describe("page sizes the UI sends stay within the shared tools' maximum", () => 
   const uses = pageSizesSent();
 
   it("finds the call sites it is meant to check", () => {
-    if (process.env.LIMIT_DEBUG) writeFileSync(process.env.LIMIT_DEBUG, uses.map((u) => `${u.file} ${u.command} ${toolOf(u.command)} ${u.key} ${u.value} max=${SCHEMAS.get(toolOf(u.command) ?? "")?.properties?.[u.key]?.maximum}`).join("\n"));
+    if (nodeEnv.LIMIT_DEBUG) writeFileSync(nodeEnv.LIMIT_DEBUG, uses.map((u) => `${u.file} ${u.command} ${toolOf(u.command)} ${u.key} ${u.value} max=${SCHEMAS.get(toolOf(u.command) ?? "")?.properties?.[u.key]?.maximum}`).join("\n"));
     expect(uses.length).toBeGreaterThan(10);
   });
 
