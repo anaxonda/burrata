@@ -213,7 +213,8 @@ export const PARITY_LOCAL_COMMANDS: readonly string[] = [
 export const PARITY_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freeze({
   // Provider reads cancel through the browser's own fetch abort; the app's read-cancel command has nothing to cancel.
   cancel_remote_read: null,
-  // cache_asset_artwork is answered by the transport (an `asset:<id>:<hash>` key the daemon serves), not here.
+  // The transport answers this itself with an `asset:<id>:<hash>` key the daemon serves (null here only marks it web-supported).
+  cache_asset_artwork: null,
   // The server resolves a browser play's source itself; there is no generation to cancel.
   cancel_playback_resolution: null,
 });
