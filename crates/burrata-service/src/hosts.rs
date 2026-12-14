@@ -10,6 +10,17 @@ use serde_json::Value;
 /// the tools return (no raw account ids).
 pub trait ProviderSessionHost: Send + Sync {
     fn status(&self) -> Value;
+    /// Keep a login captured outside this host's own sign-in window (a browser extension, a
+    /// signed-in browser's cookie header). It is verified with the provider before it is kept.
+    /// `page_context` is YouTube's Music page context text, when the capture had one.
+    fn import_session<'a>(
+        &'a self,
+        _provider: &'a str,
+        _cookie_header: &'a str,
+        _page_context: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("This host cannot take an imported sign-in".to_string()) })
+    }
     fn start_login(&self, provider: &str) -> Result<Value, String>;
     fn confirm_account<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn start_background(&self) -> Result<Value, String>;
