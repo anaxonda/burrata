@@ -1,6 +1,7 @@
 use super::*;
+use crate::device_sync::connections::{BuiltinConnections, ConnItem, ConnectionsHost, SignInHost};
 use axum::{extract::Query, response::IntoResponse, routing::post, Json};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const USER_ID: &str = "11111111111111111111111111111111";
 const SONG_ID: &str = "22222222222222222222222222222222";
@@ -344,5 +345,343 @@ async fn an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache() {
         .await
         .unwrap()
         .is_none());
+    upstream.abort();
+}
+
+#[derive(Default)]
+struct JellyfinAuthCalls {
+    password_logins: AtomicUsize,
+    api_key_checks: AtomicUsize,
+    key_requests: AtomicUsize,
+}
+
+/// A Jellyfin fixture that accepts `key` on its API-key routes, refuses
+/// password logins, and (when `admin_token` is set) mints `minted_key` for
+/// `Burrata <device>` via `/Auth/Keys`.
+fn jellyfin_key_upstream(
+    key: &'static str,
+    admin_token: Option<&'static str>,
+    minted_key: &'static str,
+    device: &'static str,
+    calls: Arc<JellyfinAuthCalls>,
+) -> Router {
+    fn token_auth(headers: &HeaderMap, token: &str) -> bool {
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value.starts_with("MediaBrowser ") && value.contains(&format!("Token=\"{token}\""))
+            })
+    }
+
+    let app = format!("Burrata {device}");
+    let get_keys = {
+        let calls = calls.clone();
+        let app = app.clone();
+        move |headers: HeaderMap| {
+            let calls = calls.clone();
+            let app = app.clone();
+            async move {
+                calls.key_requests.fetch_add(1, Ordering::SeqCst);
+                if !admin_token.is_some_and(|token| token_auth(&headers, token)) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                Json(json!({
+                    "Items": [{"AppName": app, "AccessToken": minted_key}]
+                }))
+                .into_response()
+            }
+        }
+    };
+    let post_key = {
+        let calls = calls.clone();
+        let app = app.clone();
+        move |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| {
+            let calls = calls.clone();
+            let app = app.clone();
+            async move {
+                calls.key_requests.fetch_add(1, Ordering::SeqCst);
+                if !admin_token.is_some_and(|token| token_auth(&headers, token))
+                    || query.get("app").map(String::as_str) != Some(app.as_str())
+                {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
+    };
+    let users = {
+        let calls = calls.clone();
+        move |headers: HeaderMap| {
+            let calls = calls.clone();
+            async move {
+                calls.api_key_checks.fetch_add(1, Ordering::SeqCst);
+                if !token_auth(&headers, key) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                Json(json!([{
+                    "Id": USER_ID,
+                    "Name": "fixture-user",
+                    "Policy": {"IsAdministrator": true},
+                }]))
+                .into_response()
+            }
+        }
+    };
+    let password_login = {
+        let calls = calls.clone();
+        move || {
+            let calls = calls.clone();
+            async move {
+                calls.password_logins.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::UNAUTHORIZED, "password login is not expected").into_response()
+            }
+        }
+    };
+    Router::new()
+        .route("/Users", get(users))
+        .route("/Users/AuthenticateByName", post(password_login))
+        .route(
+            "/System/Info/Public",
+            get(|| async { Json(json!({"Id": SERVER_ID})) }),
+        )
+        .route(
+            "/Items",
+            get(
+                move |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+                    if !token_auth(&headers, key)
+                        || query.get("userId").map(String::as_str) != Some(USER_ID)
+                    {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    Json(json!({"Items": [], "TotalRecordCount": 0})).into_response()
+                },
+            ),
+        )
+        .route("/Auth/Keys", post(post_key).merge(get(get_keys)))
+}
+
+fn jellyfin_service(root: &std::path::Path) -> (Arc<Store>, Arc<Service>) {
+    let store = Arc::new(
+        burrata_providers::test_support::open_store(&root.join("library.sqlite")).unwrap(),
+    );
+    let service = Service::new_for(
+        store.clone(),
+        root,
+        Protocol::Jellyfin,
+        Arc::new(MemoryServerSecrets::default()),
+    );
+    (store, service)
+}
+
+fn builtin_connections(
+    store: Arc<Store>,
+    root: &std::path::Path,
+    jellyfin: Arc<Service>,
+) -> BuiltinConnections {
+    let manager = Arc::new(
+        burrata_providers::connections::ConnectionManager::with_keyring(
+            store.clone(),
+            burrata_providers::connections::MemoryCredentialStore::new(),
+        ),
+    );
+    let subsonic = Service::new(
+        store.clone(),
+        root,
+        Arc::new(MemoryServerSecrets::default()),
+    );
+    BuiltinConnections {
+        store,
+        manager,
+        sign_ins: Some(Arc::new(MediaServerSignIns { subsonic, jellyfin })),
+    }
+}
+
+#[tokio::test]
+async fn jellyfin_sync_import_password_uses_password_login_and_exports_as_password() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, service) = jellyfin_service(root.path());
+    let (endpoint, upstream) = serve(jellyfin_upstream(Arc::new(AtomicBool::new(false)))).await;
+    let builtin = builtin_connections(store, root.path(), service.clone());
+    let item = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "fixture-password".into(),
+        settings: json!({
+            "endpoint": endpoint.clone(),
+            "username": "fixture-user",
+            "secretKind": "password",
+        }),
+    };
+    assert!(item.is_password());
+    assert!(!format!("{item:?}").contains("fixture-password"));
+    assert_eq!(builtin.import(item, "Phone", false).await, "copied");
+    let status = service.status().unwrap();
+    assert!(!status.uses_server_key);
+    assert_eq!(status.username.as_deref(), Some("fixture-user"));
+    let status_json = serde_json::to_string(&status).unwrap();
+    assert!(!status_json.contains("fixture-password"));
+    assert!(!status_json.contains("jellyfin-example-token"));
+    let exported = builtin.export().await;
+    let jellyfin: Vec<_> = exported
+        .iter()
+        .filter(|item| item.provider == "jellyfin")
+        .collect();
+    assert_eq!(jellyfin.len(), 1);
+    assert_eq!(jellyfin[0].secret, "fixture-password");
+    assert_eq!(jellyfin[0].settings["secretKind"], "password");
+    assert_eq!(jellyfin[0].settings["endpoint"], endpoint.as_str());
+    assert_eq!(jellyfin[0].settings["username"], "fixture-user");
+    let again = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "other-password".into(),
+        settings: json!({
+            "endpoint": endpoint.clone(),
+            "username": "fixture-user",
+            "secretKind": "password",
+        }),
+    };
+    assert_eq!(builtin.import(again, "Phone", false).await, "kept-existing");
+    assert_eq!(
+        service.status().unwrap().username.as_deref(),
+        Some("fixture-user")
+    );
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn jellyfin_sync_import_non_password_verifies_and_keeps_key_semantics() {
+    let calls = Arc::new(JellyfinAuthCalls::default());
+    let (endpoint, upstream) = serve(jellyfin_key_upstream(
+        "fixture-api-key",
+        None,
+        "unused-minted-key",
+        "Phone",
+        calls.clone(),
+    ))
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let (store, service) = jellyfin_service(root.path());
+    let builtin = builtin_connections(store, root.path(), service.clone());
+    let item = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "fixture-api-key".into(),
+        settings: json!({"endpoint": endpoint.clone(), "secretKind": "token"}),
+    };
+    assert!(!item.is_password());
+    assert_eq!(
+        builtin.import(item, "Phone", false).await,
+        "copied-with-note"
+    );
+    let status = service.status().unwrap();
+    assert!(
+        status.uses_server_key,
+        "a non-password Jellyfin import must stay an API-key connection"
+    );
+    assert_eq!(status.username.as_deref(), Some("fixture-user"));
+    assert_eq!(
+        calls.password_logins.load(Ordering::SeqCst),
+        0,
+        "non-password imports must never use AuthenticateByName"
+    );
+    assert_eq!(calls.api_key_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.key_requests.load(Ordering::SeqCst), 1);
+    let status_json = serde_json::to_string(&status).unwrap();
+    assert!(!status_json.contains("fixture-api-key"));
+    assert!(!status_json.contains("unused-minted-key"));
+    assert!(service.sync_export().is_none());
+    assert!(builtin
+        .sign_ins
+        .as_ref()
+        .is_some_and(|host| host.has("jellyfin")));
+    assert!(builtin
+        .export()
+        .await
+        .iter()
+        .all(|item| item.provider != "jellyfin"));
+
+    let incoming_password = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "incoming-password".into(),
+        settings: json!({
+            "endpoint": endpoint.clone(),
+            "username": "fixture-user",
+            "secretKind": "password",
+        }),
+    };
+    assert_eq!(
+        builtin.import(incoming_password, "Phone", false).await,
+        "kept-existing"
+    );
+    assert!(service.status().unwrap().uses_server_key);
+    assert_eq!(calls.password_logins.load(Ordering::SeqCst), 0);
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn jellyfin_sync_import_admin_token_mints_and_verifies_device_key() {
+    let calls = Arc::new(JellyfinAuthCalls::default());
+    let (endpoint, upstream) = serve(jellyfin_key_upstream(
+        "minted-device-key",
+        Some("admin-token"),
+        "minted-device-key",
+        "Phone",
+        calls.clone(),
+    ))
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let (store, service) = jellyfin_service(root.path());
+    let builtin = builtin_connections(store, root.path(), service.clone());
+    let item = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "admin-token".into(),
+        settings: json!({"endpoint": endpoint.clone()}),
+    };
+    assert_eq!(builtin.import(item, "Phone", false).await, "created-key");
+    let status = service.status().unwrap();
+    assert!(status.uses_server_key);
+    let status_json = serde_json::to_string(&status).unwrap();
+    assert!(!status_json.contains("admin-token"));
+    assert!(!status_json.contains("minted-device-key"));
+    assert_eq!(calls.password_logins.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.api_key_checks.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.key_requests.load(Ordering::SeqCst), 2);
+    assert!(service.sync_export().is_none());
+    assert!(builtin
+        .export()
+        .await
+        .iter()
+        .all(|item| item.provider != "jellyfin"));
+    upstream.abort();
+}
+
+#[tokio::test]
+async fn jellyfin_sync_import_rejected_key_fails_without_password_fallback() {
+    let calls = Arc::new(JellyfinAuthCalls::default());
+    let (endpoint, upstream) = serve(jellyfin_key_upstream(
+        "accepted-key",
+        None,
+        "unused-minted-key",
+        "Phone",
+        calls.clone(),
+    ))
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let (store, service) = jellyfin_service(root.path());
+    let builtin = builtin_connections(store, root.path(), service.clone());
+    let item = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "revoked-key".into(),
+        settings: json!({"endpoint": endpoint.clone()}),
+    };
+    let outcome = builtin.import(item, "Phone", false).await;
+    assert_eq!(outcome, "failed");
+    assert!(!outcome.contains("revoked-key"));
+    assert_eq!(calls.password_logins.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.key_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.api_key_checks.load(Ordering::SeqCst), 1);
+    assert!(!service.sync_has());
+    assert!(service.sync_export().is_none());
+    let status_json = serde_json::to_string(&service.status().unwrap()).unwrap();
+    assert!(!status_json.contains("revoked-key"));
     upstream.abort();
 }

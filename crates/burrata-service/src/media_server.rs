@@ -771,6 +771,15 @@ impl Service {
         item: crate::device_sync::connections::ConnItem,
     ) -> Result<(), String> {
         let endpoint = item.settings["endpoint"].as_str().ok_or("missing server")?;
+        // A Jellyfin password signs in with AuthenticateByName; a token or
+        // API key uses the verified API-key path and stays a key connection.
+        if self.protocol == Protocol::Jellyfin && !item.is_password() {
+            let username = item.settings["username"].as_str();
+            return self
+                .connect_with_key(endpoint, username, item.secret.clone())
+                .await
+                .map(|_| ());
+        }
         let username = item.settings["username"].as_str().ok_or("missing user")?;
         self.connect(endpoint, username, item.secret.clone())
             .await

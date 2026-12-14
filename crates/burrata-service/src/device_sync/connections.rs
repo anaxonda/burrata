@@ -35,6 +35,12 @@ impl Drop for ConnItem {
 }
 
 impl ConnItem {
+    /// Jellyfin items marked `secretKind: "password"` use the password login
+    /// path; any other item is an API token/key and uses the verified key path.
+    pub fn is_password(&self) -> bool {
+        self.settings["secretKind"].as_str() == Some("password")
+    }
+
     pub fn to_plain_json(&self) -> Vec<u8> {
         let value =
             json!({"provider": self.provider, "secret": self.secret, "settings": self.settings});
@@ -250,7 +256,7 @@ impl ConnectionsHost for BuiltinConnections {
                     }
                     let mut item = item;
                     let mut outcome = "copied";
-                    if item.provider == "jellyfin" && item.settings["secretKind"] != "password" {
+                    if item.provider == "jellyfin" && !item.is_password() {
                         if let Some(endpoint) = item.settings["endpoint"].as_str() {
                             match jellyfin_create_key(endpoint, &item.secret, &device).await {
                                 Ok(key) => {
