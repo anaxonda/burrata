@@ -83,7 +83,7 @@ export async function installWebPlayer(
   };
   const backend = new WebPlaybackBackend({
     stationDetails: (stationId) => http.call("get_station_details", { stationId }),
-    signStream: (trackId) => http.signStream(trackId),
+    signStream: (trackId, probe) => http.signStream(trackId, probe),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: options.preferAac ?? wantsAac(),
     ...(options.createAudio ? { createAudio: options.createAudio } : {}),

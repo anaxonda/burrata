@@ -267,8 +267,8 @@ pub(crate) async fn serve(
                     continue;
                 };
                 let Ok(local) = tcp.local_addr() else { continue };
-                let app = app
-                    .clone()
+                crate::web::tune_socket(&tcp);
+                let app = crate::web::compressed(app.clone())
                     .layer(axum::Extension(crate::web::LocalIp(local.ip())))
                     .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {

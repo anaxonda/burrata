@@ -89,6 +89,22 @@ describe("WebPlaybackBackend", () => {
     expect(snapshot.queueEntryIds![0]).toBe(snapshot.entryId);
   });
 
+  it("skips the HEAD when the signature already carries the stream info", async () => {
+    const fetchCalls: string[] = [];
+    const signStream = vi.fn(async (id: string) => ({ url: `/v1/stream/${id}?sig=s`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600, info: { transcoded: false, duration: 90, mimeType: "audio/flac" } }));
+    const audios: FakeAudio[] = [];
+    const backend = new WebPlaybackBackend({
+      signStream,
+      createAudio: () => { const audio = new FakeAudio(); audios.push(audio); return audio as unknown as HTMLAudioElement; },
+      fetch: (async (url: string, init?: RequestInit) => { fetchCalls.push(`${init?.method} ${url}`); return new Response(null, { status: 200 }); }) as unknown as typeof fetch,
+    });
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    expect(fetchCalls).toEqual([]);
+    expect(signStream).toHaveBeenCalledWith("a", { probe: true });
+    expect(audios[0].src).toBe("/v1/stream/a?sig=s");
+    expect(backend.snapshot().duration).toBe(90);
+  });
+
   it("asks for AAC when the browser cannot play Opus in WebM", async () => {
     const { backend, audios } = setup({ preferAac: true });
     await backend.command({ action: "play", tracks: [track("a")], index: 0 });
