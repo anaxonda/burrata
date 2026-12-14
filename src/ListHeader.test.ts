@@ -30,6 +30,17 @@ describe("ListHeader", () => {
 });
 
 describe("shared action list", () => {
+  it("offers Soulseek sharing in the overflow menu with the per-selection wording, only when supplied", async () => {
+    const run = vi.fn();
+    const instance = mount(SelectionBar, { target: document.body, props: { count: 2, actions: { play: () => {}, share: run }, labels: { share: "Stop sharing" }, onCancel: () => {} } });
+    document.querySelector<HTMLButtonElement>(".action-more")!.click(); await tick();
+    const item = [...document.querySelectorAll<HTMLButtonElement>('.selection-menu [role="menuitem"]')].find(b => b.textContent?.trim() === "Stop sharing")!;
+    item.click(); expect(run).toHaveBeenCalledTimes(1);
+    void unmount(instance); document.body.innerHTML = "";
+    const bare = mount(SelectionBar, { target: document.body, props: { count: 2, actions: { play: () => {} }, onCancel: () => {} } });
+    expect(document.querySelector(".action-more")).toBeNull();
+    void unmount(bare); document.body.innerHTML = "";
+  });
   it("bar shows exactly the supplied primary actions in the shared order", () => {
     const actions = Object.fromEntries(TRACK_ACTIONS.map(a => [a.id, () => {}]));
     const instance = mount(SelectionBar, { target: document.body, props: { count: 2, actions, onCancel: () => {} } });

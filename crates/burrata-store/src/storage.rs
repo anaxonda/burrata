@@ -4565,13 +4565,16 @@ impl Store {
                     "sourceOrder" | "dateAdded" | "plays" | "views" | "duration"
                 )
             });
-        let needs_cached_projection = query.is_some_and(|value| !value.trim().is_empty())
-            || sort_field.is_some_and(|field| {
-                matches!(
-                    field,
-                    "title" | "artist" | "album" | "releaseDate" | "bpm" | "key"
-                )
-            });
+        // A text query does not need the cached projection: the filter falls back to folding each
+        // listing's own metadata until the backfill reaches it. Treating a query as "projection
+        // pending" returned an empty page (total 0) for every typed search while any local file
+        // still had a stale projection, which a large Android library can keep for a long time.
+        let needs_cached_projection = sort_field.is_some_and(|field| {
+            matches!(
+                field,
+                "title" | "artist" | "album" | "releaseDate" | "bpm" | "key"
+            )
+        });
         let mut out = PagePrematerialized::default();
         #[cfg(test)]
         let profile_enabled = std::env::var_os("BURRATA_AVAILABILITY_PROFILE").is_some();
@@ -15172,6 +15175,69 @@ mod tests {
             store.get_track(&first.id).unwrap().unwrap().provenance["position"],
             17
         );
+    }
+
+    #[test]
+    fn typed_library_search_finds_tracks_while_a_local_file_projection_is_stale() {
+        let (directory, store) = db();
+        let mut alpha = track("typed-search-alpha", "");
+        alpha.title = "Interstellar theme".into();
+        let beta = track("typed-search-beta", "");
+        store.save_track(&alpha).unwrap();
+        store.save_track(&beta).unwrap();
+        let path = directory.path().join("typed-search-alpha.flac");
+        std::fs::write(&path, b"one").unwrap();
+        store
+            .save_asset(&asset(
+                "typed-search-asset",
+                &alpha,
+                &path,
+                "typed-search-hash",
+            ))
+            .unwrap();
+        // The local file's projection has not been backfilled yet.
+        let (tracks, total, _, pending) = store
+            .list_tracks_page_filtered(
+                "library",
+                None,
+                50,
+                0,
+                Some("interstellar"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        assert!(
+            !pending,
+            "a text query must not wait for the sort projection"
+        );
+        assert_eq!(total, 1);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].id, alpha.id);
+        let (_, none_total, _, _) = store
+            .list_tracks_page_filtered(
+                "library",
+                None,
+                50,
+                0,
+                Some("zzz-no-such-track"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
+        assert_eq!(none_total, 0);
     }
 
     #[test]
