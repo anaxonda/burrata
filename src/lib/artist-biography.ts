@@ -71,7 +71,7 @@ export function biographySegments(text: string, source?: string | null, entities
 
 function discogsSegments(text: string, resolved?: BiographyEntities): BiographySegment[] {
   const result: BiographySegment[] = [];
-  const tokens = /\[url(?:=([^\]\r\n]+))?\]([\s\S]*?)\[\/url\]|\[([arml])(\d+)\]|\[([arml])=([^\]\r\n]+)\]|\[\/?(?:b|i|u|s|quote)\]/gi;
+  const tokens = /\[url(?:=([^\]\r\n]+))?\]([\s\S]*?)\[\/url\]|\[([arml]|[rm]=)(\d+)\]|\[([arml])=([^\]\r\n]+)\]|\[\/?(?:b|i|u|s|quote)\]/gi;
   const entities: Record<string, [string, string]> = {a:["artist","Artist on Discogs"],r:["release","Release on Discogs"],m:["master","Release on Discogs"],l:["label","Label on Discogs"]};
   let position = 0;
   for (const match of text.matchAll(tokens)) {
@@ -81,7 +81,7 @@ function discogsSegments(text: string, resolved?: BiographyEntities): BiographyS
       const label = discogsSegments(match[2], resolved).map(segment => segment.text).join("");
       push(result, label, safeUrl(match[1] ?? label));
     } else if (match[3]) {
-      const kind = match[3].toLowerCase(), [path, fallback] = entities[kind];
+      const kind = match[3][0].toLowerCase(), [path, fallback] = entities[kind];
       const known = resolved?.[`${kind}${match[4]}`];
       const name = typeof known === "string" ? cleanDiscogsName(known) : "";
       push(result, name || fallback, `https://www.discogs.com/${path}/${match[4]}`, kind === "a" ? {artist: {provider: "discogs", id: match[4]}, ...(name ? {} : {unnamed: true as const})} : undefined);

@@ -2278,3 +2278,118 @@ fn s2_topic_credit_superset_accepts_bel_ami_and_rejects_live_namesake_missing_un
         MatchAction::Accept
     );
 }
+
+#[test]
+fn youtube_official_audio_release_caption_matches_the_recording_title() {
+    let requested = Track {
+        title: "Ο γλάρος".into(),
+        artist: "Αλίκη Βουγιουκλάκη".into(),
+        duration_seconds: Some(168.96),
+        ..Track::default()
+    };
+    let candidate = |title: String, duration: f64| Candidate {
+        provider: "youtube".into(),
+        title,
+        duration_seconds: Some(duration),
+        ..Candidate::default()
+    };
+    let caption = "Αλίκη Βουγιουκλάκη - Ο γλάρος | Official Audio Release";
+    let assessment = assess(
+        &requested,
+        &candidate(caption.into(), 167.0),
+        MatchLevel::Balanced,
+        MatchStage::Search,
+    );
+    assert_eq!(assessment.action, MatchAction::Inspect, "{assessment:?}");
+    assert_eq!(assessment.dimensions.title, Comparison::Agree);
+    assert_eq!(assessment.dimensions.artists, Comparison::Agree);
+    assert_eq!(assessment.dimensions.runtime, Comparison::Agree);
+
+    for version in ["Live", "Cover"] {
+        let conflicting = candidate(
+            format!("Αλίκη Βουγιουκλάκη - Ο γλάρος ({version}) | Official Audio Release"),
+            167.0,
+        );
+        let assessment = assess(
+            &requested,
+            &conflicting,
+            MatchLevel::Balanced,
+            MatchStage::Search,
+        );
+        assert_eq!(
+            assessment.dimensions.version,
+            Comparison::Conflict,
+            "{version}: {assessment:?}"
+        );
+        assert_ne!(
+            assessment.action,
+            MatchAction::Accept,
+            "{version}: {assessment:?}"
+        );
+    }
+
+    let conflicting_duration = candidate(caption.into(), 120.0);
+    let assessment = assess(
+        &requested,
+        &conflicting_duration,
+        MatchLevel::Balanced,
+        MatchStage::Search,
+    );
+    assert_eq!(
+        assessment.dimensions.runtime,
+        Comparison::Conflict,
+        "{assessment:?}"
+    );
+    assert_ne!(assessment.action, MatchAction::Accept, "{assessment:?}");
+
+    for tail in ["Unclassified Release", "Official Audio Release Live"] {
+        let unknown = candidate(format!("Αλίκη Βουγιουκλάκη - Ο γλάρος | {tail}"), 167.0);
+        let assessment = assess(
+            &requested,
+            &unknown,
+            MatchLevel::Balanced,
+            MatchStage::Search,
+        );
+        assert_ne!(
+            assessment.dimensions.title,
+            Comparison::Agree,
+            "{tail}: {assessment:?}"
+        );
+        assert_ne!(
+            assessment.action,
+            MatchAction::Accept,
+            "{tail}: {assessment:?}"
+        );
+    }
+}
+
+#[test]
+fn artist_first_pipe_presentation_titles_do_not_match_a_self_titled_request() {
+    let requested = Track {
+        title: "Artist".into(),
+        artist: "Artist".into(),
+        duration_seconds: Some(168.96),
+        ..Track::default()
+    };
+    for title in ["Artist | Official Video", "Artist | Official Audio Release"] {
+        let candidate = Candidate {
+            provider: "youtube".into(),
+            title: title.into(),
+            duration_seconds: Some(168.96),
+            ..Candidate::default()
+        };
+        for stage in [MatchStage::Search, MatchStage::Resolved] {
+            let assessment = assess(&requested, &candidate, MatchLevel::Balanced, stage);
+            assert_ne!(
+                assessment.dimensions.title,
+                Comparison::Agree,
+                "{stage:?} {title}: {assessment:?}"
+            );
+            assert_ne!(
+                assessment.action,
+                MatchAction::Accept,
+                "{stage:?} {title}: {assessment:?}"
+            );
+        }
+    }
+}

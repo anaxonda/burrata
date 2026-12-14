@@ -14,6 +14,12 @@ describe("biography entity resolution", () => {
     expect(hasUnresolvedDiscogsRefs("[a1] [l9]", { a1: "x", l9: "y" })).toBe(false);
     expect(hasUnresolvedDiscogsRefs("plain", null)).toBe(false);
   });
+  it("requests names for title-only master and release references", () => {
+    const biography = "[a=808] [l=123] [m=1161996] [M=3830298] [r=15703]";
+    const biographyEntities = { m1161996: "Lamomali", m3830298: "Totem", r15703: "Domina" };
+    expect(biographyResolutionId(profile({ biography }))).toBe("10");
+    expect(biographyResolutionId(profile({ biography, biographyEntities }))).toBeNull();
+  });
   it("picks the Discogs id only when something is unresolved", () => {
     expect(biographyResolutionId(profile())).toBe("10");
     expect(biographyResolutionId(profile({ biographyEntities: { a1: "x", r2: "y" } }))).toBeNull();

@@ -7854,7 +7854,10 @@ fn discogs_profile_refs(text: &str, cap: usize) -> Vec<(char, String)> {
         if bytes[index] == b'[' {
             let kind = bytes[index + 1].to_ascii_lowercase();
             if matches!(kind, b'a' | b'r' | b'm' | b'l') {
-                let start = index + 2;
+                // Master/release IDs may include '='. Artist and label names can be numeric.
+                let start = index
+                    + 2
+                    + usize::from(matches!(kind, b'm' | b'r') && bytes[index + 2] == b'=');
                 let mut end = start;
                 while end < bytes.len() && bytes[end].is_ascii_digit() {
                     end += 1;
@@ -8726,6 +8729,17 @@ mod tests {
 
     #[test]
     fn discogs_biography_refs_are_unique_ordered_and_capped() {
+        assert_eq!(
+            discogs_profile_refs(
+                "[a=Matthieu Chedid] [m=1161996] [M=3830298] [m1161996] [r=5] [a=123] [m=]",
+                12
+            ),
+            vec![
+                ('m', "1161996".into()),
+                ('m', "3830298".into()),
+                ('r', "5".into())
+            ]
+        );
         let text = "Married to [a104680] (1973), see [R5], [m7], [l9], [a104680] again, [url=x]y[/url], [a=Name], [a12x], [a].";
         assert_eq!(
             discogs_profile_refs(text, 12),

@@ -3,10 +3,10 @@ import type { ArtistProfile } from "./artist-types";
 
 type BiographyProfile = Pick<ArtistProfile, "biography" | "biographySource" | "biographyEntities" | "artist" | "sourceCoverage">;
 
-/** True when the text has Discogs ID references ([a1], [r2], [m3], [l4]) with no known name. */
+/** True when the text has Discogs ID references ([a1], [r2], [m=3], [l4]) with no known name. */
 export function hasUnresolvedDiscogsRefs(text: string, entities?: BiographyEntities | null): boolean {
-  for (const match of text.matchAll(/\[([arml])(\d+)\]/gi)) {
-    if (!entities?.[`${match[1].toLowerCase()}${match[2]}`]) return true;
+  for (const match of text.matchAll(/\[([arml]|[rm]=)(\d+)\]/gi)) {
+    if (!entities?.[`${match[1][0].toLowerCase()}${match[2]}`]) return true;
   }
   return false;
 }

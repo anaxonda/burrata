@@ -57,6 +57,17 @@ describe("artist biographies", () => {
     expect(biographySegments("[a1]", "Discogs", {a1: "Boy (3) Band"})[0]).toMatchObject({ text: "Boy (3) Band" });
   });
 
+  it("renders Discogs title-only master and release tags as direct links", () => {
+    const text = "[m=1161996] and [M=3830298], see [r=15703], by [a=808].";
+    const links = biographySegments(text, "Discogs", { m1161996: "Lamomali", m3830298: "Totem" }).filter(segment => segment.url);
+    expect(links).toEqual([
+      { text: "Lamomali", url: "https://www.discogs.com/master/1161996" },
+      { text: "Totem", url: "https://www.discogs.com/master/3830298" },
+      { text: "Release on Discogs", url: "https://www.discogs.com/release/15703" },
+      { text: "808", url: "https://www.discogs.com/search/?q=808&type=artist", artistName: "808" },
+    ]);
+  });
+
   it("targets Discogs name references in-app, stripping numeric suffixes", () => {
     const [, link] = biographySegments("not the American group, [a=The Dust Brothers].", "Discogs");
     expect(link).toEqual({ text: "The Dust Brothers", url: "https://www.discogs.com/search/?q=The+Dust+Brothers&type=artist", artistName: "The Dust Brothers" });

@@ -504,6 +504,7 @@ describe("ArtistPage", () => {
     });
     await settle();
     const control = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
+    expect(control.closest(".artist-list-controls.sticky-toolbar")?.parentElement).toBe(target.querySelector(".artist-page"));
     const scroller = target.querySelector<HTMLElement>(".artist-page")!;
     const rect = (top: number, bottom: number) => ({ x: 0, y: top, left: 0, right: 100, top, bottom, width: 100, height: bottom - top, toJSON: () => ({}) });
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -894,6 +895,11 @@ describe("ArtistPage", () => {
     result.topTracks = topTracks;
     const target = render({ initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile: async () => result });
     await settle();
+    const topTracksSection = target.querySelector('[aria-label="Artist top tracks"]')!;
+    const controls = topTracksSection.querySelector(".artist-list-controls.sticky-toolbar");
+    expect(controls?.querySelector('[aria-label="Filter artist top tracks"]')).toBeTruthy();
+    expect(topTracksSection.querySelector("h2")?.nextElementSibling).toBe(controls);
+    expect(controls?.nextElementSibling?.classList.contains("track-list-viewport")).toBe(true);
     const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort artist top tracks"]')!;
     sort.value = "duration"; sort.dispatchEvent(new Event("change", { bubbles: true }));
     const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum artist top track duration"]')!;
@@ -1579,6 +1585,9 @@ describe("ArtistPage", () => {
     rows[0].querySelector<HTMLButtonElement>(".position-slot .row-play")!.click(); await settle();
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[1], [songs[1], songs[2], songs[0]], 0);
     const search = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
+    const controls = search.closest(".artist-list-controls.sticky-toolbar");
+    expect(controls?.querySelector('[aria-label="Artist catalog search"]')).toBeTruthy();
+    expect(controls?.parentElement).toBe(target.querySelector(".artist-page"));
     search.value = "Blue Record"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(2);
     expect(target.querySelector(".shared-track-list")?.textContent).toContain("Zulu");
@@ -2356,6 +2365,262 @@ describe("artist discography ordering", () => {
    expect(target.querySelector<HTMLDetailsElement>('.artist-details')?.open).toBe(false);
    expect(target.querySelector('.top-tracks')?.nextElementSibling?.classList.contains('artist-details')).toBe(true);
    expect(bio.querySelector('.bio')?.textContent).toContain("musician.\n\nSon");
+ });
+
+ it.each([true, false])("opens a vetted biography alias or shows the candidate for selection (vetted=%s)", async (vetted) => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const chedid = {
+     ...artist("99513c45-6c2d-4a6b-a089-074360591f01", "‐M‐"),
+     nameAliases: vetted ? [{ name: "Matthieu Chedid", primary: false }] : [],
+   };
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: "Formed by [a=Matthieu Chedid].", biographySource: "Discogs" }
+     : profile(chedid));
+   const searchArtists = vi.fn(async (query: string) => ({
+     query, page: 1, pageSize: 25, hasMore: false,
+     results: query.includes('alias:"Matthieu Chedid"') ? [chedid] : [], warnings: [],
+   }));
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(searchArtists).toHaveBeenCalledWith('artist:"Matthieu Chedid" OR alias:"Matthieu Chedid"', 1);
+   if (!vetted) {
+     expect(getArtistProfile).not.toHaveBeenCalledWith(chedid.artist);
+     const candidate = target.querySelector<HTMLButtonElement>(".artist-result")!;
+     expect(candidate.textContent).toContain("‐M‐");
+     candidate.click();
+     await settle();
+   }
+   expect(getArtistProfile).toHaveBeenCalledWith(chedid.artist);
+ });
+
+ it.each([
+   ["Greek casing", "Μιχάλης", "ΜΙΧΆΛΗΣ"],
+   ["Cyrillic casing", "Даниил Трифонов", "даниил трифонов"],
+   ["Japanese", "坂本龍一", "坂本龍一"],
+   ["NFC composition", "Café", "Cafe\u0301"],
+ ])("auto-opens a biography alias using NFC/case-only exact matching (%s)", async (_label, aliasName, biographyName) => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const candidate = {
+     ...artist("alias-positive", "Different Artist"),
+     nameAliases: [{ name: aliasName, primary: false }],
+   };
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: `Formed by [a=${biographyName}].`, biographySource: "Discogs" }
+     : profile(candidate));
+   const searchArtists = vi.fn(async (search: string, page: number) => ({
+     query: search, page: 1, pageSize: 25, hasMore: false,
+     results: page === 1 && search.includes('alias:"') ? [candidate] : [], warnings: [],
+   }));
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(getArtistProfile).toHaveBeenCalledWith(candidate.artist);
+   expect(target.querySelector(".artist-result")).toBeNull();
+ });
+
+ it.each([
+   ["accent near-miss", "Aliki Vougiouklaki", "Aliki Vougiouklak"],
+   ["transliteration near-miss", "Ryūichi Sakamoto", "Ryuichi Sakamoto"],
+   ["compatibility variant", "ＡＢＣ", "ABC"],
+   ["reverse compatibility variant", "ABC", "ＡＢＣ"],
+   ["non-breaking space variant", "Foo\u00A0Bar", "Foo Bar"],
+ ])("does not auto-open a near-miss biography alias (%s)", async (_label, aliasName, biographyName) => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const candidate = {
+     ...artist("alias-near-miss", "Different Artist"),
+     nameAliases: [{ name: aliasName, primary: false }],
+   };
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: `Formed by [a=${biographyName}].`, biographySource: "Discogs" }
+     : profile(candidate));
+   const searchArtists = vi.fn(async (search: string, page: number) => ({
+     query: search, page, pageSize: 25, hasMore: false,
+     results: search.includes('alias:"') ? [candidate] : [], warnings: [],
+   }));
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(getArtistProfile).not.toHaveBeenCalledWith(candidate.artist);
+   const results = target.querySelectorAll<HTMLButtonElement>(".artist-result");
+   expect(results).toHaveLength(1);
+   expect(results[0]!.textContent).toContain("Different Artist");
+ });
+
+ it("does not auto-open a biography result when the narrowed search has warnings", async () => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const discogsExact = { ...artist("discogs-exact", "Matthieu Chedid") };
+   discogsExact.artist = { provider: "discogs", id: "99513" };
+   discogsExact.sourceUrl = "https://www.discogs.com/artist/99513";
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: "Formed by [a=Matthieu Chedid].", biographySource: "Discogs" }
+     : profile(discogsExact));
+   const searchArtists = vi.fn(async (search: string, page: number) => ({
+     query: search, page, pageSize: 25, hasMore: false,
+     results: search.includes('alias:"') ? [discogsExact] : [],
+     warnings: search.includes('alias:"') ? ["MusicBrainz artist search failed"] : [],
+   }));
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(getArtistProfile).not.toHaveBeenCalledWith(discogsExact.artist);
+   expect(target.querySelector<HTMLElement>(".notice")?.textContent).toContain("Some catalog results are unavailable.");
+   const candidate = target.querySelector<HTMLButtonElement>(".artist-result")!;
+   expect(candidate.textContent).toContain("Matthieu Chedid");
+   candidate.click();
+   await settle();
+   expect(getArtistProfile).toHaveBeenCalledWith(discogsExact.artist);
+ });
+
+ it("keeps two exact biography alias matches selectable instead of auto-opening one", async () => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const exactName = artist("alias-exact-name", "Matthieu Chedid");
+   const exactAlias = {
+     ...artist("alias-exact-alias", "Different Artist"),
+     nameAliases: [{ name: "Matthieu Chedid", primary: false }],
+   };
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: "Formed by [a=Matthieu Chedid].", biographySource: "Discogs" }
+     : profile(ref.id === exactAlias.artist.id ? exactAlias : exactName));
+   const searchArtists = vi.fn(async (search: string, page: number) => ({
+     query: search, page, pageSize: 25, hasMore: false,
+     results: search.includes('alias:"') ? [exactName, exactAlias] : [], warnings: [],
+   }));
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(getArtistProfile).not.toHaveBeenCalledWith(exactName.artist);
+   expect(getArtistProfile).not.toHaveBeenCalledWith(exactAlias.artist);
+   const candidates = [...target.querySelectorAll<HTMLButtonElement>(".artist-result")];
+   expect(candidates).toHaveLength(2);
+   expect(candidates.map(candidate => candidate.textContent)).toEqual([
+     expect.stringContaining("Matthieu Chedid"),
+     expect.stringContaining("Different Artist"),
+   ]);
+   candidates[1]!.click();
+   await settle();
+   expect(getArtistProfile).toHaveBeenCalledWith(exactAlias.artist);
+ });
+
+ it("keeps narrowed biography candidate pagination usable without loading a duplicate general page", async () => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const exact = artist("alias-paged-one", "Matthieu Chedid");
+   const others = Array.from({ length: 19 }, (_, index) => artist(`alias-other-${index}`, `Other ${index}`));
+   const next = artist("alias-paged-two", "Matthieu Chedid Page 2");
+   const narrowedQuery = 'artist:"Matthieu Chedid" OR alias:"Matthieu Chedid"';
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: "Formed by [a=Matthieu Chedid].", biographySource: "Discogs" }
+     : profile(exact));
+   const searchArtists = vi.fn(async (search: string, page: number) => {
+     if (search === narrowedQuery && page === 1) {
+       return { query: search, page: 1, pageSize: 20, hasMore: true, results: [exact, ...others], warnings: [] };
+     }
+     if (search === narrowedQuery && page === 2) {
+       return { query: search, page: 2, pageSize: 20, hasMore: false, results: [exact, next], warnings: [] };
+     }
+     return { query: search, page, pageSize: 20, hasMore: false, results: [], warnings: [] };
+   });
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(getArtistProfile).not.toHaveBeenCalledWith(exact.artist);
+   expect(searchArtists).toHaveBeenCalledTimes(1);
+   expect(searchArtists).toHaveBeenCalledWith(narrowedQuery, 1);
+   expect(searchArtists).not.toHaveBeenCalledWith("Matthieu Chedid", 1);
+   expect(target.querySelectorAll(".artist-result")).toHaveLength(20);
+   const loadMore = [...target.querySelectorAll<HTMLButtonElement>("button")]
+     .find(button => button.textContent === "Load more artists")!;
+   loadMore.click();
+   await settle();
+   expect(searchArtists).toHaveBeenCalledTimes(2);
+   expect(searchArtists).toHaveBeenLastCalledWith(narrowedQuery, 2);
+   const candidates = [...target.querySelectorAll<HTMLButtonElement>(".artist-result")];
+   expect(candidates).toHaveLength(21);
+   expect(candidates.map(candidate => candidate.textContent).join(" ")).toContain("Matthieu Chedid Page 2");
+   expect([...target.querySelectorAll<HTMLButtonElement>("button")].some(button => button.textContent === "Load more artists")).toBe(false);
+ });
+
+ it("keeps generic search fallback and pagination when the narrowed exact-name search has more pages", async () => {
+   const exact = artist("narrow-exact", "Initial Artist");
+   const generalOne = artist("general-page-one", "General One");
+   const generalTwo = artist("general-page-two", "General Two");
+   const searchArtists = vi.fn(async (search: string, page: number) => {
+     if (search === 'artist:"Initial Artist"') {
+       return { query: search, page: 1, pageSize: 20, hasMore: true, results: [exact], warnings: [] };
+     }
+     if (search === "Initial Artist" && page === 1) {
+       return { query: search, page: 1, pageSize: 20, hasMore: true, results: [generalOne], warnings: [] };
+     }
+     if (search === "Initial Artist" && page === 2) {
+       return { query: search, page: 2, pageSize: 20, hasMore: false, results: [generalTwo], warnings: [] };
+     }
+     throw new Error(`unexpected artist search ${search} page ${page}`);
+   });
+   const target = render({
+     activeTrack: {
+       id: "track-1", provider: "local", providerId: "track-1", sourceUrl: "",
+       artist: "Initial Artist", title: "Song", favorite: false, provenance: {},
+     },
+     searchArtists,
+   });
+   await settle();
+   expect(searchArtists).toHaveBeenNthCalledWith(1, 'artist:"Initial Artist"', 1);
+   expect(searchArtists).toHaveBeenNthCalledWith(2, "Initial Artist", 1);
+   expect(target.querySelector(".artist-heading")).toBeNull();
+   const initialCandidates = [...target.querySelectorAll<HTMLButtonElement>(".artist-result")];
+   expect(initialCandidates).toHaveLength(1);
+   expect(initialCandidates[0]!.textContent).toContain("General One");
+   expect(initialCandidates[0]!.textContent).not.toContain("Initial Artist");
+   const loadMore = [...target.querySelectorAll<HTMLButtonElement>("button")]
+     .find(button => button.textContent === "Load more artists")!;
+   expect(loadMore).toBeTruthy();
+   loadMore.click();
+   await settle();
+   expect(searchArtists).toHaveBeenCalledTimes(3);
+   expect(searchArtists).toHaveBeenLastCalledWith("Initial Artist", 2);
+   const candidates = [...target.querySelectorAll<HTMLButtonElement>(".artist-result")];
+   expect(candidates.map(candidate => candidate.textContent).join(" ")).toContain("General Two");
+   expect([...target.querySelectorAll<HTMLButtonElement>("button")].some(button => button.textContent === "Load more artists")).toBe(false);
+ });
+
+ it("ignores a stale biography-link completion after another search starts", async () => {
+   const lamomali = artist("lamomali", "Lamomali");
+   const stale = artist("stale-bio-exact", "Matthieu Chedid");
+   const fresh = artist("fresh-search", "Fresh Artist");
+   const narrowedQuery = 'artist:"Matthieu Chedid" OR alias:"Matthieu Chedid"';
+   let finishStale!: (value: { query: string; page: number; pageSize: number; hasMore: boolean; results: ArtistSearchResult[]; warnings: string[] }) => void;
+   const getArtistProfile = vi.fn(async (ref: ArtistRef) => ref.id === lamomali.artist.id
+     ? { ...profile(lamomali), biography: "Formed by [a=Matthieu Chedid].", biographySource: "Discogs" }
+     : profile(ref.id === stale.artist.id ? stale : fresh));
+   const searchArtists = vi.fn((search: string, page: number) => search === narrowedQuery
+     ? new Promise<{ query: string; page: number; pageSize: number; hasMore: boolean; results: ArtistSearchResult[]; warnings: string[] }>(resolve => { finishStale = resolve; })
+     : Promise.resolve({ query: search, page, pageSize: 25, hasMore: false, results: [fresh], warnings: [] }));
+   const target = render({ initialArtistRef: lamomali.artist, getArtistProfile, searchArtists });
+   await settle();
+   target.querySelector<HTMLAnchorElement>(".artist-biography .bio a")!.click();
+   await settle();
+   expect(searchArtists).toHaveBeenCalledWith(narrowedQuery, 1);
+   const input = target.querySelector<HTMLInputElement>("[aria-label='Search artist name']")!;
+   input.value = "Fresh Artist"; input.dispatchEvent(new Event("input", { bubbles: true }));
+   target.querySelector(".search")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+   await settle();
+   expect(searchArtists).toHaveBeenLastCalledWith("Fresh Artist", 1);
+   expect([...target.querySelectorAll<HTMLButtonElement>(".artist-result")].map(candidate => candidate.textContent)).toEqual([
+     expect.stringContaining("Fresh Artist"),
+   ]);
+   finishStale({ query: narrowedQuery, page: 1, pageSize: 25, hasMore: false, results: [stale], warnings: [] });
+   await settle();
+   expect(getArtistProfile).not.toHaveBeenCalledWith(stale.artist);
+   expect([...target.querySelectorAll<HTMLButtonElement>(".artist-result")].map(candidate => candidate.textContent)).toEqual([
+     expect.stringContaining("Fresh Artist"),
+   ]);
+   expect(target.querySelector(".artist-heading")).toBeNull();
  });
 
  it("switches the biography source per artist, remembers it, and links to Wikipedia", async () => {

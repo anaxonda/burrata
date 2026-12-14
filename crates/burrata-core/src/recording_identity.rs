@@ -231,7 +231,7 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
             let annotation = tags
                 .or_else(|| crate::matching::split_balanced_trailing_parenthetical(remaining))
                 .or_else(|| crate::matching::split_balanced_trailing_square_group(remaining))
-                .or_else(|| trailing_dash_presentation(remaining))
+                .or_else(|| trailing_delimited_presentation(remaining))
                 .or_else(|| trailing_dash_version(remaining))
                 .or_else(|| trailing_feature_credit(remaining));
             let Some((base, label)) = annotation else {
@@ -287,6 +287,7 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
             result.parsing_incomplete =
                 crate::matching::split_balanced_trailing_parenthetical(remaining).is_some()
                     || crate::matching::split_balanced_trailing_square_group(remaining).is_some()
+                    || trailing_delimited_presentation(remaining).is_some()
                     || trailing_dash_version(remaining).is_some()
                     || trailing_feature_credit(remaining).is_some()
                     || trailing_promotion_tags(remaining).is_some();
@@ -302,20 +303,23 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
     result
 }
 
-/// A spaced-dash presentation suffix ("Song (feat. X) - Official Video").
-/// Only the fixed presentation vocabulary qualifies, so a dash title or an
-/// edition label is never peeled here. A single word ("Audio", "Lyrics",
-/// "HD") after a dash may be the song title of an "Artist - Title" caption,
-/// so only multi-word labels are peeled.
-fn trailing_dash_presentation(value: &str) -> Option<(&str, &str)> {
-    let (base, label) = value
-        .rsplit_once(" - ")
-        .or_else(|| value.rsplit_once(" – "))
-        .or_else(|| value.rsplit_once(" — "))?;
-    (!base.trim().is_empty()
-        && label.split_whitespace().nth(1).is_some()
-        && is_presentation_label(label))
-    .then_some((base, label))
+/// Peel a complete, recognized presentation label after a spaced separator.
+/// One-word labels can also be track titles in artist/title captions. A pipe
+/// only peels after an already-delimited artist/title caption so that an
+/// artist-first caption such as "Artist | Official Video" stays literal.
+fn trailing_delimited_presentation(value: &str) -> Option<(&str, &str)> {
+    [" - ", " – ", " — ", " | "]
+        .into_iter()
+        .find_map(|separator| {
+            let (base, label) = value.rsplit_once(separator)?;
+            let pipe_has_artist_title_base =
+                separator != " | " || [" - ", " – ", " — "].iter().any(|dash| base.contains(dash));
+            (pipe_has_artist_title_base
+                && !base.trim().is_empty()
+                && label.split_whitespace().nth(1).is_some()
+                && is_presentation_label(label))
+            .then_some((base, label))
+        })
 }
 
 fn trailing_promotion_tags(value: &str) -> Option<(&str, &str)> {
@@ -974,6 +978,7 @@ fn is_known_presentation_label(normalized: &str) -> bool {
         normalized,
         "audio"
             | "official audio"
+            | "official audio release"
             | "audio oficial"
             | "official video"
             | "official music video"
@@ -1480,9 +1485,14 @@ mod tests {
             );
         }
         // A one-word label after a dash may be the title itself ("LSD - Audio").
-        assert!(trailing_dash_presentation("LSD - Audio").is_none());
-        assert!(trailing_dash_presentation("Burn - Lyrics").is_none());
-        assert!(trailing_dash_presentation("Home - Official Video").is_some());
+        assert!(trailing_delimited_presentation("LSD - Audio").is_none());
+        assert!(trailing_delimited_presentation("Burn - Lyrics").is_none());
+        assert!(trailing_delimited_presentation("Home - Official Video").is_some());
+        assert!(trailing_delimited_presentation("Artist | Official Video").is_none());
+        assert!(trailing_delimited_presentation("Artist | Official Audio Release").is_none());
+        assert!(
+            trailing_delimited_presentation("Artist - Song | Official Audio Release").is_some()
+        );
         // An import that wrapped the runtime twice keeps only the title.
         let parsed = parse_recording_text("The Light ((4:26))");
         assert_eq!(parsed.normalized_title_key.as_deref(), Some("the light"));
@@ -1523,6 +1533,40 @@ mod tests {
             canonical_version_key("Radio Edit"),
             canonical_version_key("Versión Video")
         );
+    }
+
+    #[test]
+    fn audio_release_suffix_preserves_semantic_labels_and_other_pipe_segments() {
+        let caption = "Αλίκη Βουγιουκλάκη - Ο γλάρος";
+        for version in ["Live", "Cover"] {
+            let raw = format!("{caption} ({version}) | Official Audio Release");
+            let parsed = parse_recording_text(&raw);
+            assert_eq!(parsed.title_without_recognized_annotations(), caption);
+            assert_eq!(parsed.semantic_versions().collect::<Vec<_>>(), [version]);
+        }
+
+        for tail in [
+            "Unclassified Release",
+            "Official Audio Release Live",
+            "Aliki Vougiouklaki - O glaros - Official Audio Release",
+        ] {
+            let raw = format!("{caption} | {tail}");
+            let parsed = parse_recording_text(&raw);
+            assert!(
+                parsed
+                    .title_without_recognized_annotations()
+                    .starts_with(&format!("{caption} | ")),
+                "{raw}"
+            );
+        }
+
+        for raw in ["Artist | Official Video", "Artist | Official Audio Release"] {
+            let parsed = parse_recording_text(raw);
+            assert_eq!(parsed.base_title, raw);
+            assert!(parsed.annotations.is_empty(), "{raw}");
+            assert_eq!(parsed.title_without_recognized_annotations(), raw);
+            assert_ne!(parsed.normalized_title_key.as_deref(), Some("artist"));
+        }
     }
 
     #[test]
