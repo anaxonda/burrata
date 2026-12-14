@@ -625,6 +625,7 @@ pub(crate) async fn tool(
         | "update_paired_device"
         | "get_guest_access"
         | "get_my_permissions"
+        | "rename_this_device"
         | "set_guest_access"
         | "give_guest_lasting_access" => share
             .device_sync_tool(name, &arguments)

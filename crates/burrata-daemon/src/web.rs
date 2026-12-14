@@ -875,14 +875,29 @@ impl Web {
         label: &str,
         tier: Tier,
     ) -> Result<(Device, String), String> {
-        let suffix = &Uuid::new_v4().simple().to_string()[..6];
-        let (info, token) = self.devices.create(&owner_name(label, suffix), tier)?;
+        self.mint_native_device_as(label, tier, crate::device_access::DeviceType::App)
+    }
+
+    /// Like [`Web::mint_native_device_at`], recording what kind of device paired (the app, or a
+    /// server acting as a hub). The kind comes from the pairing path, never a user agent.
+    pub fn mint_native_device_as(
+        &self,
+        label: &str,
+        tier: Tier,
+        kind: crate::device_access::DeviceType,
+    ) -> Result<(Device, String), String> {
+        let (info, token) = self
+            .devices
+            .create(&owner_name(&self.devices, label), tier)?;
+        self.devices.set_device_type(&info.id, kind)?;
         Ok((
             Device {
                 id: info.id,
                 name: info.name,
                 tier: info.tier,
                 sync_allowed: info.sync_allowed,
+                device_type: kind,
+                permissions: None,
             },
             token,
         ))
@@ -912,6 +927,8 @@ impl Web {
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: info.device_type,
+                        permissions: None,
                     },
                     token,
                     OWNER_SESSION.as_secs(),
@@ -921,16 +938,20 @@ impl Web {
                 let expires =
                     Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
                 let (info, token) = self.devices.create_expiring(
-                    &owner_name(label, suffix),
+                    &owner_name(&self.devices, label),
                     tier,
                     Some(expires),
                 )?;
+                self.devices
+                    .set_device_type(&info.id, crate::device_access::DeviceType::Browser)?;
                 Ok((
                     Device {
                         id: info.id,
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: crate::device_access::DeviceType::Browser,
+                        permissions: None,
                     },
                     token,
                     OWNER_SESSION.as_secs(),
@@ -978,6 +999,8 @@ impl Web {
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: crate::device_access::DeviceType::Browser,
+                        permissions: None,
                     },
                     token,
                     max_age,
@@ -1013,14 +1036,25 @@ fn guest_lifetime(duration: crate::guest_access::GuestDuration) -> (Option<DateT
     )
 }
 
-fn owner_name(label: &str, suffix: &str) -> String {
+/// A browser's name in the device list: the label it sent ("Firefox on Android"), with " (2)",
+/// " (3)" only when another device already has that name. Without a label, "Browser".
+fn owner_name(devices: &TokenStore, label: &str) -> String {
     let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
-    let label = label.trim();
-    if label.is_empty() {
-        format!("Browser {suffix}")
-    } else {
-        format!("{label} {suffix}")
+    let base = match label.trim() {
+        "" => "Browser",
+        text => text,
+    };
+    let taken: Vec<String> = devices
+        .list()
+        .map(|all| all.into_iter().map(|d| d.name.to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut name = base.to_owned();
+    let mut n = 2;
+    while taken.contains(&name.to_lowercase()) {
+        name = format!("{base} ({n})");
+        n += 1;
     }
+    name
 }
 
 pub fn role_of(device: &Device) -> Role {
@@ -1468,6 +1502,9 @@ async fn pair(
 struct DeviceBody {
     #[serde(default, rename = "downloadsOnly")]
     downloads_only: bool,
+    /// "app" (default) or "server": what is pairing. Never a browser: that is the web page's path.
+    #[serde(default, rename = "deviceType")]
+    device_type: Option<String>,
     code: Option<String>,
     /// No code: the caller is a device of the same Tailscale account (checked with Tailscale).
     #[serde(default)]
@@ -1581,14 +1618,27 @@ async fn pair_device(
             )
         }
     }
+    let kind = match body.device_type.as_deref() {
+        None | Some("app") => crate::device_access::DeviceType::App,
+        Some("server") => crate::device_access::DeviceType::Server,
+        Some(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "deviceType must be app or server",
+            )
+        }
+    };
     let (device, token) = match if body.downloads_only {
         state
             .web
-            .mint_native_device_at("Desktop downloads", Tier::Downloads)
+            .mint_native_device_as("Desktop downloads", Tier::Downloads, kind)
     } else {
-        state
-            .web
-            .mint_native_device(body.name.as_deref().unwrap_or("Burrata app"))
+        state.web.mint_native_device_as(
+            body.name.as_deref().unwrap_or("Burrata app"),
+            state.web.owner_tier(),
+            kind,
+        )
     } {
         Ok(minted) => minted,
         Err(message) => {
@@ -2280,6 +2330,26 @@ pub fn advertised_urls(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browsers_are_named_by_their_label_and_numbered_only_when_names_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = TokenStore::open(dir.path()).unwrap();
+        assert_eq!(
+            owner_name(&devices, "Firefox on Android"),
+            "Firefox on Android"
+        );
+        devices.create("Firefox on Android", Tier::Control).unwrap();
+        assert_eq!(
+            owner_name(&devices, "firefox on android"),
+            "firefox on android (2)"
+        );
+        assert_eq!(
+            owner_name(&devices, "Firefox on Android"),
+            "Firefox on Android (2)"
+        );
+        assert_eq!(owner_name(&devices, "  "), "Browser");
+    }
+
     struct Fake(Result<String, String>);
     #[async_trait::async_trait]
     impl crate::tailscale::TailnetIdentity for Fake {

@@ -147,12 +147,15 @@ pub trait ShareControl: Send + Sync {
     fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String>;
     /// The calling paired device asks the owner for sync access.
     fn request_device_sync(&self) -> Result<Value, String>;
+    /// The calling paired device renames itself (its own token only).
+    fn rename_self(&self, name: &str) -> Result<Value, String>;
     /// Rename one paired device and/or switch whether it may control playback.
     fn update_device(
         &self,
         id: &str,
         name: Option<&str>,
         control: Option<bool>,
+        access: Option<&Value>,
         dry_run: bool,
     ) -> Result<Value, String>;
     /// `get_guest_access`, `set_guest_access` and `give_guest_lasting_access`.
@@ -186,7 +189,11 @@ fn guest_access_tool(
                            "expiresAt": info.as_ref().and_then(|i| i.expires_at),
                            "permissions": devices.guest_permissions(&d.id)})
                 }
-                Some(d) => json!({"kind": "device", "name": d.name, "permissions": null}),
+                Some(d) => {
+                    let info = devices.list()?.into_iter().find(|i| i.id == d.id);
+                    json!({"kind": "device", "name": d.name,
+                           "permissions": info.as_ref().map(|i| device_access_json(i))})
+                }
             })
         }
         "get_guest_access" => {
@@ -297,10 +304,11 @@ fn update_device(
     id: &str,
     name: Option<&str>,
     control: Option<bool>,
+    access: Option<&Value>,
     dry_run: bool,
 ) -> Result<Value, String> {
-    if name.is_none() && control.is_none() {
-        return Err("Give a name, control, or both".into());
+    if name.is_none() && control.is_none() && access.is_none() {
+        return Err("Give a name, access, or both".into());
     }
     let target = devices
         .list()?
@@ -310,16 +318,84 @@ fn update_device(
     let own = crate::party::CALLER
         .try_with(|device| device.id == target.id)
         .unwrap_or(false);
-    if own && control.is_some() {
+    if own && (control.is_some() || access.is_some()) {
         return Err("a device cannot change its own access".into());
     }
+    let new_access = match access {
+        Some(request) => Some(requested_access(&target, request)?),
+        None => None,
+    };
     if dry_run {
         return Ok(
-            json!({"dryRun": true, "wouldSet": {"id": target.id, "name": name.unwrap_or(&target.name), "control": control}}),
+            json!({"dryRun": true, "wouldSet": {"id": target.id, "name": name.unwrap_or(&target.name), "control": control, "access": new_access}}),
         );
     }
-    let info = devices.update(&target.id, name, control)?;
-    Ok(json!({"set": {"id": info.id, "name": info.name, "tier": info.tier.as_str()}}))
+    let mut info = devices.update(&target.id, name, control)?;
+    if let Some(perms) = new_access {
+        info = devices.set_permissions(&target.id, perms)?;
+    }
+    Ok(json!({"set": {"id": info.id, "name": info.name, "access": device_access_json(&info)}}))
+}
+
+/// The switches a request asks for: `{"preset": "full"}` (everything this kind of device can hold),
+/// `{"preset": "none"}`, and/or `{"permissions": {...}}` merged over the device's current switches.
+fn requested_access(
+    target: &tokens::TokenInfo,
+    request: &Value,
+) -> Result<crate::device_access::DevicePermissions, String> {
+    use crate::device_access::{normalize, DevicePermissions};
+    let object = request
+        .as_object()
+        .ok_or("access must be an object with preset and/or permissions")?;
+    if let Some(key) = object
+        .keys()
+        .find(|k| !matches!(k.as_str(), "preset" | "permissions"))
+    {
+        return Err(format!("unknown access field {key:?}"));
+    }
+    let mut current = match object.get("preset").and_then(Value::as_str) {
+        Some("full") => DevicePermissions::full(target.device_type),
+        Some("none") => DevicePermissions::default(),
+        Some(other) => return Err(format!("unknown preset {other:?}; use full or none")),
+        None => target.permissions.clone(),
+    };
+    if let Some(changes) = object.get("permissions") {
+        let mut base = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+        let (Some(base_map), Some(change_map)) = (base.as_object_mut(), changes.as_object()) else {
+            return Err("permissions must be an object".into());
+        };
+        for (key, value) in change_map {
+            base_map.insert(key.clone(), value.clone());
+        }
+        current = serde_json::from_value(base).map_err(|e| format!("invalid permissions: {e}"))?;
+    }
+    Ok(normalize(current, target.device_type))
+}
+
+/// What the device list shows for one device's access: its kind, switches, summary and which switches exist.
+fn device_access_json(info: &tokens::TokenInfo) -> Value {
+    json!({
+        "deviceType": info.device_type.as_str(),
+        "permissions": info.permissions,
+        "summary": crate::device_access::summary(&info.permissions, info.device_type),
+        "available": crate::device_access::available(info.device_type),
+    })
+}
+
+/// `rename_this_device`: a paired device renames itself, never another. Guests cannot (their name
+/// is how they are told apart), and the new name must be free.
+fn rename_self(devices: &tokens::TokenStore, name: &str) -> Result<Value, String> {
+    let me = crate::party::CALLER
+        .try_with(|device| device.clone())
+        .map_err(|_| {
+            "Only a paired device can rename itself; the owner renames devices from the list"
+                .to_string()
+        })?;
+    if me.is_guest() || me.is_party_guest() {
+        return Err("A guest session cannot be renamed".into());
+    }
+    let info = devices.update(&me.id, Some(name), None)?;
+    Ok(json!({"renamed": {"id": info.id, "name": info.name}}))
 }
 
 /// `request_device_sync_access`: the calling device asks; the owner answers.
@@ -493,13 +569,14 @@ pub fn share_tool(
             let control_flag = object
                 .and_then(|o| o.get("control"))
                 .and_then(Value::as_bool);
+            let access = object.and_then(|o| o.get("access"));
             let dry_run = object
                 .and_then(|o| o.get("dryRun"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             control
                 .ok_or_else(|| unsupported("Paired devices"))?
-                .update_device(id, name, control_flag, dry_run)
+                .update_device(id, name, control_flag, access, dry_run)
                 .map_err(CommandError::failed)
         }
         "get_guest_access"
@@ -513,6 +590,16 @@ pub fn share_tool(
             .ok_or_else(|| unsupported("Paired devices"))?
             .request_device_sync()
             .map_err(CommandError::failed),
+        "rename_this_device" => {
+            let name = arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CommandError::invalid_argument("name is required"))?;
+            control
+                .ok_or_else(|| unsupported("Paired devices"))?
+                .rename_self(name)
+                .map_err(CommandError::failed)
+        }
         "create_share_invite" => {
             let request = parse_invite_request(arguments)?;
             control
@@ -579,6 +666,7 @@ fn client_list(devices: &[tokens::TokenInfo]) -> Vec<Value> {
                 "connected": connected,
                 "syncAllowed": d.sync_allowed,
                 "syncRequested": d.sync_requested,
+                "access": device_access_json(d),
             })
         })
         .collect()
@@ -781,12 +869,16 @@ impl ShareControl for DeviceTools {
         id: &str,
         name: Option<&str>,
         control: Option<bool>,
+        access: Option<&Value>,
         dry_run: bool,
     ) -> Result<Value, String> {
-        update_device(&self.devices, id, name, control, dry_run)
+        update_device(&self.devices, id, name, control, access, dry_run)
     }
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
         guest_access_tool(&self.devices, tool, arguments)
+    }
+    fn rename_self(&self, name: &str) -> Result<Value, String> {
+        rename_self(&self.devices, name)
     }
     fn request_device_sync(&self) -> Result<Value, String> {
         request_device_sync(&self.devices)
@@ -863,15 +955,19 @@ impl ShareControl for Inner {
         id: &str,
         name: Option<&str>,
         control: Option<bool>,
+        access: Option<&Value>,
         dry_run: bool,
     ) -> Result<Value, String> {
-        update_device(&self.devices, id, name, control, dry_run)
+        update_device(&self.devices, id, name, control, access, dry_run)
     }
 
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
         guest_access_tool(&self.devices, tool, arguments)
     }
 
+    fn rename_self(&self, name: &str) -> Result<Value, String> {
+        rename_self(&self.devices, name)
+    }
     fn request_device_sync(&self) -> Result<Value, String> {
         request_device_sync(&self.devices)
     }
@@ -1763,15 +1859,19 @@ impl ShareControl for ShareManager {
         id: &str,
         name: Option<&str>,
         control: Option<bool>,
+        access: Option<&Value>,
         dry_run: bool,
     ) -> Result<Value, String> {
-        update_device(&self.devices, id, name, control, dry_run)
+        update_device(&self.devices, id, name, control, access, dry_run)
     }
 
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
         guest_access_tool(&self.devices, tool, arguments)
     }
 
+    fn rename_self(&self, name: &str) -> Result<Value, String> {
+        rename_self(&self.devices, name)
+    }
     fn request_device_sync(&self) -> Result<Value, String> {
         request_device_sync(&self.devices)
     }

@@ -305,12 +305,15 @@ impl Handler for DaemonService {
                 | "get_my_permissions"
                 | "set_guest_access"
                 | "give_guest_lasting_access"
+                | "rename_this_device"
                 | "request_device_sync_access" => {
                     let device_tool = matches!(
                         spec.name.as_str(),
                         "request_device_sync_access"
+                            | "rename_this_device"
                             | "set_device_sync_access"
                             | "update_paired_device"
+                            | "get_my_permissions"
                             | "revoke_paired_device"
                     );
                     let control = self

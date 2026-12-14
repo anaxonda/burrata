@@ -1,5 +1,27 @@
 /** "Share on network": the desktop app's embedded Burrata server (item 73), as the UI sees it. */
+/** What a paired device may do: its kind (set when it paired), its switches and which switches exist for that kind. */
+export interface DeviceAccess {
+  deviceType: "app" | "browser" | "server";
+  summary: string;
+  permissions: {
+    library?: { mode: string };
+    editPlaylists?: { mode: string };
+    exportPlaylists?: boolean;
+    playback?: string;
+    saveToDevice?: boolean;
+    downloadOnServer?: boolean;
+    syncLibrary?: boolean;
+    syncConnections?: boolean;
+    settings?: boolean;
+    connections?: boolean;
+    delete?: boolean;
+  };
+  available: Record<"library" | "playback" | "downloads" | "syncLibrary" | "syncConnections" | "settings" | "connections" | "delete", boolean>;
+}
+
 export interface ShareClient {
+  /** What this device may do (never shown as a level). */
+  access?: DeviceAccess;
   id: string;
   name: string;
   tier: string;

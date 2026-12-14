@@ -14,6 +14,7 @@ pub mod ca;
 pub mod chain;
 pub mod credential_file;
 pub mod credential_keystore;
+pub mod device_access;
 pub mod discovery;
 pub mod dns;
 pub mod embedded;

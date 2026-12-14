@@ -31,7 +31,7 @@ Do not copy `burrata-daemon` alone to another directory: it would lose `web/`, `
 ## First setup on a headless server
 
 ```sh
-burrata-daemon token create --tier admin --name me          # a device token (see Network access)
+burrata-daemon token create --access full --name me           # a device token (see Network access)
 burrata-cli --data-dir ~/.local/share/org.burrata.daemon settings set musicDirectory=/srv/music/burrata
 ```
 
@@ -62,9 +62,9 @@ Off by default. To serve other devices, set `DATA_DIR/daemon.json` (or pass `--l
 - **Device tokens only.** The loopback discovery tokens are refused on the network listener. Mint one token per device, on the machine running the daemon:
 
   ```sh
-  burrata-daemon token create --tier control --name "kitchen tablet"     # shown once
-  burrata-daemon token create --tier read --name tv --out ~/tv.token     # written 0600
-  burrata-daemon token list                                              # name, tier, created, last used
+  burrata-daemon token create --access playback --name "kitchen tablet"  # shown once
+  burrata-daemon token create --access library --name tv --out ~/tv.token  # written 0600
+  burrata-daemon token list                                              # name, what it may do, created, last used
   burrata-daemon token revoke tv                                         # by id or name; immediate
   ```
 

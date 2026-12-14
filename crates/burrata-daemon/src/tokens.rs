@@ -13,6 +13,7 @@
 //! daemon runs it is the only writer; the CLI then goes through the daemon's
 //! loopback `/v1/tokens` routes. With no daemon running the CLI writes the
 //! file itself under the daemon's data-dir lock.
+use crate::device_access::{self, DevicePermissions, DeviceType};
 use crate::guest_access::GuestPermissions;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,32 @@ struct Record {
     /// The switches of a permissioned guest (see `crate::guest_access`); absent for older guests and devices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest: Option<GuestPermissions>,
+    /// How this device paired (app, browser or server). Absent on older records: see [`Record::kind`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_type: Option<DeviceType>,
+    /// The device's switches. Absent on older records: they are held to what their tier allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    permissions: Option<DevicePermissions>,
+}
+
+impl Record {
+    /// The kind of device. An older record carries none: a browser session always expires with
+    /// its cookie (older ones were given that deadline when the server started), so a record that
+    /// never expires was paired by an app through the native pairing path and stays an app, with
+    /// its sync link intact.
+    fn kind(&self) -> DeviceType {
+        self.device_type.unwrap_or(if self.expires_at.is_some() {
+            DeviceType::Browser
+        } else {
+            DeviceType::App
+        })
+    }
+
+    fn switches(&self) -> DevicePermissions {
+        self.permissions
+            .clone()
+            .unwrap_or_else(|| device_access::from_tier(self.tier, self.kind(), self.sync_allowed))
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -124,6 +151,12 @@ pub struct TokenInfo {
     pub sync_requested: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_permissions: Option<GuestPermissions>,
+    /// How the device paired.
+    #[serde(default)]
+    pub device_type: DeviceType,
+    /// What the device may do, as switches (older records: what their tier allowed).
+    #[serde(default)]
+    pub permissions: DevicePermissions,
 }
 
 /// Whether a device of this tier and name may ever be given sync access:
@@ -140,6 +173,9 @@ pub struct Device {
     pub tier: Tier,
     /// The owner allowed this device to sync (see [`TokenStore::set_sync`]).
     pub sync_allowed: bool,
+    pub device_type: DeviceType,
+    /// The saved switches; `None` for an older record (see [`device_access::of`]).
+    pub permissions: Option<DevicePermissions>,
 }
 
 pub(crate) fn guest_name(name: &str) -> bool {
@@ -176,6 +212,8 @@ impl From<&Record> for TokenInfo {
             sync_allowed: record.sync_allowed,
             sync_requested: record.sync_requested,
             guest_permissions: record.guest.clone(),
+            device_type: record.kind(),
+            permissions: record.switches(),
         }
     }
 }
@@ -435,6 +473,8 @@ impl TokenStore {
             sync_allowed: false,
             sync_requested: false,
             guest,
+            device_type: None,
+            permissions: None,
         };
         let info = TokenInfo::from(&record);
         state.file.version = 1;
@@ -521,6 +561,8 @@ impl TokenStore {
             name: record.name.clone(),
             tier: record.tier,
             sync_allowed: record.sync_allowed,
+            device_type: record.kind(),
+            permissions: record.permissions.clone(),
         };
         state.dirty = true;
         // The last-used time is only a convenience: write it from a background thread, so a slow disk
@@ -558,6 +600,8 @@ impl TokenStore {
             name: record.name.clone(),
             tier: record.tier,
             sync_allowed: record.sync_allowed,
+            device_type: record.kind(),
+            permissions: record.permissions.clone(),
         })
     }
 
@@ -684,6 +728,15 @@ impl TokenStore {
         if allowed && !can_hold_sync(record.tier, &record.name) {
             return Err("this device cannot be given sync access".into());
         }
+        if allowed && record.kind() == DeviceType::Browser {
+            return Err("a web browser cannot sync: it uses this library directly".into());
+        }
+        // Sync is a pair of switches in the device's record; keep them and the flag one thing.
+        let mut perms = record.switches();
+        perms.sync_library = allowed;
+        perms.sync_connections = allowed;
+        record.device_type = Some(record.kind());
+        record.permissions = Some(perms);
         record.sync_allowed = allowed;
         record.sync_requested = false;
         let info = TokenInfo::from(&*record);
@@ -749,6 +802,46 @@ impl TokenStore {
         if let Some(name) = name {
             record.name = name.to_owned();
         }
+        let info = TokenInfo::from(&*record);
+        self.persist(&mut state)?;
+        Ok(info)
+    }
+
+    /// Record how a device paired (from the pairing path, never a user agent).
+    pub fn set_device_type(&self, id: &str, kind: DeviceType) -> Result<(), String> {
+        let mut state = self.lock()?;
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such paired device")?;
+        record.device_type = Some(kind);
+        record.permissions = None;
+        self.persist(&mut state)
+    }
+
+    /// Set a device's switches. They are fitted to its kind (a browser keeps no sync switch), the
+    /// tier enforcement uses and its sync access follow from them. Guests are not changed here.
+    pub fn set_permissions(&self, id: &str, perms: DevicePermissions) -> Result<TokenInfo, String> {
+        let mut state = self.lock()?;
+        let record = state
+            .file
+            .tokens
+            .iter_mut()
+            .find(|record| record.id == id)
+            .ok_or("No such paired device")?;
+        if guest_name(&record.name) {
+            return Err("A guest session cannot be changed here".into());
+        }
+        let perms = device_access::normalize(perms, record.kind());
+        record.device_type = Some(record.kind());
+        record.tier = device_access::derive_tier(&perms);
+        record.sync_allowed = perms.syncs();
+        if !record.sync_allowed {
+            record.sync_requested = false;
+        }
+        record.permissions = Some(perms);
         let info = TokenInfo::from(&*record);
         self.persist(&mut state)?;
         Ok(info)
@@ -883,6 +976,8 @@ mod tests {
                 name: "Kitchen phone".into(),
                 tier: Tier::Control,
                 sync_allowed: false,
+                device_type: DeviceType::App,
+                permissions: None,
             })
         );
         // The file holds a hash, never the secret.

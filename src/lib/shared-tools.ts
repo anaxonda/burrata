@@ -131,6 +131,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "remove_directory_root",
   "remove_playlist_entries",
   "remove_saf_library_folder",
+  "rename_this_device",
   "request_device_sync_access",
   "resize_app_window",
   "resolve_album_import",

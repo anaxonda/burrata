@@ -19,6 +19,8 @@ export interface DeviceRow {
   syncSwitchable: boolean;
   offline: boolean;
   status: string;
+  /** What the status words mean, for a tooltip. */
+  statusTip?: string;
   /** Why the sync link is not moving, and the one-tap fix. */
   blocked?: { reason: string; fix: string | null; waiting: string };
   /** A linked Burrata server (not a sync device): the library to use, or the place downloads go. */
@@ -64,14 +66,30 @@ const norm = (name: string) => name.trim().toLowerCase();
 export const controlTier = (tier: string) => tier === "control" || tier === "manage" || tier === "admin";
 
 /** A device is "offline" when it is not connected now and its sync link, if any, reports offline. */
+export function statusTip(row: Omit<DeviceRow, "status">): string {
+  const tier = row.client?.tier;
+  const tips: string[] = [];
+  if (row.client?.access) return "Open the menu to see and change what this device may do.";
+  if (tier === "manage" || tier === "admin") tips.push("This device has full access: it can play, change the queue and change settings on this computer.");
+  else if (row.control) tips.push("This device can play, pause and change the queue on this computer.");
+  else if (row.client) tips.push("This device can see your library and what is playing, but cannot change anything.");
+  if (row.syncing) tips.push("It keeps its library and connections in step with this computer.");
+  return tips.join(" ");
+}
+
 function statusLine(row: Omit<DeviceRow, "status">): string {
   const parts: string[] = [];
   if (!row.client) parts.push("Remote");
   if (row.blocked) parts.push("Paused");
   else if (row.offline) parts.push("Offline");
   else {
+    // A device with switches shows what is switched on; an older answer falls back to the words below.
+    if (row.client?.access) {
+      parts.push(row.client.access.summary);
+      return parts.join(" · ");
+    }
     if (row.syncing) parts.push("Syncing");
-    if (row.control) parts.push("Can control this");
+    if (row.control) parts.push(row.client?.tier === "manage" || row.client?.tier === "admin" ? "Full access" : "Can play music here");
     if (!row.syncing && !row.control && row.client) parts.push(row.client.connected ? "Connected" : "Paired");
     if (!row.syncing && !row.control && !row.client) parts.push("Not syncing");
   }
@@ -105,13 +123,13 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       client,
       peer,
       syncing,
-      control: controlTier(client.tier),
-      controlSwitchable: client.tier === "read" || client.tier === "control",
-      syncSwitchable: controlTier(client.tier),
+      control: client.access ? client.access.permissions.playback === "full" : controlTier(client.tier),
+      controlSwitchable: client.access ? client.access.available.playback : client.tier === "read" || client.tier === "control",
+      syncSwitchable: client.access ? client.access.available.syncLibrary : controlTier(client.tier),
       offline: !client.connected && peer?.state === "offline",
       blocked: blockedOf(peer),
     };
-    rows.push({ ...base, status: statusLine(base) });
+    rows.push({ ...base, status: statusLine(base), statusTip: statusTip(base) });
   }
   for (const peer of sync?.peers ?? []) {
     if (used.has(norm(peer.name))) continue;
@@ -127,7 +145,7 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       offline: peer.state === "offline",
       blocked: blockedOf(peer),
     };
-    rows.push({ ...base, status: statusLine(base) });
+    rows.push({ ...base, status: statusLine(base), statusTip: statusTip(base) });
   }
   return rows;
 }
