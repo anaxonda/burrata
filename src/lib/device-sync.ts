@@ -23,6 +23,8 @@ export type SyncPeerRow = {
   blockedReason?: string | null;
   /** The one-tap fix: "turnOnSharing" makes this computer visible on the network. */
   blockedFix?: "turnOnSharing" | string | null;
+  /** A stopped link this device holds can be taken up again by naming it. */
+  canResume?: boolean;
 };
 
 export type SyncCandidate = { peer: string; name: string; reachable: boolean; hub: boolean };
@@ -75,7 +77,7 @@ export function categoriesLabel(categories: SyncCategory[]): string {
 }
 
 export function peerLine(peer: SyncPeerRow, now = Date.now()): string {
-  if (peer.state === "stopped") return "Stopped. Nothing was deleted.";
+  if (peer.state === "stopped") return `${peer.blockedReason ?? "Stopped."} Nothing was deleted.`;
   if (peer.state === "offline") return "Offline. Changes are kept and sent when it is back.";
   if (peer.syncing) {
     const { received, sent } = peer.syncing;

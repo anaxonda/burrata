@@ -42,3 +42,14 @@ describe("buildDeviceRows", () => {
     expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone \(last seen /);
   });
 });
+
+describe("a stopped link's reason", () => {
+  it("is carried on the row's peer and offers resume only when this device holds the link", async () => {
+    const { peerLine } = await import("./device-sync");
+    const peer = { peerId: "p", name: "Burrata desktop", state: "stopped", categories: [], role: "initiator", blockedReason: "Stopped: Burrata desktop stopped syncing with this device", canResume: true };
+    expect(peerLine(peer)).toContain("Burrata desktop stopped syncing");
+    const rows = buildDeviceRows([], { peers: [peer], incoming: [], outgoing: [] });
+    expect(rows[0].peer?.canResume).toBe(true);
+    expect(rows[0].syncing).toBe(false);
+  });
+});

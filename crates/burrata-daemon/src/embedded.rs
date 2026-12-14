@@ -9,6 +9,7 @@
 //! the LAN or tailnet (private, link-local, unique-local, Tailscale CGNAT),
 //! and the daemon data-dir lock is held while sharing, so a `burrata-daemon`
 //! can never serve the same directory at the same time.
+use crate::visibility::{self, VisibleOn};
 use crate::{
     chain, dns, plain_http, remote,
     remote_http::{self, RemoteState},
@@ -33,6 +34,51 @@ use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 /// Default port for "Share on network".
 pub const DEFAULT_SHARE_PORT: u16 = 8787;
 
+/// The addresses an embedded server listens on for a "Visible on" choice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listening {
+    /// The first HTTPS address (the primary listener).
+    pub primary: IpAddr,
+    /// The other chosen addresses, each with its own HTTPS listener on the same port.
+    pub extra: Vec<IpAddr>,
+    /// The local network address, when that is chosen: the only place guests may reach plain HTTP.
+    /// `None` with `plain_scoped` false: nothing is known, the old any-address behaviour.
+    pub lan: Option<IpAddr>,
+    /// `lan` is authoritative (guest HTTP on `lan` or nowhere).
+    pub plain_scoped: bool,
+}
+
+/// Resolve a "Visible on" choice against this machine's addresses. Pure.
+pub fn listening(
+    visible: VisibleOn,
+    tailscale_ip: Option<IpAddr>,
+    lan_ip: Option<IpAddr>,
+) -> Result<Listening, String> {
+    let binds = visibility::resolve(visible, None, 0, tailscale_ip, lan_ip);
+    let mut ips = binds.https.iter().map(|a| a.ip());
+    let Some(primary) = ips.next() else {
+        return if visible.local_network && !visible.tailscale {
+            // No local address found: serve on every interface, as before the choice existed.
+            Ok(Listening {
+                primary: IpAddr::from([0, 0, 0, 0]),
+                extra: Vec::new(),
+                lan: None,
+                plain_scoped: false,
+            })
+        } else if visible.tailscale {
+            Err("Tailscale has no address on this machine (is it running?)".into())
+        } else {
+            Err("turn on Tailscale or Local network".into())
+        };
+    };
+    Ok(Listening {
+        primary,
+        extra: ips.collect(),
+        lan: visible.local_network.then_some(lan_ip).flatten(),
+        plain_scoped: true,
+    })
+}
+
 pub struct EmbeddedConfig {
     /// The host's data directory (the daemon would use it as its own).
     pub data_dir: PathBuf,
@@ -53,6 +99,9 @@ pub struct EmbeddedConfig {
     /// `port`, and a conflict is an error). The bound port is reported by
     /// [`EmbeddedHost::addr`].
     pub port_search: u16,
+    /// Where to listen, as "Visible on" (see [`crate::visibility`]): one HTTPS listener per chosen
+    /// address (the Tailscale one, the local network one). `None` keeps `bind_ip`.
+    pub visible: Option<VisibleOn>,
     /// Run the plain-HTTP party guest listener (see [`crate::plain_http`]).
     pub plain_http: bool,
     /// Port tried first for it (then the following ones; 0: any free port).
@@ -72,6 +121,7 @@ impl EmbeddedConfig {
             ui_dir: None,
             lan_only: true,
             port_search: 0,
+            visible: None,
             plain_http: false,
             plain_port: plain_http::DEFAULT_PLAIN_PORT,
         }
@@ -546,6 +596,8 @@ pub(crate) struct Inner {
     bus: Arc<EventBus>,
     remote: RemoteState,
     bind_ip: IpAddr,
+    /// The "Visible on" choice this server was started with, when it was one.
+    listening: Option<Listening>,
     identity: Arc<tls::TlsIdentity>,
     plain: tokio::sync::Mutex<Plain>,
     /// What the status shows about the plain listener (readable without the
@@ -573,11 +625,27 @@ struct Plain {
 }
 
 impl Inner {
+    /// `get_server_visibility` for this embedded server.
+    async fn visibility(&self, saved: Option<VisibleOn>, guest_enabled: bool) -> Value {
+        let plain = self.plain.lock().await.addr;
+        let running = visibility_running(&self.listening, self.port, plain);
+        let guest = saved.map(|_| visibility::GuestHttp {
+            enabled: guest_enabled,
+            port: plain.map(|a| a.port()),
+        });
+        // An embedded server applies a change at once (it restarts its own listeners).
+        visibility::render(saved, guest, &running, true)
+    }
+
     /// The address guests use for the plain listener: this machine's LAN
     /// address (a bare host name does not resolve on phones). Never loopback
     /// or the unspecified address: no phone can open those, so there is then
     /// no plain link at all.
     fn plain_host(&self) -> Option<IpAddr> {
+        // A "Visible on" choice: guests reach plain HTTP on the local network address or not at all.
+        if let Some(l) = self.listening.as_ref().filter(|l| l.plain_scoped) {
+            return l.lan;
+        }
         let ip = if self.bind_ip.is_unspecified() {
             chain::primary_lan_ip()?
         } else {
@@ -628,7 +696,8 @@ impl Inner {
             return Ok(None);
         }
         let host = self.plain_host();
-        if host.is_none() && self.bind_ip.is_unspecified() {
+        let scoped = self.listening.as_ref().is_some_and(|l| l.plain_scoped);
+        if host.is_none() && (scoped || self.bind_ip.is_unspecified()) {
             // Nothing a phone could open: do not listen at all.
             self.set_plain_status(PlainStatus {
                 note: Some(
@@ -639,18 +708,24 @@ impl Inner {
             });
             return Ok(None);
         }
-        let listener =
-            match plain_http::bind_searching(self.bind_ip, preferred, 50, Some(self.port)).await {
-                Ok(listener) => listener,
-                Err(error) => {
-                    let message = format!("cannot open the guest link listener: {error}");
-                    self.set_plain_status(PlainStatus {
-                        error: Some(message.clone()),
-                        ..Default::default()
-                    });
-                    return Err(message);
-                }
-            };
+        let listener = match plain_http::bind_searching(
+            host.unwrap_or(self.bind_ip),
+            preferred,
+            50,
+            Some(self.port),
+        )
+        .await
+        {
+            Ok(listener) => listener,
+            Err(error) => {
+                let message = format!("cannot open the guest link listener: {error}");
+                self.set_plain_status(PlainStatus {
+                    error: Some(message.clone()),
+                    ..Default::default()
+                });
+                return Err(message);
+            }
+        };
         let addr = listener.local_addr().map_err(|error| error.to_string())?;
         let (stop_tx, stop_rx) = watch::channel(false);
         // Its own RemoteState view of the same devices; the session cookie
@@ -896,6 +971,8 @@ pub struct EmbeddedHost {
     pub service: Arc<DaemonService>,
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
+    /// The listeners of the other chosen addresses.
+    extra_servers: Vec<JoinHandle<()>>,
     chain_task: JoinHandle<()>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
@@ -952,8 +1029,16 @@ impl EmbeddedHost {
         let _ = self.stop.send(true);
         self.inner.stop_plain().await;
         let _ = self.server.await;
+        for server in self.extra_servers {
+            let _ = server.await;
+        }
         self.chain_task.abort();
         self.inner.devices.flush();
+    }
+
+    /// The same "Visible on" answer a headless server gives.
+    pub async fn visibility_status(&self, saved: Option<VisibleOn>, guest_enabled: bool) -> Value {
+        self.inner.visibility(saved, guest_enabled).await
     }
 }
 
@@ -1003,6 +1088,67 @@ pub(crate) async fn serve_lan(
     connections.abort_all();
 }
 
+/// Bind the second and further chosen addresses on the primary's port.
+async fn bind_extra(ips: &[IpAddr], port: u16) -> Result<Vec<TcpListener>, String> {
+    let mut listeners = Vec::new();
+    for ip in ips {
+        listeners.push(
+            TcpListener::bind(SocketAddr::new(*ip, port))
+                .await
+                .map_err(|error| format!("cannot listen on {ip}:{port}: {error}"))?,
+        );
+    }
+    Ok(listeners)
+}
+
+/// One HTTPS listener per extra address, all with the same certificate and routes.
+fn serve_extra(
+    listeners: Vec<TcpListener>,
+    app: &axum::Router,
+    acceptor: &tokio_rustls::TlsAcceptor,
+    stop: &watch::Receiver<bool>,
+    lan_only: bool,
+) -> Vec<JoinHandle<()>> {
+    listeners
+        .into_iter()
+        .map(|listener| {
+            tokio::spawn(serve_lan(
+                listener,
+                app.clone(),
+                acceptor.clone(),
+                stop.clone(),
+                lan_only,
+            ))
+        })
+        .collect()
+}
+
+/// The addresses of this machine that a "Visible on" choice picks from.
+fn machine_addresses() -> (Option<IpAddr>, Option<IpAddr>) {
+    (tailscale::own_ipv4(), visibility::local_network_ip())
+}
+
+/// What an embedded host's "Visible on" status shows: the same answer as a headless server's.
+fn visibility_running(
+    listening: &Option<Listening>,
+    port: u16,
+    plain: Option<SocketAddr>,
+) -> visibility::Running {
+    let (tailscale_ip, lan_ip) = machine_addresses();
+    let mut https = Vec::new();
+    if let Some(l) = listening {
+        https.push(SocketAddr::new(l.primary, port));
+        https.extend(l.extra.iter().map(|ip| SocketAddr::new(*ip, port)));
+    }
+    visibility::Running {
+        https,
+        guest: plain,
+        tailscale_ip,
+        lan_ip,
+        port,
+    }
+}
+
 /// Start serving `ctx` (the host's services) on `config.port`. Fails, with a
 /// message for the user, when a `burrata-daemon` owns the directory, the
 /// configuration is invalid or the port is taken.
@@ -1016,8 +1162,16 @@ pub async fn start_embedded(
     std::fs::create_dir_all(&data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     let lock = crate::lock_data_dir(&data_dir)?;
-    let listen = SocketAddr::new(config.bind_ip, config.port);
-    let network = plain_http::bind_searching(config.bind_ip, config.port, config.port_search, None)
+    let chosen = match config.visible {
+        Some(visible) => {
+            let (tailscale_ip, lan_ip) = machine_addresses();
+            Some(listening(visible, tailscale_ip, lan_ip)?)
+        }
+        None => None,
+    };
+    let bind_ip = chosen.as_ref().map_or(config.bind_ip, |l| l.primary);
+    let listen = SocketAddr::new(bind_ip, config.port);
+    let network = plain_http::bind_searching(bind_ip, config.port, config.port_search, None)
         .await
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
@@ -1030,7 +1184,12 @@ pub async fn start_embedded(
             }
         })?;
     let bound = network.local_addr().map_err(|error| error.to_string())?;
-    let listen = SocketAddr::new(config.bind_ip, bound.port());
+    let listen = SocketAddr::new(bind_ip, bound.port());
+    let extra_listeners = bind_extra(
+        chosen.as_ref().map_or(&[][..], |l| &l.extra[..]),
+        bound.port(),
+    )
+    .await?;
 
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
@@ -1056,7 +1215,15 @@ pub async fn start_embedded(
         },
         web.signer(),
     );
-    let sans = chain::lan_sans(listen, &config.tls_sans, chain::primary_lan_ip());
+    let mut sans = chain::lan_sans(listen, &config.tls_sans, chain::primary_lan_ip());
+    if let Some(l) = &chosen {
+        // The certificate must name each address the server is chosen to be reached on.
+        for ip in std::iter::once(&l.primary).chain(l.extra.iter()) {
+            if !ip.is_unspecified() && !sans.contains(&ip.to_string()) {
+                sans.push(ip.to_string());
+            }
+        }
+    }
     let identity = Arc::new(tls::load_or_create(&data_dir, sans.clone())?);
     web.set_fingerprint(identity.fingerprint.clone());
     web.set_identity(identity.clone());
@@ -1119,6 +1286,13 @@ pub async fn start_embedded(
         Arc::new(move |status| publisher.set_setup(status)),
     ));
 
+    let extra_servers = serve_extra(
+        extra_listeners,
+        &app,
+        &identity.acceptor(),
+        &stop_rx,
+        config.lan_only,
+    );
     let server = tokio::spawn(serve_lan(
         network,
         app,
@@ -1139,6 +1313,7 @@ pub async fn start_embedded(
         bus: bus_for_plain,
         remote: remote_for_plain,
         bind_ip: config.bind_ip,
+        listening: chosen.clone(),
         identity: identity.clone(),
         plain: Default::default(),
         plain_status: Default::default(),
@@ -1155,6 +1330,7 @@ pub async fn start_embedded(
         service,
         stop: stop_tx,
         server,
+        extra_servers,
         chain_task,
         _announce: announce,
         _lock: lock,
@@ -1167,6 +1343,7 @@ const SHARE_PREFERENCE: &str = "networkShare.v1";
 struct ActiveShare {
     stop: watch::Sender<bool>,
     server: JoinHandle<()>,
+    extra_servers: Vec<JoinHandle<()>>,
     chain_task: JoinHandle<()>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
@@ -1232,10 +1409,120 @@ impl ShareManager {
     }
 
     fn save(&self, enabled: bool, port: u16, acknowledged: bool) {
-        let _ = self.store.set_json_preference(
-            SHARE_PREFERENCE,
-            &json!({"enabled": enabled, "port": port, "acknowledged": acknowledged}),
-        );
+        // Keep the "Visible on" choice that lives in the same record.
+        let mut record = self.saved();
+        record["enabled"] = json!(enabled);
+        record["port"] = json!(port);
+        record["acknowledged"] = json!(acknowledged);
+        let _ = self.store.set_json_preference(SHARE_PREFERENCE, &record);
+    }
+
+    /// The saved "Visible on" choice: the local network, as Share on network always was.
+    fn visible(&self) -> VisibleOn {
+        let saved = self.saved();
+        match saved.get("visibleOn") {
+            Some(v) => serde_json::from_value(v.clone()).unwrap_or(VisibleOn {
+                tailscale: false,
+                local_network: true,
+            }),
+            None => VisibleOn {
+                tailscale: false,
+                local_network: true,
+            },
+        }
+    }
+
+    fn guest_enabled(&self) -> bool {
+        self.saved()["guestHttp"]["enabled"] != false
+    }
+
+    /// `get_server_visibility`: the same answer a headless server gives.
+    pub async fn visibility(&self) -> Value {
+        let visible = self.visible();
+        let inner = self.current.read().unwrap().clone();
+        match inner {
+            Some(inner) => inner.visibility(Some(visible), self.guest_enabled()).await,
+            None => {
+                let running = visibility_running(&None, 0, None);
+                let guest = visibility::GuestHttp {
+                    enabled: self.guest_enabled(),
+                    port: None,
+                };
+                let mut shown = visibility::render(Some(visible), Some(guest), &running, true);
+                shown["visibleOn"] = json!({"tailscale": false, "localNetwork": false});
+                shown["note"] =
+                    json!("Not visible on any network: turn on Tailscale or Local network.");
+                shown
+            }
+        }
+    }
+
+    /// `set_server_visibility` for a device with its own Share on network switch: validate, ask
+    /// for the one-time acknowledgement, save, and move the listeners now.
+    pub async fn set_visibility(&self, arguments: &Value) -> Result<Value, CommandError> {
+        let tier = crate::party::CALLER.try_with(|device| device.tier).ok();
+        let saved = self.saved();
+        let enabled_now = saved["enabled"] == true && self.current.read().unwrap().is_some();
+        let mut args = arguments.clone();
+        let object = args
+            .as_object_mut()
+            .ok_or_else(|| CommandError::invalid_argument("arguments must be an object"))?;
+        // Without a local network address there is no guest page.
+        if object.get("localNetwork") == Some(&json!(false)) && !object.contains_key("guestHttp") {
+            object.insert("guestHttp".into(), json!(false));
+        }
+        let acknowledged = saved["acknowledged"] == true
+            || object.remove("acknowledged").and_then(|v| v.as_bool()) == Some(true);
+        let current = if enabled_now {
+            self.visibility().await
+        } else {
+            let mut shown = self.visibility().await;
+            shown["visibleOn"] = json!(self.visible_when_off(&saved));
+            shown
+        };
+        let (tailscale_ip, lan_ip) = machine_addresses();
+        let running = visibility::Running {
+            https: Vec::new(),
+            guest: None,
+            tailscale_ip,
+            lan_ip,
+            port: saved["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(DEFAULT_SHARE_PORT),
+        };
+        let plan = visibility::plan(&current, &running, &args, tier)
+            .map_err(CommandError::invalid_argument)?;
+        let any = plan.visible.tailscale || plan.visible.local_network;
+        if any && !acknowledged {
+            return Err(CommandError::invalid_argument(
+                "Turning on Visible on needs acknowledged=true once",
+            ));
+        }
+        let port = running.port;
+        let mut record = self.saved();
+        record["visibleOn"] = json!({"tailscale": plan.visible.tailscale, "localNetwork": plan.visible.local_network});
+        record["guestHttp"] = json!({"enabled": plan.guest.enabled});
+        let _ = self.store.set_json_preference(SHARE_PREFERENCE, &record);
+        self.disable().await;
+        if any {
+            self.enable(port).await.map_err(CommandError::failed)?;
+            self.save(true, port, true);
+        } else {
+            self.save(false, port, acknowledged);
+        }
+        let mut result = self.visibility().await;
+        result["saved"] = json!(true);
+        result["restarting"] = json!(false);
+        result["warnings"] = json!(plan.warnings);
+        Ok(result)
+    }
+
+    /// The choice shown while sharing is off: nothing is visible.
+    fn visible_when_off(&self, saved: &Value) -> Value {
+        let _ = saved;
+        let v = self.visible();
+        json!({"tailscale": v.tailscale, "localNetwork": v.local_network})
     }
 
     /// Turn sharing back on at startup when the owner left it on.
@@ -1257,7 +1544,13 @@ impl ShareManager {
         if active.is_some() {
             return Ok(self.status());
         }
-        let listen = SocketAddr::new(IpAddr::from([0, 0, 0, 0]), port);
+        let (tailscale_ip, lan_ip) = machine_addresses();
+        let chosen = listening(self.visible(), tailscale_ip, lan_ip)?;
+        let chosen = Some(chosen);
+        let bind_ip = chosen
+            .as_ref()
+            .map_or(IpAddr::from([0, 0, 0, 0]), |l| l.primary);
+        let listen = SocketAddr::new(bind_ip, port);
         let network = TcpListener::bind(listen).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
                 format!("port {port} is already in use; choose another port")
@@ -1266,7 +1559,19 @@ impl ShareManager {
             }
         })?;
         let bound = network.local_addr().map_err(|error| error.to_string())?;
-        let sans = chain::lan_sans(listen, &self.tls_sans, chain::primary_lan_ip());
+        let extra_listeners = bind_extra(
+            chosen.as_ref().map_or(&[][..], |l| &l.extra[..]),
+            bound.port(),
+        )
+        .await?;
+        let mut sans = chain::lan_sans(listen, &self.tls_sans, chain::primary_lan_ip());
+        if let Some(l) = &chosen {
+            for ip in std::iter::once(&l.primary).chain(l.extra.iter()) {
+                if !ip.is_unspecified() && !sans.contains(&ip.to_string()) {
+                    sans.push(ip.to_string());
+                }
+            }
+        }
         let identity = Arc::new(tls::load_or_create(&self.data_dir, sans.clone())?);
         self.web.set_fingerprint(identity.fingerprint.clone());
         self.web.set_identity(identity.clone());
@@ -1313,6 +1618,8 @@ impl ShareManager {
             Arc::new(move |status| publisher.set_setup(status)),
         ));
         let (stop_tx, stop_rx) = watch::channel(false);
+        let extra_servers =
+            serve_extra(extra_listeners, &app, &identity.acceptor(), &stop_rx, true);
         let server = tokio::spawn(serve_lan(network, app, identity.acceptor(), stop_rx, true));
         let inner = Arc::new(Inner {
             web: self.web.clone(),
@@ -1326,6 +1633,7 @@ impl ShareManager {
             bus: self.bus.clone(),
             remote: self.remote_state.clone(),
             bind_ip: listen.ip(),
+            listening: chosen.clone(),
             identity: identity.clone(),
             plain: Default::default(),
             plain_status: Default::default(),
@@ -1335,6 +1643,7 @@ impl ShareManager {
         *active = Some(ActiveShare {
             stop: stop_tx,
             server,
+            extra_servers,
             chain_task,
             _announce: self.web.announce_pairing(bound.port()),
         });
@@ -1342,7 +1651,7 @@ impl ShareManager {
         // Party guests join over plain HTTP on the LAN (no certificate warning); it is on whenever sharing is.
         // A port that cannot be bound is reported in the sharing status and does not stop sharing.
         let _ = inner
-            .set_plain_http(true, plain_http::DEFAULT_PLAIN_PORT)
+            .set_plain_http(self.guest_enabled(), plain_http::DEFAULT_PLAIN_PORT)
             .await;
         Ok(self.status())
     }
@@ -1357,6 +1666,9 @@ impl ShareManager {
         if let Some(share) = taken {
             let _ = share.stop.send(true);
             let _ = share.server.await;
+            for server in share.extra_servers {
+                let _ = server.await;
+            }
             share.chain_task.abort();
             self.devices.flush();
         }
@@ -1538,5 +1850,71 @@ mod revoke_tests {
             "the token must stop working"
         );
         assert!(revoke_paired_device(&devices, &info.id, false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod listening_tests {
+    use super::*;
+
+    fn ip(text: &str) -> Option<IpAddr> {
+        Some(text.parse().unwrap())
+    }
+    const BOTH: VisibleOn = VisibleOn {
+        tailscale: true,
+        local_network: true,
+    };
+
+    #[test]
+    fn an_embedded_server_listens_on_each_chosen_address_and_nowhere_else() {
+        let both = listening(BOTH, ip("100.74.67.100"), ip("192.168.1.9")).unwrap();
+        assert_eq!(both.primary, ip("100.74.67.100").unwrap());
+        assert_eq!(both.extra, vec![ip("192.168.1.9").unwrap()]);
+        assert_eq!(both.lan, ip("192.168.1.9"));
+        let local = listening(
+            VisibleOn {
+                tailscale: false,
+                local_network: true,
+            },
+            ip("100.74.67.100"),
+            ip("192.168.1.9"),
+        )
+        .unwrap();
+        assert_eq!(
+            (local.primary, local.extra.len()),
+            (ip("192.168.1.9").unwrap(), 0)
+        );
+        // Tailscale only: the local network address is never bound and guests get no plain HTTP.
+        let tailnet = listening(
+            VisibleOn {
+                tailscale: true,
+                local_network: false,
+            },
+            ip("100.74.67.100"),
+            ip("192.168.1.9"),
+        )
+        .unwrap();
+        assert_eq!(tailnet.primary, ip("100.74.67.100").unwrap());
+        assert!(tailnet.lan.is_none() && tailnet.plain_scoped);
+    }
+
+    #[test]
+    fn without_the_chosen_address_it_says_so_or_falls_back_to_the_old_behaviour() {
+        let tailscale_only = VisibleOn {
+            tailscale: true,
+            local_network: false,
+        };
+        assert!(listening(tailscale_only, None, ip("192.168.1.9")).is_err());
+        let none = VisibleOn {
+            tailscale: false,
+            local_network: false,
+        };
+        assert!(listening(none, ip("100.1.1.1"), ip("192.168.1.9")).is_err());
+        let local_only = VisibleOn {
+            tailscale: false,
+            local_network: true,
+        };
+        let fallback = listening(local_only, None, None).unwrap();
+        assert!(fallback.primary.is_unspecified() && !fallback.plain_scoped);
     }
 }

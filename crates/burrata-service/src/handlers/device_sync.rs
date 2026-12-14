@@ -14,6 +14,7 @@ pub(super) const NAMES: &[&str] = &[
     "device_sync_peer",
     "get_device_name",
     "set_device_name",
+    "list_tailnet_servers",
 ];
 
 pub(super) fn call<'a>(
@@ -22,6 +23,9 @@ pub(super) fn call<'a>(
     a: Value,
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
+        if name == "list_tailnet_servers" {
+            return Ok(json!({"servers": crate::device_sync::tailnet_servers().await}));
+        }
         let service = ctx.device_sync.clone().ok_or_else(|| {
             CommandError::new(
                 crate::ErrorCode::Unsupported,

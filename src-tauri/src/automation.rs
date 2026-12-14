@@ -6673,6 +6673,8 @@ impl AutomationService {
             | "revoke_paired_device"
             | "set_device_sync_access"
             | "update_paired_device"
+            | "get_server_visibility"
+            | "set_server_visibility"
             | "get_guest_access"
             | "get_my_permissions"
             | "set_guest_access"

@@ -331,6 +331,16 @@ impl RemoteClient {
         Self::pair_with_access(address, fingerprint, code, name, false).await
     }
 
+    /// Pair with no code: the server accepts this device because Tailscale says it belongs to
+    /// the same account as the server (`POST /v1/pair/device` with `tailnet`).
+    pub async fn pair_tailnet(
+        address: &str,
+        fingerprint: Option<Fingerprint>,
+        name: &str,
+    ) -> Result<PairedDevice, RemoteError> {
+        Self::pair_with_access(address, fingerprint, "", name, false).await
+    }
+
     pub async fn pair_with_access(
         address: &str,
         fingerprint: Option<Fingerprint>,
@@ -340,6 +350,9 @@ impl RemoteClient {
     ) -> Result<PairedDevice, RemoteError> {
         let (http, base) = build(address, fingerprint)?;
         let mut request = json!({"code":code,"name":name});
+        if code.is_empty() {
+            request["tailnet"] = json!(true);
+        }
         if downloads_only {
             request["downloadsOnly"] = json!(true);
         }

@@ -700,3 +700,39 @@ async fn unchecking_code_free_guest_access_closes_it() {
     host.stop().await;
     source.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_embedded_server_answers_visibility_like_a_headless_one() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let mut options = config(share_dir.path());
+    options.visible = Some(burrata_daemon::visibility::VisibleOn {
+        tailscale: false,
+        local_network: true,
+    });
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), options)
+        .await
+        .unwrap();
+    let status = host
+        .visibility_status(
+            Some(burrata_daemon::visibility::VisibleOn {
+                tailscale: false,
+                local_network: true,
+            }),
+            true,
+        )
+        .await;
+    assert_eq!(status["visibleOn"]["localNetwork"], true);
+    assert_eq!(status["visibleOn"]["tailscale"], false);
+    assert_eq!(status["running"]["tailscale"], false);
+    assert!(status["running"]["listening"]
+        .as_array()
+        .is_some_and(|l| !l.is_empty()));
+    // The same shape a headless server returns.
+    for key in ["guestHttp", "available", "canRestart", "port"] {
+        assert!(status.get(key).is_some(), "{key}");
+    }
+    host.stop().await;
+    source.shutdown().await;
+}

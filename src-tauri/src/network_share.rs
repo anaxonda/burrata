@@ -15,6 +15,7 @@
 use burrata_daemon::{
     embedded::{self, EmbeddedConfig, EmbeddedHost, InviteRequest, DEFAULT_SHARE_PORT},
     plain_http::DEFAULT_PLAIN_PORT,
+    visibility::{self, VisibleOn},
     web::{Role, UiAssets},
     FileConfig,
 };
@@ -49,6 +50,9 @@ pub struct ShareConfig {
     /// The port of the plain-HTTP guest listener, chosen automatically and
     /// remembered.
     pub plain_port: u16,
+    /// Where to listen, as "Visible on" (the same choice every Burrata offers). Not saved yet:
+    /// the local network, as Share on network always was.
+    pub visible_on: Option<VisibleOn>,
 }
 
 impl Default for ShareConfig {
@@ -60,6 +64,7 @@ impl Default for ShareConfig {
             acknowledged: false,
             plain_http: true,
             plain_port: DEFAULT_PLAIN_PORT,
+            visible_on: None,
         }
     }
 }
@@ -184,6 +189,10 @@ impl ShareRuntime for NetworkShare {
         let file = FileConfig::load(&self.dir)?;
         let mut options = EmbeddedConfig::new(self.dir.clone(), config.port);
         options.port_search = if config.port_chosen { 0 } else { PORT_SEARCH };
+        options.visible = Some(config.visible_on.unwrap_or(VisibleOn {
+            tailscale: false,
+            local_network: true,
+        }));
         options.plain_http = config.plain_http;
         options.plain_port = config.plain_port;
         options.remote_manage = file.remote_manage;
@@ -277,6 +286,89 @@ impl NetworkShare {
             .apply(self, self.config(), enabled, port, acknowledged, plain_http)
             .await?;
         Ok(self.status_locked(&transition).await)
+    }
+
+    /// `get_server_visibility`: the same answer a headless server gives, for this computer.
+    pub async fn visibility(&self) -> Value {
+        let config = self.config();
+        let visible = config.visible_on.unwrap_or(VisibleOn {
+            tailscale: false,
+            local_network: true,
+        });
+        let slot = self.host.lock().await;
+        match slot.as_ref() {
+            Some(host) => {
+                host.visibility_status(Some(visible), config.plain_http)
+                    .await
+            }
+            None => {
+                let running = visibility::Running {
+                    tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
+                    lan_ip: visibility::local_network_ip(),
+                    ..Default::default()
+                };
+                let guest = visibility::GuestHttp {
+                    enabled: config.plain_http,
+                    port: None,
+                };
+                let mut shown = visibility::render(Some(visible), Some(guest), &running, true);
+                shown["visibleOn"] = json!({"tailscale": false, "localNetwork": false});
+                shown["note"] =
+                    json!("Not visible on any network: turn on Tailscale or Local network.");
+                shown
+            }
+        }
+    }
+
+    /// `set_server_visibility` here: validate with the shared rules, keep the Share on network
+    /// acknowledgement as the confirmation, save the choice and move the listeners now.
+    pub async fn set_visibility(&self, arguments: &Value) -> Result<Value, String> {
+        let mut args = arguments.clone();
+        let object = args.as_object_mut().ok_or("arguments must be an object")?;
+        if object.get("localNetwork") == Some(&json!(false)) && !object.contains_key("guestHttp") {
+            object.insert("guestHttp".into(), json!(false));
+        }
+        let acknowledged = object.remove("acknowledged").and_then(|v| v.as_bool()) == Some(true);
+        let config = self.config();
+        let mut current = self.visibility().await;
+        let was = config.visible_on.unwrap_or(VisibleOn {
+            tailscale: false,
+            local_network: true,
+        });
+        if !config.enabled {
+            // Off means nothing is visible; flags not named keep their saved value.
+            current["visibleOn"] =
+                json!({"tailscale": was.tailscale, "localNetwork": was.local_network});
+        }
+        let running = visibility::Running {
+            tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
+            lan_ip: visibility::local_network_ip(),
+            port: config.port,
+            ..Default::default()
+        };
+        let plan = visibility::plan(&current, &running, &args, None)?;
+        let any = plan.visible.tailscale || plan.visible.local_network;
+        let mut transition = self.transition.lock().await;
+        let mut next = config.clone();
+        next.visible_on = Some(plan.visible);
+        next.plain_http = plan.guest.enabled;
+        write_config(&self.dir, &next)?;
+        // A running server keeps its listeners until it is restarted.
+        self.stop().await;
+        if let Err(error) = transition
+            .apply(self, next, any, None, acknowledged, None)
+            .await
+        {
+            // Put the previous choice back so the setting and the listeners agree.
+            let _ = write_config(&self.dir, &config);
+            return Err(error);
+        }
+        drop(transition);
+        let mut result = self.visibility().await;
+        result["saved"] = json!(true);
+        result["restarting"] = json!(false);
+        result["warnings"] = json!(plan.warnings);
+        Ok(result)
     }
 
     pub async fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
@@ -490,6 +582,11 @@ pub(crate) async fn tool(
     let object = arguments.as_object().cloned().unwrap_or_default();
     match name {
         "get_network_share" => Ok(share.status().await),
+        "get_server_visibility" => Ok(share.visibility().await),
+        "set_server_visibility" => share
+            .set_visibility(&arguments)
+            .await
+            .map_err(ToolError::failed),
         "set_network_share" => {
             let enabled = object
                 .get("enabled")

@@ -14,6 +14,7 @@
   import ShareQrView from "./ShareQrView.svelte";
   import PartySection from "./PartySection.svelte";
   import PartyPanel from "./PartyPanel.svelte";
+  import ServerVisibility from "./ServerVisibility.svelte";
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
@@ -36,6 +37,13 @@
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
   let askSync = $state(false);
+  /** True when this host answers get_server_visibility: the one "Visible on" header carries the Tailscale and Local network switches. */
+  let visibilityTools = $state(false);
+  /** Servers of this Tailscale account found on the tailnet: one click, no code. */
+  let tailnet = $state<{ name: string; address: string }[]>([]);
+  /** After adding a server as a device: "Also use X for downloads / as your library?" */
+  let alsoUse = $state("");
+  let typedName = $state("");
   let askControl = $state(true);
   /** Bumped to show a fresh single-use code for the next device. */
   let round = $state(0);
@@ -350,6 +358,21 @@
     askSync = false;
     askControl = true;
     adding = true;
+    void call<{ servers: { name: string; address: string }[] }>("list_tailnet_servers").then((found) => (tailnet = found.servers ?? [])).catch(() => (tailnet = []));
+  }
+  const kindOf = { device: "device", remote: "library", download: "downloads" } as const;
+  /** Add a server of the same Tailscale account: the server asks Tailscale who this device belongs to, so no code. */
+  async function addTailnet(server: { name: string }): Promise<void> {
+    const added = await run("link_server", { kind: kindOf[role], tailnet: server.name, name: server.name }, `Could not add ${server.name}.`);
+    if (!added) return;
+    // A server added as a device may also serve as the library or the download server: ask, never assume.
+    if (role === "device") alsoUse = server.name;
+    else closeAdd();
+  }
+  async function alsoUseAs(kind: "library" | "downloads"): Promise<void> {
+    const name = alsoUse;
+    alsoUse = "";
+    await run("link_server", { kind, tailnet: name, name }, `Could not use ${name} that way.`);
   }
   function closeAdd(): void {
     adding = false;
@@ -377,10 +400,11 @@
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices and Sharing</h2>
-  <div class="setting-row">
-    <label for="network-share-toggle"><strong>This computer</strong> · {status.running ? "Visible on your network" : "Not visible on your network"}</label>
+  <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
+  {#if !visibilityTools}<div class="setting-row">
+    <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
-  </div>
+  </div>{/if}
   {#if ownName}
     <div class="setting-row own-name" data-testid="own-device-name-row">
       {#if editingName === null}
@@ -532,7 +556,7 @@
   {/if}
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
-      <span>Your server <strong>{hub.name}</strong> can keep everything in step, even when your devices are not online together.</span>
+      <span><strong>{hub.name}</strong> is in your devices. Sync through it? It keeps everything in step even when your devices are not online together.</span>
       <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
     </div>
   {/if}
@@ -626,6 +650,29 @@
           </select>
         </label>
       {/if}
+      {#if tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())).length}
+        <div class="devices-tailnet" data-testid="tailnet-servers">
+          <strong>Found on Tailscale</strong>
+          {#each tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())) as server (server.address)}
+            <span>{server.name} <button type="button" disabled={busy} onclick={() => void addTailnet(server)}>Add</button></span>
+          {/each}
+          <small>Signed in to the same Tailscale account: no code needed.</small>
+        </div>
+      {/if}
+      <div class="devices-tailnet" data-testid="tailnet-name">
+        <label>Add a Tailscale device by name
+          <input aria-label="Tailscale name" placeholder="junco" bind:value={typedName} autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <button type="button" disabled={busy || !typedName.trim()} onclick={() => { const name = typedName.trim(); typedName = ""; void addTailnet({ name }); }}>Add</button>
+      </div>
+      {#if alsoUse}
+        <div class="devices-request" role="group" aria-label="Also use this server" data-testid="also-use">
+          <span><strong>{alsoUse}</strong> was added. Also use it for:</span>
+          <button type="button" onclick={() => void alsoUseAs("downloads")}>Downloads</button>
+          <button type="button" onclick={() => void alsoUseAs("library")}>Your library</button>
+          <button type="button" onclick={() => (alsoUse = "")}>No thanks</button>
+        </div>
+      {/if}
       {#if scanAvailable()}<button type="button" data-testid="scan-qr" onclick={() => void scan()}>Scan the other device's QR code</button>{/if}
       <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} onLink={(text) => { link = text; return reviewLink(); }} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
       <label class="devices-link" data-testid="paste-link">Or paste a link (works over Tailscale or the internet)
@@ -652,6 +699,7 @@
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
+  .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-group { border: 1px solid var(--border, #444); border-radius: 10px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
   .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
   .devices-paired { border-style: dashed; }
