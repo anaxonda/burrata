@@ -652,7 +652,8 @@ mod tests {
                 "set_guest_access",
                 "start_device_sync",
                 "remove_unsorted_library_entries",
-                "import_onetagger_discogs"
+                "import_onetagger_discogs",
+                "index_folder"
             ]
         );
         let mock = Mock::default();
