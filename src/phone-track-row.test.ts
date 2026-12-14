@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error The app's TypeScript config carries no Node types; vitest runs this file in Node.
 import { readFileSync } from "node:fs";
 const read = (name: string): string => readFileSync(new URL(name, import.meta.url), "utf8");
-const css = read("./phone-layout.css");
+// Git can check this stylesheet out with CRLF on Windows.
+const css = read("./phone-layout.css").replace(/\r\n/g, "\n");
 const trackList = read("./TrackList.svelte");
 const rule = (selector: string) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter(m => m[1]!.includes(selector)).map(m => m[2]!).join("\n");
 
