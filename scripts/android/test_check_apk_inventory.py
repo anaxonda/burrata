@@ -46,19 +46,20 @@ def native_elf(align=0x4000, interp=None, with_load=True, machine=183):
         1,
         0,
         64,
-        0,
+        0xFC0,
         0,
         64,
         56,
         len(phdrs),
         64,
-        0,
+        1,
         0,
     )
     data = header + b"".join(phdrs)
     if extra:
         data = data.ljust(0x200, b"\0") + extra
-    return data
+    # Supply the LOAD file span and a real null section header for older readelf.
+    return data.ljust(0x1000, b"\0")
 
 
 class CheckApkInventory(unittest.TestCase):

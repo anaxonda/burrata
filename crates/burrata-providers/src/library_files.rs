@@ -487,9 +487,17 @@ pub(crate) fn preview_relocate_assets_with_limit(
     let mut pending_scan = Vec::new();
     let missing_asset_count = missing_assets.len();
 
+    let in_library = |path: &Path| {
+        path.strip_prefix(&new_root_canon).is_ok_and(|relative| {
+            !relative
+                .components()
+                .any(|part| is_staging_dir(part.as_os_str()))
+        })
+    };
     let candidate_audio_path = |candidate_path: &Path, asset: &LocalAsset| -> Option<String> {
         let canonical = std::fs::canonicalize(candidate_path).ok()?;
-        if !canonical.is_file()
+        if !in_library(&canonical)
+            || !canonical.is_file()
             || !burrata_core::file_identity::is_supported_import_audio(&canonical)
         {
             return None;
@@ -506,11 +514,18 @@ pub(crate) fn preview_relocate_assets_with_limit(
 
     let candidate_matches_asset =
         |candidate_path: &Path, asset: &LocalAsset, expected_size: u64| -> Option<String> {
+            if !in_library(candidate_path) {
+                return None;
+            }
             let Ok((canonical, size_bytes, hash)) = validate_relocated_audio_file(candidate_path)
             else {
                 return None;
             };
-            if size_bytes != expected_size || asset.hash.is_empty() || hash != asset.hash {
+            if !in_library(&canonical)
+                || size_bytes != expected_size
+                || asset.hash.is_empty()
+                || hash != asset.hash
+            {
                 return None;
             }
             let canonical_str = canonical.to_string_lossy().into_owned();
@@ -728,6 +743,11 @@ pub(crate) fn preview_relocate_assets_with_limit(
     })
 }
 
+fn is_staging_dir(name: &std::ffi::OsStr) -> bool {
+    name.as_encoded_bytes()
+        .eq_ignore_ascii_case(b".burrata-staging")
+}
+
 fn index_new_root_by_name(
     root: &Path,
     scan_file_limit: usize,
@@ -750,7 +770,7 @@ fn index_new_root_by_name(
             }
             let path = entry.path();
             if kind.is_dir() {
-                if depth < RELOCATE_SCAN_MAX_DEPTH {
+                if depth < RELOCATE_SCAN_MAX_DEPTH && !is_staging_dir(&entry.file_name()) {
                     stack.push((path, depth + 1));
                 }
                 continue;
@@ -1140,6 +1160,10 @@ mod tests {
         std::fs::create_dir_all(new_scan.parent().unwrap()).unwrap();
         std::fs::write(&new_scan, scan_bytes).unwrap();
         let scan_hash = burrata_core::file_identity::hash_file(&new_scan).unwrap();
+        // An identical in-flight download must not make the registered file ambiguous.
+        let in_flight = new_root.join(".burrata-staging/active/moved.flac");
+        std::fs::create_dir_all(in_flight.parent().unwrap()).unwrap();
+        std::fs::write(in_flight, scan_bytes).unwrap();
         save_real_file_asset(&store, "scan", &old_scan, scan_bytes, &scan_hash, None);
 
         // 3. Same relative path AND same byte length, DIFFERENT SHA-256 -> must NOT match (notFound)

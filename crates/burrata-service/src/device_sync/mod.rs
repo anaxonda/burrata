@@ -299,25 +299,7 @@ fn inline<T>(work: impl FnOnce() -> T) -> T {
     }
 }
 
-/// Run store work on the blocking pool. Store calls hold a SQLite connection
-/// for as long as a batch takes; on an async worker they starve the accept
-/// path of a small runtime (an Android daemon has two workers).
-async fn on_store<T, E>(
-    store: &Arc<Store>,
-    work: impl FnOnce(&Store) -> Result<T, E> + Send + 'static,
-) -> Result<T, CommandError>
-where
-    T: Send + 'static,
-    E: Into<String> + Send + 'static,
-{
-    let store = store.clone();
-    tokio::task::spawn_blocking(move || work(&store))
-        .await
-        .map_err(|e| fail(format!("store task failed: {e}")))?
-        .map_err(fail)
-}
-
-/// Gated store work keeps its owned guard inside the blocking closure. If the
+/// Run store work off the async workers and keep the gate inside the blocking closure. If the
 /// async waiter is dropped (for example by a first-sync timeout), the gate is
 /// released only when the detached store task actually finishes.
 async fn on_store_gated<T, E>(
