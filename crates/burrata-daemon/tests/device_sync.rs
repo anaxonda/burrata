@@ -2660,8 +2660,8 @@ async fn a_stopped_direct_link_is_superseded_by_membership_through_the_hub() {
     assert!(peer_field(&phone, "Desktop", "blockedReason").is_null());
 }
 
-/// A second sync request while one is running answers at once ("already syncing") instead of
-/// failing, and the running link reports how much is left to send.
+/// While an exchange runs the status shows its progress, and the `syncNow` answer is "already
+/// syncing" rather than an error; the service call itself waits for the running one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_sync_request_during_a_running_sync_is_not_an_error() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
@@ -2679,9 +2679,9 @@ async fn a_second_sync_request_during_a_running_sync_is_not_an_error() {
         service.sync_now(Some("Phone"))
     );
     for report in [a.unwrap(), b.unwrap()] {
-        let first = &report["peers"][0];
-        assert_eq!(first["ok"], true, "{report}");
+        assert_eq!(report["peers"][0]["ok"], true, "{report}");
     }
-    let status = desktop.sync().status().unwrap();
+    assert!(service.already_syncing(Some("Phone")).is_empty());
+    let status = service.status().unwrap();
     assert!(status["peers"][0].get("syncing").is_some());
 }

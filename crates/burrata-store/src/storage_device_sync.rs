@@ -2346,13 +2346,19 @@ impl Store {
         let mut held: Vec<String> = Vec::new();
         {
             let conn = self.lock_connection()?;
-            let alive: bool = conn
+            let (known, alive): (bool, bool) = conn
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1),
+                            EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
                     [pid],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(err)?;
+            if !known {
+                // The entries arrived before their playlist (a later batch carries it): keep
+                // them marked unwritten so they are built as soon as the playlist is here.
+                return Err("the playlist has not arrived yet".into());
+            }
             if !alive {
                 return Ok(());
             }
@@ -2541,6 +2547,30 @@ mod tests {
             .iter()
             .map(|o| o.listing_id.clone())
             .collect()
+    }
+
+    #[test]
+    fn entries_that_arrive_before_their_playlist_are_built_once_it_is_here() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = a.create_collection("Late playlist").unwrap().id;
+        let tracks: Vec<Track> = (0..5).map(|n| track(&format!("late{n}"))).collect();
+        for t in &tracks {
+            a.save_track(t).unwrap();
+        }
+        a.replace_playlist_entries(&pid, &tracks).unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let (playlist, rest): (Vec<_>, Vec<_>) =
+            ops.into_iter().partition(|o| o.kind == KIND_PLAYLIST);
+        // Entries (and their tracks) first, the playlist record in a later batch.
+        b.sync_apply(&rest, &all()).unwrap();
+        assert!(b.list_playlist_occurrences(&pid).unwrap().is_empty());
+        b.sync_apply(&playlist, &all()).unwrap();
+        b.sync_retry_unmaterialized().unwrap();
+        assert_eq!(entry_titles(&b, &pid).len(), 5, "no entries are lost");
     }
 
     #[test]

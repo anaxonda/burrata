@@ -2243,6 +2243,23 @@ impl DeviceSyncService {
         }
     }
 
+    /// The links an exchange is running on right now (for the one named, or any when `None`).
+    pub fn already_syncing(&self, peer: Option<&str>) -> Vec<Value> {
+        let peers = self.store.sync_peers().unwrap_or_default();
+        peers
+            .into_iter()
+            .filter(|p| {
+                peer.is_none_or(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name))
+                    && self.is_syncing(&p.peer_id)
+            })
+            .map(|p| {
+                json!({"peerId": p.peer_id, "ok": true, "alreadySyncing": true, "error": null,
+                    "note": "Already syncing with this device",
+                    "syncing": self.progress_of(&p.peer_id)})
+            })
+            .collect()
+    }
+
     fn is_syncing(&self, peer_id: &str) -> bool {
         self.progress
             .lock()
@@ -2331,15 +2348,11 @@ impl DeviceSyncService {
                     continue;
                 }
             }
-            // One exchange per link at a time: a second request says so instead of blocking.
-            if self.is_syncing(&p.peer_id) {
-                if named {
-                    reports.push(
-                        json!({"peerId": p.peer_id, "ok": true, "alreadySyncing": true,
-                        "error": null, "note": "Already syncing with this device"}),
-                    );
-                }
-                continue;
+            // One exchange per link at a time: wait for the one that is running (the
+            // `syncNow` tool answers "already syncing" at once instead, see `already_syncing`).
+            let waited = Instant::now();
+            while self.is_syncing(&p.peer_id) && waited.elapsed() < Duration::from_secs(900) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
             // For a stopped link the other end must still hold it: its "exchange" answers
             // "link is not active" when it does not.

@@ -129,9 +129,13 @@ pub(super) fn call<'a>(
                     ),
                     "forgetRemoval" => service.forget_removal(&str_arg(&a, "peer", 128)?),
                     "syncNow" => {
-                        service
-                            .sync_now(optional_str_arg(&a, "peer", 128)?.as_deref())
-                            .await
+                        let peer = optional_str_arg(&a, "peer", 128)?;
+                        // A sync is already running: say so at once instead of queueing behind it.
+                        let running = service.already_syncing(peer.as_deref());
+                        if !running.is_empty() {
+                            return Ok(json!({"peers": running}));
+                        }
+                        service.sync_now(peer.as_deref()).await
                     }
                     "setConnections" => {
                         let enabled =
