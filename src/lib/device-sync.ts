@@ -48,6 +48,7 @@ export type DeviceSyncStatus = {
   name?: string;
   hub?: boolean;
   connectionsEnabled?: boolean;
+  connectionProviders?: string[] | null;
   peers: SyncPeerRow[];
   candidates?: SyncCandidate[];
   incoming: SyncIncoming[];

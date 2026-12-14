@@ -23,6 +23,17 @@
 
   let status = $state<ShareStatus>({ running: false });
   let sync = $state<DeviceSyncStatus | null>(null);
+  const providerNames: Record<string, string> = {
+    jellyfin: "Jellyfin", navidrome: "Navidrome", spotify: "Spotify", youtube: "YouTube",
+    slskd: "Soulseek", discogs: "Discogs", lastfm: "Last.fm", acoustid: "AcoustID", lidarr: "Lidarr",
+  };
+  const receiving = $derived(sync?.connectionProviders ?? (sync?.hub ? [] : Object.keys(providerNames)));
+  function receiveProvider(provider: string, enabled: boolean) {
+    const providers = new Set(receiving);
+    if (enabled) providers.add(provider);
+    else providers.delete(provider);
+    return run("start_device_sync", { action: "useConnections", providers: [...providers] }, "Could not update sign-ins.");
+  }
   let busy = $state(false);
   let error = $state("");
   let confirming = $state(false);
@@ -646,8 +657,19 @@
         </ul>
       </details>
     {/if}
-    <p class="settings-group-hint">Sign-ins (Jellyfin, Navidrome, Spotify, YouTube and the rest) are shared with your devices automatically, sealed so only your devices can read them; a hub just relays them. A device that already has a sign-in keeps it.</p>
     <label class="devices-connections-switch"><input type="checkbox" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
+    {#if sync && !sync.hub && sync.connectionsEnabled !== false}
+      <details>
+        <summary>Receive sign-ins on this device</summary>
+        <p class="settings-group-hint">Existing sign-ins stay on this device.</p>
+        {#each Object.entries(providerNames) as [id, name]}
+          <label class="setting-row">{name}
+            <input type="checkbox" class="setting-switch" aria-label={`Receive ${name}`} checked={receiving.includes(id)}
+              disabled={busy} onchange={(event) => void receiveProvider(id, event.currentTarget.checked)} />
+          </label>
+        {/each}
+      </details>
+    {/if}
     <details data-testid="pair-advanced">
       <summary>Add by address</summary>
       <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>

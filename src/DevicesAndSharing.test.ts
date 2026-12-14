@@ -53,6 +53,17 @@ const rowOf = (target: Element, name: string) => [...target.querySelectorAll("[d
 const menuItem = (row: Element, label: string) => [...row.querySelectorAll("label, button")].find((el) => el.textContent?.includes(label))!;
 
 describe("Devices and Sharing", () => {
+  it("opts this device into Jellyfin without changing its other provider choices", async () => {
+    standard({ get_device_sync_status: () => ({ ...syncStatus, connectionProviders: ["spotify"] }), start_device_sync: () => ({}) });
+    const target = render();
+    await settle();
+    const jellyfin = target.querySelector<HTMLInputElement>('[aria-label="Receive Jellyfin"]')!;
+    expect(jellyfin.checked).toBe(false);
+    jellyfin.click();
+    await settle();
+    expect(calls).toContainEqual({ command: "start_device_sync", args: { action: "useConnections", providers: ["spotify", "jellyfin"] } });
+  });
+
   it("replaces three sections with one: this computer, Your devices, Add a device, Party, Advanced", async () => {
     standard();
     const target = render();
