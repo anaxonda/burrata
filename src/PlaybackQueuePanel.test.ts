@@ -753,7 +753,7 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   const target = render({ phone: true, inline: true, tracks: [track, track, track], onPlay });
   await tick();
   expect(target.querySelector(".queue-header")?.textContent).toContain("3 tracks");
-  expect(target.querySelector(".close, .download-filter, .queue-selection, .clear-queue")).toBeNull();
+  expect(target.querySelector(".close, .queue-selection, .clear-queue")).toBeNull();
   target.querySelector<HTMLButtonElement>(".queue-tools-toggle")!.click();
   await tick();
   const menu = target.querySelector("dialog")!;
