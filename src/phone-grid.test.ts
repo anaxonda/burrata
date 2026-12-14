@@ -54,3 +54,10 @@ describe("phone landscape layout", () => {
     expect(landscape).toContain("safe-area-inset-right");
   });
 });
+
+it("uses the current theme for phone library and playlist backgrounds", () => {
+  for (const selector of [".phone-library-home", ".phone-playlists-header"]) {
+    const rule = css.split(selector + " {")[1]?.split("}")[0];
+    expect(rule).toContain("background: var(--base)");
+  }
+});

@@ -555,7 +555,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
-.app-shell.phone .phone-playlists-header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; top: 0; background: var(--bg); z-index: 1; }
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; top: 0; background: var(--base); z-index: 1; }
 .app-shell.phone .phone-playlists-header h2 { margin: 0; font-size: 18px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { min-width: 44px; min-height: 44px; font-size: 22px; color: var(--accent); }
 .app-shell.phone .phone-playlist-row { display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--line); }
@@ -667,7 +667,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* ---- Library home: a compact list of sections, one row each (phone) --------------------------------- */
 .app-shell.phone > main { position: relative; }
-.app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: calc(44px + env(safe-area-inset-top, 0px)); overflow-y: auto; background: var(--bg, #0f1311); display: flex; flex-direction: column; padding: 4px 0; }
+.app-shell.phone .phone-library-home { position: absolute; z-index: 6; left: 0; right: 0; bottom: 0; top: calc(44px + env(safe-area-inset-top, 0px)); overflow-y: auto; background: var(--base); display: flex; flex-direction: column; padding: 4px 0; }
 .app-shell.phone .phone-library-home button { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 0 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; box-shadow: none; color: inherit; text-align: left; font-size: 16px; flex: none; }
 .app-shell.phone .phone-library-home .phone-home-icon { flex: none; width: 24px; text-align: center; color: var(--accent); font-size: 18px; }
 .app-shell.phone .phone-library-home .phone-home-name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -938,7 +938,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
     left: calc(14px + env(safe-area-inset-left, 0px));
   }
   /* Under the full-width bar the page must not show through the left column. */
-  .app-shell.phone.phone-np.seek-full::after { content: ""; position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: var(--np-seek-room); background: var(--bg, #101311); pointer-events: none; }
+  .app-shell.phone.phone-np.seek-full::after { content: ""; position: fixed; z-index: 40; left: 0; right: 0; bottom: 0; height: var(--np-seek-room); background: var(--base); pointer-events: none; }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .time { flex: 0 0 44px; width: 44px; font-size: 13px; }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek-control,
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber .seek { min-height: 48px; }
