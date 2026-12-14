@@ -132,17 +132,17 @@ fn cases() -> Vec<Case> {
         ),
         case!(
             "apply_selected_analysis",
-            json!({"kind":"asset","id":"asset-dl1","jobId":"j","fields":["artist"]}),
+            json!({"kind":"asset","id":"asset-dl1","jobId":"j","fields":["bpm"]}),
             Track
         ),
         case!(
             "get_cached_stream_media_analysis",
-            json!({"track":{"id":"local:dl1"},"provider":"local","sourceId":"dl1","durationSeconds":4.0}),
+            json!({"track":{"id":"local:dl1","provider":"local","providerId":"dl1","artist":"Fixture Artist","title":"Real Title","sourcePageUrl":null,"version":null,"album":null,"albumArtist":null,"durationSeconds":1.0,"isrc":null,"catalogNumber":null},"provider":"local","sourceId":"dl1","durationSeconds":1.0}),
             Option<WholeTrackAnalysis>
         ),
         case!(
             "search_source",
-            json!({"query":"fixture","sourceIds":["musicbrainz"]}),
+            json!({"query":"fixture","sourceIds":["local"],"kinds":["track"]}),
             crate::discovery::DiscoveryPage
         ),
         case!(
@@ -349,6 +349,30 @@ async fn shared_results_decode_into_the_desktop_structs() {
             }
             Err(error) => report.push(format!("{tool}\t(with an id) not run: {}", error.message)),
         }
+    }
+    // Results that need a network, a job or a playing track are recorded in the shared fixture file and decoded
+    // into the same structs; handlers that serialize the shared struct itself (the remote-playlist, analysis
+    // and lyrics tools) cannot omit a field the desktop reads.
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../crates/burrata-service/data/recorded-results.json"
+    ))
+    .unwrap();
+    let page = recorded["results"]["get_artist_tracks"].clone();
+    let decoded = decode::<crate::artists::ArtistTrackPage>(page.clone());
+    report.push(format!("get_artist_tracks\t(recorded) {decoded:?}"));
+    if let Err(error) = decoded {
+        offenders.push(format!("get_artist_tracks (recorded): {error}"));
+    }
+    // A page from a producer that leaves the flag out still decodes.
+    let mut without = page;
+    without
+        .as_object_mut()
+        .unwrap()
+        .remove("catalogSearchAvailable");
+    if let Err(error) = decode::<crate::artists::ArtistTrackPage>(without) {
+        offenders.push(format!(
+            "get_artist_tracks without catalogSearchAvailable: {error}"
+        ));
     }
     if let Ok(path) = std::env::var("TYPED_DECODE_REPORT") {
         std::fs::write(path, report.join("\n")).unwrap();

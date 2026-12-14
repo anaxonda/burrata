@@ -153,7 +153,13 @@ pub struct ArtistTrackPage {
     pub next_cursor: Option<String>,
     pub source: String,
     pub warnings: Vec<String>,
+    /// A page from an older or slimmer producer may leave this out; the UI reads only `false` as "no search".
+    #[serde(default = "catalog_search_available_default")]
     pub catalog_search_available: bool,
+}
+
+fn catalog_search_available_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

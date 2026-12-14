@@ -103,7 +103,7 @@ pub(super) fn call<'a>(
                             .push(format!("A recording could not be saved: {e}")),
                     }
                 }
-                json!({"artist":page.artist,"items":saved,"nextCursor":page.next_cursor,"source":page.source,"warnings":page.warnings})
+                artist_track_page_json(page, saved)
             }
             "get_artist_collaborations" => {
                 let artist = artist_arg(&a)?;
@@ -154,4 +154,40 @@ pub(super) fn call<'a>(
         };
         Ok(result)
     })
+}
+
+/// The page the app and remote clients read, with the saved (caller-scoped) items in place of the raw ones.
+/// Every field of the typed page is carried: a client decoding it into that type must not miss one.
+fn artist_track_page_json(
+    page: burrata_providers::artists::ArtistTrackPage,
+    items: Vec<Value>,
+) -> Value {
+    json!({
+        "artist": page.artist,
+        "items": items,
+        "nextCursor": page.next_cursor,
+        "source": page.source,
+        "warnings": page.warnings,
+        "catalogSearchAvailable": page.catalog_search_available,
+    })
+}
+
+#[cfg(test)]
+mod page_shape_tests {
+    use super::*;
+
+    #[test]
+    fn the_artist_track_page_carries_every_field_of_the_typed_page() {
+        let page: burrata_providers::artists::ArtistTrackPage = serde_json::from_value(json!({
+            "artist": {"provider": "musicbrainz", "id": "a1", "name": "A"},
+            "items": [], "nextCursor": null, "source": "musicbrainz", "warnings": [],
+            "catalogSearchAvailable": false
+        }))
+        .expect("fixture page");
+        let typed = serde_json::to_value(&page).unwrap();
+        let shaped = artist_track_page_json(page, Vec::new());
+        let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(keys(&shaped), keys(&typed));
+        assert_eq!(shaped["catalogSearchAvailable"], json!(false));
+    }
 }
