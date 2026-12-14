@@ -39,7 +39,7 @@ describe("buildDeviceRows", () => {
     expect(rows[0].status).toBe("Remote · Paused");
     expect(rows[0].syncing).toBe(false);
     expect(rows[0].blocked?.fix).toBe("turnOnSharing");
-    expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone \(last seen /);
+    expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone to connect · last seen /);
   });
 });
 

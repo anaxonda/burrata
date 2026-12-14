@@ -76,7 +76,7 @@
         node.style.transform = "translateY(-50%)";
         footer.style.setProperty("--share-w", `${node.offsetWidth + 6}px`);
       } else {
-        // Now Playing: no cover in the bar. Sit in the controls row, on the corner of the output button,
+        // Now Playing: no cover in the bar. Sit in the controls row, in the free space left of the transport buttons,
         // never over the lyrics, queue or track info above it.
         footer.style.removeProperty("--share-w");
         const anchor = footer.querySelector<HTMLElement>(".device-chip, .player-transport");
@@ -85,9 +85,9 @@
           return;
         }
         const box = anchor.getBoundingClientRect();
-        node.style.left = `${Math.round(box.left - bar.left + 2)}px`;
-        node.style.top = `${Math.round(box.top - bar.top + 2)}px`;
-        node.style.transform = "none";
+        node.style.left = `${Math.max(4, Math.round(box.left - bar.left - node.offsetWidth - 6))}px`;
+        node.style.top = `${Math.round(box.top - bar.top + box.height / 2)}px`;
+        node.style.transform = "translateY(-50%)";
       }
       node.style.right = "auto";
     };
@@ -116,7 +116,7 @@
 <style>
   /* On desktop the icon sits outside the footer grid, at the bar's far left, in every state (faint when off). */
   :global(.app-shell:not(.phone) footer.player) { position: relative; }
-  :global(footer.player.has-share-indicator .now-playing-open > .player-track-copy) { margin-left: var(--share-w, 0px); }
+  :global(footer.player .now-playing-open > .player-track-copy) { margin-left: var(--share-w, 0px); }
   /* In every layout the icon is out of the bar's grid flow (never its own row) and as wide as its content. */
   :global(footer.player > .share-indicator-button) { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 3; width: auto; max-width: max-content; justify-self: start; }
   .share-indicator-button { --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
