@@ -1135,7 +1135,9 @@ impl DeviceSyncService {
         for id in targets {
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
             let _ = self.store.sync_peer_stop(&id);
-            let _ = self.store.sync_set_meta(&format!("stopped-by:{id}"), "removed");
+            let _ = self
+                .store
+                .sync_set_meta(&format!("stopped-by:{id}"), "removed");
             for meta in [
                 format!("member:{id}"),
                 format!("approved:{id}"),
