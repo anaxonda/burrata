@@ -53,31 +53,3 @@ export function applyLocalTrackPage<T>(
     loadMoreDisabled: false,
   };
 }
-
-/**
- * Whether a request is a plain Library text query (default sort, no other filters). Such a query that the exact paged
- * list answers with nothing is retried through the shared `search_library` tool (ranked, paged, the same tool the
- * MCP and CLI use), so a store whose filtered list cannot match a query still finds tracks on every platform.
- */
-export function usesLibrarySearch(args: Record<string, unknown>): boolean {
-  const text = typeof args.query === "string" ? args.query.trim() : "";
-  const plain = (value: unknown, ...neutral: unknown[]) => value === undefined || value === null || value === "" || neutral.includes(value);
-  return args.view === "library" && text !== "" && args.collectionId == null
-    && plain(args.sortField, "sourceOrder") && plain(args.direction, "asc")
-    && plain(args.minDurationSeconds) && plain(args.maxDurationSeconds)
-    && plain(args.availability, "all") && plain(args.provider, "all")
-    && plain(args.addedFrom) && args.hasNote !== true;
-}
-
-export async function dispatchLocalTrackPage<T>(
-  call: <R>(command: string, args: Record<string, unknown>) => Promise<R>,
-  args: Record<string, unknown>,
-): Promise<LocalTrackPage<T>> {
-  const page = await call<LocalTrackPage<T>>("list_tracks_page", args);
-  if (!usesLibrarySearch(args) || !page || !Array.isArray(page.tracks) || page.tracks.length > 0 || page.total > 0 || page.sortPending === true) return page;
-  try {
-    const found = await call<{ items?: T[]; total?: number } | undefined>("search_library", { query: String(args.query).trim(), limit: Math.min(100, Number(args.limit) || 100), offset: args.offset });
-    if (found && Array.isArray(found.items) && found.items.length > 0) return { tracks: found.items, total: found.total ?? found.items.length, sortAvailabilityPending: false, sortAvailability: null };
-  } catch { /* keep the exact list's empty answer */ }
-  return page;
-}
