@@ -458,7 +458,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .artist-banner .portrait img { width: 100%; height: 100%; object-fit: cover; }
 .app-shell.phone .artist-banner .collection-actions { gap: 4px; margin-top: 2px; }
 .app-shell.phone .artist-banner .collection-actions > :is(button, summary) { min-height: 44px; min-width: 44px; }
-.app-shell.phone .artist-page .tabs.sticky-toolbar { top: -1.25rem; }
+/* The pinned artist tabs sit over scrolling content: keep them opaque (no fading mask) and keep the padding
+   that fills the scroller's top strip, which the generic phone chip-strip rules above would otherwise reset. */
+.app-shell.phone .artist-page .tabs.sticky-toolbar { top: -1.25rem; margin-top: -1rem; padding: calc(1.25rem + 4px) 12px 4px; -webkit-mask-image: none; mask-image: none; }
 
 /* ---- Now Playing: seek target and expanded panels -------------------------- */
 .app-shell.phone.phone-np > footer.player .player-scrubber { min-height: 48px; }
