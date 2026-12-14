@@ -2608,3 +2608,80 @@ async fn playlist_placements_converge_after_edits_deletes_and_repeated_exchanges
         shape(&junco).iter().map(|(_, o)| o.len()).sum::<usize>()
     );
 }
+
+/// Own devices join the sync group in one step once the owner has paired them: no request,
+/// accept or code round; the first sync runs and the link is active on both sides.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_freshly_paired_own_device_joins_the_group_in_one_step() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    desktop
+        .store()
+        .set_note("artist", "name:one", "One", "from the desktop", None)
+        .unwrap();
+    let joined = desktop.sync().join_group(&phone.name).await.unwrap();
+    assert_eq!(joined["state"], "active", "{joined}");
+    assert_eq!(peer_state(&desktop, "Phone"), "active");
+    assert_eq!(peer_state(&phone, "Desktop"), "active");
+    sync_all(&[&desktop, &phone]).await;
+    assert_eq!(
+        phone
+            .store()
+            .get_note("artist", "name:one")
+            .unwrap()
+            .unwrap()
+            .body,
+        "from the desktop"
+    );
+}
+
+/// An old stopped direct link to a device that is now a group member reachable through the hub
+/// is not shown as a dead peer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_direct_link_is_superseded_by_membership_through_the_hub() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    phone.sync().stop("Desktop").await.unwrap();
+    assert_eq!(peer_state(&phone, "Desktop"), "stopped");
+    desktop.pair_to(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &hub, &phone, &hub, &desktop]).await;
+    assert_eq!(peer_state(&phone, "Desktop"), "via-hub");
+    assert!(peer_field(&phone, "Desktop", "viaHubs")
+        .as_array()
+        .is_some_and(|h| h.iter().any(|n| n == "Home server")));
+    assert!(peer_field(&phone, "Desktop", "blockedReason").is_null());
+}
+
+/// While an exchange runs the status shows its progress, and the `syncNow` answer is "already
+/// syncing" rather than an error; the service call itself waits for the running one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_sync_request_during_a_running_sync_is_not_an_error() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    for n in 0..1500 {
+        desktop
+            .store()
+            .set_note("artist", &format!("name:bulk{n}"), "B", "x", None)
+            .unwrap();
+    }
+    let service = desktop.sync();
+    let (a, b) = tokio::join!(
+        service.sync_now(Some("Phone")),
+        service.sync_now(Some("Phone"))
+    );
+    for report in [a.unwrap(), b.unwrap()] {
+        assert_eq!(report["peers"][0]["ok"], true, "{report}");
+    }
+    assert!(service.already_syncing(Some("Phone")).is_empty());
+    let status = service.status().unwrap();
+    assert!(status["peers"][0].get("syncing").is_some());
+}
