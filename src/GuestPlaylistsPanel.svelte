@@ -75,7 +75,7 @@
             {#if adding}<button type="button" data-testid="guest-playlist-add" onclick={() => void addHere(list)}>Add here</button>{/if}
             <button type="button" data-testid="guest-playlist-export" onclick={() => void save(list, true)}>Export</button>
             {#if allowed.savePlaylistsOnServer}<button type="button" data-testid="guest-playlist-save" onclick={() => void save(list, false)}>Save on the host</button>{/if}
-            <button type="button" onclick={() => void remove(list)}>Delete</button>
+            <button type="button" class="danger" onclick={() => void remove(list)}>Delete</button>
           </span>
         </li>
       {/each}

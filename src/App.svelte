@@ -11637,7 +11637,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           {#if legacyChapterPlaylist && desktop()}
             <button disabled={Boolean(busy)} onclick={() => void redownloadLegacyChapters()}>Re-download missing chapters</button>
-            <button disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
+            <button class="danger" disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
           {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
