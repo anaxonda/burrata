@@ -2201,3 +2201,27 @@ async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
         started.elapsed()
     );
 }
+
+/// The owner's device name replaces the host default for peers and the party,
+/// and an empty name restores the default.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_device_name_can_be_chosen_and_reset() {
+    let n = node("Solo", false).await;
+    let svc = DeviceSyncService::new(
+        n.store(),
+        Arc::new(StoredPeerDirectory::new(n.dir.path(), n.keyring.clone())),
+        Arc::new(burrata_daemon::sync_peers::CredentialSecrets(
+            n.keyring.clone(),
+        )),
+        Arc::new(burrata_service::device_sync::connections::NoConnections),
+        "host-default",
+        false,
+    );
+    assert_eq!(svc.device_name(), "host-default");
+    let view = svc.set_device_name("  Lena's laptop ").unwrap();
+    assert_eq!(view["name"], "Lena's laptop");
+    assert_eq!(view["custom"], true);
+    assert_eq!(svc.device_name_view()["default"], "host-default");
+    assert!(svc.set_device_name(&"x".repeat(65)).is_err());
+    assert_eq!(svc.set_device_name("").unwrap()["name"], "host-default");
+}

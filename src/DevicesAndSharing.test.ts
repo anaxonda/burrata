@@ -98,6 +98,28 @@ describe("Devices and Sharing", () => {
     expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "1", allowed: false });
   });
 
+  it("renames THIS device inline through set_device_name", async () => {
+    let name = "studio-pc";
+    standard({
+      get_device_name: () => ({ name, default: "studio-pc", custom: name !== "studio-pc" }),
+      set_device_name: (args) => { name = String(args?.name); return {}; },
+    });
+    const target = render();
+    await settle();
+    expect(text(target.querySelector("[data-testid=own-device-name]"))).toBe("studio-pc");
+    click(target.querySelector("[data-testid=own-name-edit]"));
+    await tick();
+    const input = target.querySelector("[data-testid=own-name-input]") as HTMLInputElement;
+    expect(input.placeholder).toBe("studio-pc");
+    input.value = "Lena's laptop";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    (input.closest("form") as HTMLFormElement).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(calls).toContainEqual({ command: "set_device_name", args: { name: "Lena's laptop" } });
+    expect(text(target.querySelector("[data-testid=own-device-name]"))).toBe("Lena's laptop");
+    expect(target.querySelector("[data-testid=own-name-input]")).toBeNull();
+  });
+
   it("renames a device through the shared tool", async () => {
     standard();
     const target = render();

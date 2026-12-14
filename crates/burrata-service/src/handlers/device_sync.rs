@@ -12,6 +12,8 @@ pub(super) const NAMES: &[&str] = &[
     "get_device_sync_status",
     "stop_device_sync",
     "device_sync_peer",
+    "get_device_name",
+    "set_device_name",
 ];
 
 pub(super) fn call<'a>(
@@ -28,6 +30,16 @@ pub(super) fn call<'a>(
         })?;
         match name {
             "device_sync_peer" => service.handle_peer(a).await,
+            "get_device_name" => Ok(service.device_name_view()),
+            "set_device_name" => {
+                service.set_device_name(&str_arg(&a, "name", 64).or_else(|_| {
+                    // An empty name is allowed: it restores the default.
+                    match a.get("name").and_then(Value::as_str) {
+                        Some("") => Ok(String::new()),
+                        _ => Err(CommandError::invalid_argument("name must be text")),
+                    }
+                })?)
+            }
             "get_device_sync_status" => {
                 let mut status = service.status_for(service.caller_is_local())?;
                 status["candidates"] = json!(service.candidates().await);

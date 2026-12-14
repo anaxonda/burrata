@@ -77,6 +77,8 @@ export const EXACT_TOOLS = [
   "import_saf_library_folder",
   "remove_saf_library_folder",
   "get_device_sync_status",
+  "get_device_name",
+  "set_device_name",
   "start_device_sync",
   "stop_device_sync",
   "get_playback_snapshot",

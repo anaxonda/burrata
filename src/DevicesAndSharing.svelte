@@ -85,6 +85,11 @@
     } catch {
       sync = null;
     }
+    try {
+      ownName = await call<{ name: string; default: string; custom: boolean }>("get_device_name");
+    } catch {
+      ownName = null;
+    }
     if (hasServers) {
       remote = await call<RemoteStatus>("remote_status").catch(() => ({ paired: false, enabled: false }));
       if (hasDownloadServer) download = await linkCall<RemoteStatus>("status").catch(() => ({ paired: false, enabled: false }));
@@ -197,6 +202,14 @@
   }
   const setControl = (row: DeviceRow, on: boolean) =>
     row.client && run("update_paired_device", { deviceId: row.client.id, control: on }, "Could not change what this device can do.");
+
+  /** This device's own name (what linked devices and party guests see), editable in place. */
+  let ownName = $state<{ name: string; default: string; custom: boolean } | null>(null);
+  let editingName = $state<string | null>(null);
+  async function saveOwnName(): Promise<void> {
+    if (editingName === null) return;
+    if (await run("set_device_name", { name: editingName }, "Could not rename this device.")) editingName = null;
+  }
 
   async function rename(): Promise<void> {
     const target = renaming;
@@ -349,6 +362,20 @@
     <label for="network-share-toggle"><strong>This computer</strong> · {status.running ? "Visible on your network" : "Not visible on your network"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
   </div>
+  {#if ownName}
+    <div class="setting-row own-name" data-testid="own-device-name-row">
+      {#if editingName === null}
+        <span>Name: <strong data-testid="own-device-name">{ownName.name}</strong></span>
+        <button type="button" aria-label="Rename this device" data-testid="own-name-edit" onclick={() => (editingName = ownName?.name ?? "")}>✎</button>
+      {:else}
+        <form class="devices-rename" onsubmit={(event) => { event.preventDefault(); void saveOwnName(); }}>
+          <input aria-label="This device's name" data-testid="own-name-input" maxlength="64" placeholder={ownName.default} bind:value={editingName} />
+          <button type="submit" disabled={busy}>Save</button>
+          <button type="button" onclick={() => (editingName = null)}>Cancel</button>
+        </form>
+      {/if}
+    </div>
+  {/if}
   {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
