@@ -44,7 +44,7 @@ describe("shared action list", () => {
 
 import { readFileSync, readdirSync } from "node:fs";
 describe("every list uses the shared header", () => {
-  const dir = new URL(".", import.meta.url).pathname;
+  const dir = `${process.cwd()}/src/`;
   it("no list renders the old ListFilter field", () => {
     for (const file of readdirSync(dir).filter(name => name.endsWith(".svelte") && name !== "ListFilter.svelte")) {
       expect(readFileSync(dir + file, "utf8"), file).not.toContain("<ListFilter");

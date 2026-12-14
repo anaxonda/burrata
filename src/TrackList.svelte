@@ -397,9 +397,9 @@
       const index = Number(row.dataset.trackIndex);
       const track = tracks[index];
       if (!track || !Number.isInteger(index)) return;
-      // Shift/Ctrl/Cmd+click is a mouse gesture at any width: it starts selecting instead of playing.
+      // Shift/Ctrl/Cmd+click is a mouse gesture at any width: it starts selecting (in selectWithModifiers) instead of playing.
       if (phoneRows && !showSelection && onAddSelectedToPlaylist && (event.shiftKey || event.ctrlKey || event.metaKey)) {
-        selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); return;
+        return; // the row's own click handler (selectWithModifiers) starts the selection; do not play or toggle it twice
       }
       if (phoneRows && !showSelection && !(showUpcomingAvailability && isUpcomingYouTubeUpload(track))) { onPlay?.(track, tracks, index); return; }
       onRowSelect?.(track, event, index);
@@ -481,6 +481,37 @@
       endPhoneSel();
     } finally { phoneSelBusy = false; }
   }
+  /** The phone selection bar draws from the same action list as the wide bar. */
+  const phoneActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    if (onPlay) actions.play = () => phoneSelRun("play");
+    if (onNext) actions.next = () => phoneSelRun("next");
+    if (onQueue || onQueueSelected) actions.queue = () => phoneSelRun("queue");
+    if (onSelectionAction || onAddSelectedToPlaylist) actions.playlist = () => phoneSelRun("playlist");
+    if (onFavorite || onSelectionAction) actions.like = () => phoneSelRun("like");
+    if (onSelectionAction) actions.download = () => phoneSelRun("download");
+    if (onSelectionAction && (onSwipeRemove || onRemoveSelected)) actions.remove = () => phoneSelRun("remove");
+    actions.selectAll = () => { phoneSel = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); };
+    actions.invert = () => { const all = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); const chosen = new Set((phoneSel ?? []).map(item => item.key)); const next = all.filter(item => !chosen.has(item.key)); phoneSel = next.length ? next : null; };
+    return actions;
+  });
+  /** Controlled lists (the parent owns the selection): the same bar, acting on the tracks whose ids are selected. */
+  const controlledActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    const picked = () => tracks.filter(track => selectedTrackIds.includes(track.id));
+    if (onPlay) actions.play = () => { const sel = picked(); if (sel.length) return onPlay(sel[0]!, sel, 0); };
+    if (onNext) actions.next = () => eachSelected(onNext, picked().reverse());
+    if (onQueueSelected) actions.queue = () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); };
+    else if (onQueue) actions.queue = () => eachSelected(onQueue, picked());
+    if (onSelectionAction) {
+      actions.playlist = () => onSelectionAction("playlist", picked());
+      actions.like = () => onSelectionAction("like", picked());
+      actions.download = () => onSelectionAction("download", picked());
+      if (onSwipeRemove || onRemoveSelected) actions.remove = () => onRemoveSelected ? onRemoveSelected(picked()) : onSelectionAction("remove", picked());
+    } else if (onFavorite) actions.like = () => eachSelected(onFavorite, picked());
+    if (onInvertSelection) actions.invert = () => onInvertSelection(selectionScopeKeys, selectionScopeTracks);
+    return actions;
+  });
   $effect(() => { selectionContext; untrack(() => { phoneSel = null; }); });
   // Back (gesture or Android button) leaves selection mode before it leaves the page.
   const phoneSelecting = $derived(phoneSel !== null);
@@ -575,9 +606,7 @@
     {#if onAddSelectedToPlaylist}
       <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
     {:else}
-      <span>{selectedTrackIds.length} tracks selected</span>
-      {#if onInvertSelection}<button type="button" class="invert-selection" disabled={!selectionScopeKeys.length} onclick={() => onInvertSelection(selectionScopeKeys, selectionScopeTracks)}>Invert selection</button>{/if}
-      {#if controlledSelectionMode === undefined}<button type="button" class="cancel-selection" onclick={cancelPlaylistSelection}>Cancel</button>{/if}
+      <SelectionBar count={selectedTrackIds.length} hint={`${tracks.length} visible tracks`} actions={controlledActions} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
     {/if}
     {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
   {:else if !hideSelectStart}
@@ -701,19 +730,7 @@
   {#if progressive && progressiveEnd < visibleRange.end}<li class="virtual-spacer" aria-hidden="true" style={`height:${(visibleRange.end - progressiveEnd) * rowHeight}px`}></li>{/if}
 </ol>
 {#if phoneSel}
-  <div class="phone-selection-bar" role="toolbar" aria-label="Selected tracks">
-    <button type="button" class="phone-selection-exit" aria-label="Exit selection" onclick={endPhoneSel}>✕</button>
-    <strong>{phoneSel.length} selected</strong>
-    <div class="phone-selection-actions">
-      {#if onPlay}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("play")}>Play</button>{/if}
-      {#if onQueue || onQueueSelected}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("queue")}>Queue</button>{/if}
-      {#if onNext}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("next")}>Play next</button>{/if}
-      {#if onSelectionAction || onAddSelectedToPlaylist}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("playlist")}>Add to playlist</button>{/if}
-      {#if onFavorite || onSelectionAction}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("like")}>Like</button>{/if}
-      {#if onSelectionAction}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("download")}>Download</button>{/if}
-      {#if onSelectionAction && onSwipeRemove}<button type="button" class="danger" disabled={phoneSelBusy} onclick={() => void phoneSelRun("remove")}>Remove</button>{/if}
-    </div>
-  </div>
+  <SelectionBar compact count={phoneSel.length} actions={phoneActions} onCancel={endPhoneSel} />
 {/if}
 </div>
 

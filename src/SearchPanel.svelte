@@ -3,6 +3,8 @@
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import SelectionBar from "./SelectionBar.svelte";
+  import type { TrackActionId } from "./lib/track-actions";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { createOwnershipVisibility, observeOwnershipCard } from "./lib/ownership-visibility.svelte";
@@ -1705,6 +1707,16 @@
   const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(isSearchTrackSelected));
   const selectedSearchTracks = $derived(selectedLoadedSearchRows
     .flatMap(row => row.track ? [row.track] : []));
+  /** The same action list as every other track list: only what Search can do. */
+  const searchSelectionActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    if (onQueueTracks) actions.queue = () => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append");
+    if (onPlaylistTracks) actions.playlist = () => onPlaylistTracks(selectedSearchTracks);
+    if (onDownloadTracks) actions.download = () => onDownloadTracks(selectedSearchTracks);
+    actions.selectAll = () => { selectedTrackRows = loadedSearchTrackRows; };
+    actions.invert = () => { selectedTrackRows = loadedSearchTrackRows.filter(row => !isSearchTrackSelected(row)); };
+    return actions;
+  });
   function searchPlaybackChapters(track: Track, row: SearchRow, candidate = chapterState(row)): SearchPlaybackChapters | undefined {
     if (row.sourceId !== "youtube" || track.provider !== "youtube" || track.playbackRange) return;
     if (typeof candidate !== "object" || candidate.provider !== "youtube"
@@ -2324,7 +2336,7 @@
       <button type="button" class="queue-search-results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>Queue results</button>
     {/if}
     {#if onPlaylistTracks && loadedSearchTrackRows.length}<div class="search-playlist-selection" role="group" aria-label="Search track selection">
-      {#if searchSelectionMode}<span>{selectedSearchTracks.length ? `${selectedSearchTracks.length} tracks selected` : `${loadedSearchTrackRows.length} tracks loaded`}</span><button type="button" onclick={() => selectedTrackRows = loadedSearchTrackRows}>Select loaded</button>{#if selectedSearchTracks.length}<button type="button" onclick={() => selectedTrackRows = []}>Clear selection</button>{#if onQueueTracks}<button type="button" class="add-search-queue" onclick={() => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append")}>Add to queue</button>{/if}<button type="button" class="add-search-selected" onclick={() => void onPlaylistTracks?.(selectedSearchTracks)}>Add selected to playlist</button>{/if}<button type="button" class="cancel-search-selection" onclick={cancelSearchTrackSelection}>Cancel</button>
+      {#if searchSelectionMode}<SelectionBar count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
       {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection sr-only" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
     </div>{/if}
   </div>{/if}

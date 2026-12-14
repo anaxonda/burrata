@@ -828,6 +828,7 @@ describe("TrackList", () => {
     await tick();
     expect(target.querySelectorAll<HTMLInputElement>(".select-track")).toHaveLength(2);
     expect(target.querySelector(".playlist-selection-actions")).not.toBeNull();
+    target.querySelector<HTMLButtonElement>(".action-more")!.click(); await tick();
     target.querySelector<HTMLButtonElement>(".invert-selection")!.click();
     expect(onInvertSelection).toHaveBeenCalledWith(["occurrence:first", "occurrence:second"], [tracks[0], tracks[0]]);
   });

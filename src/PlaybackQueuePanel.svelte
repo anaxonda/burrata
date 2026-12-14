@@ -6,6 +6,8 @@
   import HeartIcon from "./HeartIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import SelectionBar from "./SelectionBar.svelte";
+  import type { TrackActionId } from "./lib/track-actions";
   import { searchFold } from "./lib/search-fold";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   $effect(()=>{downloadAvailability;selectedRows=[];selectionAnchor=-1;});
@@ -226,6 +228,21 @@
     catch { moveFailureSerial++;selectedRows=[];selectionAnchor=-1;moveError="Could not finish moving queue tracks."; }
     finally { movingRows=false; }
   }
+  /** The shared selection bar's actions for the queue: only what a queue can do. */
+  const queueSelectionActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    const picked = () => selectedRows.map(index => tracks[index]!).filter(Boolean);
+    const movable = () => selectedRows.filter(index => index !== currentIndex);
+    if (!movingRows && movable().length) actions.next = () => moveSelection(movable(), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length);
+    if (onSelectionAction) {
+      actions.playlist = () => onSelectionAction("playlist", picked());
+      actions.like = () => onSelectionAction("like", picked());
+      actions.download = () => onSelectionAction("download", picked());
+    }
+    actions.invert = () => invertQueueRows();
+    actions.remove = () => removeQueueRows(selectedRows);
+    return actions;
+  });
   function clearSelection() {
     selecting = false;
     const position = visibleQueueRows.findIndex(row => row.index === selectionAnchor);
@@ -487,18 +504,7 @@
       <section class="queue-list" aria-label="Queued tracks">
         {#if moveError}<p role="alert">{moveError}</p>{/if}
         {#if !phone || selecting}
-          <div class="queue-selection" aria-label="Queue selection actions">
-            <span>{selectedRows.length} selected</span>
-            <button type="button" onclick={invertQueueRows} disabled={movingRows}>Invert selection</button>
-            <button type="button" onclick={() => removeQueueRows(selectedRows)} title="Keeps the currently playing track" disabled={movingRows || !selectedRows.some(index=>index!==currentIndex)}>Remove selected</button>
-            {#if phone}<button type="button" disabled={movingRows || !selectedRows.length || selectedRows.every(index => index === currentIndex)} onclick={() => void moveSelection(selectedRows.filter(index => index !== currentIndex), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length)}>Play next</button>{/if}
-            {#if onSelectionAction}
-              <button type="button" disabled={movingRows || !selectedRows.length} onclick={() => void onSelectionAction("playlist", selectedRows.map(index => tracks[index]!).filter(Boolean))}>Add to playlist</button>
-              <button type="button" disabled={movingRows || !selectedRows.length} onclick={() => void onSelectionAction("like", selectedRows.map(index => tracks[index]!).filter(Boolean))}>Like</button>
-              <button type="button" disabled={movingRows || !selectedRows.length} onclick={() => void onSelectionAction("download", selectedRows.map(index => tracks[index]!).filter(Boolean))}>Download</button>
-            {/if}
-            {#if phone}<button disabled={movingRows} onclick={clearSelection}>Done</button>{/if}
-          </div>
+          <div class="queue-selection" aria-label="Queue selection actions"><SelectionBar compact={phone} count={selectedRows.length} hint="Select tracks" actions={queueSelectionActions} removeLabel="Remove from queue" onCancel={clearSelection} /></div>
         {/if}
         {#if !phone}{@render sortControls()}{/if}
         {#each visibleQueueRows as {track,index} (track.id + ":" + index)}
