@@ -199,6 +199,52 @@ describe("server download items", () => {
     } as never;
     expect(operationItem(operation, new Map())).toMatchObject({ phase: "downloading", progress: 50 });
   });
+
+  it("recovers persisted direct-library import and Jellyfin status after a reload", () => {
+    const finished = (tracks: unknown[], extra = {}) => ({
+      operationId: "o1", kind: "album", name: "Album", createdAt: "x", state: "completed",
+      counts: { requested: tracks.length, completed: tracks.length }, tracks, ...extra,
+    }) as never;
+    const verified = finished([
+      { jobId: "j1", job: { state: "completed", progress: 100 }, importStatus: "available", jellyfin: "verified", importDone: true },
+      { jobId: "j2", job: { state: "completed", progress: 100 }, importStatus: "available", jellyfin: "verified", importDone: true },
+    ]);
+    expect(operationItem(verified, new Map()).phase).toBe("available");
+    const unverified = finished([
+      { jobId: "j1", job: { state: "completed", progress: 100 }, importStatus: "available", jellyfin: "skipped", importDone: true },
+    ]);
+    expect(operationItem(unverified, new Map()).phase).toBe("downloaded");
+
+    const failed = finished([
+      { jobId: "j1", job: { state: "completed", progress: 100 }, importStatus: "failed", jellyfin: "failed", importDone: false },
+    ]);
+    expect(operationItem(failed, new Map())).toMatchObject({ phase: "failed" });
+
+    const importing = finished([
+      { jobId: "j1", job: { state: "completed", progress: 100 }, importStatus: null, jellyfin: null, importDone: false },
+    ]);
+    expect(operationItem(importing, new Map()).phase).toBe("importing");
+  });
+
+  it("uses a persisted verdict over a stale event and keeps a matching event message", () => {
+    const operation = {
+      operationId: "o1", kind: "album", name: "Album", createdAt: "x", state: "completed",
+      counts: { requested: 1, completed: 1 },
+      tracks: [{ jobId: "j1", job: { state: "completed", progress: 100 }, importStatus: "failed", jellyfin: "failed", importDone: false }],
+    } as never;
+    expect(operationItem(operation, new Map([["j1", { status: "importing" }]])).phase).toBe("failed");
+    expect(operationItem(operation, new Map([["j1", { status: "failed", message: "Jellyfin did not index the file" }]])).message)
+      .toBe("Jellyfin did not index the file");
+  });
+
+  it("recovers a single job's import state from download_jobs after a reload", () => {
+    expect(jobItem(job("completed", { import: { status: "imported", jellyfinVerified: true } }), new Map()).phase).toBe("available");
+    expect(jobItem(job("completed", { import: { status: "imported", jellyfinVerified: false } }), new Map()).phase).toBe("downloaded");
+    expect(jobItem(job("completed", { import: { status: "running" } }), new Map()).phase).toBe("importing");
+    expect(jobItem(job("completed", { import: { status: "pending" } }), new Map()).phase).toBe("importing");
+    expect(jobItem(job("completed", { import: { status: "failed", message: "Library handoff failed" } }), new Map()))
+      .toMatchObject({ phase: "failed", message: "Library handoff failed" });
+  });
 });
 
 describe("server label", () => {

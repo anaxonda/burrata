@@ -45,11 +45,68 @@ interface OperationSummary {
   counts: { requested?: number; completed?: number; jobFailed?: number; skipped?: number; failed?: number };
 }
 
+interface OperationTrack {
+  jobId?: string | null;
+  job?: { state?: string; progress?: number; error?: string | null } | null;
+  reason?: string | null;
+  state?: string;
+  /** Persisted library handoff verdict, so it survives a reload without events. */
+  importStatus?: string | null;
+  jellyfin?: string | null;
+  importDone?: boolean | null;
+}
+
 interface OperationFull extends OperationSummary {
-  tracks?: { jobId?: string | null; job?: { state?: string; progress?: number; error?: string | null } | null; reason?: string | null; state?: string }[];
+  tracks?: OperationTrack[];
 }
 
 type ServerJob = DownloadJob;
+
+const IMPORT_STATUSES = new Set<ImportStatus>(["queued", "downloading", "importing", "available", "failed", "skipped"]);
+
+/** The report persisted on an operation track, when it carries one. */
+function persistedTrackReport(track: OperationTrack): ImportReport | null {
+  if (track.importStatus === "available" && track.jellyfin !== "verified") {
+    return { status: track.importDone === false ? "importing" : "skipped" };
+  }
+  if (typeof track.importStatus === "string" && IMPORT_STATUSES.has(track.importStatus as ImportStatus)) {
+    return { status: track.importStatus as ImportStatus };
+  }
+  if (track.importDone === false) return { status: "importing" };
+  return null;
+}
+
+/** Persisted status wins after a reload; a matching live event can still supply its message. */
+function trackReport(track: OperationTrack, reports: Map<string, ImportReport>): ImportReport | null {
+  const event = track.jobId ? reports.get(track.jobId) : undefined;
+  const report = persistedTrackReport(track) ?? event ?? null;
+  if (!report) return null;
+  const message = event?.status === report.status ? event.message : undefined;
+  return message === undefined ? report : { ...report, message };
+}
+
+/** The persisted import state carried by a `download_jobs` row. */
+function persistedJobReport(job: ServerJob): ImportReport | null {
+  switch (job.import?.status) {
+    case "imported":
+      return { status: job.import.jellyfinVerified === true ? "available" : "skipped" };
+    case "failed":
+      return { status: "failed", message: job.import.message ?? null };
+    case "running":
+    case "pending":
+      return { status: "importing" };
+    default:
+      return null;
+  }
+}
+
+function jobReport(job: ServerJob, reports: Map<string, ImportReport>): ImportReport | null {
+  const event = reports.get(job.id);
+  const report = persistedJobReport(job) ?? event ?? null;
+  if (!report) return null;
+  const message = event?.status === report.status ? event.message : undefined;
+  return message === undefined ? report : { ...report, message };
+}
 
 const EVENTS = ["server-download-status", "download-progress", "download-operation"] as const;
 const REFRESH_DEBOUNCE_MS = 250;
@@ -58,7 +115,10 @@ const POLL_MS = 4000;
 /** Pure: the item for one operation, given its job reports. */
 export function operationItem(operation: OperationFull, reports: Map<string, ImportReport>): ServerDownloadItem {
   const tracks = operation.tracks ?? [];
-  const jobReports = tracks.flatMap((t) => (t.jobId && reports.has(t.jobId) ? [reports.get(t.jobId)!] : []));
+  const jobReports = tracks.flatMap((t) => {
+    const report = trackReport(t, reports);
+    return report ? [report] : [];
+  });
   const phase = operationPhase(operation, jobReports);
   const failure = jobReports.find((r) => r.status === "failed")?.message
     ?? tracks.find((t) => t.job?.error)?.job?.error
@@ -84,7 +144,7 @@ export function operationItem(operation: OperationFull, reports: Map<string, Imp
 
 /** Pure: the item for one single-track job. */
 export function jobItem(job: ServerJob, reports: Map<string, ImportReport>): ServerDownloadItem {
-  const report = reports.get(job.id);
+  const report = jobReport(job, reports);
   const phase = jobPhase(job.state, report);
   return {
     id: `job:${job.id}`,

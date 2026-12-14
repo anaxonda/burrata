@@ -116,7 +116,12 @@ fn import_state(
     }
     let row = store.download_import(&job.id).ok().flatten()?;
     if row["done"] == true {
-        return Some(json!({"status": "imported"}));
+        let verified = row["attempt"]
+            .as_str()
+            .and_then(|attempt| store.download_handoff(attempt).ok())
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .is_some_and(|manifest| manifest["result"]["jellyfin"] == "verified");
+        return Some(json!({"status": "imported", "jellyfinVerified": verified}));
     }
     let Some(attempt) = row["attempt"].as_str() else {
         return Some(json!({"status": "pending"}));

@@ -1197,7 +1197,6 @@ impl DownloadService {
                 continue;
             };
             let Ok(inner) = op.inner.lock() else { continue };
-            let mut manifests = std::collections::HashMap::new();
             for (row, entry) in rows.iter_mut().zip(&inner.tracks) {
                 let t = &entry.track;
                 row["recording"] = json!({
@@ -1213,29 +1212,6 @@ impl DownloadService {
                 if row["job"].is_object() {
                     row["job"]["error"] = Value::Null;
                 }
-                let Some(id) = entry.job_id.as_deref() else {
-                    continue;
-                };
-                let Some(import) = ctx.store.download_import(id).ok().flatten() else {
-                    continue;
-                };
-                let Some(attempt) = import["attempt"].as_str() else {
-                    continue;
-                };
-                let manifest = manifests.entry(attempt.to_string()).or_insert_with(|| {
-                    ctx.store
-                        .download_handoff(attempt)
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                        .unwrap_or_default()
-                });
-                // Expose only the verdict. The full manifest includes private host paths.
-                row["importStatus"] = manifest["result"]["status"].clone();
-                row["jellyfin"] = manifest["result"]["jellyfin"].clone();
-                row["importDone"] = import["done"].clone();
-                // How many tracks Lidarr recognized when it declined an
-                // incomplete album; the user may choose to import them.
-                row["importPartial"] = manifest["partial"].clone();
             }
             results.push(result);
             if results.len() == 50 {
@@ -1920,11 +1896,42 @@ fn album_import(inner: &OpInner, store: &burrata_store::storage::Store) -> Value
     })
 }
 
+/// Attach the persisted library handoff verdict to one operation track row.
+/// Only the status fields are exposed: the full manifest carries private host paths.
+fn attach_import_verdict(
+    store: &burrata_store::storage::Store,
+    row: &mut Value,
+    job_id: Option<&str>,
+    manifests: &mut std::collections::HashMap<String, Value>,
+) {
+    let Some(job_id) = job_id else { return };
+    let Ok(Some(import)) = store.download_import(job_id) else {
+        return;
+    };
+    row["importDone"] = import["done"].clone();
+    let Some(attempt) = import["attempt"].as_str() else {
+        return;
+    };
+    let manifest = manifests.entry(attempt.to_owned()).or_insert_with(|| {
+        store
+            .download_handoff(attempt)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or_default()
+    });
+    row["importStatus"] = manifest["result"]["status"].clone();
+    row["jellyfin"] = manifest["result"]["jellyfin"].clone();
+    // How many tracks Lidarr recognized when it declined an
+    // incomplete album; the user may choose to import them.
+    row["importPartial"] = manifest["partial"].clone();
+}
+
 fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
     let mut value = status_summary(ctx, op);
     let Ok(inner) = op.inner.lock() else {
         return value;
     };
+    let mut manifests = std::collections::HashMap::new();
     value["tracks"] = Value::Array(
         inner
             .tracks
@@ -1944,7 +1951,7 @@ fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
                         "error": job.error,
                     })
                 });
-                json!({
+                let mut row = json!({
                     "index": index,
                     "trackId": entry.track.id,
                     "artist": entry.track.artist,
@@ -1956,7 +1963,14 @@ fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
                     "reason": entry.reason,
                     "interrupted": job_state_interrupted,
                     "job": job,
-                })
+                });
+                attach_import_verdict(
+                    &ctx.store,
+                    &mut row,
+                    entry.job_id.as_deref(),
+                    &mut manifests,
+                );
+                row
             })
             .collect(),
     );
@@ -2407,6 +2421,92 @@ mod job_json_tests {
         assert!(job_json(job("downloading", gone.to_str(), json!({})))
             .get("fileMissing")
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod persisted_import_tests {
+    use super::*;
+    use burrata_store::storage::Store;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(
+            &dir.path().join("library.sqlite"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        store.enable_download_imports().unwrap();
+        (dir, store)
+    }
+
+    fn completed_job(id: &str, output: &str) -> DownloadJob {
+        serde_json::from_value(json!({
+            "id": id,
+            "track": {
+                "id": "library:t", "provider": "library", "providerId": "t", "sourceUrl": "",
+                "artist": "A", "title": "T", "favorite": false, "provenance": {}
+            },
+            "candidate": {
+                "id": "c", "provider": "youtube", "url": "https://x.test/v", "title": "T",
+                "formats": [], "permission": "unknown", "confidence": "review",
+                "score": 0.5, "reasons": [], "official": false
+            },
+            "state": "completed", "progress": 100.0, "error": null, "outputPath": output,
+            "createdAt": "2026-12-13T00:00:00Z", "outputProfile": "source"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn exposes_persisted_import_verdict_without_host_paths() {
+        let (dir, store) = store();
+        let audio = dir.path().join("track.flac");
+        std::fs::write(&audio, b"x").unwrap();
+        let job = completed_job("job-done", audio.to_str().unwrap());
+        store.save_job(&job).unwrap();
+        let manifest = json!({
+            "id": "attempt-1",
+            "phase": "Completed",
+            "result": {
+                "jobId": "job-done",
+                "status": "available",
+                "message": "Confirmed 1 of 1 files.",
+                "libraryPaths": ["/home/private/Music/Artist/Album/01 - Track.flac"],
+                "jellyfin": "verified"
+            },
+            "partial": null
+        });
+        store
+            .checkpoint_handoff("attempt-1", &["job-done"], &manifest.to_string(), true)
+            .unwrap();
+        let mut row = json!({});
+        let mut manifests = std::collections::HashMap::new();
+        attach_import_verdict(&store, &mut row, Some("job-done"), &mut manifests);
+        assert_eq!(row["importStatus"], "available");
+        assert_eq!(row["jellyfin"], "verified");
+        assert_eq!(row["importDone"], true);
+        assert_eq!(row["importPartial"], Value::Null);
+        assert!(!row.to_string().contains("/home/private"));
+    }
+
+    #[test]
+    fn reports_a_pending_handoff_and_leaves_other_rows_alone() {
+        let (dir, store) = store();
+        let audio = dir.path().join("pending.flac");
+        std::fs::write(&audio, b"x").unwrap();
+        let job = completed_job("job-pending", audio.to_str().unwrap());
+        store.save_job(&job).unwrap();
+        let mut row = json!({"trackId": "t"});
+        let mut manifests = std::collections::HashMap::new();
+        attach_import_verdict(&store, &mut row, Some("job-pending"), &mut manifests);
+        assert_eq!(row["importDone"], false);
+        assert!(row.get("importStatus").is_none());
+        assert!(row.get("jellyfin").is_none());
+
+        let mut missing = json!({"trackId": "t"});
+        attach_import_verdict(&store, &mut missing, Some("no-such-job"), &mut manifests);
+        assert_eq!(missing, json!({"trackId": "t"}));
     }
 }
 
