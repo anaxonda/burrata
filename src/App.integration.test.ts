@@ -12768,6 +12768,11 @@ describe("native playback frontend", () => {
     });
     mountNative(makeNativeSnapshot({ status: "playing", track, trackId: track.id, queue: [track], currentIndex: 0, paused: false }));
     await settle();
+    // The Library home covers the list and leaves it unrendered: open Tracks to get the rows.
+    if (surface === "row") {
+      [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")].find(b => /Tracks/.test(b.textContent ?? ""))?.click();
+      await settle();
+    }
     async function tap(link: string) {
       if (surface === "Now Playing") {
         document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
