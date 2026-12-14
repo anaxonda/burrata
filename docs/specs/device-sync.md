@@ -120,8 +120,8 @@ caller's token to be owner tier and a `link:<peer>` binding to that token's devi
 Validation of every op: known kind, key <= 512 B, payload <= 256 KiB, parseable clock matching
 origin, setting keys re-checked against the allow-list **on apply**, category agreed.
 The local user tools (manage scope, owner only) are `start_device_sync` (`dryRun`; actions
-`request`, `confirm`, `accept`, `decline`, `syncNow`, `sendConnections`, `useConnections`,
-`removeDevice`, `restore`), `get_device_sync_status`, `stop_device_sync`.
+`request`, `confirm`, `accept`, `decline`, `syncNow`, `sendConnections` (seal again), `useConnections`,
+`setConnections`, `removeDevice`, `restore`), `get_device_sync_status`, `stop_device_sync`.
 Status: peers (hub flag, state, categories, last sync, pending changes, conflicts), "synced via",
 group id, known devices, Trash, incoming request with code, connection outcomes. No tokens or keys.
 
@@ -157,20 +157,26 @@ Instead of turning that on for every paired device, the owner can allow **one de
   (ciphertext only). The hub, and anything else on the path, stores and forwards ciphertext and
   cannot open it. A device that joins later gets secrets re-sealed by any online device that has them.
 - Only the recipient opens it and hands it to the platform store. Receiver rules: an existing
-  connection is kept (`kept-existing`) unless the owner presses "Send connections again"; Jellyfin
+  connection is kept (`kept-existing`, shown in the status); to replace one, disconnect it on the receiver first; Jellyfin
   with an admin token -> a new API key named `Burrata <device>` via `POST /Auth/Keys` (`created-key`),
   otherwise the token is copied with a note (`copied-with-note`); Navidrome cannot mint a second
   credential from a token, so it is copied with the same note; Spotify, Lidarr, slskd, Discogs,
-  Last.fm, AcoustID are copied. **YouTube travels like the others** when the owner turns
-  on Connections for that device: the stored YouTube session is sealed end to end, a hub only relays
+  Last.fm, AcoustID are copied. **YouTube travels like the others** (the Connections category is on by default): the stored YouTube session is sealed end to end, a hub only relays
   it, and the receiver verifies it with YouTube before keeping it (the same check as the YouTube
-  session handoff). An existing YouTube sign-in is kept unless "Send connections again" is used.
+  session handoff). An existing YouTube sign-in is kept; a receiving device never overwrites a sign-in it has.
   Risk: YouTube may rotate or invalidate cookies when a session appears on a second device or
   address; if the check fails the receiver shows "Sign in to YouTube on this device" and the other
   device keeps working.
 - **Hub is relay-only by default** (`connectionProviders = []` in its device record, so nobody seals
   for it). `useConnections {providers}` on the hub opts specific connections in; the group then seals
   those for the hub too.
+- **Automatic.** Nobody sends connections by hand: a connection is sealed for every trusted member
+  device that receives connections when the device joins, on every exchange (a new or added
+  connection is picked up within the 30 s sync tick, or at once when the host calls
+  `connections_changed`), and after approving a device. `sendConnections` only seals again.
+- **Per-device switch.** `setConnections {enabled}` (local) turns the Connections category off or
+  on for this device. Off: nothing is sealed for it or from it and nothing received is opened
+  (`connectionsEnabled` in the status); the other categories are unaffected.
 - Secrets exist in plaintext only in the sealing/opening moment inside the process. They are never in
   `sync_records`, status, tool results, events, audit, or logs; `ConnItem` has a redacted `Debug`.
 
@@ -243,7 +249,7 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
 - Sealed secrets are signed by the sender and opened only when the sender is trusted. The `forced`
   overwrite is gone: an existing sign-in is never replaced. The Jellyfin endpoint must be an
   http(s) URL without credentials.
-- Pairing steps (`accept`, `confirm`, `pairPeer`, `removeDevice`, `useConnections`,
+- Pairing steps (`accept`, `confirm`, `pairPeer`, `removeDevice`, `useConnections`, `setConnections`,
   `sendConnections`, `restore`) and the pairing code in status need a person at the device: the
   device's own browser/app session or an admin token minted on it. A remote bearer manage token
   gets a refusal and never sees the code.

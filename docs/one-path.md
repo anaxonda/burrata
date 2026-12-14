@@ -8,14 +8,14 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | | Count |
 |---|---|
 | UI commands | 407 |
-| Reach a shared tool over HTTP | 315 (pass-through 268, adapted 47) |
-| Desktop command calls the shared service code | 304 of 315 |
-| Desktop command still has its own copy of the logic | 11 of 315 |
+| Reach a shared tool over HTTP | 316 (pass-through 269, adapted 47) |
+| Desktop command calls the shared service code | 305 of 316 |
+| Desktop command still has its own copy of the logic | 11 of 316 |
 | Own copy, reason recorded below | 8 |
 | Own copy, no reason recorded | 3 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 1 |
+| Open (no shared tool yet) | 0 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).

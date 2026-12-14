@@ -569,7 +569,8 @@
         </ul>
       </details>
     {/if}
-    <p class="settings-group-hint">Sign-ins (Spotify, YouTube and the rest) are copied only when you turn on Connections for a device, sealed so only your devices can read them; a hub just relays them.</p>
+    <p class="settings-group-hint">Sign-ins (Jellyfin, Navidrome, Spotify, YouTube and the rest) are shared with your devices automatically, sealed so only your devices can read them; a hub just relays them. A device that already has a sign-in keeps it.</p>
+    <label class="devices-connections-switch"><input type="checkbox" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
     <details data-testid="pair-advanced">
       <summary>Add by address</summary>
       <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>

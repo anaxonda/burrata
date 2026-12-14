@@ -2205,3 +2205,80 @@ async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
         started.elapsed()
     );
 }
+
+/// Connections are a default-on category: a device that joins gets the owner's connections
+/// without any send or use call, and the relay hub cannot read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_device_gets_connections_without_any_send_or_use_call() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    // The phone joins later; nobody calls reseal, sendConnections or useConnections.
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    sync_all(&[&desktop, &phone, &hub]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("slskd-secret-key"),
+        "the phone received the connection on its own"
+    );
+    // The hub relays ciphertext only: it never received a copy for itself and cannot open one.
+    assert!(hub.keyring.get("slskd").unwrap().is_none());
+    let hub_files = std::fs::read_dir(hub.dir.path())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .any(|bytes| bytes.windows(16).any(|w| w == b"slskd-secret-key"));
+    assert!(!hub_files, "the secret is not in any hub file");
+}
+
+/// A connection added after the devices are linked reaches them without any send call, and a
+/// device with connections switched off neither receives nor sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_connection_flows_and_the_per_device_switch_turns_it_off() {
+    let (desktop, phone, tablet) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Tablet", false).await,
+    );
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.pair_to(&tablet, Tier::Manage);
+    join(&desktop, &tablet, all()).await;
+    tablet.sync().set_connections_enabled(false).unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    // The connection appears after the links exist.
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("slskd-secret-key")
+    );
+    assert!(
+        tablet.keyring.get("slskd").unwrap().is_none(),
+        "switched off: nothing received"
+    );
+    assert_eq!(tablet.sync().status().unwrap()["connectionsEnabled"], false);
+    // Switched back on, it receives (sealed again on the next exchange).
+    tablet.sync().set_connections_enabled(true).unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    assert_eq!(
+        tablet.keyring.get("slskd").unwrap().as_deref(),
+        Some("slskd-secret-key")
+    );
+    // A receiving device never overwrites what it already has: the status says so.
+    phone.keyring.set("lastfm", "phone-own-key").unwrap();
+    desktop.keyring.set("lastfm", "desktop-key").unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    assert_eq!(
+        phone.keyring.get("lastfm").unwrap().as_deref(),
+        Some("phone-own-key")
+    );
+    let outcomes = phone.sync().status().unwrap()["connections"].to_string();
+    assert!(outcomes.contains("kept-existing"), "{outcomes}");
+}

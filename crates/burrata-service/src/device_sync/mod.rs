@@ -853,7 +853,37 @@ impl DeviceSyncService {
     }
 
     fn receives_connections(&self) -> bool {
-        self.connection_providers().map_or(true, |l| !l.is_empty())
+        self.connections_enabled() && self.connection_providers().map_or(true, |l| !l.is_empty())
+    }
+
+    /// The per-device switch for the connections category (on by default). Off: nothing is
+    /// sealed for this device, nothing is sealed from it, and received secrets are not opened.
+    pub fn connections_enabled(&self) -> bool {
+        self.store
+            .sync_meta("connections_enabled")
+            .ok()
+            .flatten()
+            .is_none_or(|v| v != "0")
+    }
+
+    pub fn set_connections_enabled(&self, enabled: bool) -> Result<Value, CommandError> {
+        if enabled {
+            self.store
+                .sync_delete_meta("connections_enabled")
+                .map_err(fail)?;
+        } else {
+            self.store
+                .sync_set_meta("connections_enabled", "0")
+                .map_err(fail)?;
+        }
+        self.publish_device()?;
+        self.wake.notify_one();
+        Ok(json!({"connectionsEnabled": enabled}))
+    }
+
+    /// A connection on this device was added or changed: share it now instead of at the next tick.
+    pub fn connections_changed(&self) {
+        self.wake.notify_one();
     }
 
     /// Let this device itself use these connections (hubs only relay by default).
@@ -2266,7 +2296,7 @@ impl DeviceSyncService {
     /// Seal this device's connection secrets for every known device that
     /// receives connections and has no sealed copy yet (or `force`).
     pub async fn reseal(&self, force: bool) -> Result<usize, CommandError> {
-        if !self.connection_links_exist() {
+        if !self.connections_enabled() || !self.connection_links_exist() {
             return Ok(0);
         }
         let me = self.device_id()?;
@@ -2497,6 +2527,7 @@ impl DeviceSyncService {
             "connectionProviders": self.connection_providers(),
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
+            "connectionsEnabled": self.connections_enabled(),
             "connections": inner.outcomes.iter().map(|(k, v)| json!({"provider": k, "outcome": v})).collect::<Vec<_>>(),
             "incoming": inner.incoming.values().map(|i| json!({
                 "peerId": i.peer_id, "name": i.name, "categories": i.categories,

@@ -46,6 +46,7 @@ pub(super) fn call<'a>(
                         | "pairPeer"
                         | "removeDevice"
                         | "useConnections"
+                        | "setConnections"
                         | "sendConnections"
                         | "restore"
                         | "approveDevice"
@@ -115,6 +116,13 @@ pub(super) fn call<'a>(
                         service
                             .sync_now(optional_str_arg(&a, "peer", 128)?.as_deref())
                             .await
+                    }
+                    "setConnections" => {
+                        let enabled =
+                            a.get("enabled").and_then(Value::as_bool).ok_or_else(|| {
+                                CommandError::invalid_argument("enabled must be true or false")
+                            })?;
+                        service.set_connections_enabled(enabled)
                     }
                     "sendConnections" => {
                         let sealed = service.reseal(true).await?;
