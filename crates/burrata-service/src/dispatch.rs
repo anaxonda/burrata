@@ -607,7 +607,6 @@ mod tests {
                 "save_managed_slskd_download_settings",
                 "start_organize_downloads",
                 "save_library_connectors",
-                "remove_orphaned_retag_temps",
                 "locate_missing_track_file",
                 "remove_missing_track_file_record",
                 "delete_track_file",

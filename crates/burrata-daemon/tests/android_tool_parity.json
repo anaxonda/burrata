@@ -1212,10 +1212,6 @@
       "reason": "",
       "status": "supported"
     },
-    "preview_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
     "preview_portable_playlist_export": {
       "reason": "",
       "status": "supported"
@@ -1325,10 +1321,6 @@
       "status": "supported"
     },
     "remove_missing_track_file_record": {
-      "reason": "",
-      "status": "supported"
-    },
-    "remove_orphaned_retag_temps": {
       "reason": "",
       "status": "supported"
     },
