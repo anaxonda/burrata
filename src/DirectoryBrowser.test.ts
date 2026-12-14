@@ -653,7 +653,7 @@ describe("DirectoryBrowser", () => {
         expect(items.map(i => i.textContent!.trim()).slice(0, 3)).toEqual(["Play all", "Shuffle", "Add to queue"]);
         items[1].click();
         await settle();
-        expect(onPlayAll).toHaveBeenCalledWith([track], true);
+        expect(onPlayAll).toHaveBeenCalledWith([track], true, expect.objectContaining({ view: "folder", rootId: expect.any(String), relativePath: expect.any(String), sortField: expect.any(String) }));
         expect(document.querySelector('dialog.phone-sheet')).toBeNull();
       } finally { phone.mockRestore(); }
     });

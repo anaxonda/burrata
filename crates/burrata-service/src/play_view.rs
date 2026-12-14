@@ -94,11 +94,114 @@ pub fn expand_play_from_view(store: &Store, command: &mut Value) -> Result<(), C
     Ok(())
 }
 
+/// Views the store alone cannot list: the playback history and a folder of the folder browser. They
+/// page through the same shared tools the UI lists with, so the queue is exactly the list on screen.
+async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<(), CommandError> {
+    let view = command
+        .as_object_mut()
+        .and_then(|object| object.remove("fromView"))
+        .unwrap_or(Value::Null);
+    let kind = view["view"].as_str().unwrap_or_default().to_owned();
+    let text = |key: &str| view.get(key).and_then(Value::as_str).map(str::to_owned);
+    let mut seen = 0usize;
+    let mut rows: Vec<(Option<String>, Value)> = Vec::new();
+    loop {
+        let (tool, mut arguments) = if kind == "history" {
+            let mut options = view.get("options").cloned().unwrap_or_else(|| json!({}));
+            if let Some(map) = options.as_object_mut() {
+                map.retain(|_, value| !value.is_null());
+            }
+            ("search_playback_history", options)
+        } else {
+            let mut arguments = json!({
+                "rootId": text("rootId").ok_or_else(|| CommandError::invalid_argument("fromView.rootId is required"))?,
+                "relativePath": text("relativePath").unwrap_or_default(),
+            });
+            for key in [
+                "query",
+                "sortField",
+                "sortDirection",
+                "durationMin",
+                "durationMax",
+            ] {
+                if let Some(value) = view.get(key).filter(|value| !value.is_null()) {
+                    arguments[key] = value.clone();
+                }
+            }
+            ("browse_directory", arguments)
+        };
+        arguments["limit"] = json!(200);
+        arguments["offset"] = json!(seen);
+        let page = crate::handlers::call(ctx, tool, arguments).await?;
+        let page_rows = page
+            .get(if kind == "history" { "items" } else { "files" })
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let empty = page_rows.is_empty();
+        seen += page_rows.len();
+        for row in page_rows {
+            let id = row.get("id").and_then(Value::as_str).map(str::to_owned);
+            // A folder file without track metadata keeps its place in the paging count only.
+            if let Some(track) = row.get("track").filter(|track| track.is_object()) {
+                rows.push((id, track.clone()));
+            }
+        }
+        let total = page.get("total").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if empty || seen >= total {
+            break;
+        }
+    }
+    if view
+        .get("shuffle")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        shuffle(&mut rows);
+    }
+    let index = match (text("startItemId"), text("startTrackId")) {
+        (Some(item), _) => rows
+            .iter()
+            .position(|(id, _)| id.as_deref() == Some(item.as_str())),
+        (None, Some(track)) => rows
+            .iter()
+            .position(|(_, t)| t["id"].as_str() == Some(track.as_str())),
+        (None, None) => Some(0),
+    }
+    .ok_or_else(|| {
+        CommandError::new(ErrorCode::NotFound, "That track is no longer in this list.")
+    })?;
+    command["tracks"] = Value::Array(rows.into_iter().map(|(_, track)| track).collect());
+    command["index"] = json!(index);
+    Ok(())
+}
+
+/// A uniform shuffle without a random-number dependency: keys from the standard hasher's random seed.
+fn shuffle<T>(rows: &mut Vec<T>) {
+    use std::hash::{BuildHasher, Hasher};
+    let state = std::collections::hash_map::RandomState::new();
+    let mut keyed: Vec<(u64, T)> = std::mem::take(rows)
+        .into_iter()
+        .enumerate()
+        .map(|(at, row)| {
+            let mut hasher = state.build_hasher();
+            hasher.write_usize(at);
+            (hasher.finish(), row)
+        })
+        .collect();
+    keyed.sort_by_key(|(key, _)| *key);
+    rows.extend(keyed.into_iter().map(|(_, row)| row));
+}
+
 /// `expand_play_from_view` for a host with a service context: also gives each radio-identified song in
 /// the queue its catalog recording first (the same step the UI applies to a list it sends itself).
 pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<(), CommandError> {
     let expanded = command.get("fromView").is_some();
-    expand_play_from_view(&ctx.store, command)?;
+    let kind = command["fromView"]["view"].as_str().map(str::to_owned);
+    match kind.as_deref() {
+        Some("history" | "folder") => expand_service_view(ctx, command).await?,
+        _ => expand_play_from_view(&ctx.store, command)?,
+    }
     if !expanded {
         return Ok(());
     }
@@ -189,5 +292,21 @@ mod tests {
         let mut bad = json!({"action":"play","fromView":{"view":"history","startTrackId":"x"}});
         assert!(expand_play_from_view(&store, &mut bad).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod shuffle_tests {
+    #[test]
+    fn the_host_shuffle_keeps_every_row_once() {
+        let mut rows: Vec<u32> = (0..500).collect();
+        super::shuffle(&mut rows);
+        let mut sorted = rows.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..500).collect::<Vec<u32>>());
+        assert_ne!(
+            rows, sorted,
+            "a 500-row shuffle that keeps the order is overwhelmingly unlikely"
+        );
     }
 }
