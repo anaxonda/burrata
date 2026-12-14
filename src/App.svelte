@@ -3725,7 +3725,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return sortTracks(list, (sort === "durationSeconds" ? "duration" : sort) as TrackSortField, descending ? "desc" : "asc");
   });
   const playlistHeroVisible = $derived(view === "collections" || view === "favorites" || (view === "charts" && Boolean(activeBrowserImport || chart)));
-  const virtualized = $derived(sorted.length > 1000);
+  const virtualized = $derived(sorted.length > (phone ? 100 : 1000));
   const windowRows = $derived(
     rowWindow(
       sorted.length,
