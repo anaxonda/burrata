@@ -1,3 +1,4 @@
+// @ts-nocheck -- reads the CSS files from disk; the node types are not part of the app tsconfig
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 
