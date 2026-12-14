@@ -4,7 +4,7 @@
   import { serverDownloads, type ServerDownloadItem } from "./lib/server-downloads.svelte";
   import { serverClient } from "./lib/server-downloads";
 
-  let { heading = "On the server", limit = 20 }: { heading?: string; limit?: number } = $props();
+  let { heading = "Downloads", limit = 20 }: { heading?: string; limit?: number } = $props();
   let actionError = $state("");
 
   onMount(() => {
@@ -36,9 +36,9 @@
         <li class="server-download" data-phase={item.phase} data-kind={item.kind}>
           <div class="server-download-head">
             <strong class="server-download-title">{item.title}</strong>
-            <span class="server-download-phase" role="status" aria-label={`${item.title}: ${PHASE_LABELS[item.phase]}`}>{PHASE_LABELS[item.phase]}</span>
+            <span class="server-download-phase" role="status" aria-label={`${item.title}: ${item.fileMissing ? "File missing" : PHASE_LABELS[item.phase]}`}>{item.fileMissing ? "File missing" : PHASE_LABELS[item.phase]}</span>
           </div>
-          <p class="server-download-detail">{item.detail}{#if item.counts && item.counts.total > 1} · {item.counts.done}/{item.counts.total} tracks{/if}</p>
+          <p class="server-download-detail">{item.where} · {item.detail}{#if item.counts && item.counts.total > 1} · {item.counts.done}/{item.counts.total} tracks{/if}</p>
           {#if item.progress !== null}<progress max="100" value={Math.max(0, Math.min(100, item.progress))} aria-label={`${item.title} download progress`}></progress>{/if}
           {#if item.message}<p class="server-download-message">{item.message}</p>{/if}
           <div class="server-download-actions">

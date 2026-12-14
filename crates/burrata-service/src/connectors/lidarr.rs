@@ -230,6 +230,66 @@ impl LidarrClient {
             .unwrap_or_default())
     }
 
+    /// The raw lookup items for a search term (the shape `POST /album` takes back).
+    pub async fn album_lookup_raw(&self, term: &str) -> Result<Vec<Value>, String> {
+        let list = self
+            .send(
+                self.http
+                    .get(self.url("/api/v1/album/lookup"))
+                    .query(&[("term", term)]),
+            )
+            .await?;
+        Ok(list.as_array().cloned().unwrap_or_default())
+    }
+
+    async fn profile_id(&self, root: &Value, key: &str, list: &str) -> Result<u64, String> {
+        if let Some(id) = root[key].as_u64().filter(|id| *id > 0) {
+            return Ok(id);
+        }
+        let profiles = self.send(self.http.get(self.url(list))).await?;
+        profiles
+            .as_array()
+            .and_then(|all| all.first())
+            .and_then(|p| p["id"].as_u64())
+            .ok_or_else(|| "Lidarr has no profile to add the album with".to_string())
+    }
+
+    /// Add an album Lidarr does not hold yet, monitored, with its artist added
+    /// unmonitored (so no other album of the artist is wanted) and no search for
+    /// a release started: the files are already on hand. `item` is a lookup item.
+    pub async fn add_album(&self, item: &Value) -> Result<(), String> {
+        let roots = self.root_folders().await?;
+        let root = roots
+            .as_array()
+            .and_then(|all| all.iter().find(|r| r["accessible"] != false))
+            .ok_or("Lidarr has no accessible root folder to add the album to")?;
+        let path = root["path"]
+            .as_str()
+            .ok_or("Lidarr root folder has no path")?;
+        let quality = self
+            .profile_id(root, "defaultQualityProfileId", "/api/v1/qualityprofile")
+            .await?;
+        let metadata = self
+            .profile_id(root, "defaultMetadataProfileId", "/api/v1/metadataprofile")
+            .await?;
+        let mut album = item.clone();
+        let mut artist = item["artist"].clone();
+        if !artist.is_object() {
+            return Err("Lidarr's lookup gave no artist for the album".into());
+        }
+        artist["qualityProfileId"] = json!(quality);
+        artist["metadataProfileId"] = json!(metadata);
+        artist["rootFolderPath"] = json!(path);
+        artist["monitored"] = json!(true);
+        artist["addOptions"] = json!({"monitor": "none", "searchForMissingAlbums": false});
+        album["artist"] = artist;
+        album["monitored"] = json!(true);
+        album["addOptions"] = json!({"searchForNewAlbum": false});
+        self.send(self.http.post(self.url("/api/v1/album")).json(&album))
+            .await?;
+        Ok(())
+    }
+
     /// Paths of the files Lidarr holds for a release group (after an import).
     pub async fn imported_paths(&self, release_group_id: &str) -> Result<Vec<PathBuf>, String> {
         let list = self

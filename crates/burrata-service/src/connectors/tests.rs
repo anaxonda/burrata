@@ -113,6 +113,16 @@ fn lidarr(states: Vec<(&'static str, Option<&'static str>)>) -> Responder {
     )
 }
 
+/// The scan request among everything the fake Lidarr saw.
+fn command_post(seen: &Arc<Mutex<Vec<Seen>>>) -> Seen {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .find(|s| s.method == "POST" && s.path == "/api/v1/command")
+        .cloned()
+        .expect("a scan was requested")
+}
+
 fn jellyfin(updated_ok: bool) -> Responder {
     Arc::new(move |seen, _| match seen.path.as_str() {
         "/Library/Media/Updated" if updated_ok => (204, Value::Null),
@@ -284,7 +294,7 @@ async fn album_is_scanned_privately_and_jellyfin_gets_one_refresh() {
     assert_eq!(outcome.jellyfin, "notifiedFullRefresh");
     assert_eq!(env.statuses(), ["importing", "failed"]);
     let lseen = lseen.lock().unwrap();
-    let post = &lseen[0];
+    let post = lseen.iter().find(|s| s.path == "/api/v1/command").unwrap();
     assert_eq!(post.method, "POST");
     assert_eq!(post.path, "/api/v1/command");
     assert_eq!(post.key.as_deref(), Some(LIDARR_KEY));
@@ -416,6 +426,56 @@ async fn a_missing_release_group_is_found_from_lidarrs_own_album_metadata() {
         .any(|s| s.path == "/api/v1/album" && s.query == "foreignAlbumId=rg-9"));
 }
 
+#[tokio::test]
+async fn an_album_lidarr_does_not_hold_is_added_monitored_before_the_scan() {
+    let env = env();
+    let base = lidarr(vec![("completed", None)]);
+    let responder: Responder =
+        Arc::new(
+            move |seen, index| match (seen.method.as_str(), seen.path.as_str()) {
+                ("GET", "/api/v1/album") if index == 0 => (200, json!([])),
+                ("GET", "/api/v1/album/lookup") => (
+                    200,
+                    json!([{"id": 0, "title": "Alb", "foreignAlbumId": "rg-1",
+                    "artist": {"artistName": "Art", "foreignArtistId": "ar-1"}}]),
+                ),
+                ("GET", "/api/v1/rootfolder") => (
+                    200,
+                    json!([{"path": "/music", "accessible": true, "defaultQualityProfileId": 4,
+                    "defaultMetadataProfileId": 2}]),
+                ),
+                ("POST", "/api/v1/album") => (201, json!({"id": 9})),
+                _ => base(seen, index),
+            },
+        );
+    let (lurl, lseen) = serve(responder).await;
+    let (jurl, _jseen) = serve(jellyfin(true)).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "copy").await;
+    let outcome = env
+        .connector()
+        .on_download_finished(album_event(&env.dir))
+        .await;
+    assert_eq!(outcome.status, ImportStatus::Failed, "{outcome:?}");
+    let lseen = lseen.lock().unwrap();
+    let added = lseen
+        .iter()
+        .position(|s| s.method == "POST" && s.path == "/api/v1/album")
+        .expect("the missing album was added to Lidarr");
+    let scan = lseen
+        .iter()
+        .position(|s| s.method == "POST" && s.path == "/api/v1/command")
+        .expect("the scan ran");
+    assert!(added < scan, "the album is added before the scan");
+    let body = &lseen[added].body;
+    assert_eq!(body["monitored"], true);
+    assert_eq!(body["addOptions"]["searchForNewAlbum"], false);
+    assert_eq!(body["artist"]["rootFolderPath"], "/music");
+    assert_eq!(body["artist"]["qualityProfileId"], 4);
+    assert_eq!(body["artist"]["metadataProfileId"], 2);
+    assert_eq!(body["artist"]["addOptions"]["monitor"], "none");
+    assert_eq!(lseen[added].key.as_deref(), Some(LIDARR_KEY));
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn move_mode_only_sends_copy() {
@@ -428,7 +488,7 @@ async fn move_mode_only_sends_copy() {
         .await;
     assert_eq!(outcome.status, ImportStatus::Failed);
     assert_eq!(outcome.jellyfin, "disabled");
-    assert_eq!(lseen.lock().unwrap()[0].body["importMode"], "Copy");
+    assert_eq!(command_post(&lseen).body["importMode"], "Copy");
 }
 
 #[cfg(target_os = "linux")]
@@ -1069,7 +1129,7 @@ async fn scan_never_receives_the_original_directory_even_when_lidarr_removes_a_f
     save_settings(&env.store, &settings).unwrap();
     let out = env.connector().on_download_finished(event.clone()).await;
     assert_eq!(out.status, ImportStatus::Failed);
-    assert_eq!(seen.lock().unwrap()[0].body["importMode"], "Copy");
+    assert_eq!(command_post(&seen).body["importMode"], "Copy");
     assert!(event.paths.iter().all(|p| p.is_file()));
     assert_eq!(std::fs::read(sentinel).unwrap(), b"unrelated");
 }
@@ -1102,7 +1162,7 @@ async fn overlapping_and_restarted_hooks_resume_one_command_and_leave_foreign_fi
     );
     assert_eq!(a.status, ImportStatus::Failed);
     assert_eq!(b.status, ImportStatus::Failed);
-    let scan = PathBuf::from(seen.lock().unwrap()[0].body["path"].as_str().unwrap());
+    let scan = PathBuf::from(command_post(&seen).body["path"].as_str().unwrap());
     assert!(scan.join("01.flac").is_file());
     let queue = env.store.download_import("job-1").unwrap().unwrap();
     let manifest: Value = serde_json::from_str(

@@ -45,6 +45,7 @@ mod registry;
 pub mod saf_library;
 pub mod secrets;
 pub mod session_http;
+pub mod share_sync;
 pub mod shared;
 mod spec;
 pub mod storage_export;

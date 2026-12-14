@@ -237,6 +237,7 @@ fn without_null_arguments(name: &str, schema: Option<&Value>, mut arguments: Val
 }
 
 pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Value, CommandError> {
+    crate::share_sync::ensure_started(&ctx.store);
     let spec = crate::catalog::registry().lookup(name);
     let arguments = without_null_arguments(name, spec.map(|s| &s.input_schema), arguments);
     let secrets = spec
