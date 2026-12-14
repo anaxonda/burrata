@@ -8308,19 +8308,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       else setNotice("This playlist has no saved tracks to queue.");
     } catch (failure) { error = String(failure); }
   }
-  let downloadSortField = $state<TrackSortField>("sourceOrder"),downloadSortDirection = $state<SortDirection>("asc"),downloadMinDuration=$state(""),downloadMaxDuration=$state("");
-  const sortedDownloadJobs=$derived.by(()=>{
-    const byId=new Map(jobs.map(job=>[job.id,job]));
-    const rows=filterTracks(jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId).map(job=>({...job.track,id:job.id})),{minDurationSeconds:parseDurationBound(downloadMinDuration)??undefined,maxDurationSeconds:parseDurationBound(downloadMaxDuration)??undefined});
-    return sortTracks(rows,downloadSortField,downloadSortDirection).map(track=>byId.get(track.id)!);
-  });
   // A paged first page cannot establish that a field is globally absent from the
   // active history query. Keep all choices available until every matching play
   // has been loaded; then derive availability from the complete loaded result.
   const historySortAvailability = $derived(historyHasMore
     ? allTrackSortFieldsAvailable()
     : trackSortAvailability(historyItems.map(item => item.track)));
-  const downloadSortAvailability = $derived(trackSortAvailability(sortedDownloadJobs.map(job => job.track)));
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));

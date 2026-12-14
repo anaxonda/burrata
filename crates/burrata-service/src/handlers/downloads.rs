@@ -23,6 +23,88 @@ pub(crate) const DOWNLOAD_STATUSES: &[&str] = &[
     "missing",
 ];
 
+/// The extra filters of `download_jobs`, applied to every download before paging.
+struct JobFilters {
+    source: Option<String>,
+    artist: Option<String>,
+    album: Option<String>,
+    format: Option<String>,
+    /// RFC 3339 time: only jobs created at or after it.
+    since: Option<String>,
+    query: Option<String>,
+    operation_id: Option<String>,
+}
+
+fn job_format(job: &burrata_core::models::DownloadJob) -> String {
+    let formats = &job.candidate.formats;
+    formats
+        .iter()
+        .find(|format| Some(&format.id) == job.format_id.as_ref())
+        .or_else(|| formats.first())
+        .map(|format| format.extension.to_lowercase())
+        .unwrap_or_default()
+}
+
+impl JobFilters {
+    fn matches(&self, job: &burrata_core::models::DownloadJob) -> bool {
+        let same =
+            |wanted: &Option<String>, value: &str| wanted.as_deref().is_none_or(|w| w == value);
+        let album = job.track.album.as_deref().unwrap_or("");
+        if !same(&self.source, &job.candidate.provider)
+            || !same(&self.artist, &job.track.artist)
+            || !same(&self.album, album)
+            || !same(&self.format, &job_format(job))
+        {
+            return false;
+        }
+        if self
+            .since
+            .as_deref()
+            .is_some_and(|since| job.created_at.as_str() < since)
+        {
+            return false;
+        }
+        if let Some(id) = &self.operation_id {
+            if job.track.provenance["downloadOperationId"].as_str() != Some(id) {
+                return false;
+            }
+        }
+        if let Some(query) = self.query.as_deref().map(str::to_lowercase) {
+            let hay = [
+                &job.track.title,
+                &job.track.artist,
+                album,
+                &job.candidate.provider,
+            ]
+            .map(|text| text.to_lowercase());
+            if !hay.iter().any(|text| text.contains(&query)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn download_facets(jobs: &[burrata_core::models::DownloadJob]) -> Value {
+    let distinct = |pick: &dyn Fn(&burrata_core::models::DownloadJob) -> String| {
+        let mut values: Vec<String> = jobs
+            .iter()
+            .map(pick)
+            .filter(|value| !value.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        values.truncate(500);
+        values
+    };
+    json!({
+        "sources": distinct(&|job| job.candidate.provider.clone()),
+        "artists": distinct(&|job| job.track.artist.clone()),
+        "albums": distinct(&|job| job.track.album.clone().unwrap_or_default()),
+        "formats": distinct(&job_format),
+    })
+}
+
 fn file_gone(job: &burrata_core::models::DownloadJob) -> bool {
     job.state == "completed"
         && job
@@ -209,9 +291,20 @@ pub(super) fn call<'a>(
                     }
                 }
                 let mut all = ctx.store.list_jobs().map_err(CommandError::failed)?;
-                if let Some(status) = status.as_deref() {
-                    all.retain(|job| matches_status(job, status));
-                }
+                // What the filters can choose from: every download, not just the page or the match.
+                let facets = download_facets(&all);
+                let filters = JobFilters {
+                    source: optional_str_arg(&a, "source", 64)?,
+                    artist: optional_str_arg(&a, "artist", 300)?,
+                    album: optional_str_arg(&a, "album", 300)?,
+                    format: optional_str_arg(&a, "format", 16)?,
+                    since: optional_str_arg(&a, "since", 40)?,
+                    query: optional_str_arg(&a, "query", 200)?,
+                    operation_id: optional_str_arg(&a, "operationId", 64)?,
+                };
+                all.retain(|job| {
+                    status.as_deref().is_none_or(|s| matches_status(job, s)) && filters.matches(job)
+                });
                 let total = all.len();
                 let mut items = Vec::new();
                 for job in all.into_iter().skip(offset).take(limit) {
@@ -225,7 +318,7 @@ pub(super) fn call<'a>(
                     }
                     items.push(item);
                 }
-                json!({"items":items,"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
+                json!({"items":items,"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total,"facets":facets})
             }
             "retry_download" => {
                 let job_id = str_arg(&a, "jobId", 300)?;

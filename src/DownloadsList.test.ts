@@ -49,7 +49,11 @@ describe("DownloadsList", () => {
   function render(jobs: DownloadJob[], handler: (tool: string, args: unknown) => unknown = () => ({})) {
     vi.spyOn(api, "call").mockImplementation((async (tool: string, args?: unknown) => {
       calls.push([tool, args]);
-      if (tool === "download_jobs") return { items: jobs, total: jobs.length };
+      if (tool === "download_jobs") {
+        const wanted = (args as { operationId?: string }).operationId;
+        const items = wanted ? jobs.filter(item => (item.track.provenance as Record<string, unknown>).downloadOperationId === wanted) : jobs;
+        return { items, total: items.length, facets: { sources: ["youtube", "slskd"], artists: ["Band", "Other"], albums: ["Album"], formats: ["opus", "flac"] } };
+      }
       return handler(tool, args);
     }) as never);
     const target = document.createElement("div"); document.body.append(target);
@@ -71,7 +75,7 @@ describe("DownloadsList", () => {
     await settle();
     const select = target.querySelector<HTMLSelectElement>('select[aria-label="Filter by status"]')!;
     select.value = "failed"; select.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
+    await new Promise(resolve => setTimeout(resolve, 300)); await settle();
     expect(calls.filter(([tool]) => tool === "download_jobs").map(([, args]) => (args as { status?: string }).status)).toContain("failed");
   });
 
@@ -89,6 +93,43 @@ describe("DownloadsList", () => {
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Remove deleted or unavailable"))!.click();
     await settle();
     expect(calls.filter(([tool, args]) => tool === "remove_unavailable_downloads" && !(args as { dryRun?: boolean }).dryRun)).toHaveLength(0);
+  });
+
+  it("sends every filter to the host so it applies to all downloads", async () => {
+    const target = render([job("a", "completed")]);
+    await settle();
+    const choose = async (label: string, value: string) => {
+      const select = target.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+      select.value = value; select.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 300)); await settle();
+    };
+    await choose("Filter by source", "slskd");
+    await choose("Filter by artist", "Other");
+    await choose("Filter by album", "Album");
+    await choose("Filter by format", "flac");
+    await choose("Filter by date", "week");
+    const last = calls.filter(([tool]) => tool === "download_jobs").slice(-1)[0]![1] as Record<string, unknown>;
+    expect(last).toMatchObject({ source: "slskd", artist: "Other", album: "Album", format: "flac" });
+    expect(typeof last.since).toBe("string");
+    // The choices come from the host's facets, not from the loaded page.
+    expect([...target.querySelectorAll('select[aria-label="Filter by artist"] option')].map(o => o.textContent)).toEqual(["Any", "Band", "Other"]);
+  });
+
+  it("shows an album operation as one collapsible group with its tracks", async () => {
+    const inAlbum = (id: string, state: string) => job(id, state, { track: { id: `t-${id}`, title: `Track ${id}`, artist: "Band", album: "Album", provenance: { downloadOperationId: "op1" } } });
+    const target = render([inAlbum("x", "completed"), inAlbum("y", "downloading"), job("z", "queued")], tool => (tool === "list_download_operations" ? { items: [{ operationId: "op1", kind: "album", name: "Capacity", state: "downloading", counts: { requested: 2, completed: 1 } }, { operationId: "op2", kind: "track", name: "Single", state: "completed", counts: {} }] } : {}));
+    await settle();
+    expect(target.querySelectorAll(".download-group")).toHaveLength(1);
+    expect(target.querySelectorAll(".download-row")).toHaveLength(1);
+    const head = target.querySelector<HTMLButtonElement>(".download-group-head")!;
+    expect(head.getAttribute("aria-label")).toBe("Capacity, Album · 1/2 tracks");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    head.click(); await settle();
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect([...target.querySelectorAll(".download-group .download-row-title")].map(t => t.textContent)).toEqual(["Track x", "Track y"]);
+    expect(calls).toContainEqual(["download_jobs", { operationId: "op1", limit: 100 }]);
+    head.click(); await settle();
+    expect(target.querySelector(".download-group .download-row")).toBeNull();
   });
 
   it("selects rows with the shared selection bar and retries the failed ones", async () => {

@@ -45,7 +45,7 @@ export const jobFormat = (job: DownloadJob) => {
 export type DateFilter = "any" | "day" | "week" | "month";
 export interface ListFilters { query: string; source: string; artist: string; album: string; format: string; date: DateFilter }
 export const NO_FILTERS: ListFilters = { query: "", source: "", artist: "", album: "", format: "", date: "any" };
-const DATE_MS: Record<Exclude<DateFilter, "any">, number> = { day: 864e5, week: 7 * 864e5, month: 30 * 864e5 };
+export const DATE_MS: Record<Exclude<DateFilter, "any">, number> = { day: 864e5, week: 7 * 864e5, month: 30 * 864e5 };
 
 export function filterJobs(jobs: readonly DownloadJob[], filters: ListFilters, now = Date.now()): DownloadJob[] {
   const query = filters.query.trim().toLowerCase();

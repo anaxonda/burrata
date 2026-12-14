@@ -2386,6 +2386,31 @@ async fn the_downloads_list_filters_by_status_and_clears_unavailable_records_wit
     );
     let all = h.read_only("download_jobs", json!({})).await.unwrap();
     assert_eq!(all["total"], 5);
+    // The other filters apply to every download before paging; the facets list all choices.
+    let one = h
+        .read_only(
+            "download_jobs",
+            json!({"limit": 1, "artist": track.artist.clone(), "query": "track one", "since": "2026-12-01T00:00:00Z"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (one["total"].clone(), one["items"].as_array().unwrap().len()),
+        (json!(5), 1)
+    );
+    assert_eq!(
+        h.read_only("download_jobs", json!({"since": "2027-01-01T00:00:00Z"}))
+            .await
+            .unwrap()["total"],
+        0
+    );
+    assert_eq!(
+        h.read_only("download_jobs", json!({"artist": "Nobody"}))
+            .await
+            .unwrap()["total"],
+        0
+    );
+    assert_eq!(all["facets"]["artists"], json!([track.artist.clone()]));
 
     let plan = h
         .full("remove_unavailable_downloads", json!({"dryRun": true}))
