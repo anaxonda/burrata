@@ -51,6 +51,19 @@ impl Http for Spotify {
         if request.url.contains("pathfinder") {
             return ok(json!({"data": {"me": {"profile": {"uri": "spotify:user:31abcdefg"}}}}));
         }
+        if request.url == "https://api.spotify.com/v1/me/playlists" {
+            return ok(json!({"id": "AAAAAAAAAAAAAAAAAAAAAA"}));
+        }
+        if request
+            .url
+            .starts_with("https://api.spotify.com/v1/playlists/")
+        {
+            return ok(
+                json!({"id": "AAAAAAAAAAAAAAAAAAAAAA", "owner": {"id": "31abcdefg"},
+                "name": "Burrata verification", "public": false, "collaborative": false,
+                "tracks": {"total": 0, "items": [], "next": null}}),
+            );
+        }
         Err(format!("unexpected request {}", request.url))
     }
 }
@@ -148,6 +161,58 @@ async fn a_captured_spotify_session_is_verified_kept_and_a_refused_one_changes_n
     .await
     .unwrap_err();
     assert!(error.contains("spotify or youtube"), "{error}");
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_host_creates_the_verification_playlist_once_and_reads_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let http = Arc::new(Spotify {
+        token_status: Mutex::new(200),
+        calls: Mutex::new(Vec::new()),
+    });
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.remote_manage = true;
+    config.provider_http = Some(http.clone());
+    let daemon = start(config).await.unwrap();
+    // Nothing is created for a host with no confirmed account.
+    let error = call(
+        &daemon,
+        "create_verification_playlist",
+        json!({"provider": "spotify"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("Confirm this provider account"), "{error}");
+    call(
+        &daemon,
+        "import_provider_session",
+        json!({"provider": "spotify", "cookieHeader": COOKIE}),
+    )
+    .await
+    .unwrap();
+    let created = call(
+        &daemon,
+        "create_verification_playlist",
+        json!({"provider": "spotify"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created["status"], "VERIFIED");
+    assert_eq!(created["playlistId"], "AAAAAAAAAAAAAAAAAAAAAA");
+    // One-shot: a second attempt is refused and sends nothing.
+    let before = http.calls.lock().unwrap().len();
+    let error = call(
+        &daemon,
+        "create_verification_playlist",
+        json!({"provider": "spotify"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("already attempted"), "{error}");
+    assert_eq!(http.calls.lock().unwrap().len(), before);
     daemon.shutdown().await;
 }
 

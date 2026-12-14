@@ -684,6 +684,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         };
         let verifier =
             Arc::new(burrata_provider_session::verifier::HttpVerifier::with_system_clock(http));
+        let operations = verifier.clone();
         let storage_kind =
             config
                 .credential_storage_label
@@ -701,14 +702,16 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             config.login_surface.clone(),
             verifier,
         ));
-        (keeper, storage_kind)
+        (keeper, storage_kind, operations)
     };
-    let provider_session_host: Arc<dyn burrata_service::ProviderSessionHost> =
-        Arc::new(burrata_service::keeper_host::KeeperProviderSession::new(
+    let provider_session_host: Arc<dyn burrata_service::ProviderSessionHost> = Arc::new(
+        burrata_service::keeper_host::KeeperProviderSession::new(
             session_keeper.0.clone(),
             session_keeper.1,
             config.login_surface.is_some(),
-        ));
+        )
+        .with_operations(session_keeper.2.clone(), data_dir.clone()),
+    );
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
         Arc::new(sync_peers::StoredPeerDirectory::new(

@@ -4,6 +4,7 @@
 pub mod errors;
 pub mod http;
 pub mod keeper;
+pub mod provider_ops;
 #[cfg(test)]
 mod read_tests;
 pub mod spotify_read;

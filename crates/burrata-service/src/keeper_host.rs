@@ -15,6 +15,11 @@ pub struct KeeperProviderSession {
     window: bool,
     last_message: Arc<Mutex<String>>,
     cancel: Mutex<Option<CancelToken>>,
+    /// The shared Rust provider clients and a folder for the one-shot creation marker.
+    operations: Option<(
+        Arc<burrata_provider_session::verifier::HttpVerifier>,
+        std::path::PathBuf,
+    )>,
 }
 
 impl KeeperProviderSession {
@@ -26,7 +31,19 @@ impl KeeperProviderSession {
             window,
             last_message: Arc::new(Mutex::new(String::new())),
             cancel: Mutex::new(None),
+            operations: None,
         }
+    }
+
+    /// Enable provider operations (the verification playlist). `marker_dir` holds the durable
+    /// per-account marker that makes creation one-shot.
+    pub fn with_operations(
+        mut self,
+        verifier: Arc<burrata_provider_session::verifier::HttpVerifier>,
+        marker_dir: std::path::PathBuf,
+    ) -> Self {
+        self.operations = Some((verifier, marker_dir));
+        self
     }
 
     fn account(&self, provider: Provider) -> Option<String> {
@@ -185,10 +202,83 @@ impl ProviderSessionHost for KeeperProviderSession {
 
     fn create_verification_playlist<'a>(
         &'a self,
-        _provider: &'a str,
+        provider: &'a str,
     ) -> BoxFuture<'a, Result<Value, String>> {
-        Box::pin(async {
-            Err("Verification playlists are not available on this device yet".to_string())
+        Box::pin(async move {
+            use sha2::{Digest, Sha256};
+            use std::io::Write;
+            let which = parse(provider)?;
+            let (ops, dir) = self
+                .operations
+                .as_ref()
+                .ok_or("Verification playlists are not available on this device yet")?;
+            let confirmed = self
+                .account(which)
+                .ok_or("Confirm this provider account before creating a verification playlist")?;
+            let (credential, account) = self
+                .keeper
+                .export_for_sync(which)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or("Sign in to this provider first")?;
+            if account != confirmed {
+                return Err("Provider account changed. Confirm the active account again.".into());
+            }
+            // create_new is the cross-call lock: never removed, so a timeout or crash cannot lead
+            // to a second creation. The user inspects the provider before anything further.
+            let key = format!(
+                "{:x}",
+                Sha256::digest(format!("{provider}:{account}").as_bytes())
+            );
+            let marker = dir.join(format!("verification-playlist-{key}.json"));
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+                .map_err(|_| "A verification playlist creation was already attempted for this account; inspect the provider before any further action")?;
+            let _ = file.write_all(b"{\"status\":\"ATTEMPTED\"}");
+            let created = ops
+                .create_verification_playlist(which, &credential, &account, None)
+                .await
+                .map_err(|e| format!("{}: {}", e.code, e.message))?;
+            let id = created["playlistId"].as_str().unwrap_or("").to_owned();
+            // Read it back: owned, private and empty (the provider's own answer, not our request).
+            let read_back = match which {
+                Provider::Spotify => {
+                    ops.run_operation(
+                        which,
+                        "verifyVerificationPlaylist",
+                        &json!({"accountId": account, "playlistId": id}),
+                        &credential,
+                    )
+                    .await
+                }
+                Provider::Youtube => {
+                    ops.run_operation(
+                        which,
+                        "getPlaylist",
+                        &json!({"playlistId": id}),
+                        &credential,
+                    )
+                    .await
+                }
+            }
+            .map_err(|e| format!("{}: {}", e.code, e.message))?;
+            let empty = read_back["total"].as_u64() == Some(0);
+            let private = match which {
+                Provider::Spotify => true,
+                Provider::Youtube => read_back["playlist"]["visibility"] == "private",
+            };
+            let status = if empty && private {
+                "VERIFIED"
+            } else {
+                "READBACK_MISMATCH"
+            };
+            let _ = std::fs::write(&marker, json!({"status": status}).to_string());
+            Ok(json!({
+                "provider": provider, "accountId": account, "playlistId": id,
+                "title": created["title"], "url": created["url"], "status": status,
+            }))
         })
     }
 }

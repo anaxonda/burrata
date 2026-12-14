@@ -946,6 +946,42 @@ impl ManagedProviderSession {
                 .await
                 .map_err(NativeJobFailure::from);
         }
+        // Playlist, search and reviewed-edit operations are the shared Rust clients' (the same
+        // code the headless server and Android run). Anything not yet ported still goes to the
+        // Node worker below.
+        if creation_request_id.is_none() {
+            if let (Some(verifier), Some(which)) = (
+                self.verifier.clone(),
+                burrata_provider_session::traits::Provider::parse(provider),
+            ) {
+                if burrata_provider_session::verifier::HttpVerifier::supports(
+                    which, operation, &args,
+                ) {
+                    let _permit = tokio::select! {
+                        permit = self.native_jobs.clone().acquire_owned() => permit.map_err(|_| "Provider worker is unavailable")?,
+                        _ = wait_cancel(cancel.clone()) => return Err("Provider request was cancelled".into()),
+                        _ = wait_generation(&self.native_generation, generation) => return Err("Provider request was cancelled".into()),
+                    };
+                    let outcome = tokio::select! {
+                        result = verifier.run_operation(which, operation, &args, &credential) => result,
+                        _ = wait_cancel(cancel.clone()) => return Err("Provider request was cancelled".into()),
+                        _ = wait_generation(&self.native_generation, generation) => return Err("Provider request was cancelled".into()),
+                    };
+                    let value =
+                        outcome.map_err(|error| format!("{}: {}", error.code, error.message))?;
+                    if let Some(expected) = confirmed_account.as_deref() {
+                        if value
+                            .get("accountId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|got| got != expected)
+                        {
+                            return Err("ACCOUNT_CHANGED: The signed-in account changed. Confirm the account again.".into());
+                        }
+                    }
+                    return Ok(value);
+                }
+            }
+        }
         let permit = tokio::select! {
             permit = self.native_jobs.clone().acquire_owned() => permit.map_err(|_| "Provider worker is unavailable")?,
             _ = wait_cancel(cancel.clone()) => return Err("Provider request was cancelled".into()),

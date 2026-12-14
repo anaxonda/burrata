@@ -165,7 +165,11 @@ async fn live_youtube_read() {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let client = YoutubeClient { http: &http, session: &session, now_ms: now };
+    let client = YoutubeClient {
+        http: &http,
+        session: &session,
+        now_ms: now,
+    };
     let mut count = 0usize;
     let mut cursor: Option<String> = None;
     let mut ids: Vec<String> = Vec::new();
@@ -173,12 +177,19 @@ async fn live_youtube_read() {
         let page = match client.list_playlists(cursor.as_deref()).await {
             Ok(page) => page,
             Err(error) => {
-                println!("youtube read: playlists failed ({}: {})", error.code, error.message);
+                println!(
+                    "youtube read: playlists failed ({}: {})",
+                    error.code, error.message
+                );
                 return;
             }
         };
         let items = page["items"].as_array().cloned().unwrap_or_default();
-        ids.extend(items.iter().filter_map(|i| i["id"].as_str().map(str::to_owned)));
+        ids.extend(
+            items
+                .iter()
+                .filter_map(|i| i["id"].as_str().map(str::to_owned)),
+        );
         count += items.len();
         cursor = page["nextCursor"].as_str().map(str::to_owned);
         if cursor.is_none() {
@@ -198,7 +209,10 @@ async fn live_youtube_read() {
                     owned_count += 1;
                 }
             }
-            Err(error) => println!("youtube read: playlist failed ({}: {})", error.code, error.message),
+            Err(error) => println!(
+                "youtube read: playlist failed ({}: {})",
+                error.code, error.message
+            ),
         }
     }
     println!("youtube read: of the first 30, {owned_count} show this channel as owner and {editable_count} are editable");
