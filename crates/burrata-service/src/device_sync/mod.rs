@@ -222,13 +222,31 @@ struct Progress {
 /// How long one sync batch may take on the peer, queueing included.
 const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
+type GateGuard = tokio::sync::OwnedMutexGuard<()>;
+
+struct ActiveExchange<'a> {
+    service: &'a DeviceSyncService,
+    peer_id: &'a str,
+}
+
+impl Drop for ActiveExchange<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut all) = self.service.progress.lock() {
+            if let Some(progress) = all.get_mut(self.peer_id) {
+                progress.active = false;
+                progress.touched = Some(Instant::now());
+            }
+        }
+    }
+}
+
 // Expire queued work before a client retries it. Never cancel a running
 // merge or let a timed-out waiter update a cursor after the client has left.
 async fn exchange_slot(
-    gate: &tokio::sync::Mutex<()>,
+    gate: &Arc<tokio::sync::Mutex<()>>,
     wait: Duration,
-) -> Result<tokio::sync::MutexGuard<'_, ()>, CommandError> {
-    tokio::time::timeout(wait, gate.lock())
+) -> Result<GateGuard, CommandError> {
+    tokio::time::timeout(wait, Arc::clone(gate).lock_owned())
         .await
         .map_err(|_| fail("This device is busy syncing. Burrata will retry automatically."))
 }
@@ -255,7 +273,9 @@ pub struct DeviceSyncService {
     /// Wakes the background loop (a sync that outlasted the wait for it).
     wake: tokio::sync::Notify,
     /// One exchange at a time per process keeps merge and materialise atomic.
-    gate: tokio::sync::Mutex<()>,
+    /// Owned guards travel into blocking store work, so cancelling a waiter
+    /// cannot release the gate before that work finishes.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 const CLOCK_MESSAGE: &str =
@@ -295,6 +315,27 @@ where
         .await
         .map_err(|e| fail(format!("store task failed: {e}")))?
         .map_err(fail)
+}
+
+/// Gated store work keeps its owned guard inside the blocking closure. If the
+/// async waiter is dropped (for example by a first-sync timeout), the gate is
+/// released only when the detached store task actually finishes.
+async fn on_store_gated<T, E>(
+    store: &Arc<Store>,
+    gate: GateGuard,
+    work: impl FnOnce(&Store) -> Result<T, E> + Send + 'static,
+) -> Result<(Result<T, E>, GateGuard), CommandError>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+{
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = work(&store);
+        (result, gate)
+    })
+    .await
+    .map_err(|e| fail(format!("store task failed: {e}")))
 }
 
 fn denied(message: impl Into<String>) -> CommandError {
@@ -515,7 +556,7 @@ impl DeviceSyncService {
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
             first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
-            gate: tokio::sync::Mutex::new(()),
+            gate: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
@@ -1790,13 +1831,15 @@ impl DeviceSyncService {
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
         let began = Instant::now();
-        let _gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
+        let mut gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
         let gate_wait = began.elapsed();
         let categories = link.categories.clone();
-        let outcome = on_store(&self.store, move |s| {
+        let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
             s.sync_apply_with(&ops, &categories, first)
         })
         .await?;
+        gate = next;
+        let outcome = outcome.map_err(fail)?;
         let applied = began.elapsed();
         if sealed_in {
             // Secrets sealed for this device are stored: open them now, not at the next tick.
@@ -1804,10 +1847,12 @@ impl DeviceSyncService {
         }
         {
             let (id, peer_vv) = (id.clone(), peer_vv.clone());
-            on_store(&self.store, move |s| {
+            let (progress, next) = on_store_gated(&self.store, gate, move |s| {
                 s.sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
             })
             .await?;
+            gate = next;
+            progress.map_err(fail)?;
         }
         inline(|| self.note_skew(&id, outcome.skewed > 0));
         if first {
@@ -1820,12 +1865,13 @@ impl DeviceSyncService {
             // here needlessly rescans every playlist while other peers wait.
         }
         let categories = link.categories.clone();
-        let (out, more, vv) = on_store(&self.store, move |s| {
+        let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             let (out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
         .await?;
-        self.note_progress(&id, ops_in, out.len(), None);
+        let (out, more, vv) = served.map_err(fail)?;
+        self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
             eprintln!(
                 "device sync: served an exchange of {ops_in} ops in {:?} (waited {gate_wait:?} for the gate, applied by {applied:?})",
@@ -2091,14 +2137,18 @@ impl DeviceSyncService {
             return Err(CommandError::invalid_argument("that is this device"));
         }
         if dry_run {
-            self.store.sync_collect().map_err(fail)?;
-            let (ops, _) = self
-                .store
-                .sync_ops_for(&BTreeMap::new(), &categories, usize::MAX / 2)
-                .map_err(fail)?;
+            let gate = Arc::clone(&self.gate).lock_owned().await;
+            let preview_categories = categories.clone();
+            let (records, _gate) = on_store_gated(&self.store, gate, move |s| {
+                s.sync_collect()?;
+                let (ops, _) =
+                    s.sync_ops_for(&BTreeMap::new(), &preview_categories, usize::MAX / 2)?;
+                Ok::<_, String>(ops.len())
+            })
+            .await?;
             return Ok(
                 json!({"dryRun": true, "peer": hello["name"], "peerId": peer_id, "hub": hub,
-                "categories": categories, "records": ops.len()}),
+                "categories": categories, "records": records.map_err(fail)?}),
             );
         }
         let nonce = hex(&ring_random::<16>()?);
@@ -2235,12 +2285,29 @@ impl DeviceSyncService {
         );
     }
 
-    fn note_progress(&self, peer_id: &str, received: usize, sent: usize, active: Option<bool>) {
+    fn claim_exchange<'a>(
+        &'a self,
+        peer_id: &'a str,
+    ) -> Result<Option<ActiveExchange<'a>>, CommandError> {
+        let mut all = self.progress.lock().map_err(|_| fail("busy"))?;
+        if all.get(peer_id).is_some_and(|p| p.active) {
+            return Ok(None);
+        }
+        *all.entry(peer_id.to_owned()).or_default() = Progress {
+            active: true,
+            touched: Some(Instant::now()),
+            ..Progress::default()
+        };
+        Ok(Some(ActiveExchange {
+            service: self,
+            peer_id,
+        }))
+    }
+
+    fn note_progress(&self, peer_id: &str, received: usize, sent: usize) {
         if let Ok(mut all) = self.progress.lock() {
             let p = all.entry(peer_id.to_owned()).or_default();
-            if active == Some(true) {
-                *p = Progress::default();
-            } else if p.touched.is_none_or(|t| t.elapsed() > PROGRESS_IDLE) && !p.active {
+            if !p.active && p.touched.is_none_or(|t| t.elapsed() > PROGRESS_IDLE) {
                 // A peer's own exchange arriving after a quiet spell starts a new count.
                 *p = Progress::default();
             }
@@ -2249,9 +2316,6 @@ impl DeviceSyncService {
             }
             p.received += received;
             p.sent += sent;
-            if let Some(active) = active {
-                p.active = active;
-            }
             p.touched = Some(Instant::now());
         }
     }
@@ -2312,11 +2376,6 @@ impl DeviceSyncService {
         {
             Ok(result) => result.map(|_| true),
             Err(_) => {
-                if let Ok(mut all) = self.progress.lock() {
-                    if let Some(p) = all.get_mut(peer_id) {
-                        p.active = false;
-                    }
-                }
                 self.wake.notify_one();
                 Ok(false)
             }
@@ -2338,7 +2397,7 @@ impl DeviceSyncService {
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
-        for p in peers {
+        'peers: for p in peers {
             let named = peer.is_some_and(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name));
             if peer.is_some() && !named {
                 continue;
@@ -2350,26 +2409,43 @@ impl DeviceSyncService {
                 }
                 continue;
             }
-            let stopped = p.state != "active";
-            if stopped {
-                let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
-                if !named || removed {
-                    if named {
-                        reports.push(json!({"peerId": p.peer_id, "ok": false,
-                            "error": "this device was removed from the sync group; link it again"}));
-                    }
-                    continue;
-                }
+            if !named && p.state != "active" {
+                continue;
             }
             // One exchange per link at a time: wait for the one that is running (the
             // `syncNow` tool answers "already syncing" at once instead, see `already_syncing`).
             let waited = Instant::now();
-            while self.is_syncing(&p.peer_id) && waited.elapsed() < Duration::from_secs(900) {
+            let _active = loop {
+                if let Some(active) = self.claim_exchange(&p.peer_id)? {
+                    break active;
+                }
+                if waited.elapsed() >= Duration::from_secs(900) {
+                    reports.push(json!({"peerId": p.peer_id, "ok": false, "error": "This device is still syncing."}));
+                    continue 'peers;
+                }
                 tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+            // The previous exchange may have advanced the cursor or stopped the link.
+            let Some(link) = self.store.sync_peer(&p.peer_id).map_err(fail)? else {
+                continue;
+            };
+            let stopped = link.state != "active";
+            if stopped
+                && (!named
+                    || self
+                        .store
+                        .sync_device_removed(&link.peer_id)
+                        .map_err(fail)?)
+            {
+                if named {
+                    reports.push(json!({"peerId": link.peer_id, "ok": false,
+                        "error": "this device was removed from the sync group; link it again"}));
+                }
+                continue;
             }
             // For a stopped link the other end must still hold it: its "exchange" answers
             // "link is not active" when it does not.
-            let result = self.exchange_with(&p).await;
+            let result = self.exchange_with(&link).await;
             let error = result.as_ref().err().map(|e| e.message.clone());
             if let Some(message) = &error {
                 if (message.contains("link is not active")
@@ -2429,10 +2505,7 @@ impl DeviceSyncService {
         let client = self.dial(&dir_id)?;
         let me = self.device_id()?;
         let peer_vv = link.vv.clone();
-        self.note_progress(&link.peer_id, 0, 0, Some(true));
-        let result = self.exchange_rounds(link, client, me, peer_vv).await;
-        self.note_progress(&link.peer_id, 0, 0, Some(false));
-        result
+        self.exchange_rounds(link, client, me, peer_vv).await
     }
 
     async fn exchange_rounds(
@@ -2448,16 +2521,17 @@ impl DeviceSyncService {
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
-                let _gate = self.gate.lock().await;
+                let gate = Arc::clone(&self.gate).lock_owned().await;
                 let (pv, categories) = (peer_vv.clone(), link.categories.clone());
-                on_store(&self.store, move |s| {
+                let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     if first {
                         s.sync_collect()?;
                     }
                     let (ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
                     Ok::<_, String>((ops, more, s.sync_vv()?))
                 })
-                .await?
+                .await?;
+                result.map_err(fail)?
             };
             let ops_sent = ops.len();
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
@@ -2494,14 +2568,15 @@ impl DeviceSyncService {
             }
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
-            self.note_progress(&link.peer_id, incoming.len(), ops_sent, None);
+            self.note_progress(&link.peer_id, incoming.len(), ops_sent);
             let outcome = {
-                let _gate = self.gate.lock().await;
+                let gate = Arc::clone(&self.gate).lock_owned().await;
                 let categories = link.categories.clone();
-                on_store(&self.store, move |s| {
+                let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     s.sync_apply_with(&incoming, &categories, false)
                 })
-                .await?
+                .await?;
+                result.map_err(fail)?
             };
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
             {
@@ -2533,15 +2608,23 @@ impl DeviceSyncService {
     /// Publish this device, seal secrets for new devices, open ones sealed for
     /// this device, and drop acknowledged tombstones.
     async fn after_exchange(&self) {
-        inline(|| {
-            self.sweep_admissions();
-            self.apply_removals();
-            let _ = self.publish_device();
-        });
+        // Local materialization shares the exchange gate, but network and host
+        // calls below (stop notices, resealing, sealed import) stay outside it.
+        {
+            let _gate = Arc::clone(&self.gate).lock_owned().await;
+            inline(|| {
+                self.sweep_admissions();
+                self.apply_removals();
+                let _ = self.publish_device();
+            });
+        }
         self.send_stop_notices().await;
         // Every exchange re-checks the group's Liked Songs playlist, so a member that already
         // held the record (an older build, a record that came first) adopts it too.
-        let _ = on_store(&self.store, |s| s.sync_reconcile_favorites()).await;
+        {
+            let gate = Arc::clone(&self.gate).lock_owned().await;
+            let _ = on_store_gated(&self.store, gate, |s| s.sync_reconcile_favorites()).await;
+        }
         // The group's Liked Songs playlist was adopted: bring the hearts in line with it.
         if self
             .store
@@ -2550,23 +2633,26 @@ impl DeviceSyncService {
             .flatten()
             .is_some()
         {
-            if on_store(&self.store, |s| {
+            let gate = Arc::clone(&self.gate).lock_owned().await;
+            if let Ok((Ok(()), _gate)) = on_store_gated(&self.store, gate, |s| {
                 burrata_providers::playlist_preferences::resync_favorite_flags(s)
             })
             .await
-            .is_ok()
             {
                 let _ = self.store.sync_delete_meta("favorites-adopted");
             }
         }
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
-        let _ = on_store(&self.store, |s| {
-            let _ = s.sync_retry_unmaterialized();
-            let _ = s.sync_compact();
-            s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
-        })
-        .await;
+        {
+            let gate = Arc::clone(&self.gate).lock_owned().await;
+            let _ = on_store_gated(&self.store, gate, |s| {
+                let _ = s.sync_retry_unmaterialized();
+                let _ = s.sync_compact();
+                s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
+            })
+            .await;
+        }
     }
 
     fn publish_device(&self) -> Result<(), CommandError> {
@@ -3178,13 +3264,54 @@ mod exchange_tests {
 
     #[tokio::test]
     async fn expired_waiters_leave_the_next_exchange_unblocked() {
-        let gate = tokio::sync::Mutex::new(());
-        let active = gate.lock().await;
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let active = Arc::clone(&gate).lock_owned().await;
         assert!(exchange_slot(&gate, Duration::from_millis(1))
             .await
             .is_err());
         drop(active);
         assert!(exchange_slot(&gate, Duration::from_secs(1)).await.is_ok());
+    }
+
+    /// A cancelled waiter (such as a timed-out first sync) must not release the
+    /// gate while the detached blocking store task is still running.
+    #[tokio::test]
+    async fn cancelled_gate_holder_keeps_serialization_until_blocking_work_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::open(
+                &dir.path().join("sync.sqlite"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let first_gate = Arc::clone(&gate).lock_owned().await;
+        let first_store = Arc::clone(&store);
+        let first = tokio::spawn(async move {
+            let _ = on_store_gated(&first_store, first_gate, move |_| {
+                let _ = entered_tx.send(());
+                release_rx.recv().unwrap();
+                Ok::<(), String>(())
+            })
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .expect("blocking store work started")
+            .unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert!(
+            Arc::clone(&gate).try_lock_owned().is_err(),
+            "the gate was released before the detached blocking work finished"
+        );
+        release_tx.send(()).unwrap();
+        let _held = tokio::time::timeout(Duration::from_secs(5), Arc::clone(&gate).lock_owned())
+            .await
+            .expect("the gate was released after the blocking work finished");
     }
 
     #[test]
