@@ -1,4 +1,5 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
+import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { PlaybackBackend } from "./playback-backend";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
@@ -179,6 +180,10 @@ export class HttpTransport implements Transport {
     (globalThis as { __burrataCallLog?: (command: string, supported: boolean) => void }).__burrataCallLog?.(command, supportsOnWeb(command));
     if (!mapping && Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command)) {
       return structuredClone(WEB_EMPTY_RESULTS[command]) as T;
+    }
+    // A shared tool the desktop reaches through `call_shared_tool` is called by its own name, arguments unchanged.
+    if (!mapping && SHARED_ONLY_TOOLS.has(command)) {
+      return (await this.invoke<unknown>(command, withoutNulls(args))) as T;
     }
     if (!mapping) {
       throw new WebCallError(

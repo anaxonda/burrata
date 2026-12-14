@@ -56,6 +56,21 @@ describe("HttpTransport.call", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("calls every shared-only tool by its own name, arguments unchanged, and reports it supported", async () => {
+    const { SHARED_ONLY_TOOLS } = await import("./shared-tools");
+    const { supportsOnWeb, toolFor } = await import("./http-commands");
+    expect(SHARED_ONLY_TOOLS.size).toBeGreaterThan(50);
+    for (const name of SHARED_ONLY_TOOLS) {
+      expect(supportsOnWeb(name), name).toBe(true);
+      // A command that also has a web mapping keeps that mapping; the rest reach the tool of the same name.
+      if (toolFor(name)) continue;
+      const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ ok: true })));
+      const http = new HttpTransport({ fetch: fetchMock });
+      expect(await http.call(name, { a: 1, dropped: null })).toEqual({ ok: true });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name, arguments: { a: 1 } });
+    }
+  });
+
   it("maps aliased commands to their registry tool", async () => {
     const fetchMock = vi.fn().mockResolvedValue(reply(envelope([])));
     await new HttpTransport({ fetch: fetchMock }).call("get_radio_stations");
