@@ -17,7 +17,7 @@ use crate::{
 use burrata_provider_session::keeper::SessionKeeper;
 use burrata_provider_session::verifier::HttpVerifier;
 use burrata_provider_session::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
