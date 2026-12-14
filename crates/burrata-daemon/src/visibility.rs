@@ -127,7 +127,12 @@ pub struct Running {
 
 pub fn status(data_dir: &Path, running: &Running) -> Result<Value, String> {
     let file = crate::FileConfig::load(data_dir)?;
-    Ok(render(file.visible_on, file.guest_http, running, supervised()))
+    Ok(render(
+        file.visible_on,
+        file.guest_http,
+        running,
+        supervised(),
+    ))
 }
 
 /// The status answer for a saved choice (`None`: infer it from what runs). Every host renders

@@ -2821,28 +2821,28 @@ mod tailnet_tests {
         assert_eq!(peers[0].dns_name, "junco.t.ts.net");
         assert_eq!(peers[0].ip, "100.1.1.1");
         assert!(same_account_peers("{}").is_empty());
-#[cfg(test)]
-mod blocked_tests {
-    use super::*;
+        #[cfg(test)]
+        mod blocked_tests {
+            use super::*;
 
-    #[test]
-    fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
-        let blocked = blocked_reason("responder", "active", None, true).unwrap();
-        assert!(blocked.0.contains("isn't visible on your network"));
-        assert_eq!(blocked.1, Some("turnOnSharing"));
-        assert!(
-            blocked_reason("responder", "active", None, false).is_none(),
-            "visible: nothing blocks it"
-        );
-        assert!(
-            blocked_reason("initiator", "active", None, true).is_none(),
-            "an initiator dials out"
-        );
-        assert!(
-            blocked_reason("responder", "stopped", None, true).is_none(),
-            "a stopped link is not blocked"
-        );
-    }
-}
+            #[test]
+            fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
+                let blocked = blocked_reason("responder", "active", None, true).unwrap();
+                assert!(blocked.0.contains("isn't visible on your network"));
+                assert_eq!(blocked.1, Some("turnOnSharing"));
+                assert!(
+                    blocked_reason("responder", "active", None, false).is_none(),
+                    "visible: nothing blocks it"
+                );
+                assert!(
+                    blocked_reason("initiator", "active", None, true).is_none(),
+                    "an initiator dials out"
+                );
+                assert!(
+                    blocked_reason("responder", "stopped", None, true).is_none(),
+                    "a stopped link is not blocked"
+                );
+            }
+        }
     }
 }

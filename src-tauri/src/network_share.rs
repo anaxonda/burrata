@@ -297,7 +297,10 @@ impl NetworkShare {
         });
         let slot = self.host.lock().await;
         match slot.as_ref() {
-            Some(host) => host.visibility_status(Some(visible), config.plain_http).await,
+            Some(host) => {
+                host.visibility_status(Some(visible), config.plain_http)
+                    .await
+            }
             None => {
                 let running = visibility::Running {
                     tailscale_ip: burrata_daemon::tailscale::own_ipv4(),
@@ -310,7 +313,8 @@ impl NetworkShare {
                 };
                 let mut shown = visibility::render(Some(visible), Some(guest), &running, true);
                 shown["visibleOn"] = json!({"tailscale": false, "localNetwork": false});
-                shown["note"] = json!("Not visible on any network: turn on Tailscale or Local network.");
+                shown["note"] =
+                    json!("Not visible on any network: turn on Tailscale or Local network.");
                 shown
             }
         }
@@ -333,7 +337,8 @@ impl NetworkShare {
         });
         if !config.enabled {
             // Off means nothing is visible; flags not named keep their saved value.
-            current["visibleOn"] = json!({"tailscale": was.tailscale, "localNetwork": was.local_network});
+            current["visibleOn"] =
+                json!({"tailscale": was.tailscale, "localNetwork": was.local_network});
         }
         let running = visibility::Running {
             tailscale_ip: burrata_daemon::tailscale::own_ipv4(),

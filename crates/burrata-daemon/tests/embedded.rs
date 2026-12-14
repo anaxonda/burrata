@@ -726,7 +726,9 @@ async fn an_embedded_server_answers_visibility_like_a_headless_one() {
     assert_eq!(status["visibleOn"]["localNetwork"], true);
     assert_eq!(status["visibleOn"]["tailscale"], false);
     assert_eq!(status["running"]["tailscale"], false);
-    assert!(status["running"]["listening"].as_array().is_some_and(|l| !l.is_empty()));
+    assert!(status["running"]["listening"]
+        .as_array()
+        .is_some_and(|l| !l.is_empty()));
     // The same shape a headless server returns.
     for key in ["guestHttp", "available", "canRestart", "port"] {
         assert!(status.get(key).is_some(), "{key}");

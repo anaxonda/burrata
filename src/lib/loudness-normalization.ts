@@ -28,7 +28,14 @@ export type LoudnessAnalysisJobStatus = {
   error: string | null;
   resource?: LoudnessResourceIdentity | null;
 };
+export type StreamLoudnessInfo = {
+  state: "measured" | "estimated" | "notYetMeasured";
+  lufs?: number | null;
+  truePeakDbtp?: number | null;
+  estimateOrigin?: string | null;
+};
 export type LoudnessPlaybackStatus = {
+  stream?: StreamLoudnessInfo | null;
   mode?: NormalizationMode;
   appliedGainDb: number;
   status: LoudnessStatus;
@@ -44,9 +51,20 @@ export function loudnessMeasurementSourceLabel(source?: string | null): string {
     replayGainAlbum: "ReplayGain album tag",
     opusR128Track: "Opus track tag",
     opusR128Album: "Opus album tag",
+    streamObserved: "Measured while playing",
+    streamProviderHint: "Provider estimate",
   };
   if (source && Object.prototype.hasOwnProperty.call(labels, source)) return labels[source]!;
   if (source && Object.values(labels).includes(source)) return source;
   return "Audio measurement";
 }
 
+
+/** Track info line for a streamed source, independent of the normalization mode. */
+export function streamLoudnessText(info?: StreamLoudnessInfo | null): string {
+  if (!info) return "";
+  const lufs = typeof info.lufs === "number" && Number.isFinite(info.lufs) ? `${info.lufs.toFixed(1).replace("-", "\u2212")} LUFS` : "";
+  if (info.state === "measured") return lufs ? `Loudness: measured ${lufs}` : "Loudness: measured";
+  if (info.state === "estimated") return `Loudness: estimated from ${info.estimateOrigin || "the provider"}${lufs ? ` (about ${lufs})` : ""}`;
+  return "Loudness: not yet measured";
+}

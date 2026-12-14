@@ -40,6 +40,10 @@ struct SampleBatch {
     channels: u16,
     samples: Vec<f32>,
     playback_end_position_seconds: Option<f64>,
+    /// Linear normalization gain the voice had applied to every sample of this
+    /// batch; `None` when it was ramping or unknown, so a consumer measuring the
+    /// source level must not trust the batch.
+    applied_gain: Option<f32>,
 }
 
 impl Drop for SampleBatch {
@@ -102,6 +106,8 @@ pub enum PcmTapEvent {
         start_position_seconds: Option<f64>,
         end_position_seconds: Option<f64>,
         samples: Arc<[f32]>,
+        /// See `SampleBatch::applied_gain`.
+        applied_gain: Option<f32>,
     },
     Gap {
         generation: u64,
@@ -362,6 +368,8 @@ impl PcmTap {
             pool: BatchPool::new(batch_capacity),
             pending: Vec::with_capacity(batch_capacity),
             pending_playback_end_position_seconds: None,
+            gain: 1.0,
+            gain_unknown: false,
         }
     }
 
@@ -639,9 +647,22 @@ pub struct PcmTapWriter {
     pool: BatchPool,
     pending: Vec<f32>,
     pending_playback_end_position_seconds: Option<f64>,
+    gain: f32,
+    gain_unknown: bool,
 }
 
 impl PcmTapWriter {
+    /// Record the normalization gain already applied to the samples pushed from
+    /// now on. `None` marks the pending batch as untrustworthy (gain ramp).
+    /// Plain stores only; safe on the audio callback.
+    #[inline]
+    pub fn set_applied_gain(&mut self, gain: Option<f32>) {
+        match gain {
+            Some(value) => self.gain = value,
+            None => self.gain_unknown = true,
+        }
+    }
+
     pub fn push(&mut self, sample: f32) {
         self.push_with_position(sample, None);
     }
@@ -665,6 +686,7 @@ impl PcmTapWriter {
         let Ok(next) = self.pool.receiver.try_recv() else {
             self.pending.clear();
             self.pending_playback_end_position_seconds = None;
+            self.gain_unknown = false;
             return;
         };
         let samples = std::mem::replace(&mut self.pending, next);
@@ -677,9 +699,11 @@ impl PcmTapWriter {
                 channels: self.channels,
                 samples,
                 playback_end_position_seconds: self.pending_playback_end_position_seconds.take(),
+                applied_gain: (!self.gain_unknown).then_some(self.gain),
             })
             .is_ok()
         {
+            self.gain_unknown = false;
             self.current_generation
                 .fetch_max(self.generation, Ordering::Release);
         }
@@ -939,6 +963,7 @@ fn publish_subscriber_batch(
         start_position_seconds: start,
         end_position_seconds: end,
         samples,
+        applied_gain: batch.applied_gain,
     };
     let mut closed = Vec::new();
     for (id, subscriber) in registry
@@ -1237,6 +1262,8 @@ mod tests {
             pool: BatchPool::new(capacity),
             pending: Vec::with_capacity(capacity),
             pending_playback_end_position_seconds: None,
+            gain: 1.0,
+            gain_unknown: false,
         };
         for _ in 0..(CHANNEL_BATCHES + 8) * CHUNK_SAMPLES {
             writer.push(0.25);
@@ -1259,6 +1286,7 @@ mod tests {
             channels: 1,
             samples: vec![0.25; frames],
             playback_end_position_seconds: Some(start + duration),
+            applied_gain: Some(1.0),
         }
     }
 
@@ -1435,6 +1463,8 @@ mod tests {
             pool: BatchPool::new(CHUNK_SAMPLES),
             pending: Vec::with_capacity(CHUNK_SAMPLES),
             pending_playback_end_position_seconds: None,
+            gain: 1.0,
+            gain_unknown: false,
         };
         let samples = 4096 * 2;
         for index in 0..samples {
@@ -1463,6 +1493,8 @@ mod tests {
             pool: BatchPool::new(CHUNK_SAMPLES + 2),
             pending: Vec::with_capacity(CHUNK_SAMPLES + 2),
             pending_playback_end_position_seconds: None,
+            gain: 1.0,
+            gain_unknown: false,
         };
         for index in 0..1_200 {
             writer.push_with_position(0.25, Some((index + 1) as f64 / 288_000.0));
@@ -1500,6 +1532,8 @@ mod tests {
             pool: BatchPool::new(CHUNK_SAMPLES),
             pending: Vec::with_capacity(CHUNK_SAMPLES),
             pending_playback_end_position_seconds: None,
+            gain: 1.0,
+            gain_unknown: false,
         };
         let mut generation = None;
         let mut rate = 0;
@@ -1561,6 +1595,7 @@ mod tests {
                 channels: 1,
                 samples: vec![0.1; 30],
                 playback_end_position_seconds: Some(9.0),
+                applied_gain: Some(1.0),
             },
         );
         append_batch(
@@ -1576,6 +1611,7 @@ mod tests {
                 channels: 1,
                 samples: vec![0.2; 30],
                 playback_end_position_seconds: Some(12.0),
+                applied_gain: Some(1.0),
             },
         );
         let capture = capture_snapshot(3.0, sample_rate, channels, &ring, playback_end).unwrap();
@@ -1598,6 +1634,7 @@ mod tests {
                 channels: 1,
                 samples: vec![0.3; 30],
                 playback_end_position_seconds: Some(20.0),
+                applied_gain: Some(1.0),
             },
         );
         assert_eq!(ring.len(), 30);

@@ -708,20 +708,24 @@ impl Inner {
             });
             return Ok(None);
         }
-        let listener =
-            match plain_http::bind_searching(host.unwrap_or(self.bind_ip), preferred, 50, Some(self.port))
-                .await
-            {
-                Ok(listener) => listener,
-                Err(error) => {
-                    let message = format!("cannot open the guest link listener: {error}");
-                    self.set_plain_status(PlainStatus {
-                        error: Some(message.clone()),
-                        ..Default::default()
-                    });
-                    return Err(message);
-                }
-            };
+        let listener = match plain_http::bind_searching(
+            host.unwrap_or(self.bind_ip),
+            preferred,
+            50,
+            Some(self.port),
+        )
+        .await
+        {
+            Ok(listener) => listener,
+            Err(error) => {
+                let message = format!("cannot open the guest link listener: {error}");
+                self.set_plain_status(PlainStatus {
+                    error: Some(message.clone()),
+                    ..Default::default()
+                });
+                return Err(message);
+            }
+        };
         let addr = listener.local_addr().map_err(|error| error.to_string())?;
         let (stop_tx, stop_rx) = watch::channel(false);
         // Its own RemoteState view of the same devices; the session cookie
@@ -1125,7 +1129,11 @@ fn machine_addresses() -> (Option<IpAddr>, Option<IpAddr>) {
 }
 
 /// What an embedded host's "Visible on" status shows: the same answer as a headless server's.
-fn visibility_running(listening: &Option<Listening>, port: u16, plain: Option<SocketAddr>) -> visibility::Running {
+fn visibility_running(
+    listening: &Option<Listening>,
+    port: u16,
+    plain: Option<SocketAddr>,
+) -> visibility::Running {
     let (tailscale_ip, lan_ip) = machine_addresses();
     let mut https = Vec::new();
     if let Some(l) = listening {
@@ -1442,7 +1450,8 @@ impl ShareManager {
                 };
                 let mut shown = visibility::render(Some(visible), Some(guest), &running, true);
                 shown["visibleOn"] = json!({"tailscale": false, "localNetwork": false});
-                shown["note"] = json!("Not visible on any network: turn on Tailscale or Local network.");
+                shown["note"] =
+                    json!("Not visible on any network: turn on Tailscale or Local network.");
                 shown
             }
         }
@@ -1538,7 +1547,9 @@ impl ShareManager {
         let (tailscale_ip, lan_ip) = machine_addresses();
         let chosen = listening(self.visible(), tailscale_ip, lan_ip)?;
         let chosen = Some(chosen);
-        let bind_ip = chosen.as_ref().map_or(IpAddr::from([0, 0, 0, 0]), |l| l.primary);
+        let bind_ip = chosen
+            .as_ref()
+            .map_or(IpAddr::from([0, 0, 0, 0]), |l| l.primary);
         let listen = SocketAddr::new(bind_ip, port);
         let network = TcpListener::bind(listen).await.map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
@@ -1607,7 +1618,8 @@ impl ShareManager {
             Arc::new(move |status| publisher.set_setup(status)),
         ));
         let (stop_tx, stop_rx) = watch::channel(false);
-        let extra_servers = serve_extra(extra_listeners, &app, &identity.acceptor(), &stop_rx, true);
+        let extra_servers =
+            serve_extra(extra_listeners, &app, &identity.acceptor(), &stop_rx, true);
         let server = tokio::spawn(serve_lan(network, app, identity.acceptor(), stop_rx, true));
         let inner = Arc::new(Inner {
             web: self.web.clone(),

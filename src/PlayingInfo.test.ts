@@ -587,6 +587,21 @@ describe("PlayingInfo automatic recording verification", () => {
     expect(callMock).not.toHaveBeenCalledWith("prepare_spotify_recording_crosswalk",expect.anything());
   });
 
+  it("shows measured, estimated and not-yet-measured stream loudness even when normalization is off", async () => {
+    const measured = render(radioTrack, { loudnessMode: "off", loudnessStatus: { mode: "off", status: "off", appliedGainDb: 0, stream: { state: "measured", lufs: -9.84, truePeakDbtp: -0.4 } } });
+    await settle();
+    expect(measured.querySelector('[aria-label="Stream loudness"]')?.textContent).toBe("Loudness: measured \u22129.8 LUFS");
+    const estimated = render(radioTrack, { loudnessMode: "track", loudnessStatus: { mode: "track", status: "applied", appliedGainDb: -3, stream: { state: "estimated", lufs: -10, estimateOrigin: "YouTube" } } });
+    await settle();
+    expect(estimated.querySelector('[aria-label="Stream loudness"]')?.textContent).toBe("Loudness: estimated from YouTube (about \u221210.0 LUFS)");
+    const unknown = render(radioTrack, { loudnessMode: "track", loudnessStatus: { mode: "track", status: "unavailable", appliedGainDb: 0, stream: { state: "notYetMeasured" } } });
+    await settle();
+    expect(unknown.querySelector('[aria-label="Stream loudness"]')?.textContent).toBe("Loudness: not yet measured");
+    const local = render(radioTrack, { loudnessStatus: null });
+    await settle();
+    expect(local.querySelector('[aria-label="Stream loudness"]')).toBeNull();
+  });
+
   it("shows applied loudness source, analysis progress, cancel, and a local track action", async () => {
     const onAnalyzeLoudness = vi.fn();
     const onCancelLoudnessAnalysis = vi.fn();

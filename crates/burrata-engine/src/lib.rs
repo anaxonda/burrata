@@ -48,6 +48,7 @@ pub mod playlist_incremental;
 pub mod playlist_mirror_options;
 pub mod playlist_sync;
 pub mod queued_playback;
+pub mod r128;
 pub mod recognition_input;
 pub mod recording_match_aliases;
 pub mod recording_timing_identity;
@@ -55,6 +56,7 @@ pub mod remote_player;
 pub mod restore_work_policy;
 pub mod storage_open;
 pub mod stream_analysis;
+pub mod stream_loudness;
 pub mod waveform_analysis;
 
 // Facade paths used by the backup modules moved from the app crate.

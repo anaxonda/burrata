@@ -172,6 +172,13 @@ pub enum MeasurementProvenance {
     ReplayGainAlbum,
     OpusR128Track,
     OpusR128Album,
+    /// EBU R128 measured passively from PCM the engine decoded while this
+    /// exact stream played (see `stream_loudness`).
+    StreamObserved,
+    /// A provider's own loudness figure (for example YouTube's player
+    /// response). It is an estimate with no true peak, so it can only lower
+    /// the level until a measurement replaces it.
+    StreamProviderHint,
 }
 
 /// Privacy-safe proof that a specific Ogg Opus asset was analyzed by a
