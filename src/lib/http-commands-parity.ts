@@ -49,6 +49,12 @@ const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pic
 /** The tool's page size limit (`MAX_PAGE`). */
 const MAX_PAGE = 100;
 
+function playingSource(a: Record<string, unknown>): { generation?: number; seekSerial?: number } {
+  return Number.isInteger(a.generation) && Number.isInteger(a.seekSerial)
+    ? { generation: a.generation as number, seekSerial: a.seekSerial as number }
+    : {};
+}
+
 /** The lyrics tools take the shown track as `visibleTrack`; the app's extra fields (file path, detection claim) are not sent. */
 const VISIBLE_TRACK_KEYS = ["provider", "trackId", "trackName", "artistName", "albumName", "durationSeconds", "playbackRange", "radio"] as const;
 const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKeys(a.visibleTrack, VISIBLE_TRACK_KEYS) : undefined });
@@ -324,8 +330,10 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   get_local_waveform_analysis: adapted("get_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), (r) => ((r as { cached?: boolean } | null)?.cached === false ? null : r)),
   get_local_waveform_analysis_status: adapted("get_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
   cancel_local_waveform_analysis: adapted("cancel_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
-  get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId })),
-  set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled })),
+  // The playing source's generation and seek serial name the audio the host engine plays: without them the host
+  // keys the setting by the saved track while detection keys by that audio, and detection stays "turned off".
+  get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId, ...playingSource(a) })),
+  set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled, ...playingSource(a) })),
   start_selected_stream_analysis: adapted("start_selected_analysis", (a) => ({ kind: "stream", ids: a.trackIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),
   get_selected_stream_analysis: adapted("get_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
   cancel_selected_stream_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),

@@ -225,6 +225,13 @@ describe("command to tool table", () => {
     expect("availability" in history).toBe(false);
   });
 
+  it("tells the host which playing source a detection setting belongs to", () => {
+    const owner = { trackId: "t1", generation: 3, seekSerial: 2 };
+    expect(toolFor("set_playing_track_detection_enabled")!.args!({ ...owner, enabled: true })).toEqual({ ...owner, enabled: true });
+    expect(toolFor("get_playing_track_detections")!.args!(owner)).toEqual(owner);
+    expect(toolFor("get_playing_track_detections")!.args!({ trackId: "t1" })).toEqual({ trackId: "t1" });
+  });
+
   it("sends the download picker's requests as the UI does and reads the candidates from the rows", () => {
     const rows = { items: [{ rank: 1, candidate: { id: "a" } }, { rank: 2, candidate: { id: "b" } }] };
     for (const command of ["find_candidates", "find_download_candidates", "inspect_candidate"]) expect(toolFor(command)!.args, command).toBeUndefined();
