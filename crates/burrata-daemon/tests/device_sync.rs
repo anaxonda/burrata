@@ -2685,3 +2685,36 @@ async fn a_second_sync_request_during_a_running_sync_is_not_an_error() {
     let status = service.status().unwrap();
     assert!(status["peers"][0].get("syncing").is_some());
 }
+
+/// A member that already holds the group's favorites record (it joined before the identity was
+/// synced) adopts it at its next exchange, without a new record arriving.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_member_adopts_the_groups_favorites_at_its_next_exchange() {
+    use burrata_providers::playlist_preferences::load;
+    let (desktop, junco) = (node("Desktop", false).await, node("Junco", false).await);
+    desktop.pair_to(&junco, Tier::Manage);
+    let mine = load(&desktop.store()).unwrap().favorites_playlist_id;
+    let track = desktop.track("liked two");
+    desktop.store().save_track(&track).unwrap();
+    desktop
+        .store()
+        .add_to_collection(&mine, std::slice::from_ref(&track))
+        .unwrap();
+    join(&desktop, &junco, all()).await;
+    sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    assert_eq!(load(&junco.store()).unwrap().favorites_playlist_id, mine);
+    // Junco as an older build left it: pointing at its own empty Liked Songs.
+    let stale = junco.store().create_collection("Liked Songs").unwrap().id;
+    let mut prefs = junco
+        .store()
+        .get_json_preference("playlistPreferences.v1")
+        .unwrap()
+        .unwrap();
+    prefs["favoritesPlaylistId"] = serde_json::json!(stale);
+    junco
+        .store()
+        .set_json_preference("playlistPreferences.v1", &prefs)
+        .unwrap();
+    junco.sync().sync_now(None).await.unwrap();
+    assert_eq!(load(&junco.store()).unwrap().favorites_playlist_id, mine);
+}

@@ -113,6 +113,7 @@ export function outcomeLabel(provider: string, outcome: string): string {
     case "copied": return `${name}: copied`;
     case "copied-with-note": return `${name}: copied from the other device. Sign in again here to get your own.`;
     case "kept-existing": return `${name}: already set up here, kept`;
+    case "waiting-for-approval": return `${name}: waiting for you to approve the device that shares it (see Devices and Sharing)`;
     case "sign-in-needed": return `Sign in to ${name} on this device`;
     default: return `${name}: ${outcome}`;
   }

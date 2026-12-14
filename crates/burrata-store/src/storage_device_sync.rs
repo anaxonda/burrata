@@ -1957,6 +1957,30 @@ impl Store {
         Ok((tracks > 0).then(|| id.to_owned()))
     }
 
+    /// Run the favorites adoption from the group's record already held here. A member that joined
+    /// before the identity was synced (or whose record arrived before its playlist) has the
+    /// record but never re-applies it, so every exchange calls this.
+    pub fn sync_reconcile_favorites(&self) -> Result<()> {
+        let row: Option<(i64, String)> = {
+            let conn = self.lock_read_connection()?;
+            conn.query_row(
+                "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key='favoritesPlaylistId'",
+                [KIND_SETTING],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?
+        };
+        let Some((0, payload)) = row else {
+            return Ok(());
+        };
+        let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
+        match value.as_str() {
+            Some(id) => self.adopt_favorites_playlist(id).or(Ok(())),
+            None => Ok(()),
+        }
+    }
+
     /// Adopt the group's Liked Songs playlist when this device's own is empty (a fresh default);
     /// an empty duplicate is set aside (soft-deleted, restorable). A device whose own favorites
     /// holds tracks keeps it.

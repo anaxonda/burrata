@@ -251,3 +251,9 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
 ## retry_download_import (manage, dryRun)
 
 `retry_download_import {jobId|operationId, dryRun?}` re-runs the library handoff (Lidarr add-album and scan, then Jellyfin refresh) for a finished download whose import failed or never ran, without downloading again. Idempotent (an imported download is reported, not repeated), refused while a handoff runs. CLI: `burrata downloads retry-import ID [--dry-run]`. `download_jobs` rows now carry `import` (`imported`, `failed` with message, `running`, `pending`); the Downloads list shows "Retry import" on a failed row or group. Gap: the handoff result is still only an event; the retry call returns it.
+
+- Device sync status does not say which connections this device would offer (`export` is async), so a
+  missing Jellyfin or Navidrome sign-in cannot be told apart from "not signed in here". Add an
+  `offering` provider list (names only) to `get_device_sync_status`.
+- A removal marker is permanent by design, so the via-hub supersede does not apply to a removed
+  device; "Link again" (`forgetRemoval` then pairing) is the recovery.
