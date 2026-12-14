@@ -3853,6 +3853,11 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     collectionCard().click();await settle();
     expect(document.querySelector("header.playlist-header .playlist-hero-name")?.textContent).toContain("Saved Collection");
+    const search = document.querySelector<HTMLInputElement>('main > header input[aria-label="Filter tracks"]');
+    expect(search?.placeholder).toBe("Search in Saved Collection");
+    expect(document.querySelectorAll('input[aria-label="Filter tracks"]')).toHaveLength(1);
+    expect(document.querySelector(".track-scroll .playlist-scroll-intro")).not.toBeNull();
+    expect(document.querySelector(".track-area .table-tools.selection-only")).not.toBeNull();
     expect(document.querySelector("header.playlist-header .playlist-hero-cover img")).not.toBeNull();
     expect(document.querySelector("header.playlist-header .playlist-ambient")).not.toBeNull();
   });
