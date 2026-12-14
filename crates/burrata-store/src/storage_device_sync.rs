@@ -24,6 +24,7 @@ const SIDEBAR_KEY: &str = "layout";
 const SIDEBAR_PREFERENCE: &str = "sidebarLayout.v1";
 pub const KIND_PLAYLIST_ORGANIZATION: &str = "playlist_organization";
 const HIERARCHY_PREFERENCE: &str = "playlistHierarchy.v1";
+const EXPLICIT_ROOT_ORDER: &str = "playlist-organization:ordered-root-ids";
 const FAVORITES_PREFERENCE: &str = "playlistPreferences.v1";
 const FAVORITES_KEY: &str = "favoritesPlaylistId";
 /// Play history events (a domain registered by the engine layer).
@@ -1672,15 +1673,85 @@ impl Store {
         Ok(snap)
     }
 
+    pub fn ordered_playlist_roots(&self) -> Result<BTreeSet<String>> {
+        self.sync_meta(EXPLICIT_ROOT_ORDER)?
+            .map(|value| serde_json::from_str(&value).map_err(err))
+            .transpose()
+            .map(|roots| roots.unwrap_or_default())
+    }
+
+    /// Keep a record of user-supplied root positions. Ordered-entry maintenance
+    /// also creates placements, but those incidental positions stay local.
+    pub fn save_playlist_hierarchy(
+        &self,
+        hierarchy: &burrata_core::playlist_hierarchy::PlaylistHierarchy,
+    ) -> Result<()> {
+        use burrata_core::playlist_hierarchy::PlaylistHierarchy;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [HIERARCHY_PREFERENCE],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let prior: PlaylistHierarchy = raw
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+        let previous: BTreeMap<_, _> = prior
+            .playlists
+            .iter()
+            .map(|p| (p.collection_id.clone(), p))
+            .collect();
+        let root_changed = hierarchy
+            .playlists
+            .iter()
+            .filter(|p| p.folder_id.is_none())
+            .any(|p| {
+                previous.get(&p.collection_id).is_none_or(|before| {
+                    before.folder_id.is_some() || before.position != p.position
+                })
+            });
+        if root_changed {
+            let root_ids: BTreeSet<_> = hierarchy
+                .playlists
+                .iter()
+                .filter(|p| p.folder_id.is_none())
+                .map(|p| &p.collection_id)
+                .collect();
+            meta_set(
+                &tx,
+                EXPLICIT_ROOT_ORDER,
+                &serde_json::to_string(&root_ids).map_err(err)?,
+            )?;
+        }
+        let encoded = serde_json::to_string(hierarchy).map_err(err)?;
+        tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", params![HIERARCHY_PREFERENCE, encoded]).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
     fn snapshot_playlist_organization(&self, snap: &mut Snapshot) -> Result<()> {
         use burrata_core::playlist_hierarchy::PlaylistHierarchy;
         let Some(value) = self.get_json_preference(HIERARCHY_PREFERENCE)? else {
             return Ok(());
         };
         let mut hierarchy: PlaylistHierarchy = serde_json::from_value(value).map_err(err)?;
-        hierarchy
-            .playlists
-            .retain(|placement| placement.folder_id.is_some() || !placement.sections.is_empty());
+        let mut roots = self.ordered_playlist_roots()?;
+        roots.retain(|id| {
+            hierarchy
+                .playlists
+                .iter()
+                .any(|placement| placement.folder_id.is_none() && &placement.collection_id == id)
+        });
+        hierarchy.playlists.retain(|placement| {
+            placement.folder_id.is_some()
+                || !placement.sections.is_empty()
+                || roots.contains(&placement.collection_id)
+        });
         for placement in &mut hierarchy.playlists {
             placement.occurrences.clear();
         }
@@ -1690,11 +1761,11 @@ impl Store {
                 .sync_record(KIND_PLAYLIST_ORGANIZATION, SIDEBAR_KEY)?
                 .is_some()
         {
-            snap.put(
-                KIND_PLAYLIST_ORGANIZATION,
-                SIDEBAR_KEY.to_owned(),
-                serde_json::to_value(hierarchy).map_err(err)?,
-            );
+            let mut payload = serde_json::to_value(hierarchy).map_err(err)?;
+            if !roots.is_empty() {
+                payload["orderedRootIds"] = json!(roots);
+            }
+            snap.put(KIND_PLAYLIST_ORGANIZATION, SIDEBAR_KEY.to_owned(), payload);
         }
         Ok(())
     }
@@ -1722,6 +1793,24 @@ impl Store {
             .transpose()
             .map_err(err)?
             .unwrap_or_default();
+        let mut roots: BTreeSet<String> = payload
+            .get("orderedRootIds")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+        roots.retain(|id| {
+            incoming
+                .playlists
+                .iter()
+                .any(|placement| placement.folder_id.is_none() && &placement.collection_id == id)
+        });
+        meta_set(
+            &tx,
+            EXPLICIT_ROOT_ORDER,
+            &serde_json::to_string(&roots).map_err(err)?,
+        )?;
         for placement in &mut incoming.playlists {
             placement.occurrences.clear();
         }
@@ -3162,6 +3251,64 @@ mod tests {
         );
         assert_eq!(entry_titles(&b, &old), ["fixture:original"]);
         assert!(entry_titles(&b, &new).is_empty());
+    }
+
+    #[test]
+    fn explicit_root_order_converges_without_syncing_incidental_placements() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let first = playlist_with(&a, &["1"]);
+        let second = playlist_with(&a, &["2"]);
+        let local = playlist_with(&b, &["3"]);
+        settle(&a, &b);
+        assert!(a.ordered_playlist_roots().unwrap().is_empty());
+        let mut hierarchy: burrata_core::playlist_hierarchy::PlaylistHierarchy =
+            serde_json::from_value(
+                a.get_json_preference(HIERARCHY_PREFERENCE)
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+        hierarchy.playlists.retain(|p| p.collection_id != local);
+        hierarchy
+            .playlists
+            .iter_mut()
+            .find(|p| p.collection_id == second)
+            .unwrap()
+            .position = 0;
+        hierarchy
+            .playlists
+            .iter_mut()
+            .find(|p| p.collection_id == first)
+            .unwrap()
+            .position = 10;
+        let occurrence = b.list_playlist_occurrences(&local).unwrap()[0]
+            .occurrence_id
+            .clone();
+        a.save_playlist_hierarchy(&hierarchy).unwrap();
+        settle(&a, &b);
+        assert_eq!(
+            b.ordered_playlist_roots().unwrap(),
+            BTreeSet::from([first.clone(), second])
+        );
+        assert_eq!(
+            b.list_playlist_occurrences(&local).unwrap()[0].occurrence_id,
+            occurrence
+        );
+        let remote = b
+            .get_json_preference(HIERARCHY_PREFERENCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            remote["playlists"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["collectionId"] == first)
+                .unwrap()["position"],
+            10
+        );
+        assert_eq!(a.sync_collect().unwrap() + b.sync_collect().unwrap(), 0);
     }
 
     #[test]

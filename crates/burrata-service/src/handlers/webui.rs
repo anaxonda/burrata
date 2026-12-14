@@ -839,7 +839,12 @@ pub(super) fn call<'a>(
                 to_json(ctx.store.playlist_artwork(&ids).map_err(failed)?)
             }
             "get_playlist_hierarchy" => {
-                to_json(crate::shared::load_playlist_hierarchy(&ctx.store).map_err(failed)?)
+                let hierarchy =
+                    crate::shared::load_playlist_hierarchy(&ctx.store).map_err(failed)?;
+                let ordered_roots = ctx.store.ordered_playlist_roots().map_err(failed)?;
+                let mut response = to_json(hierarchy)?;
+                response["orderedRootIds"] = json!(ordered_roots);
+                Ok(response)
             }
             "get_sidebar_layout" => {
                 to_json(burrata_providers::sidebar_layout::load(&ctx.store).map_err(failed)?)

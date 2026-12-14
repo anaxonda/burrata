@@ -36,10 +36,7 @@ pub fn save(store: &Store, hierarchy: &PlaylistHierarchy) -> Result<PlaylistHier
     validate(hierarchy)?;
     let mut value = hierarchy.clone();
     value.schema_version = 1;
-    store.set_json_preference(
-        KEY,
-        &serde_json::to_value(&value).map_err(|error| error.to_string())?,
-    )?;
+    store.save_playlist_hierarchy(&value)?;
     Ok(value)
 }
 
