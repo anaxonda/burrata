@@ -737,8 +737,8 @@
       "status": "supported"
     },
     "get_server_link_status": {
-      "reason": "Linking servers is only available in the desktop app",
-      "status": "unsupported"
+      "reason": "",
+      "status": "supported"
     },
     "get_server_visibility": {
       "reason": "",
