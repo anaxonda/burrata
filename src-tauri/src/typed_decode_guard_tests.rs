@@ -5,11 +5,9 @@
 //! the handler's own tests notices. This test
 //! 1. finds every `service_typed(` call in `lib.rs` and requires its tool to be listed below, so a new typed
 //!    decode cannot ship without a case;
-//! 2. runs each listed handler against an isolated daemon store and decodes the answer into the struct;
-//! 3. for a handler that cannot run offline (it needs a network, a file or a playing track), decodes the
-//!    smallest object the struct accepts and lists the fields it still requires, which must be exactly the
-//!    list recorded here: a new required field in a struct that a handler may omit fails until it is
-//!    `#[serde(default)]` or the handler sets it.
+//! 2. runs every reproducible handler against an isolated daemon store;
+//! 3. checks fixed success payloads for handlers that need playback, external tools, or provider state.
+//! Every case must decode a successful handler result or its declared fixture. Errors and timeouts fail.
 use burrata_daemon::{service::PERMISSIONS_KEY, start, DaemonConfig};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -20,79 +18,45 @@ fn decode<T: DeserializeOwned>(value: Value) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The fields `T` insists on (top level): found by decoding `{}` and filling each field the error names with
-/// the first placeholder (null, text, number, bool, list, object) that the field accepts.
-fn required_fields<T: DeserializeOwned>() -> Vec<String> {
-    let mut object = serde_json::Map::new();
-    let mut required = Vec::new();
-    for _ in 0..200 {
-        let error = match serde_json::from_value::<T>(Value::Object(object.clone())) {
-            Ok(_) => break,
-            Err(error) => error.to_string(),
-        };
-        let Some(start) = error.find("missing field `") else {
-            break;
-        };
-        let rest = &error[start + "missing field `".len()..];
-        let Some(end) = rest.find('`') else { break };
-        let name = rest[..end].to_owned();
-        required.push(name.clone());
-        let mut placed = false;
-        for candidate in [
-            Value::Null,
-            json!(""),
-            json!(0),
-            json!(false),
-            json!([]),
-            json!({}),
-        ] {
-            let mut trial = object.clone();
-            trial.insert(name.clone(), candidate.clone());
-            let outcome = serde_json::from_value::<T>(Value::Object(trial))
-                .err()
-                .map(|e| e.to_string());
-            // Accepted when the field no longer errs: Ok, or the next error is about another field.
-            let accepted = match &outcome {
-                None => true,
-                Some(text) => {
-                    text.contains("missing field `")
-                        || !text.contains(&format!("`{name}`"))
-                            && !text.starts_with("invalid type")
-                            && !text.starts_with("invalid value")
-                }
-            };
-            if accepted {
-                object.insert(name.clone(), candidate);
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            break;
-        }
-    }
-    required.sort();
-    required.dedup();
-    required
-}
+const GUARD_ARTIST_ID: &str = "UC1234567890123456789012";
+const FIXTURES: &str = include_str!("../tests/fixtures/typed_decode_results.json");
+const SHARED_FIXTURES: &str =
+    include_str!("../../crates/burrata-service/data/recorded-results.json");
+
+/// These tools also have a frozen result to exercise fields or list items
+/// absent from the isolated handler case.
+const SUPPLEMENTAL: &[&str] = &[
+    "cancel_remote_playlist_import",
+    "diagnose_youtube_support",
+    "get_artist_top_tracks",
+    "get_artist_tracks",
+    "get_cached_stream_analysis",
+    "get_cached_stream_media_analysis",
+    "get_managed_provider_session_status",
+];
 
 type Decoder = fn(Value) -> Result<(), String>;
-type Required = fn() -> Vec<String>;
 
 struct Case {
     tool: &'static str,
-    args: Value,
+    /// `None` selects a frozen response instead of invoking a host-dependent tool.
+    args: Option<Value>,
     decode: Decoder,
-    required: Required,
 }
 
 macro_rules! case {
     ($tool:literal, $args:expr, $ty:ty) => {
         Case {
             tool: $tool,
-            args: $args,
+            args: Some($args),
             decode: decode::<$ty>,
-            required: required_fields::<$ty>,
+        }
+    };
+    ($tool:literal => $ty:ty) => {
+        Case {
+            tool: $tool,
+            args: None,
+            decode: decode::<$ty>,
         }
     };
 }
@@ -110,7 +74,11 @@ fn cases() -> Vec<Case> {
         models::{Chart, Collection, Genre, LocalAsset, Track},
     };
     vec![
-        case!("diagnose_youtube_support", json!({}), SupportDiagnosis),
+        case!(
+            "diagnose_youtube_support",
+            json!({"url":"https://example.test/video"}),
+            SupportDiagnosis
+        ),
         case!("preview_backup_restore", json!({}), RestoreStateSummary),
         case!("get_backup_schedule", json!({}), BackupSchedule),
         case!("get_connections", json!({}), ConnectionStatus),
@@ -122,19 +90,15 @@ fn cases() -> Vec<Case> {
         case!("search_playback_history", json!({}), PlaybackHistoryPage),
         case!(
             "get_artist_top_tracks",
-            json!({"artist":{"provider":"musicbrainz","id":"11111111-2222-4333-8444-555555555555"}}),
+            json!({"artist":{"provider":"youtube-music","id":GUARD_ARTIST_ID}}),
             crate::artists::ArtistTrackPage
         ),
         case!(
             "get_artist_tracks",
-            json!({"artist":{"provider":"musicbrainz","id":"11111111-2222-4333-8444-555555555555"}}),
+            json!({"artist":{"provider":"discogs","id":"10001"},"query":"Fixture"}),
             crate::artists::ArtistTrackPage
         ),
-        case!(
-            "apply_selected_analysis",
-            json!({"kind":"asset","id":"asset-dl1","jobId":"j","fields":["bpm"]}),
-            Track
-        ),
+        case!("apply_selected_analysis" => Track),
         case!(
             "get_cached_stream_media_analysis",
             json!({"track":{"id":"local:dl1","provider":"local","providerId":"dl1","artist":"Fixture Artist","title":"Real Title","sourcePageUrl":null,"version":null,"album":null,"albumArtist":null,"durationSeconds":1.0,"isrc":null,"catalogNumber":null},"provider":"local","sourceId":"dl1","durationSeconds":1.0}),
@@ -142,40 +106,24 @@ fn cases() -> Vec<Case> {
         ),
         case!(
             "search_source",
-            json!({"query":"fixture","sourceIds":["local"],"kinds":["track"]}),
+            json!({"query":"fixture","sourceIds":["library"],"kinds":["track"]}),
             crate::discovery::DiscoveryPage
         ),
-        case!(
-            "apply_autotag_review",
-            json!({"assetId":"asset-dl1"}),
-            LocalAsset
-        ),
-        case!(
-            "review_recognition",
-            json!({"assetId":"asset-dl1","fieldKeys":["artist"]}),
-            LocalAsset
-        ),
+        case!("apply_autotag_review" => LocalAsset),
+        case!("review_recognition" => LocalAsset),
         case!(
             "get_managed_provider_session_status",
             json!({}),
             crate::managed_provider_session::ManagedProviderSessionStatus
         ),
-        case!(
-            "list_genres",
-            json!({"providerId":"youtube-music"}),
-            Vec<Genre>
-        ),
+        case!("list_genres", json!({"providerId":"beatport"}), Vec<Genre>),
         case!(
             "list_snapshots",
             json!({"providerId":"youtube-music","url":"https://music.youtube.com/charts"}),
             Vec<Chart>
         ),
         case!("list_favorite_track_ids", json!({}), Vec<String>),
-        case!(
-            "detect_playing_track_segment",
-            json!({"trackId":"local:dl1","generation":0,"seekSerial":0,"captureId":"c1","position":1.0}),
-            DetectionResourceView
-        ),
+        case!("detect_playing_track_segment" => DetectionResourceView),
         case!("list_collections", json!({}), Vec<Collection>),
         case!(
             "delete_collection",
@@ -199,11 +147,7 @@ fn cases() -> Vec<Case> {
             DiagnosticsStatus
         ),
         case!("clear_playback_diagnostics", json!({}), DiagnosticsStatus),
-        case!(
-            "translate_lyrics",
-            json!({"sourceHash":"h1","lineStart":0,"lineEnd":1}),
-            crate::lyrics_translation::LyricsTranslationResponse
-        ),
+        case!("translate_lyrics" => crate::lyrics_translation::LyricsTranslationResponse),
         case!(
             "get_cached_stream_analysis",
             json!({"trackId":"local:dl1","generation":0}),
@@ -219,13 +163,9 @@ fn cases() -> Vec<Case> {
             json!({"jobId":"job-1"}),
             RemotePlaylistJobStatus
         ),
-        case!(
-            "search_remote_playlist_writeback_candidates",
-            json!({"bindingId":"b1","localTrackId":"local:dl1"}),
-            RemotePlaylistTrackMatches
-        ),
+        case!("search_remote_playlist_writeback_candidates" => RemotePlaylistTrackMatches),
         case!("count_assets", json!({}), usize),
-        case!("export_mp3", json!({"assetId":"asset-dl1"}), LocalAsset),
+        case!("export_mp3" => LocalAsset),
     ]
 }
 
@@ -298,87 +238,86 @@ async fn shared_results_decode_into_the_desktop_structs() {
     let mut offenders = Vec::new();
     let overrides = fixture_arguments(ctx, dir.path()).await;
     for case in cases() {
-        let args = overrides
-            .get(case.tool)
-            .cloned()
-            .unwrap_or_else(|| case.args.clone());
+        let Some(default_args) = &case.args else {
+            continue;
+        };
+        let args = overrides.get(case.tool).unwrap_or(default_args).clone();
         let answer = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             burrata_service::handlers::call(ctx, case.tool, args),
         )
         .await;
         match answer {
-            Ok(Ok(value)) => match (case.decode)(value.clone()) {
-                Ok(()) => report.push(format!("{}\tdecoded", case.tool)),
-                Err(error) => {
-                    report.push(format!("{}\tOFFENDER {error}", case.tool));
-                    offenders.push(format!("{}: {error}", case.tool));
-                }
-            },
-            Ok(Err(error)) => report.push(format!(
-                "{}\tnot run ({}: {}) required={:?}",
+            Ok(Ok(value)) => check_result(&case, "handler", value, &mut report, &mut offenders),
+            Ok(Err(error)) => offenders.push(format!(
+                "{} handler: {}: {}",
                 case.tool,
                 error.code.as_str(),
-                error.message,
-                (case.required)()
+                error.message
             )),
-            Err(_) => report.push(format!("{}\ttimed out", case.tool)),
+            Err(_) => offenders.push(format!("{} handler timed out", case.tool)),
         }
-    }
-    // The collection tools need a real id: create one, then rename, delete and restore it.
-    let created =
-        burrata_service::handlers::call(ctx, "create_collection", json!({"name": "Guard"}))
-            .await
-            .unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
-    for (tool, args) in [
-        (
-            "rename_collection",
-            json!({"collectionId": id, "name": "Guard 2"}),
-        ),
-        ("delete_collection", json!({"collectionId": id})),
-        ("restore_collection", json!({"collectionId": id})),
-    ] {
-        match burrata_service::handlers::call(ctx, tool, args).await {
-            Ok(value) => {
-                let decoded = decode::<burrata_core::models::Collection>(value);
-                report.push(format!("{tool}\t(with an id) {decoded:?}"));
-                if let Err(error) = decoded {
-                    offenders.push(format!("{tool}: {error}"));
-                }
-            }
-            Err(error) => report.push(format!("{tool}\t(with an id) not run: {}", error.message)),
-        }
-    }
-    // Results that need a network, a job or a playing track are recorded in the shared fixture file and decoded
-    // into the same structs; handlers that serialize the shared struct itself (the remote-playlist, analysis
-    // and lyrics tools) cannot omit a field the desktop reads.
-    let recorded: Value = serde_json::from_str(include_str!(
-        "../../crates/burrata-service/data/recorded-results.json"
-    ))
-    .unwrap();
-    let page = recorded["results"]["get_artist_tracks"].clone();
-    let decoded = decode::<crate::artists::ArtistTrackPage>(page.clone());
-    report.push(format!("get_artist_tracks\t(recorded) {decoded:?}"));
-    if let Err(error) = decoded {
-        offenders.push(format!("get_artist_tracks (recorded): {error}"));
-    }
-    // A page from a producer that leaves the flag out still decodes.
-    let mut without = page;
-    without
-        .as_object_mut()
-        .unwrap()
-        .remove("catalogSearchAvailable");
-    if let Err(error) = decode::<crate::artists::ArtistTrackPage>(without) {
-        offenders.push(format!(
-            "get_artist_tracks without catalogSearchAvailable: {error}"
-        ));
     }
     if let Ok(path) = std::env::var("TYPED_DECODE_REPORT") {
+        report.extend(check_frozen_results().0);
         std::fs::write(path, report.join("\n")).unwrap();
     }
-    assert!(offenders.is_empty(), "{offenders:#?}");
     daemon.shutdown().await;
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+#[test]
+fn frozen_results_decode_into_the_desktop_structs() {
+    let (_, offenders) = check_frozen_results();
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+fn check_frozen_results() -> (Vec<String>, Vec<String>) {
+    let mut report = Vec::new();
+    let mut offenders = Vec::new();
+    let shared: Value = serde_json::from_str(SHARED_FIXTURES).unwrap();
+    let mut fixtures: serde_json::Map<String, Value> = serde_json::from_str(FIXTURES).unwrap();
+    fixtures.insert(
+        "get_artist_tracks".to_owned(),
+        shared["results"]["get_artist_tracks"].clone(),
+    );
+    for case in cases() {
+        if (case.args.is_none() || SUPPLEMENTAL.contains(&case.tool))
+            && !fixtures.contains_key(case.tool)
+        {
+            offenders.push(format!("{}: missing frozen success fixture", case.tool));
+        }
+        if let Some(value) = fixtures.remove(case.tool) {
+            check_result(&case, "fixture", value.clone(), &mut report, &mut offenders);
+            if case.tool == "get_artist_tracks" {
+                // An older producer can omit this field and still decode.
+                let mut legacy = value;
+                if let Some(page) = legacy.as_object_mut() {
+                    page.remove("catalogSearchAvailable");
+                }
+                check_result(&case, "legacy fixture", legacy, &mut report, &mut offenders);
+            }
+        }
+    }
+    assert!(
+        fixtures.is_empty(),
+        "unused decode fixtures: {:?}",
+        fixtures.keys()
+    );
+    (report, offenders)
+}
+
+fn check_result(
+    case: &Case,
+    source: &str,
+    value: Value,
+    report: &mut Vec<String>,
+    offenders: &mut Vec<String>,
+) {
+    match (case.decode)(value) {
+        Ok(()) => report.push(format!("{}\t{source} decoded", case.tool)),
+        Err(error) => offenders.push(format!("{} {source}: {error}", case.tool)),
+    }
 }
 
 /// A real (tiny) WAV registered as asset `asset-dl1` of track `local:dl1`.
@@ -458,6 +397,64 @@ async fn fixture_arguments(
     root: &std::path::Path,
 ) -> std::collections::BTreeMap<&'static str, Value> {
     let mut out = std::collections::BTreeMap::new();
+    let fixtures: Value = serde_json::from_str(FIXTURES).unwrap();
+    let mut top_tracks = fixtures["get_artist_top_tracks"].clone();
+    top_tracks["nextCursor"] = Value::Null;
+    decode::<crate::artists::ArtistTrackPage>(top_tracks.clone())
+        .expect("cached artist page fixture");
+    ctx.store
+        .set_provider_cache(
+            "youtube-music.top-track-page.v2",
+            &format!("{GUARD_ARTIST_ID}:first"),
+            &top_tracks,
+            300,
+        )
+        .unwrap();
+    ctx.store
+        .save_chart(&burrata_core::models::Chart {
+            id: String::new(),
+            provider: "youtube-music".into(),
+            title: "Fixture Chart".into(),
+            source_url: "https://music.youtube.com/charts".into(),
+            fetched_at: "2026-12-14T00:00:00Z".into(),
+            tracks: vec![ctx.store.get_track("local:dl1").unwrap().unwrap()],
+            stale: false,
+            warning: None,
+        })
+        .unwrap();
+    for (tool, deleted) in [
+        ("delete_collection", false),
+        ("restore_collection", true),
+        ("rename_collection", false),
+    ] {
+        let collection = ctx.store.create_collection("Guard fixture").unwrap();
+        if deleted {
+            ctx.store.delete_collection(&collection.id).unwrap();
+        }
+        let args = if tool == "rename_collection" {
+            json!({"collectionId": collection.id, "name": "Renamed"})
+        } else {
+            json!({"collectionId": collection.id})
+        };
+        out.insert(tool, args);
+    }
+    let remote_playlists = ctx
+        .remote_playlists
+        .as_ref()
+        .expect("daemon remote playlists");
+    // Keep the job queued so cancellation is exercised without contacting a provider.
+    remote_playlists.set_task_spawner(std::sync::Arc::new(|_task| {}));
+    let started = burrata_service::handlers::call(
+        ctx,
+        "import_remote_playlists",
+        json!({"provider":"spotify", "playlistIds":["fixtureManualImport1"]}),
+    )
+    .await
+    .expect("start queued fixture import");
+    out.insert(
+        "cancel_remote_playlist_import",
+        json!({"jobId": started["jobId"]}),
+    );
     let archive = root.join("guard.burrata-backup");
     let created = burrata_service::handlers::call(
         ctx,

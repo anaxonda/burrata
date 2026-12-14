@@ -1,0 +1,250 @@
+{
+  "diagnose_youtube_support": {
+    "ok": false,
+    "category": "missingRuntime",
+    "providerAvailable": false,
+    "audioAccessible": false,
+    "message": "A JavaScript runtime is required"
+  },
+  "get_artist_top_tracks": {
+    "artist": {
+      "provider": "youtube-music",
+      "id": "UC1234567890123456789012",
+      "name": "Fixture Artist"
+    },
+    "items": [
+      {
+        "id": "youtube:fixture0123",
+        "provider": "youtube",
+        "providerId": "fixture0123",
+        "sourceUrl": "https://example.test/video/fixture0123",
+        "artist": "Fixture Artist",
+        "title": "Fixture Track",
+        "album": "Fixture Album",
+        "durationSeconds": 184.2,
+        "bpm": 126.0,
+        "favorite": false,
+        "localAvailability": "none",
+        "provenance": {}
+      }
+    ],
+    "nextCursor": "ytmt2:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "source": "youtube-music",
+    "warnings": [],
+    "catalogSearchAvailable": true
+  },
+  "apply_selected_analysis": {
+    "id": "local:dl1",
+    "provider": "local",
+    "providerId": "dl1",
+    "sourceUrl": "https://example.test/dl1",
+    "artist": "Fixture Artist",
+    "title": "Fixture Track",
+    "album": "Fixture Album",
+    "durationSeconds": 184.2,
+    "bpm": 126.0,
+    "favorite": false,
+    "localAvailability": "none",
+    "provenance": {
+      "manualFields": {
+        "bpm": true
+      }
+    }
+  },
+  "apply_autotag_review": {
+    "id": "asset-dl1",
+    "recordingId": "local:dl1",
+    "path": "/fixture/audio.wav",
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sourceCodec": "wav",
+    "finalCodec": "wav",
+    "durationSeconds": 184.2,
+    "processing": "none",
+    "track": {
+      "id": "local:dl1",
+      "provider": "local",
+      "providerId": "dl1",
+      "sourceUrl": "https://example.test/dl1",
+      "artist": "Reviewed Artist",
+      "title": "Fixture Track",
+      "album": "Fixture Album",
+      "durationSeconds": 184.2,
+      "bpm": 126.0,
+      "favorite": false,
+      "localAvailability": "none",
+      "provenance": {
+        "manualFields": {
+          "artist": true
+        }
+      }
+    }
+  },
+  "review_recognition": {
+    "id": "asset-dl1",
+    "recordingId": "local:dl1",
+    "path": "/fixture/audio.wav",
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sourceCodec": "wav",
+    "finalCodec": "wav",
+    "durationSeconds": 184.2,
+    "processing": "none",
+    "track": {
+      "id": "local:dl1",
+      "provider": "local",
+      "providerId": "dl1",
+      "sourceUrl": "https://example.test/dl1",
+      "artist": "Fixture Artist",
+      "title": "Reviewed Recording",
+      "album": "Fixture Album",
+      "durationSeconds": 184.2,
+      "bpm": 126.0,
+      "favorite": false,
+      "localAvailability": "none",
+      "provenance": {
+        "manualFields": {
+          "title": true
+        }
+      }
+    }
+  },
+  "get_managed_provider_session_status": {
+    "enabled": true,
+    "nativeLoginAvailable": true,
+    "running": false,
+    "mode": "idle",
+    "accountRevisions": {
+      "youtube": 1
+    },
+    "connectionSeen": true,
+    "message": "Session is ready",
+    "transport": "native",
+    "credentialStorage": "encrypted",
+    "youtubeReconnectRequired": false
+  },
+  "detect_playing_track_segment": {
+    "resourceKey": "3333333333333333333333333333333333333333333333333333333333333333",
+    "enabled": true,
+    "observations": [
+      {
+        "title": "Captured Track",
+        "artist": "Fixture Artist",
+        "detectedAtSeconds": 25.0,
+        "lastConfirmedAtSeconds": 27.0,
+        "capturedStartSeconds": 20.0,
+        "capturedEndSeconds": 30.0,
+        "observedAt": "2026-12-14T00:00:00Z"
+      }
+    ],
+    "retentionLimitReached": false
+  },
+  "translate_lyrics": {
+    "sourceHash": "4444444444444444444444444444444444444444444444444444444444444444",
+    "targetLanguage": "en",
+    "lines": [
+      {
+        "id": "line-1",
+        "text": "A translated fixture line"
+      }
+    ],
+    "provider": "fixture",
+    "model": "fixture-model",
+    "fallbackUsed": false
+  },
+  "search_remote_playlist_writeback_candidates": {
+    "bindingId": "fixture-binding",
+    "localTrackId": "local:dl1",
+    "provider": "spotify",
+    "candidates": [
+      {
+        "candidateToken": "fixture-candidate",
+        "title": "Fixture Track",
+        "artist": "Fixture Artist",
+        "durationSeconds": 184.2,
+        "url": "https://example.test/track/fixture"
+      }
+    ]
+  },
+  "export_mp3": {
+    "id": "asset-dl1-mp3",
+    "recordingId": "local:dl1",
+    "path": "/fixture/audio.mp3",
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+    "sourceCodec": "wav",
+    "finalCodec": "mp3",
+    "durationSeconds": 184.2,
+    "processing": "transcoded",
+    "track": {
+      "id": "local:dl1",
+      "provider": "local",
+      "providerId": "dl1",
+      "sourceUrl": "https://example.test/dl1",
+      "artist": "Fixture Artist",
+      "title": "Fixture Track",
+      "album": "Fixture Album",
+      "durationSeconds": 184.2,
+      "bpm": 126.0,
+      "favorite": false,
+      "localAvailability": "none",
+      "provenance": {}
+    },
+    "finalBitrate": 320.0
+  },
+  "get_cached_stream_analysis": {
+    "schemaVersion": 1,
+    "analyzerVersion": "fixture-1",
+    "resource": {
+      "kind": "stream",
+      "recordingId": "youtube:fixture0123",
+      "provider": "youtube",
+      "sourceIdentitySha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "durationSeconds": 184.2,
+    "scope": "wholeTrack",
+    "coverage": 1.0,
+    "measuredAt": "2026-12-14T00:00:00Z",
+    "bpm": {
+      "bpm": 126,
+      "confidence": 0.93
+    },
+    "key": null
+  },
+  "get_cached_stream_media_analysis": {
+    "schemaVersion": 1,
+    "analyzerVersion": "fixture-1",
+    "resource": {
+      "kind": "stream",
+      "recordingId": "youtube:fixture0123",
+      "provider": "youtube",
+      "sourceIdentitySha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "audioVariantSha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "durationSeconds": 184.2,
+    "scope": "wholeTrack",
+    "coverage": 1.0,
+    "measuredAt": "2026-12-14T00:00:00Z",
+    "bpm": {
+      "bpm": 126,
+      "confidence": 0.93
+    },
+    "key": null
+  },
+  "cancel_remote_playlist_import": {
+    "jobId": "fixture-job",
+    "state": "cancelled",
+    "completed": 1,
+    "total": 2,
+    "results": [
+      {
+        "bindingId": "fixture-binding",
+        "collectionId": "fixture-collection",
+        "provider": "spotify",
+        "playlistId": "fixture-playlist",
+        "title": "Fixture Playlist",
+        "trackCount": 1,
+        "revision": "fixture-revision",
+        "complete": true
+      }
+    ],
+    "errors": []
+  }
+}
