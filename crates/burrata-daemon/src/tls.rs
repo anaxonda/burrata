@@ -7,7 +7,6 @@
 //! `burrata-daemon fingerprint` shows at any time. The certificate is never
 //! regenerated unless the `tls` directory is deleted (a new one means a new
 //! fingerprint to pair with).
-use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer},
     server::{ClientHello, ResolvesServerCert},
@@ -271,7 +270,7 @@ pub fn load_or_create(data_dir: &Path, sans: Vec<String>) -> Result<TlsIdentity,
         .map_err(|error| error.to_string())?
         .with_no_client_auth()
         .with_cert_resolver(resolver.clone());
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsIdentity {
         fingerprint,
         cert_path,
@@ -311,18 +310,15 @@ pub async fn serve(
                 };
                 let acceptor = acceptor.clone();
                 let Ok(local) = tcp.local_addr() else { continue };
-                let app = app
-                    .clone()
+                crate::web::tune_socket(&tcp);
+                let app = crate::web::compressed(app.clone())
                     .layer(axum::Extension(crate::web::LocalIp(local.ip())))
                     .layer(axum::Extension(crate::web::PeerAddr(peer.ip())));
                 connections.spawn(async move {
                     let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await else {
                         return;
                     };
-                    let connection = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(TokioIo::new(tls), TowerToHyperService::new(app))
-                        .with_upgrades();
-                    let _ = connection.await;
+                    crate::web::serve_tls_connection(tls, app).await;
                 });
                 // Reap finished connections so the set stays small.
                 while connections.try_join_next().is_some() {}

@@ -1,3 +1,4 @@
+import { compareTrackText } from "./track-sort";
 import type { ArtistCollaboration, ArtistRef, ArtistSourceCoverage } from "./artist-types";
 
 export type RelationshipDirection = "forward" | "backward" | null;
@@ -126,7 +127,7 @@ export function groupRelationships(items: ArtistCollaboration[]): RelationshipGr
     }
   }
   return [...groups.values()]
-    .map(group => ({ ...group, entries: [...group.entries].sort((a, b) => a.name.localeCompare(b.name)) }))
+    .map(group => ({ ...group, entries: [...group.entries].sort((a, b) => compareTrackText(a.name, b.name)) }))
     .sort((a, b) => GROUP_ORDER.indexOf(a.key) - GROUP_ORDER.indexOf(b.key));
 }
 

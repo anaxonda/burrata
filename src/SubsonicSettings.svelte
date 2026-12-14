@@ -40,6 +40,13 @@
     await run("Connecting…", `connect_${provider}`, { endpoint: endpoint.trim(), username: username.trim(), password: currentPassword });
   }
 
+  async function connectWithServerKey() {
+    const server = endpoint.trim();
+    if (!server) { error = "Enter the server URL first."; return; }
+    // The key stays on the machine running Burrata; only the server URL and an optional user name are sent.
+    await run("Connecting…", "connect_jellyfin", { endpoint: server, useConfiguredApiKey: true, ...(username.trim() ? { user: username.trim() } : {}) });
+  }
+
   function changePreferences(visible: boolean, allowFallback: boolean) {
     void run("Saving settings…", `set_${provider}_preferences`, { visible, allowFallback });
   }
@@ -49,7 +56,7 @@
   <summary><h3 id={headingId}>{providerName}</h3><span class="subsonic-state">{status?.endpoint ? "Connected" : "Not connected"}</span></summary>
   <div class="subsonic-body">
   {#if status?.endpoint && !editing}
-    <p>{status.username} · {status.endpoint}</p>
+    <p>{status.username} · {status.endpoint}{status.usesServerKey ? " · this server's Jellyfin key" : ""}</p>
     <div class="preferences">
       <SettingRow label={`Show ${providerName} in Library`} info={`Hiding ${providerName} keeps its tracks in your Burrata playlists and Liked Songs.`}>
         <input type="checkbox" class="setting-switch" checked={status.visible} disabled={Boolean(busy)}
@@ -75,11 +82,15 @@
   {:else}
     <form onsubmit={connect}>
       <label>Server URL <input type="url" bind:value={endpoint} required placeholder="https://music.example.com" /></label>
-      <label>Username <input bind:value={username} required autocomplete="username" /></label>
+      <label>Username <input bind:value={username} required={!(provider === "jellyfin" && status?.serverKeyAvailable)} autocomplete="username" /></label>
       <label>Password <input type="password" bind:value={password} required={provider === "subsonic"} autocomplete="current-password" /></label>
       <div class="actions">
         {#if editing}<button type="button" onclick={() => { editing = false; password = ""; }} disabled={Boolean(busy)}>Cancel</button>{/if}
         <button class="primary" type="submit" disabled={Boolean(busy)}>Connect</button>
+        {#if provider === "jellyfin" && status?.serverKeyAvailable}
+          <button type="button" disabled={Boolean(busy)} onclick={() => void connectWithServerKey()}
+            title="Browse with the Jellyfin key saved on this server. Enter the server URL, and a user name to browse as (the first administrator otherwise).">Use this server's Jellyfin key</button>
+        {/if}
       </div>
     </form>
   {/if}

@@ -267,14 +267,23 @@ async fn get_release_setup(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value> {
+    // The shared facts come from the shared tool; the bundled tool locations only this app knows.
+    let mut snapshot = service_tool(&state, "get_release_setup", serde_json::json!({})).await?;
     let store = state.store.clone();
     // Filesystem/tool discovery must not block Tauri's UI thread during navigation.
-    tokio::task::spawn_blocking(move || release_setup_snapshot(&app, &store))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || {
+        add_local_release_setup(&app, &store, &mut snapshot)?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-fn release_setup_snapshot(app: &tauri::AppHandle, store: &Store) -> Result<serde_json::Value> {
+fn add_local_release_setup(
+    app: &tauri::AppHandle,
+    store: &Store,
+    snapshot: &mut serde_json::Value,
+) -> Result<()> {
     let settings = store.settings()?;
     let paths = [
         ("yt-dlp", settings.yt_dlp_path.as_str()),
@@ -305,15 +314,13 @@ fn release_setup_snapshot(app: &tauri::AppHandle, store: &Store) -> Result<serde
                 "burrata-mcp"
             }),
     );
-    // The shared facts (setup flag, radio recognition, recognizer availability) come from the service.
-    let mut snapshot = burrata_service::ui_gaps::release_setup_base(store)?;
     snapshot["musicDirectory"] = serde_json::json!(settings.music_directory);
     snapshot["mcpCommand"] = serde_json::json!([mcp]);
     snapshot["browser"] = serde_json::json!(install_integration::status());
     snapshot["toolPaths"] = serde_json::json!(paths);
     snapshot["usesManagedYtDlp"] =
         serde_json::json!(acquisition::uses_managed_ytdlp(&settings.yt_dlp_path));
-    Ok(snapshot)
+    Ok(())
 }
 #[tauri::command]
 fn complete_release_setup(state: State<'_, AppState>, radio_recognition: bool) -> Result<()> {
@@ -659,15 +666,25 @@ async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<serde_json::V
 async fn connect_jellyfin(
     state: State<'_, AppState>,
     endpoint: String,
-    username: String,
-    password: String,
+    username: Option<String>,
+    password: Option<String>,
+    use_configured_api_key: Option<bool>,
+    user: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "connect_jellyfin",
-        serde_json::json!({"endpoint": endpoint, "username": username, "password": password}),
-    )
-    .await
+    let mut arguments = serde_json::json!({"endpoint": endpoint});
+    for (key, value) in [
+        ("username", username),
+        ("password", password),
+        ("user", user),
+    ] {
+        if let Some(value) = value {
+            arguments[key] = serde_json::json!(value);
+        }
+    }
+    if let Some(flag) = use_configured_api_key {
+        arguments["useConfiguredApiKey"] = serde_json::json!(flag);
+    }
+    service_tool(&state, "connect_jellyfin", arguments).await
 }
 
 #[tauri::command]
@@ -765,14 +782,15 @@ async fn youtube_support_status(state: State<'_, AppState>) -> Result<serde_json
 #[tauri::command]
 async fn youtube_support_check(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     channel: Option<String>,
-) -> Result<youtube_support::UpdateCheck> {
-    let result = match channel.as_deref().unwrap_or("recommended") {
-        "recommended" => Ok(youtube_manager()?.check_recommended_update().await),
-        "stable" => youtube_manager()?.check_stable_update().await,
-        "nightly" => youtube_manager()?.check_advanced_update().await,
-        _ => Err("Choose stable, recommended or nightly".into()),
-    };
+) -> Result<serde_json::Value> {
+    let result = service_tool(
+        &state,
+        "check_youtube_support_update",
+        serde_json::json!({"channel": channel.unwrap_or_else(|| "recommended".into())}),
+    )
+    .await;
     emit_youtube_support_state(&app).await;
     result
 }
@@ -785,10 +803,15 @@ async fn emit_youtube_support_state(app: &tauri::AppHandle) {
 #[tauri::command]
 async fn youtube_support_set_auto_update(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     enabled: bool,
-) -> Result<youtube_support::SupportStatus> {
-    youtube_manager()?.set_auto_update(enabled);
-    let status = youtube_manager()?.status().await;
+) -> Result<serde_json::Value> {
+    let status = service_tool(
+        &state,
+        "set_youtube_support_auto_update",
+        serde_json::json!({"enabled": enabled}),
+    )
+    .await?;
     let _ = app.emit("youtube-support-state", &status);
     Ok(status)
 }
@@ -798,37 +821,14 @@ async fn youtube_support_update(
     state: State<'_, AppState>,
     channel: Option<String>,
     operation_id: Option<uuid::Uuid>,
-) -> Result<youtube_support::SupportStatus> {
-    if state
-        .store
-        .list_jobs()?
-        .iter()
-        .any(|j| !matches!(j.state.as_str(), "completed" | "failed" | "cancelled"))
-    {
-        return Err("Finish or cancel active downloads before changing YouTube support".into());
+) -> Result<serde_json::Value> {
+    // Download progress reaches the window as `youtube-support-update-progress` from the shared tool.
+    let mut arguments =
+        serde_json::json!({"channel": channel.unwrap_or_else(|| "recommended".into())});
+    if let Some(id) = operation_id {
+        arguments["operationId"] = serde_json::json!(id.to_string());
     }
-    let progress = |progress: youtube_support::UpdateProgress| {
-        if let Some(operation_id) = operation_id {
-            let _ = app.emit(
-                "youtube-support-update-progress",
-                serde_json::json!({
-                    "operationId": operation_id,
-                    "progress": progress
-                }),
-            );
-        }
-    };
-    let result = match channel.as_deref().unwrap_or("recommended") {
-        "recommended" => youtube_manager()?.update_recommended().await,
-        "stable" | "nightly"
-            if !acquisition::uses_managed_ytdlp(&state.store.settings()?.yt_dlp_path) =>
-        {
-            Err("Burrata uses an externally managed yt-dlp executable".into())
-        }
-        "stable" => youtube_manager()?.update_stable(progress).await,
-        "nightly" => youtube_manager()?.update_advanced(progress).await,
-        _ => Err("Choose stable, recommended or nightly".into()),
-    };
+    let result = service_tool(&state, "update_youtube_support", arguments).await;
     emit_youtube_support_state(&app).await;
     result
 }
@@ -1142,13 +1142,16 @@ async fn create_backup(
         name.push(".burrata-backup");
         destination.set_file_name(name);
     }
-    let job_id = state.backup_manager.start_create(
-        app_context::shared_events(app),
-        destination,
-        options.include_media,
-        false,
-    )?;
-    Ok(serde_json::json!({"jobId":job_id}))
+    let result = service_tool(
+        &state,
+        "create_backup",
+        serde_json::json!({
+            "includeMedia": options.include_media,
+            "path": destination.to_string_lossy(),
+        }),
+    )
+    .await?;
+    Ok(serde_json::json!({"jobId": result["jobId"]}))
 }
 
 #[tauri::command]
@@ -1999,19 +2002,20 @@ fn record_radio_history(
     )
 }
 #[tauri::command]
-fn record_playback(
+async fn record_playback(
     state: State<'_, AppState>,
     session_id: String,
     provider: String,
     track: Track,
     chapter: Option<serde_json::Value>,
 ) -> Result<bool> {
-    if state.store.get_track(&track.id)?.is_none() {
-        state.store.cache_track(&track)?;
+    let mut arguments =
+        serde_json::json!({"sessionId": session_id, "provider": provider, "track": track});
+    if let Some(chapter) = chapter {
+        arguments["chapter"] = chapter;
     }
-    state
-        .history
-        .record_enriched(&state.store, &session_id, &provider, &track, chapter)
+    let result = service_tool(&state, "record_playback", arguments).await?;
+    Ok(result["recorded"].as_bool().unwrap_or(false))
 }
 #[tauri::command]
 async fn search_playback_history(
@@ -4440,10 +4444,17 @@ fn observe_managed_playback_session(
 }
 
 #[tauri::command]
-fn get_managed_provider_session_status(
+async fn get_managed_provider_session_status(
     state: State<'_, AppState>,
-) -> managed_provider_session::ManagedProviderSessionStatus {
-    observe_managed_playback_session(&state, state.managed_provider_session.status(), &[])
+) -> Result<managed_provider_session::ManagedProviderSessionStatus> {
+    let status: managed_provider_session::ManagedProviderSessionStatus = service_typed(
+        &state,
+        "get_managed_provider_session_status",
+        serde_json::json!({}),
+    )
+    .await?;
+    // The shared status is what every client reads; only the app also records what it observed.
+    Ok(observe_managed_playback_session(&state, status, &[]))
 }
 
 #[tauri::command]

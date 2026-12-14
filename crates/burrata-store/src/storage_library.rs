@@ -2277,11 +2277,11 @@ impl Store {
             "(SELECT COUNT(*) FROM library_artist_albums membership WHERE membership.artist_id=e.id)"
         };
         let order = match sort {
-            "artist" => "unicode_lower(json_extract(e.payload,'$.artist'))",
+            "artist" => "COALESCE(json_extract(e.payload,'$.artist'),'') COLLATE TRACK_TEXT",
             "year" => "COALESCE(json_extract(e.payload,'$.releaseDate'),'')",
             "source" => &sort_source,
             "tracks" => &track_count,
-            _ => "unicode_lower(json_extract(e.payload,'$.name'))",
+            _ => "COALESCE(json_extract(e.payload,'$.name'),'') COLLATE TRACK_TEXT",
         };
         let direction = if descending { "DESC" } else { "ASC" };
         let total = conn
@@ -2291,7 +2291,7 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(err)?;
-        let mut stmt = conn.prepare(&format!("SELECT e.payload,COALESCE(json_extract(e.payload,'$.explicitlySaved'),0),{track_count},{album_count} FROM library_entities e WHERE {filter} ORDER BY {order} {direction},unicode_lower(json_extract(e.payload,'$.name')),e.id LIMIT ?7 OFFSET ?8")).map_err(err)?;
+        let mut stmt = conn.prepare(&format!("SELECT e.payload,COALESCE(json_extract(e.payload,'$.explicitlySaved'),0),{track_count},{album_count} FROM library_entities e WHERE {filter} ORDER BY {order} {direction},COALESCE(json_extract(e.payload,'$.name'),'') COLLATE TRACK_TEXT,e.id LIMIT ?7 OFFSET ?8")).map_err(err)?;
         let rows = stmt
             .query_map(
                 params![
@@ -2965,8 +2965,9 @@ mod tests {
             .list_library_entities("album", None, "", 1, 1)
             .unwrap();
         assert_eq!((first.total, second.total), (2, 2));
-        assert_eq!(first.items[0].id, "album:b");
-        assert_eq!(second.items[0].id, "album:a");
+        // Names sort with the shared collation: "Àlbum" files with the As, before "Bonus".
+        assert_eq!(first.items[0].id, "album:a");
+        assert_eq!(second.items[0].id, "album:b");
         let filtered = store
             .list_library_entities("album", None, "ÀLB", 5, 0)
             .unwrap();

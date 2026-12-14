@@ -66,6 +66,27 @@ impl crate::YouTubeSupportHost for ManagedYouTubeSupport {
         })
     }
 
+    fn update_with_progress<'a>(
+        &'a self,
+        channel: &'a str,
+        progress: &'a (dyn Fn(Value) + Send + Sync),
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let manager = self.manager()?;
+            let report = |step| {
+                if let Ok(value) = serde_json::to_value(step) {
+                    progress(value);
+                }
+            };
+            let status = match channel {
+                "recommended" => manager.update_recommended().await,
+                "stable" => manager.update_stable(report).await,
+                _ => manager.update_advanced(report).await,
+            }?;
+            json(status)
+        })
+    }
+
     fn rollback_plan(&self) -> Result<Value, String> {
         json(self.manager()?.rollback_plan()?)
     }

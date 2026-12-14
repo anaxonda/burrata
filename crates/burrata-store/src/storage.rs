@@ -5700,7 +5700,7 @@ impl Store {
         }
         drop(imports);
         let mut stmt = conn
-            .prepare("SELECT id FROM collections WHERE deleted_at IS NULL ORDER BY name,id")
+            .prepare("SELECT id FROM collections WHERE deleted_at IS NULL ORDER BY name COLLATE TRACK_TEXT,id")
             .map_err(err)?;
         let ids = stmt
             .query_map([], |row| row.get::<_, String>(0))
@@ -6187,7 +6187,7 @@ impl Store {
     }
     pub fn list_collections(&self) -> Result<Vec<Collection>> {
         let conn = self.lock_connection()?;
-        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE COUNT(m.recording_id) END FROM collections c LEFT JOIN collection_members m ON m.collection_id=c.id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name").map_err(err)?;
+        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE COUNT(m.recording_id) END FROM collections c LEFT JOIN collection_members m ON m.collection_id=c.id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name COLLATE TRACK_TEXT").map_err(err)?;
         let rows = stmt
             .query_map([], |r| {
                 Ok(Collection {
@@ -6202,7 +6202,7 @@ impl Store {
     }
     pub fn list_deleted_collections(&self) -> Result<Vec<Collection>> {
         let conn = self.lock_connection()?;
-        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE (SELECT COUNT(*) FROM collection_members m WHERE m.collection_id=c.id) END FROM collections c WHERE c.deleted_at IS NOT NULL ORDER BY c.name").map_err(err)?;
+        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE (SELECT COUNT(*) FROM collection_members m WHERE m.collection_id=c.id) END FROM collections c WHERE c.deleted_at IS NOT NULL ORDER BY c.name COLLATE TRACK_TEXT").map_err(err)?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(Collection {
@@ -9710,7 +9710,7 @@ impl Store {
                                JOIN catalog_listings member ON member.id=e.listing_id
                                WHERE e.collection_id=c.id AND member.recording_id=target.recording_id)
                    )
-                 ) ORDER BY c.name COLLATE NOCASE,c.id",
+                 ) ORDER BY c.name COLLATE TRACK_TEXT,c.id",
             )
             .map_err(err)?;
         let rows = stmt

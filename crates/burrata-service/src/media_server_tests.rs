@@ -143,6 +143,7 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
     .unwrap();
     assert_eq!(client.account_identity(), format!("{SERVER_ID}:{USER_ID}"));
     let config = Configuration {
+        api_key: false,
         endpoint,
         username: "fixture-user".into(),
         authenticated_account: Some(client.account_identity().to_owned()),
@@ -307,6 +308,7 @@ async fn an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache() {
     .await
     .unwrap();
     let config = Configuration {
+        api_key: false,
         endpoint,
         username: "fixture-user".into(),
         authenticated_account: Some(client.account_identity().to_owned()),

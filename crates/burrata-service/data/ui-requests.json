@@ -77,6 +77,11 @@
     "official": false
   },
   "commands": {
+    "get_release_setup": {"tool": "get_release_setup", "args": {}},
+    "get_managed_provider_session_status": {"tool": "get_managed_provider_session_status", "args": {}, "expectError": true},
+    "youtube_support_set_auto_update": {"tool": "set_youtube_support_auto_update", "args": {"enabled": true}, "expectError": true},
+    "youtube_support_check": {"tool": "check_youtube_support_update", "args": {"channel": "recommended"}, "network": true},
+    "youtube_support_update": {"tool": "update_youtube_support", "args": {"channel": "recommended", "operationId": "00000000-0000-4000-8000-000000000001"}, "network": true},
     "create_track_bookmark": {
       "tool": "create_track_bookmark",
       "perTrack": true,

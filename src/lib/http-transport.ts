@@ -1,4 +1,5 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
+import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { PlaybackBackend } from "./playback-backend";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
@@ -105,16 +106,19 @@ export class HttpTransport implements Transport {
   }
 
   /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
-  async signStream(trackId: string): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number }> {
+  async signStream(
+    trackId: string,
+    options: { probe?: boolean; format?: string } = {},
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
-      body: JSON.stringify({ trackId }),
+      body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     if (!response.ok) throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 
@@ -179,6 +183,10 @@ export class HttpTransport implements Transport {
     (globalThis as { __burrataCallLog?: (command: string, supported: boolean) => void }).__burrataCallLog?.(command, supportsOnWeb(command));
     if (!mapping && Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command)) {
       return structuredClone(WEB_EMPTY_RESULTS[command]) as T;
+    }
+    // A shared tool the desktop reaches through `call_shared_tool` is called by its own name, arguments unchanged.
+    if (!mapping && SHARED_ONLY_TOOLS.has(command)) {
+      return (await this.invoke<unknown>(command, withoutNulls(args))) as T;
     }
     if (!mapping) {
       throw new WebCallError(

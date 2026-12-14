@@ -254,6 +254,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   get_playback_waveform: exact("get_playback_waveform"),
   apply_selected_asset_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId, id: a.assetId, ...applySelection(a.selection) })),
   apply_selected_stream_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId, id: a.trackId, ...applySelection(a.selection) })),
+  record_playback: exact("record_playback"),
   record_radio_song_playback: exact("record_radio_song_playback"),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 

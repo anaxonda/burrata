@@ -176,9 +176,9 @@ fn root_view(
     root: &burrata_providers::directory_browser::DirectoryRoot,
 ) -> Value {
     if shows_host_paths {
-        json!({"id": root.id, "name": root.name, "path": root.path})
+        json!({"id": root.id, "name": root.name, "path": root.path, "displayPath": display_path(&root.path)})
     } else {
-        json!({"id": root.id, "name": root.name})
+        json!({"id": root.id, "name": root.name, "displayPath": display_path(&root.path)})
     }
 }
 
@@ -188,6 +188,23 @@ const SAF_SORT_JOB: &str = "saf-sort:";
 fn saf_sort_availability(root_id: &str, relative: &str) -> Value {
     json!({"jobId": format!("{SAF_SORT_JOB}{root_id}"), "rootId": root_id, "relativePath": relative,
         "state": "completed", "completed": 0, "total": null, "fields": vec![true; 10], "error": null})
+}
+
+/// The last two folder names of a root (`Music/Jazz`): enough to tell two roots with the same
+/// name apart, without telling a network client where the host keeps them.
+fn display_path(path: &str) -> String {
+    let names: Vec<String> = std::path::Path::new(path)
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    // A folder directly under /home/<user> or /Users/<user> would put the account name in the label.
+    let under_home =
+        names.len() >= 3 && matches!(names[names.len() - 3].as_str(), "home" | "Users");
+    let keep = if under_home { 1 } else { 2 };
+    names[names.len().saturating_sub(keep)..].join("/")
 }
 
 fn saf_host() -> Result<Arc<dyn crate::saf_library::SafLibraryHost>, CommandError> {
@@ -611,8 +628,18 @@ pub(super) fn call<'a>(
                     return Ok(planned_change("add_directory_root", json!({"name": name})));
                 }
                 let _guard = ctx.mutations.lock().await;
-                let root = blocking(move || browser.add_root(&path)).await?;
-                Ok(json!({"root": root_json(ctx, &root)}))
+                let root = blocking({
+                    let browser = browser.clone();
+                    move || browser.add_root(&path)
+                })
+                .await?;
+                let mut result = json!({"root": root_json(ctx, &root)});
+                // `scan: true` starts the index scan straight away (the same job start_directory_scan starts).
+                if a.get("scan").and_then(Value::as_bool) == Some(true) {
+                    let scan = browser.start_scan(&root.id).map_err(not_found_or_failed)?;
+                    result["scan"] = scan_json(ctx, &scan)?;
+                }
+                Ok(result)
             }
             "remove_directory_root" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
@@ -914,8 +941,20 @@ mod root_view_tests {
         };
         assert_eq!(
             root_view(true, &root),
-            json!({"id":"r1","name":"Music","path":"/home/listener/Music"})
+            json!({"id":"r1","name":"Music","path":"/home/listener/Music","displayPath":"Music"})
         );
-        assert_eq!(root_view(false, &root), json!({"id":"r1","name":"Music"}));
+        // A network client gets only the last two folder names, never where the host keeps them.
+        let remote = root_view(false, &root);
+        assert_eq!(
+            remote,
+            json!({"id":"r1","name":"Music","displayPath":"Music"})
+        );
+        assert!(!remote.to_string().contains("listener"));
+        let nested = burrata_providers::directory_browser::DirectoryRoot {
+            id: "r2".into(),
+            name: "Jazz".into(),
+            path: "/mnt/disk/Music/Jazz".into(),
+        };
+        assert_eq!(root_view(false, &nested)["displayPath"], "Music/Jazz");
     }
 }

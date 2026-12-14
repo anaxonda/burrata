@@ -1,3 +1,4 @@
+import { compareTrackText } from "./track-sort";
 import type { Track } from "./types";
 import { displayAlbum } from "./track-display";
 import {
@@ -381,7 +382,7 @@ export function buildClassicalIndex(entries: readonly ClassicalEntry[], grouping
     }
     const movements = [...movementMap.values()]
       .map(({ part, catalog, titles }) => ({ part, title: mostCommon(catalog.size ? catalog : titles) }))
-      .sort((a, b) => (a.part ?? Number.MAX_SAFE_INTEGER) - (b.part ?? Number.MAX_SAFE_INTEGER) || a.title.localeCompare(b.title));
+      .sort((a, b) => (a.part ?? Number.MAX_SAFE_INTEGER) - (b.part ?? Number.MAX_SAFE_INTEGER) || compareTrackText(a.title, b.title));
     const recordings = buildRecordings(group.entries, movements.length === 0);
     works.set(key, {
       key, title, composerKey: group.composerKey,
@@ -416,14 +417,14 @@ export function buildClassicalIndex(entries: readonly ClassicalEntry[], grouping
   }
   for (const composer of composers.values()) composer.works.sort(compareWorksByCatalogue);
   return {
-    composers: [...composers.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name)),
+    composers: [...composers.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || compareTrackText(a.name, b.name)),
     works, grouping,
   };
 }
 
 export function compareWorksByCatalogue(a: LibraryWork, b: LibraryWork): number {
   const [aOrder, aNumber, aValue] = catalogueSortKey(a.catalogueKey), [bOrder, bNumber, bValue] = catalogueSortKey(b.catalogueKey);
-  return aOrder - bOrder || aNumber - bNumber || aValue.localeCompare(bValue) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key);
+  return aOrder - bOrder || aNumber - bNumber || aValue.localeCompare(bValue) || compareTrackText(a.title, b.title) || a.key.localeCompare(b.key);
 }
 
 /** Every word of the query appears in the text; bare numbers match whole numbers ("2" ≠ "21"). */
