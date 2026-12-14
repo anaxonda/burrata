@@ -223,7 +223,19 @@
   const visibleRange = $derived(virtualized
     ? rowWindow(displayRows.length, scrollTop, viewportHeight, rowHeight, 6, effectiveThreshold)
     : { start: 0, end: displayRows.length });
-  const visibleRows = $derived(displayRows.slice(visibleRange.start, visibleRange.end));
+  // Phone: draw the first rows at once and the rest over the next frames, so opening a long list does not stall (the whole
+  // list is the same either way; a spacer keeps the scroll height).
+  const PROGRESSIVE_FIRST = 48, PROGRESSIVE_STEP = 48;
+  let drawn = $state(PROGRESSIVE_FIRST);
+  const progressive = $derived(isPhone() && !virtualized && displayRows.length > PROGRESSIVE_FIRST);
+  $effect(() => { tracks; untrack(() => { drawn = PROGRESSIVE_FIRST; }); });
+  $effect(() => {
+    if (!progressive || drawn >= displayRows.length) return;
+    const handle = requestAnimationFrame(() => { drawn += PROGRESSIVE_STEP; });
+    return () => cancelAnimationFrame(handle);
+  });
+  const progressiveEnd = $derived(progressive ? Math.min(visibleRange.end, drawn) : visibleRange.end);
+  const visibleRows = $derived(displayRows.slice(visibleRange.start, progressiveEnd));
   const loadedLogicalRows = $derived(Math.min(10_000, Math.max(
     tracks.length,
     Number.isFinite(logicalRowCount) ? Math.trunc(logicalRowCount!) : tracks.length,
@@ -612,6 +624,7 @@
     {/if}
   {/each}
   {#if virtualized && visibleRange.end < displayRows.length}<li class="virtual-spacer" aria-hidden="true" style={`height:${(displayRows.length - visibleRange.end) * rowHeight}px`}></li>{/if}
+  {#if progressive && progressiveEnd < visibleRange.end}<li class="virtual-spacer" aria-hidden="true" style={`height:${(visibleRange.end - progressiveEnd) * rowHeight}px`}></li>{/if}
 </ol>
 {#if phoneSel}
   <div class="phone-selection-bar" role="toolbar" aria-label="Selected tracks">

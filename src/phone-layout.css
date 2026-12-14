@@ -1006,3 +1006,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .phone-selection-bar .phone-selection-actions { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .phone-selection-bar .phone-selection-actions button { flex: none; min-height: 44px; padding: 0 12px; white-space: nowrap; }
 .app-shell.phone .shared-track-list li.selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+
+/* Rows below the fold are not laid out or painted until they scroll near (keeps opening a long list quick). */
+.app-shell.phone .shared-track-list > li[data-track-index] { content-visibility: auto; contain-intrinsic-size: auto 56px; }
