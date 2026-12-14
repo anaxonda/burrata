@@ -12,6 +12,13 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [downloads] download_jobs / list_download_operations carry no origin device or server, so a synced view cannot say where a download runs → add originDevice and server fields (assigned to the downloads agent; found by the junco agent, 2026-12-13)
+- [sync] Removing a device link on one side leaves the other side "active/waiting" with canResume false on both and no recovery → detect the one-sided removal, show it as unlinked and offer re-link or cleanup (assigned to the sync agent; found by the junco agent, 2026-12-13)
+- [sync] start_device_sync with syncNow on the responder side answers a message that gives nothing to act on → say what the initiator must do, or start the exchange from either side (found by the junco agent, 2026-12-13)
+- [pairing] link_server kind "device" pairs but does not join the sync group; joining takes several start_device_sync steps → one step that pairs, joins and starts the first sync (found by the junco agent, 2026-12-13)
+- [pairing] The connections step of device sync is invisible to the user and to get_server_link_status (being fixed by the sync agent; found by the junco agent, 2026-12-13)
+- [agents] Gotcha: `pkill -f <id>` matches the caller's own shell command line and kills it → stop processes by pid, or use a pattern the command line does not contain (found by the junco agent, 2026-12-13)
+
 - [server] Where a headless server listens (Tailscale, local network, guest page) could only be changed by editing the service command line and config by hand → get_server_visibility / set_server_visibility (owner only, saved in daemon.json as visibleOn and guestHttp, applied by a supervised restart; refused for non-owner devices and when the server is locked), CLI `burrata-cli server visibility [--tailscale on|off] [--local-network on|off] [--guest-page on|off] [--guest-port N]`, and Settings "Visible on" (found by the junco LAN access request, 2026-12-13)
 - [pairing] A desktop could not sync with a server unless its own Share on network was on: start_device_sync needed a linked device, and request_device_sync_access only reached this device own server → link_server/unlink_server/get_server_link_status take kind device (returns the peer id start_device_sync takes), request_device_sync_access takes peer, CLI `servers link device|unlink device|access|list` (found by the live desktop-junco test, 2026-12-13)
 - [media-server] Saved Jellyfin/Subsonic items went stale after a server re-index → added remap_saved_server_tracks (dry-run capable; also run by refresh_*): MusicBrainz id, then artist/title/duration; reports unresolved counts, never deletes (found by claude-s12, 2026-12-13)
@@ -87,6 +94,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [notes] Note/bookmark text filters were accent-sensitive; no tool reports which fold revision a filter used → expose the search fold revision in `get_library_stats` (found by claude search-fixes, 2026-12-11)
 
 ## Done
+
+- [android] scripts/dev/android-run had no way to call a tool on the phone → `android-run call TOOL [JSON]` forwards the port, copies the loopback credentials outside the repo and runs `burrata-cli call TOOL --json JSON` (done 2026-12-13, claude-one-path-4)
+- [pairing] get_server_link_status without kind answered UNSUPPORTED on a headless or phone host → it now answers the device links (the only kind such a host has) (done 2026-12-13, claude-one-path-4)
 
 - [tools] List results had five wrapper names (`{stations}`, `{tracks}`, `{notes}`, bare arrays, ...) → convention `{items, total, hasMore}`; `crates/burrata-service/data/result-shapes.json` lists the 32 older tools with the key each uses, `crates/burrata-daemon/tests/result_shapes.rs` fails on any new list tool that is not `items` (the ledger may only shrink), and `src/lib/result-shapes.test.ts` checks every web adapter reads the ledger key. Existing wire shapes were kept so the CLI, MCP and Android clients do not break; converting one means changing it and the ledger together (done 2026-12-13, claude-one-path-4)
 - [playlists] no reorder/remove-entry tool → verified `move_playlist_entry` and `remove_playlist_entries` are in the registry (done 2026-12-13)
