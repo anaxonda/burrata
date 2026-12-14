@@ -583,7 +583,7 @@
   {#if phone}{@render phoneBar()}{/if}
   {#if phone && pathFormOpen && canAddByPath}<form class="directory-add-path phone-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot().then(() => { if (!error) pathFormOpen = false; }); }}>
     <input aria-label="Folder path on this device" placeholder="/storage/emulated/0/Music" bind:value={typedPath} />
-    <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+    <button type="submit" class="primary" disabled={rootBusy || !typedPath.trim()}>Add</button>
   </form>{/if}
   {#if selectedRoot && !phone}<div class="directory-toolbar">
     {#if isPhone() && roots.length > 1}
@@ -607,7 +607,7 @@
     {#if canPickFolder}<button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add folder…</button>{/if}
     {#if canAddByPath}<details class="directory-add-path-details"><summary>Add by path</summary><form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
       <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
-      <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+      <button type="submit" class="primary" disabled={rootBusy || !typedPath.trim()}>Add</button>
     </form></details>{/if}
     {#if supports("start_directory_browser_scan")}
       <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>

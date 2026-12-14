@@ -138,7 +138,7 @@
         {#if section && renamingSectionId === section.id}
           <form class="section-form rename-form" onsubmit={(event) => submitRename(event, section.id)}>
             <label>Rename section<input aria-label={`New name for ${section.name}`} bind:value={renameValue} maxlength="60" /></label>
-            <div><button type="submit" disabled={!renameValue.trim()}>Save</button><button type="button" onclick={() => { renamingSectionId = null; }}>Cancel</button></div>
+            <div><button type="submit" class="primary" disabled={!renameValue.trim()}>Save</button><button type="button" onclick={() => { renamingSectionId = null; }}>Cancel</button></div>
           </form>
         {/if}
         {#each group.playlists as playlist (playlist.id)}
