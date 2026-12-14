@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissDetails } from "./lib/dismiss";
   import { onMount } from "svelte";
   import { call, listen, desktop } from "./lib/api";
   import type { Track } from "./lib/types";
@@ -28,7 +29,7 @@
   {#if message}<p role="status">{message}</p>{/if}
   {#each visible as item(item.id)}
     <article><div><strong>{item.request.track.title}</strong><p>{item.request.track.artist}</p><small>{label(item)}</small>{#if item.state==="waiting"}<small>{item.nextCheck*1000 <= Date.now() ? "Queued for a check" : `Next check ${new Date(item.nextCheck*1000).toLocaleString()}`}</small>{/if}</div>
-      <details><summary class="dropdown-trigger" aria-label={`More actions for ${item.request.track.title}`} title="More actions">⋯</summary><div class="watch-menu dropdown-menu">
+      <details use:dismissDetails><summary class="dropdown-trigger" aria-label={`More actions for ${item.request.track.title}`} title="More actions">⋯</summary><div class="watch-menu dropdown-menu">
         {#if item.state!=="queued"}<button class="dropdown-option" onclick={(event)=>act(event,()=>control(item,item.state==="paused"?"resume":"check"))}>{item.state==="paused"?"Resume checks":"Check now"}</button>{/if}
         <button class="dropdown-option" onclick={(event)=>act(event,()=>choose(item))}>Choose source…</button>
         {#if item.state!=="paused"}<button class="dropdown-option" onclick={(event)=>act(event,()=>control(item,"pause"))}>Pause</button>{/if}

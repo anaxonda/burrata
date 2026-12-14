@@ -106,7 +106,7 @@ details:where([open]) > summary.dropdown-trigger,
   flex: 0 0 14px;
   width: 14px;
   height: 14px;
-  color: var(--base);
+  color: var(--accent-ink);
   background: var(--accent);
   border-radius: 4px;
 }

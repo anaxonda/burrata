@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissDetails } from "./lib/dismiss";
   import type { Snippet } from "svelte";
   let { label, children, placement = "bottom" }: { label: string; children: Snippet; placement?: "top" | "bottom" } = $props();
   let element: HTMLDetailsElement;
@@ -24,19 +25,11 @@
     above = placement === "top" || below < (panel?.scrollHeight ?? 0) && over > below;
     availableHeight = Math.max(0, Math.min(300, above ? over : below));
   }
-  function dismiss(event: MouseEvent) {
-    if (element?.open && event.target instanceof Node && !element.contains(event.target)) element.open = false;
-  }
 </script>
 
 <svelte:document onscrollcapture={reposition} />
-<svelte:window onresize={reposition} onclick={dismiss} onkeydown={(event) => {
-  if (event.key === "Escape" && element?.open) {
-    element.open = false;
-    element.querySelector("summary")?.focus();
-  }
-}} />
-<details class="info-popover" class:above={above || placement === "top"} bind:this={element} ontoggle={reposition}>
+<svelte:window onresize={reposition} />
+<details use:dismissDetails class="info-popover" class:above={above || placement === "top"} bind:this={element} ontoggle={reposition}>
   <summary aria-label={label} title={label}>i</summary>
   <div class="info-content" style:width={`${availableWidth}px`} style:max-height={`${availableHeight}px`} style:transform={`translateX(${horizontalShift}px)`} role="note">{@render children()}</div>
 </details>

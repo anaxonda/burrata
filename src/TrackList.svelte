@@ -500,7 +500,7 @@
           {/each}
         {/snippet}
         {#snippet titleButton(label: string)}
-          <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : `Play ${track.title}`} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
+          <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : onPlay ? `Play ${track.title}` : track.title} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
             <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
           </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.version}<NoteMark kind="version" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if radioMarking.on && !hideNeedsSource && radioSongNeedsSource(track)}<small class="needs-source" title="Burrata could not find a playable source for this song. Play it and choose a source.">Needs a source</small>{/if}</span>
         {/snippet}
@@ -610,7 +610,7 @@
   @container (max-width: 350px){.row-actions{gap:1px}.track-title strong{font-size:12px}}
   .shared-track-list li.selected{outline:1px solid color-mix(in srgb,var(--accent) 45%,transparent);outline-offset:-1px}.select-track{flex:0 0 16px;width:16px;height:16px;margin:0;accent-color:var(--accent)}
   .icon-action{font-size:19px}.more-trigger{font-size:23px}
-  .playlist-selection-actions{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;padding:.35rem .4rem;margin-bottom:.35rem;border-bottom:1px solid var(--border,#383d43);font-size:.8rem;color:var(--muted,#a3a8ae)}.playlist-selection-actions span{margin-right:auto}.playlist-selection-actions button{font:inherit;color:var(--text,#eee);background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:6px;padding:.3rem .5rem;cursor:pointer}.playlist-selection-actions button:disabled{opacity:.5;cursor:default}.playlist-selection-actions .add-selected{background:var(--accent,#4c78c8);color:var(--base,#101412);border-color:var(--accent,#4c78c8)}
+  .playlist-selection-actions{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;padding:.35rem .4rem;margin-bottom:.35rem;border-bottom:1px solid var(--border,#383d43);font-size:.8rem;color:var(--muted,#a3a8ae)}.playlist-selection-actions span{margin-right:auto}.playlist-selection-actions button{font:inherit;color:var(--text,#eee);background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:6px;padding:.3rem .5rem;cursor:pointer}.playlist-selection-actions button:disabled{opacity:.5;cursor:default}.playlist-selection-actions .add-selected{background:var(--accent,#4c78c8);color:var(--accent-ink,#10140f);border-color:var(--accent,#4c78c8)}
 
   .icon-action:focus-visible,.more-trigger:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .playback-eq{display:block;width:16px;height:16px;fill:currentColor}

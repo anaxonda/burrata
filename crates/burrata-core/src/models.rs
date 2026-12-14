@@ -764,9 +764,16 @@ pub struct Settings {
     /// Destination music root as a file URL when the files are on another machine.
     #[serde(default)]
     pub dj_xml_target_music_root: String,
-    /// Show the compact playback bar in the main application shell.
-    #[serde(default)]
+    /// Show the compact playback bar in the main application shell (on by default).
+    #[serde(default = "default_true")]
     pub compact_playback_bar: bool,
+    /// Id of the granted folder (Android) that receives copies of the managed playlist files; empty when none.
+    #[serde(default)]
+    pub playlist_folder_id: String,
+    /// Version of the compact-bar default. Rows without it (0) predate the
+    /// on-by-default decision; the store turns the bar on for them once.
+    #[serde(default)]
+    pub compact_playback_bar_version: u8,
     /// Automatic artist-identity linking rules (Strict, Balanced, Relaxed).
     #[serde(default)]
     pub artist_linking: ArtistLinkingSettings,
@@ -776,6 +783,8 @@ fn default_playback_startup_timeout_seconds() -> u32 {
 }
 /// Current version of the startup-timeout default (30 s).
 pub const PLAYBACK_STARTUP_TIMEOUT_VERSION: u8 = 1;
+/// Current version of the compact playback bar default (on).
+pub const COMPACT_PLAYBACK_BAR_VERSION: u8 = 1;
 fn default_crossfade_seconds() -> u8 {
     5
 }
@@ -821,6 +830,18 @@ impl Settings {
             self.playback_startup_timeout_seconds = 30;
         }
         self.playback_startup_timeout_version = PLAYBACK_STARTUP_TIMEOUT_VERSION;
+        true
+    }
+    /// One-time move to the compact playback bar default (on). A stored value
+    /// cannot tell "never set" from "turned off", so rows without the version
+    /// are switched on once; a later deliberate off is kept. Returns true when
+    /// the row changed.
+    pub fn migrate_compact_playback_bar(&mut self) -> bool {
+        if self.compact_playback_bar_version >= COMPACT_PLAYBACK_BAR_VERSION {
+            return false;
+        }
+        self.compact_playback_bar = true;
+        self.compact_playback_bar_version = COMPACT_PLAYBACK_BAR_VERSION;
         true
     }
     pub fn validate_playback_preferences(&self) -> Result<(), String> {
@@ -1053,7 +1074,9 @@ impl Default for Settings {
             playlist_directories: Vec::new(),
             playlist_mirroring_enabled: true,
             dj_xml_target_music_root: String::new(),
-            compact_playback_bar: false,
+            compact_playback_bar: true,
+            compact_playback_bar_version: COMPACT_PLAYBACK_BAR_VERSION,
+            playlist_folder_id: String::new(),
             artist_linking: Default::default(),
         }
     }
@@ -1178,20 +1201,33 @@ mod playback_startup_settings_tests {
     }
 
     #[test]
-    fn old_settings_default_compact_playback_bar_to_off() {
-        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
-        legacy.as_object_mut().unwrap().remove("compactPlaybackBar");
-        let restored: Settings = serde_json::from_value(legacy).unwrap();
-        assert!(!restored.compact_playback_bar);
-
-        let enabled = Settings {
-            compact_playback_bar: true,
-            ..Settings::default()
+    fn compact_playback_bar_defaults_on_and_old_rows_migrate_once() {
+        assert!(Settings::default().compact_playback_bar);
+        let legacy = |stored: Option<bool>| {
+            let mut value = serde_json::to_value(Settings::default()).unwrap();
+            let object = value.as_object_mut().unwrap();
+            object.remove("compactPlaybackBarVersion");
+            match stored {
+                Some(flag) => object.insert("compactPlaybackBar".into(), flag.into()),
+                None => object.remove("compactPlaybackBar"),
+            };
+            Settings::from_persisted_value(value).unwrap()
         };
-        let encoded = serde_json::to_value(&enabled).unwrap();
+        // Never set and previously stored false both end up on.
+        for stored in [None, Some(false), Some(true)] {
+            let mut row = legacy(stored);
+            assert!(row.migrate_compact_playback_bar());
+            assert!(row.compact_playback_bar);
+            // After the migration a deliberate off is respected.
+            row.compact_playback_bar = false;
+            assert!(!row.migrate_compact_playback_bar());
+            assert!(!row.compact_playback_bar);
+        }
+        let mut fresh = Settings::default();
+        assert!(!fresh.migrate_compact_playback_bar());
+        let encoded = serde_json::to_value(&fresh).unwrap();
         assert_eq!(encoded["compactPlaybackBar"], true);
-        let decoded: Settings = serde_json::from_value(encoded).unwrap();
-        assert!(decoded.compact_playback_bar);
+        assert_eq!(encoded["compactPlaybackBarVersion"], 1);
     }
 
     #[test]

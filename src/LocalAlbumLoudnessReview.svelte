@@ -159,8 +159,8 @@
 
 <style>
   .local-album-loudness-backdrop { position:fixed; inset:0; z-index:120; display:grid; place-items:center; padding:16px; }
-  .local-album-loudness { --surface:#191e1b; --raised:#202723; --line:#2c352f; --text:#e5ebe7; --muted:#94a399; --accent:#b8ec8c; color-scheme:dark; }
-  .local-album-loudness.light { --surface:#fff; --raised:#f0f4ec; --line:#cbd3c5; --text:#203021; --muted:#5a6d59; --accent:#527e27; color-scheme:light; }
+  .local-album-loudness { --surface:#191e1b; --raised:#202723; --line:#2c352f; --text:#e5ebe7; --muted:#94a399; --accent:#b8ec8c; --accent-ink:#10140f; color-scheme:dark; }
+  .local-album-loudness.light { --surface:#fff; --raised:#f0f4ec; --line:#cbd3c5; --text:#203021; --muted:#5a6d59; --accent:#527e27; --accent-ink:#fff; color-scheme:light; }
   .local-album-loudness::backdrop { background:#050806b8; backdrop-filter:blur(4px); }
   .local-album-loudness header { display:block; padding:0 0 14px; margin:0 0 16px; border-bottom:1px solid var(--line); }
 

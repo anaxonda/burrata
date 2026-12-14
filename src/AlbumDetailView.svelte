@@ -17,6 +17,8 @@
   import type { ArtistReleaseRef } from "./lib/artist-types";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
+  import CollectionActions from "./CollectionActions.svelte";
+  import { dismissDetails } from "./lib/dismiss";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
   import { onDestroy } from "svelte";
@@ -287,7 +289,7 @@
       }
     }
   }
-  /** Phone: Shuffle next to Play in the sticky bar. */
+  /** Shuffle in the compact header action row. */
   async function shuffleAlbum() {
     localActionStatus = "";
     try {
@@ -339,10 +341,9 @@
 <svelte:window onkeydown={closeMenus} onresize={refitOpenMenus} />
 
 {#snippet albumActions()}
-      <div class="hero-actions">
-        <button class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>{playAlbumLabel}</button>
+      <CollectionActions class="hero-actions" name={metadata.title} disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}>
         <button disabled={actionTrackCount < 1 || loading} onclick={() => void queueAlbum()}>{queueAlbumLabel}</button>
-        {#if downloadAllowed}<details class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
+        {#if downloadAllowed}<details use:dismissDetails class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
           <summary class="dropdown-trigger" aria-label={`Download album options for ${metadata.title}`}>{downloadAlbumLabel}<MenuIcon name="arrow-down" /></summary>
           <div class="menu-content dropdown-menu" role="group" aria-label={`Download options for ${metadata.title}`}>
             <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel}</button>
@@ -351,7 +352,7 @@
         {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
         {#if onSaveAlbum}<button disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items))}>{saveAlbumLabel}</button>{/if}
         {#if onSaveLoadedTracks}<button class="save-album" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items))}>{saving ? "Saving to Library…" : saveLoadedTracksLabel}</button>{/if}
-        {#if metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable)}<details class="album-menu album-actions-menu more-menu" bind:this={moreMenu} ontoggle={() => { if (moreMenu?.open) openMenu("more"); }}>
+        {#if metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable)}<details use:dismissDetails class="album-menu album-actions-menu more-menu" bind:this={moreMenu} ontoggle={() => { if (moreMenu?.open) openMenu("more"); }}>
           <summary class="dropdown-trigger" aria-label={`More album actions for ${metadata.title}`} title="More album actions">⋯</summary>
           <div class="menu-content more-content dropdown-menu" role="group" aria-label={`More album actions for ${metadata.title}`}>
             {#if onSearchAlbumYouTube}<button class="dropdown-option" type="button" onclick={() => { if (moreMenu) moreMenu.open = false; onSearchAlbumYouTube?.(); }}>Search YouTube</button>{/if}
@@ -371,11 +372,17 @@
             {@render moreActions?.()}
           </div>
         </details>{/if}
-      </div>
+      </CollectionActions>
+{/snippet}
+{#snippet phoneActions()}
+      <CollectionActions name={metadata.title} disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}>
+      {#if downloadAllowed}<button type="button" class="collection-download" aria-label={`${downloadAlbumLabel} ${metadata.title}`} title={downloadAlbumLabel} disabled={actionTrackCount < 1 || loading} onclick={() => sheet = "download"}><MenuIcon name="download" /></button>{/if}
+      <button type="button" class="collection-more" aria-label="Album actions" aria-haspopup="dialog" onclick={() => sheet = "actions"}>⋯</button>
+    </CollectionActions>
 {/snippet}
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
   <ArtistBanner class="album-hero" heading="h1" name={metadata.title} label={metadata.sourceLabel || "Album"}
-    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}>
+    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" actions={phone ? phoneActions : undefined} oncontextmenu={openAlbumContextMenu}>
     {#snippet details()}
       {#if metadata.artistNames?.length}<p class="artists">{#each metadata.artistNames as artist, index}<span>{#if index > 0}<span aria-hidden="true"> · </span>{/if}{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{:else if metadata.artist}<p class="artists">{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(metadata.artist!)}>{metadata.artist}</button>{:else}{metadata.artist}{/if}</p>{/if}
       {#if metadata.year || metadata.scopeLabel}<p class="album-meta release-meta">{metadata.year ?? ""}{#if metadata.scopeLabel}<span>{metadata.year ? " · " : ""}{metadata.scopeLabel}</span>{/if}</p>{/if}
@@ -389,11 +396,6 @@
       {/if}
     {/snippet}
   </ArtistBanner>
-  <div class="phone-sticky-actions" role="group" aria-label="Play album">
-    <button type="button" class="primary" disabled={actionTrackCount < 1 || loading} onclick={() => void playAlbum()}>Play</button>
-    <button type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void shuffleAlbum()}>Shuffle</button>
-    {#if phone}<button type="button" aria-label="Album actions" aria-haspopup="dialog" onclick={() => sheet = "actions"}>⋯</button>{/if}
-  </div>
   {#if phone && sheet === "actions"}
     <PhoneSheet label={`Actions for ${metadata.title}`} title="Album actions" onClose={() => sheet = null}>
       <div class="sheet-group">
@@ -471,7 +473,7 @@
   .lidarr-badge{display:inline-block;padding:1px 9px;border:1px solid var(--line);border-radius:999px;font-size:11px;font-weight:650;color:var(--text,#eee)}.lidarr-badge[data-standing="wanted"]{border-color:color-mix(in srgb,#d9a21b 70%,var(--line));color:#d9a21b}.lidarr-badge[data-standing="inLidarr"]{border-color:color-mix(in srgb,#2e9e5b 70%,var(--line));color:#2e9e5b}
   .album-tracks-title { margin: 0; }
   .album-track-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-  .album-detail{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;padding:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;box-sizing:border-box}.album-detail.owns-scroll{height:100%;overflow:auto;flex:1}.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}.album-detail input,.album-detail select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--button-radius,7px);padding:.5rem .65rem}.artists{overflow-wrap:anywhere}.artists,.album-meta{margin:.35rem 0;color:var(--muted,#a3a8ae)}.artist-credit{max-width:100%;border:0!important;background:transparent!important;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;text-decoration:underline}.hero-actions{display:flex;gap:.45rem;margin-top:.85rem;flex-wrap:wrap}
+  .album-detail{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;padding:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;box-sizing:border-box}.album-detail.owns-scroll{height:100%;overflow:auto;flex:1}.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}.album-detail input,.album-detail select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--button-radius,7px);padding:.5rem .65rem}.artists{overflow-wrap:anywhere}.artists,.album-meta{margin:.35rem 0;color:var(--muted,#a3a8ae)}.artist-credit{max-width:100%;border:0!important;background:transparent!important;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;text-decoration:underline}
   .album-menu{position:relative}
   .album-menu summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;cursor:pointer;list-style:none;white-space:nowrap}
   .album-menu summary::-webkit-details-marker{display:none}
@@ -484,10 +486,9 @@
   .more-menu{margin-inline-start:auto}
   .more-menu summary{min-width:34px;justify-content:center;font-size:1.2rem}
   .album-track-scope,.album-action-status{margin:.35rem 0 0;color:var(--muted,#a3a8ae);font-size:.82rem}.album-tracks-title{margin:0;font-size:1.1rem}.album-tracks-title span{color:var(--muted,#a3a8ae);font-size:.8rem;font-weight:400}.track-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;min-width:0}.track-controls input,.track-controls select{height:34px;min-height:34px;box-sizing:border-box;padding:.3rem .5rem;font-size:.8rem}.track-controls input{min-width:6.75rem}.track-controls label{display:flex;align-items:center;gap:.25rem;color:var(--muted,#a3a8ae);font-size:.8rem}.album-detail button:focus-visible,.album-detail input:focus-visible,.album-detail select:focus-visible,.album-menu summary:focus-visible{outline:2px solid var(--accent,#b8ec8c);outline-offset:2px}.track-controls input{color:var(--text,#eee)}
-  @media(max-width:620px){.album-detail{padding:.7rem}.hero-actions > button{padding:.4rem .5rem}.track-controls{width:100%}.track-controls input{flex:1;min-width:0}.menu-content{max-width:calc(100vw - 1.4rem)}}
+  @media(max-width:620px){.album-detail{padding:.7rem}.track-controls{width:100%}.track-controls input{flex:1;min-width:0}.menu-content{max-width:calc(100vw - 1.4rem)}}
   .album-detail{container-name:album-detail;container-type:inline-size}
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 5; }
-  .phone-sticky-actions { display: none; }
   .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
   .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
   .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; color: var(--text); }

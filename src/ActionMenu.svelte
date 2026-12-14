@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pushLayer } from "./lib/back-stack";
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
 
@@ -51,6 +52,7 @@
     }
     event.stopPropagation();
   }
+  $effect(() => pushLayer(() => onClose()));
   onMount(() => {
     const trigger = document.activeElement as HTMLElement | null;
     let restoreFocus = true;

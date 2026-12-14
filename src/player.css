@@ -175,7 +175,7 @@ footer.player .player-transport .play-button {
   height: 38px;
   border-radius: 50%;
   background: var(--accent);
-  color: var(--base);
+  color: var(--accent-ink);
   font-size: 14px;
 }
 
@@ -385,7 +385,7 @@ footer.player .player-transport .transport-mode {
 footer.player .player-transport .transport-mode[aria-pressed="true"],
 footer.player .player-transport .transport-mode[aria-pressed="true"]:hover {
   background:var(--accent);
-  color:var(--base);
+  color: var(--accent-ink);
   border-color:var(--accent);
   box-shadow:0 0 0 1px var(--accent);
 }

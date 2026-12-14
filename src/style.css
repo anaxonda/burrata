@@ -133,6 +133,8 @@ textarea:focus-visible {
   --text: #e5ebe7;
   --muted: #94a399;
   --accent: #b8ec8c;
+  /* Text and icons on an accent background: always this, never --text or --base. */
+  --accent-ink: #10140f;
   --danger: #f08a78;
   color-scheme: dark;
   display: grid;
@@ -162,6 +164,7 @@ textarea:focus-visible {
   --text: #233229;
   --muted: #617265;
   --accent: #42792e;
+  --accent-ink: #ffffff;
   --danger: #a62c29;
   color-scheme: light;
 }
@@ -201,7 +204,7 @@ select optgroup {
   height: 32px;
   border-radius: 11px 11px 11px 2px;
   background: var(--accent);
-  color: var(--base);
+  color: var(--accent-ink);
   font-size: 28px;
   font-weight: 900;
 }
@@ -318,7 +321,7 @@ h3 {
 .primary {
   background: var(--accent);
   border-color: transparent;
-  color: var(--base);
+  color: var(--accent-ink);
   border-radius: var(--button-radius);
   padding-inline: 15px;
   font-weight: 650;
@@ -326,13 +329,17 @@ h3 {
 }
 .primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 91%, var(--text));
-  color: var(--base);
+  color: var(--accent-ink);
 }
 .primary:active:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 92%, var(--base));
+  color: var(--accent-ink);
   box-shadow: inset 0 1px 3px #0003;
 }
 .primary:disabled { box-shadow: none; }
+/* Whatever state a .primary button is in, its label stays readable on the accent fill. */
+.primary,
+.primary:is(:hover, :focus, :focus-visible, :active, [aria-pressed="true"], [aria-current]) { color: var(--accent-ink); }
 .secondary {
   background: transparent;
   color: var(--text);
@@ -684,7 +691,7 @@ tbody tr.rejected {
   background: color-mix(in srgb, var(--raised) 82%, var(--accent));
 }
 .row-actions .row-download {
-  color: var(--base);
+  color: var(--accent-ink);
   background: var(--accent);
   border-color: var(--accent);
   font-weight: 750;
@@ -972,7 +979,7 @@ tbody tr.rejected {
   height: 36px;
   border-radius: 50%;
   background: var(--accent);
-  color: var(--base);
+  color: var(--accent-ink);
   font-size: 14px;
 }
 .time {
@@ -2097,7 +2104,7 @@ tr.spacer td {
   .track-card-actions .row-download {
     background: var(--accent);
     border-color: var(--accent);
-    color: var(--base);
+    color: var(--accent-ink);
     font-weight: 700;
   }
   .details {
@@ -2757,3 +2764,8 @@ input[type="checkbox"].setting-switch:focus-visible { outline:2px solid var(--ac
 .settings .settings-advanced-body > .settings-card { margin:12px 0 0; padding:10px 0 0; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; }
 .settings .settings-advanced-body > .settings-card > h2 { font-size:13px; }
 .settings .media-server-settings { display:grid; gap:10px; }
+
+/* Installed from the home screen: no pull-to-refresh bounce over the player. */
+@media (display-mode: standalone) {
+  html, body { overscroll-behavior: none; }
+}

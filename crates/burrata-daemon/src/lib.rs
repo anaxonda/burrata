@@ -98,6 +98,8 @@ pub struct DaemonConfig {
     pub default_music_directory: Option<PathBuf>,
     /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
     pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Replaces the stream-based slice reader that browser-player detection uses (tests).
+    pub source_slice_host: Option<Arc<dyn burrata_service::SourceSliceHost>>,
     /// Android: move finished downloads from `default_music_directory` into shared storage.
     pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
@@ -165,6 +167,7 @@ impl DaemonConfig {
             own_device_label: None,
             default_music_directory: None,
             youtube_support_host: None,
+            source_slice_host: None,
             storage_exporter: None,
             share_toggle: false,
             server_library: None,
@@ -729,6 +732,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 jellyfin: jellyfin.clone(),
             }))
         });
+    let slice_host = Arc::new(stream::SliceHost::default());
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -773,6 +777,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         local_guard: None,
         server_library,
         library_backfill: None,
+        source_slices: Some(match config.source_slice_host.clone() {
+            Some(host) => host,
+            None => slice_host.clone(),
+        }),
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
@@ -782,6 +790,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissWhile } from "./lib/dismiss";
   import { call, capabilities } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
   import { linkCall, downloadLink, preferredDestination, rememberDestination } from "./lib/download-link.svelte";
@@ -24,6 +25,8 @@
   let error = $state("");
   let confirming = $state(false);
   let adding = $state(false);
+  /** True when this host answers get_server_visibility (a server): then the header has its own switches. Elsewhere (desktop, phone) the same "Visible on" header carries the one Local network switch. */
+  let visibilityTools = $state(false);
   let party = $state<PartyHostState | null>(null);
   let choice = $state<string>("auto");
   let custom = $state(8787);
@@ -325,7 +328,19 @@
   const kindOf = { device: "device", remote: "library", download: "downloads" } as const;
   /** Add a server of the same Tailscale account: the server asks Tailscale who this device belongs to, so no code. */
   async function addTailnet(server: { name: string }): Promise<void> {
-    if (await run("link_server", { kind: kindOf[role], tailnet: server.name, name: server.name }, `Could not add ${server.name}.`) && role !== "device") closeAdd();
+    const added = await run("link_server", { kind: kindOf[role], tailnet: server.name, name: server.name }, `Could not add ${server.name}.`);
+    if (!added) return;
+    // A server added as a device may also serve as the library or the download server: ask, never assume.
+    if (role === "device") alsoUse = server.name;
+    else closeAdd();
+  }
+  /** After adding a server as a device: "Also use X for downloads / as your library?" */
+  let alsoUse = $state("");
+  let typedName = $state("");
+  async function alsoUseAs(kind: "library" | "downloads"): Promise<void> {
+    const name = alsoUse;
+    alsoUse = "";
+    await run("link_server", { kind, tailnet: name, name }, `Could not use ${name} that way.`);
   }
   function closeAdd(): void {
     adding = false;
@@ -357,11 +372,11 @@
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices and Sharing</h2>
-  <ServerVisibility />
-  <div class="setting-row">
-    <label for="network-share-toggle"><strong>This computer</strong> · {status.running ? "Visible on your network" : "Not visible on your network"}</label>
+  <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} />
+  {#if !visibilityTools}<div class="setting-row">
+    <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
-  </div>
+  </div>{/if}
   {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
@@ -429,7 +444,7 @@
             <span class="devices-status" data-testid="device-status">{row.status}</span>
             {#if row.peer?.blockedReason}<span class="settings-error" data-testid="device-blocked">{row.peer.blockedReason}</span>{:else if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
-          <div class="devices-menu">
+          <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
             <button type="button" aria-label={`More for ${row.name}`} aria-haspopup="true" aria-expanded={menu === row.key} onclick={() => (menu = menu === row.key ? null : row.key)}>⋯</button>
             {#if menu === row.key}
               <div class="devices-menu-list" role="group" aria-label={`Actions for ${row.name}`}>
@@ -469,7 +484,7 @@
   {/if}
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
-      <span>Your server <strong>{hub.name}</strong> can keep everything in step, even when your devices are not online together.</span>
+      <span><strong>{hub.name}</strong> is in your devices. Sync through it? It keeps everything in step even when your devices are not online together.</span>
       <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
     </div>
   {/if}
@@ -570,6 +585,20 @@
             <span>{server.name} <button type="button" disabled={busy} onclick={() => void addTailnet(server)}>Add</button></span>
           {/each}
           <small>Signed in to the same Tailscale account: no code needed.</small>
+        </div>
+      {/if}
+      <div class="devices-tailnet" data-testid="tailnet-name">
+        <label>Add a Tailscale device by name
+          <input aria-label="Tailscale name" placeholder="junco" bind:value={typedName} autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <button type="button" disabled={busy || !typedName.trim()} onclick={() => { const name = typedName.trim(); typedName = ""; void addTailnet({ name }); }}>Add</button>
+      </div>
+      {#if alsoUse}
+        <div class="devices-request" role="group" aria-label="Also use this server" data-testid="also-use">
+          <span><strong>{alsoUse}</strong> was added. Also use it for:</span>
+          <button type="button" onclick={() => void alsoUseAs("downloads")}>Downloads</button>
+          <button type="button" onclick={() => void alsoUseAs("library")}>Your library</button>
+          <button type="button" onclick={() => (alsoUse = "")}>No thanks</button>
         </div>
       {/if}
       {#if scanAvailable()}<button type="button" data-testid="scan-qr" onclick={() => void scan()}>Scan the other device's QR code</button>{/if}

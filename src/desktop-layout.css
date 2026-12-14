@@ -127,7 +127,7 @@
 .trash-row { display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line); }
 .trash-row>span { flex:1;min-width:0;overflow-wrap:anywhere; }.trash-row small { display:block;color:var(--muted); }
 
-.downloaded-badge{display:inline-grid;place-items:center;width:20px;height:20px;flex:none;margin-left:7px;border-radius:50%;background:var(--accent);color:var(--base);font-size:13px;font-weight:800}
+.downloaded-badge{display:inline-grid;place-items:center;width:20px;height:20px;flex:none;margin-left:7px;border-radius:50%;background:var(--accent);color: var(--accent-ink);font-size:13px;font-weight:800}
 .playlist-context-trigger { margin-inline-start:auto; min-width:36px; min-height:36px; padding:0 .5rem; font-size:22px; line-height:1; }
 
 /* Keep a useful browser column alongside the player pane at desktop half-widths. */
@@ -484,3 +484,6 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 .action-menu > button.album-choice-row { padding: 7px 9px; }
 .album-choice-row strong, .album-choice-row small { display: block; }
 .album-choice-row small { margin-top: 2px; color: var(--muted); font-size: 11px; }
+
+/* Small play for the open collection, shown in the top bar once the page's own Play row has scrolled away. */
+.app-shell > main > header button.header-collection-play { display:grid; place-items:center; min-width:36px; min-height:36px; padding:0; border-radius:50%; }

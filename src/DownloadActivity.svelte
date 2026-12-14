@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { downloadLink } from "./lib/download-link.svelte";
   import ListFilter from "./ListFilter.svelte";
   import { searchFold } from "./lib/search-fold";
   import { untrack } from "svelte";
@@ -123,6 +124,7 @@
     <ListFilter bind:value={jobFilter} label="Filter downloads" placeholder="Filter downloads…" />
     <ServerDownloads />
     {#if !serverOnly}
+    {#if downloadLink.profile.paired && filteredJobs.length}<h3 class="destination-heading">This computer</h3>{/if}
     {#each filteredJobs as job (job.id)}
       <article use:observeJob={job.id} class="activity-job" class:failed={job.state === "failed"}>
         <strong class="job-title">{title(job)}</strong>
@@ -168,6 +170,7 @@
 </aside>
 
 <style>
+  .destination-heading { margin: 10px 12px 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
   .download-activity {
     position: fixed;
     z-index: 40;

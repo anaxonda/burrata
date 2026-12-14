@@ -1,12 +1,13 @@
 <script module lang="ts">
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
-  import { addAndroidLibraryFolder, androidFolderPickerAvailable } from "./lib/android-folder";
+  import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   import { parseDurationBound } from "./lib/track-sort";
   export type DirectoryBrowserLocation = { rootId: string; relativePath: string };
   export type DirectoryBrowserSnapshot = { location: DirectoryBrowserLocation | null; query: string; sortField: "filename" | TrackSortField; sortDirection: SortDirection; durationMinimum: string; durationMaximum: string; loadedCount: number; scrollTop: number };
 </script>
 
 <script lang="ts">
+  import { dismissDetails } from "./lib/dismiss";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
@@ -217,10 +218,13 @@
     error = "";
     try {
       if (!supports("choose_directory_browser_root")) {
-        // Phone: the system picker grants the folder and its music is imported straight into the library.
-        const done = await addAndroidLibraryFolder(call as never, (p) => { androidImportNote = `Importing ${p.label}: ${p.imported} added${p.remaining ? `, ${p.remaining} left` : ""}`; });
-        androidImportNote = done ? `Added ${done.imported} track${done.imported === 1 ? "" : "s"} from ${done.label}${done.failed ? ` (${done.failed} could not be read)` : ""}` : "";
-        if (done) onRootsChanged?.();
+        // Phone: the system picker grants the folder; it becomes a root of this list and is indexed in the background.
+        const granted = await grantAndroidMusicFolder(call as never);
+        if (!granted || destroyed) return;
+        androidImportNote = `Added ${granted.label}`;
+        onRootsChanged?.();
+        await loadRoots(granted.rootId, "");
+        void startScan();
         return;
       }
       const choice = await call<{ path: string } | null>("choose_directory_browser_root");
@@ -558,7 +562,7 @@
     <div class="directory-view-tools" aria-label="Directory track view options">
       <TrackDownloadFilter bind:value={downloadAvailability} />
       <input aria-label="Filter directory tracks" placeholder="Filter tracks by title, artist, album, or filename" bind:value={query} oninput={filterChanged} />
-      <details class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
+      <details use:dismissDetails class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
         <label>Minimum<input aria-label="Minimum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMinimum} oninput={filterChanged} /></label>
         <label>Maximum<input aria-label="Maximum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMaximum} oninput={filterChanged} /></label>
       </div></details>
@@ -628,8 +632,13 @@
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>
     {:else if page}
       {#if phone}{@render phoneBody()}{:else}
+      {#if page.directories.length}<nav class="directory-subfolders" aria-label="Folders">
+        {#each page.directories as dir (dir.relativePath)}
+          <button type="button" class="directory-subfolder-row" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)}><span aria-hidden="true">📁</span><span>{dir.name}</span><span aria-hidden="true">›</span></button>
+        {/each}
+      </nav>{/if}
       {#if orderedRows.length}<div class="directory-list-scroll" class:virtualized={orderedRows.length > 40} style:flex="1 1 0" style:min-height="0" style:overflow-y={orderedRows.length > 40 ? "hidden" : "auto"}><TrackList presentation="playlist" virtualizationThreshold={40} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
-      {#if !displayedFiles.length}<p class="directory-empty">No audio files match these filters.</p>{/if}
+      {#if !displayedFiles.length && !page.directories.length}<p class="directory-empty">{query.trim() || durationMinimum || durationMaximum ? "No audio files match these filters." : "This folder is empty."}</p>{:else if !displayedFiles.length}<p class="directory-empty">{query.trim() || durationMinimum || durationMaximum ? "No audio files here match these filters." : "No audio files directly in this folder."}</p>{/if}
       {#if page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length} remaining)`}</button></div>{/if}
       {/if}
     {:else if !error}<p class="directory-empty">Choose a folder to browse.</p>{/if}
@@ -696,6 +705,10 @@
   .directory-browser :global(.playlist-selection-actions) { box-sizing:border-box; min-height:34px; padding:0 0 6px; margin:0; border-bottom:0; }
   .directory-browser :global(.playlist-selection-actions button) { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-load-more { display:flex; justify-content:center; padding:8px; }
+  .directory-subfolders { display:flex; flex-direction:column; flex:0 0 auto; max-height:40%; overflow-y:auto; border-bottom:1px solid var(--line, rgba(255,255,255,.1)); }
+  .directory-subfolder-row { display:flex; align-items:center; gap:10px; width:100%; min-height:34px; padding:0 12px; border:0; background:transparent; color:inherit; text-align:left; cursor:pointer; }
+  .directory-subfolder-row span:nth-child(2) { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .directory-subfolder-row:hover { background:rgba(255,255,255,.06); }
   .directory-empty,.directory-empty-state,.directory-loading,.directory-error,.directory-scan-note { margin:4px 0; color:var(--muted); }
   .directory-empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:28px 12px; text-align:center; }
   .directory-add-path { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:100%; }

@@ -12,7 +12,7 @@
     restarting?: boolean;
     warnings?: string[];
   };
-  let { name = "" }: { name?: string } = $props();
+  let { name = "", onresolved }: { name?: string; onresolved?: (shown: boolean) => void } = $props();
 
   let vis = $state<Visibility | null>(null);
   let busy = $state(false);
@@ -22,6 +22,7 @@
 
   async function load(): Promise<void> {
     try { vis = await call<Visibility>("get_server_visibility"); } catch { vis = null; }
+    onresolved?.(vis !== null);
   }
   $effect(() => { void load(); });
 

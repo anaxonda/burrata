@@ -1,0 +1,113 @@
+import { pushLayer } from "./back-stack";
+
+/**
+ * The one dismiss behaviour for every menu, popover, dropdown and non-modal sheet:
+ *  - an outside pointerdown closes it, and the click that follows is swallowed so the control underneath does not also fire;
+ *  - Escape closes it (and does not reach a parent view);
+ *  - the Android/browser Back gesture closes it (via the back stack);
+ *  - optionally, scrolling the page underneath closes it.
+ * Call it while the surface is open and `destroy()` when it closes. Modal `<dialog>` menus get the same
+ * outside/Escape behaviour from the browser plus the Back layer wired by ActionMenu / PhoneSheet.
+ */
+export type DismissOptions = {
+  onDismiss: () => void;
+  /** Close when something outside the surface scrolls (anchored popovers that would detach). */
+  scroll?: boolean;
+  /** Gate: handlers act only while this returns true (default always). */
+  active?: () => boolean;
+  /** Register a Back-gesture layer (default true). */
+  back?: boolean;
+  /** Element to focus after an Escape dismissal. */
+  restoreFocus?: () => HTMLElement | null | undefined;
+};
+
+export function dismissable(node: HTMLElement, options: DismissOptions | (() => void)): { destroy(): void } {
+  const opts: DismissOptions = typeof options === "function" ? { onDismiss: options } : options;
+  const doc = node.ownerDocument;
+  const win = doc.defaultView ?? window;
+  let swallowTimer: ReturnType<typeof setTimeout> | undefined;
+  let swallow: ((event: Event) => void) | undefined;
+  const stopSwallowing = () => {
+    clearTimeout(swallowTimer);
+    if (swallow) { win.removeEventListener("click", swallow, true); win.removeEventListener("pointerdown", stopSwallowing, true); }
+    swallow = undefined;
+  };
+  const swallowNextClick = (pressed: Node) => {
+    stopSwallowing();
+    // A press on the page background has no control underneath to protect.
+    if (pressed === doc.body || pressed === doc.documentElement || pressed === doc) return;
+    swallow = (event) => {
+      // Only the click that completes this very press: a later, unrelated tap must work.
+      if (!(event.target instanceof Node) || !(event.target === pressed || pressed.contains(event.target) || event.target.contains(pressed))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      stopSwallowing();
+    };
+    win.addEventListener("click", swallow, true);
+    win.addEventListener("pointerdown", stopSwallowing, { capture: true, once: true });
+    // A drag or scroll that starts outside never produces a click: stop waiting.
+    swallowTimer = setTimeout(stopSwallowing, 600);
+  };
+  const outside = (event: Event) => {
+    if (opts.active && !opts.active()) return;
+    if (!(event.target instanceof Node) || node.contains(event.target)) return;
+    // Option lists of the app's custom select (rendered outside the menu that owns the select) are part of that menu.
+    if (event.target instanceof Element && event.target.closest(".native-dropdown-menu, [data-dismiss-ignore]")) return;
+    opts.onDismiss();
+    swallowNextClick(event.target);
+  };
+  const escape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (opts.active && !opts.active()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    opts.onDismiss();
+    opts.restoreFocus?.()?.focus();
+  };
+  const scrolled = (event: Event) => {
+    if (event.target instanceof Node && !node.contains(event.target)) opts.onDismiss();
+  };
+  doc.addEventListener("pointerdown", outside, true);
+  doc.addEventListener("keydown", escape);
+  // Keys dispatched at the window itself (not from an element) never pass through the document.
+  const windowEscape = (event: KeyboardEvent) => { if (!(event.target instanceof Node)) escape(event); };
+  win.addEventListener("keydown", windowEscape);
+  if (opts.scroll) win.addEventListener("scroll", scrolled, true);
+  const releaseBack = opts.back === false ? () => {} : pushLayer(() => opts.onDismiss());
+  return {
+    destroy() {
+      doc.removeEventListener("pointerdown", outside, true);
+      doc.removeEventListener("keydown", escape);
+      win.removeEventListener("keydown", windowEscape);
+      win.removeEventListener("scroll", scrolled, true);
+      releaseBack();
+      // Keep swallowing for a moment: the click that follows the dismissing pointerdown lands after destroy.
+      if (swallow) swallowTimer = setTimeout(stopSwallowing, 600);
+    },
+  };
+}
+
+/** `<details>` menus: outside/Escape act while open; the Back layer is registered while open. */
+export function dismissDetails(node: HTMLDetailsElement): { destroy(): void } {
+  const base = dismissable(node, { onDismiss: () => { node.open = false; }, active: () => node.open, back: false, restoreFocus: () => node.querySelector("summary") });
+  let releaseBack: (() => void) | null = null;
+  const sync = () => {
+    if (node.open && !releaseBack) releaseBack = pushLayer(() => { node.open = false; });
+    else if (!node.open && releaseBack) { releaseBack(); releaseBack = null; }
+  };
+  node.addEventListener("toggle", sync);
+  sync();
+  return { destroy() { node.removeEventListener("toggle", sync); releaseBack?.(); releaseBack = null; base.destroy(); } };
+}
+
+/** Svelte action for an inline menu that is open only sometimes: `use:dismissWhile={{ open, onDismiss }}`. */
+export function dismissWhile(node: HTMLElement, params: { open: boolean; onDismiss: () => void; scroll?: boolean }) {
+  let current = params;
+  let active: { destroy(): void } | null = null;
+  const sync = () => {
+    if (current.open && !active) active = dismissable(node, { onDismiss: () => current.onDismiss(), scroll: current.scroll });
+    else if (!current.open && active) { active.destroy(); active = null; }
+  };
+  sync();
+  return { update(next: typeof params) { current = next; sync(); }, destroy() { active?.destroy(); active = null; } };
+}

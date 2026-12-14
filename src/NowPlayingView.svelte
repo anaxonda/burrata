@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import HeartIcon from "./HeartIcon.svelte";
-  import { dismissDetails } from "./lib/dismiss-details";
+  import { dismissDetails } from "./lib/dismiss";
   import { onMount } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { highResArtworkSources } from "./lib/artwork-url";

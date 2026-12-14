@@ -2460,6 +2460,11 @@ impl DeviceSyncService {
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
+    /// This device's own name, as other devices and Devices and Sharing see it.
+    pub fn device_name(&self) -> &str {
+        &self.name
+    }
+
     /// Status for `get_device_sync_status`. Never carries secrets.
     pub fn status(&self) -> Result<Value, CommandError> {
         self.status_for(true)

@@ -2139,6 +2139,7 @@ impl Store {
         let mut settings = Settings::from_persisted_value(value)?;
         normalize_streaming_fallback_policy(&mut settings)?;
         let migration = settings.migrate_playback_startup_timeout() || migration;
+        let migration = settings.migrate_compact_playback_bar() || migration;
         if migration {
             conn.execute(
                 "UPDATE settings SET value=?1 WHERE key='application'",
@@ -12335,6 +12336,27 @@ mod tests {
             store.settings().unwrap().playback_startup_timeout_seconds,
             20
         );
+    }
+    #[test]
+    fn compact_playback_bar_turns_on_once_for_existing_installs() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
+        assert!(store.settings().unwrap().compact_playback_bar);
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("compactPlaybackBarVersion");
+        object.insert("compactPlaybackBar".into(), false.into());
+        let raw = serde_json::to_string(&value).unwrap();
+        store.lock_connection().unwrap().execute(
+            "INSERT INTO settings(key,value) VALUES('application',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [raw],
+        ).unwrap();
+        assert!(store.settings().unwrap().compact_playback_bar);
+        // A later deliberate off sticks.
+        let mut settings = store.settings().unwrap();
+        settings.compact_playback_bar = false;
+        store.save_settings(&settings).unwrap();
+        assert!(!store.settings().unwrap().compact_playback_bar);
     }
     #[test]
     fn playback_settings_are_available_while_sqlite_is_busy_and_follow_committed_saves() {

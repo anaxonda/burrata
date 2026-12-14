@@ -25,6 +25,21 @@ export function preferredDestination(): Destination {
   try { return localStorage.getItem(preference) === "server" ? "server" : "device"; }
   catch { return "device"; }
 }
+export const DOWNLOAD_SOURCES = [
+  { id: "best", label: "Best available" }, { id: "slskd", label: "Soulseek" }, { id: "youtube", label: "YouTube" },
+  { id: "bandcamp", label: "Bandcamp" }, { id: "soundcloud", label: "SoundCloud" }, { id: "monochrome", label: "Monochrome" },
+] as const;
+export type DownloadSourceChoice = (typeof DOWNLOAD_SOURCES)[number]["id"];
+const sourcePreference = "burrata.linkedDownloadSource";
+export function preferredSource(): DownloadSourceChoice {
+  try {
+    const value = localStorage.getItem(sourcePreference);
+    return DOWNLOAD_SOURCES.some(source => source.id === value) ? value as DownloadSourceChoice : "best";
+  } catch { return "best"; }
+}
+export function rememberSource(value: DownloadSourceChoice) {
+  try { localStorage.setItem(sourcePreference, value); } catch { /* session without storage */ }
+}
 export function rememberDestination(value: Destination) {
   try { localStorage.setItem(preference, value); } catch { /* session without storage */ }
 }
@@ -54,6 +69,18 @@ export function linkedPhase(op: LinkedOperation, located: number): ServerPhase {
   if (op.tracks.some(t => t.importStatus === "failed")) return "failed";
   if (op.state !== "completed") return operationPhase(op, []);
   return located > 0 && located === op.counts.requested ? "available" : "importing";
+}
+
+export type StepState = "done" | "current" | "todo" | "failed";
+const STEP_LABELS = ["Searching", "Downloading", "Importing to Lidarr", "In Jellyfin"] as const;
+/** The four steps of a server download and where this one is. */
+export function linkedSteps(phase: ServerPhase): { label: string; state: StepState }[] {
+  const index = ({ matching: 0, queued: 1, downloading: 1, downloaded: 2, importing: 2, partial: 1, available: 4, failed: -1, cancelled: -1 } as Record<ServerPhase, number>)[phase];
+  return STEP_LABELS.map((label, i) => ({
+    label,
+    state: index < 0 ? (phase === "failed" && i === 0 ? "failed" : "todo")
+      : i < index ? "done" : i === index ? "current" : "todo",
+  }));
 }
 
 export function linkCall<T>(action: string, args: Record<string, unknown> = {}) {

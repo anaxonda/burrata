@@ -31,6 +31,16 @@ pub trait SafLibraryHost: Send + Sync {
     fn remove(&self, folder_id: &str) -> Result<(), String>;
     /// Delete a document of a granted folder (the host refuses anything outside the granted folders).
     fn delete(&self, locator: &str) -> Result<(), String>;
+    /// Write (create or replace) a file at a `/`-separated path below a granted folder from a local file. Only
+    /// hosts that can write to the grant implement this.
+    fn write(
+        &self,
+        _folder_id: &str,
+        _relative_path: &str,
+        _source: &std::path::Path,
+    ) -> Result<(), String> {
+        Err("This device cannot write to a granted folder".into())
+    }
     /// Open a document for reading. The returned file owns a descriptor from the content resolver.
     fn open(&self, locator: &str) -> Result<std::fs::File, String>;
 }
@@ -119,6 +129,316 @@ pub fn refresh_availability(store: &burrata_store::storage::Store) -> usize {
         missing += usize::from(gone);
     }
     missing
+}
+
+/// Directory-root ids of granted folders are `saf:<folderId>`, so one root list and one browse UI serve both
+/// filesystem roots and Android grants.
+pub const ROOT_PREFIX: &str = "saf:";
+
+pub fn folder_id_of_root(root_id: &str) -> Option<&str> {
+    root_id.strip_prefix(ROOT_PREFIX)
+}
+
+fn clean_relative(relative: &str) -> Result<String, String> {
+    let parts: Vec<&str> = relative.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.iter().any(|p| *p == ".." || *p == ".") {
+        return Err("Invalid folder path".into());
+    }
+    Ok(parts.join("/"))
+}
+
+fn breadcrumbs(folder_label: &str, relative: &str) -> Vec<serde_json::Value> {
+    let mut crumbs = vec![serde_json::json!({"name": folder_label, "relativePath": ""})];
+    let mut acc = String::new();
+    for part in relative.split('/').filter(|p| !p.is_empty()) {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(part);
+        crumbs.push(serde_json::json!({"name": part, "relativePath": acc}));
+    }
+    crumbs
+}
+
+/// Immediate sub-folders of `relative` in a granted folder's listing.
+pub fn child_directories(
+    audio: &[SafAudio],
+    relative: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let relative = clean_relative(relative)?;
+    let prefix = if relative.is_empty() {
+        String::new()
+    } else {
+        format!("{relative}/")
+    };
+    let mut names: Vec<String> = audio
+        .iter()
+        .filter_map(|doc| {
+            let rest = doc.relative_path.strip_prefix(&prefix)?;
+            let (dir, _) = rest.split_once('/')?;
+            Some(dir.to_owned())
+        })
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    Ok(names
+        .into_iter()
+        .map(|name| {
+            let rel = format!("{prefix}{name}");
+            serde_json::json!({"name": name, "relativePath": rel})
+        })
+        .collect())
+}
+
+/// One page of a folder as the shared browse UI expects it (same shape as `browse_directory` for a path root).
+/// Files already imported carry their full track; the others have `track: null` until the background index
+/// reaches them.
+pub fn browse_page(
+    store: &burrata_store::storage::Store,
+    folder: &SafFolder,
+    audio: &[SafAudio],
+    relative: &str,
+    offset: usize,
+    limit: usize,
+    query: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let relative = clean_relative(relative)?;
+    let prefix = if relative.is_empty() {
+        String::new()
+    } else {
+        format!("{relative}/")
+    };
+    let directories = child_directories(audio, &relative)?;
+    let needle = query
+        .map(|q| q.trim().to_lowercase())
+        .filter(|q| !q.is_empty());
+    let mut files: Vec<(&SafAudio, String)> = audio
+        .iter()
+        .filter_map(|doc| {
+            let rest = doc.relative_path.strip_prefix(&prefix)?;
+            (!rest.contains('/')).then(|| (doc, rest.to_owned()))
+        })
+        .collect();
+    files.sort_by_key(|(_, name)| name.to_lowercase());
+    let mut rows = Vec::new();
+    for (doc, name) in files {
+        let asset = store
+            .find_asset_id_by_locator("saf", &doc.locator)?
+            .map(|id| store.get_asset_by_id(&id))
+            .transpose()?
+            .flatten();
+        if let Some(needle) = &needle {
+            let hay = match &asset {
+                Some(a) => format!(
+                    "{name} {} {} {}",
+                    a.track.title,
+                    a.track.artist,
+                    a.track.album.as_deref().unwrap_or("")
+                ),
+                None => name.clone(),
+            }
+            .to_lowercase();
+            if !needle.split_whitespace().all(|w| hay.contains(w)) {
+                continue;
+            }
+        }
+        rows.push((doc, name, asset));
+    }
+    let total = rows.len();
+    let page: Vec<serde_json::Value> = rows
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(doc, name, asset)| {
+            serde_json::json!({
+                "path": "",
+                "name": name,
+                "relativePath": doc.relative_path,
+                "assetId": asset.as_ref().map(|a| a.id.clone()),
+                "track": asset.as_ref().map(|a| &a.track),
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "rootId": format!("{ROOT_PREFIX}{}", folder.id),
+        "path": "",
+        "relativePath": relative,
+        "breadcrumbs": breadcrumbs(&folder.label, &relative),
+        "directories": directories,
+        "files": page,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }))
+}
+
+/// Progress of a granted folder's background index (same fields as a path root's `DirectoryScan`).
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanStatus {
+    pub job_id: String,
+    pub root_id: String,
+    pub state: &'static str,
+    pub completed: usize,
+    pub indexed: usize,
+    pub reused: usize,
+    pub inspected: usize,
+    pub failed: usize,
+    pub failures: Vec<serde_json::Value>,
+    pub total: Option<usize>,
+    pub error: Option<String>,
+}
+
+static JOBS: std::sync::Mutex<Vec<ScanStatus>> = std::sync::Mutex::new(Vec::new());
+
+pub fn scan_status(job_id: &str) -> Option<ScanStatus> {
+    JOBS.lock()
+        .ok()?
+        .iter()
+        .find(|j| j.job_id == job_id)
+        .cloned()
+}
+
+fn update_job(job_id: &str, change: impl FnOnce(&mut ScanStatus)) {
+    if let Ok(mut jobs) = JOBS.lock() {
+        if let Some(job) = jobs.iter_mut().find(|j| j.job_id == job_id) {
+            change(job);
+        }
+    }
+}
+
+/// Index a granted folder in the background in batches (tags, duration, artwork through the open documents)
+/// until nothing more can be imported. Returns the job to poll with `scan_status`.
+pub fn start_index(
+    store: Arc<burrata_store::storage::Store>,
+    host: Arc<dyn SafLibraryHost>,
+    folder: SafFolder,
+    mutations: Arc<tokio::sync::Mutex<()>>,
+) -> ScanStatus {
+    let job = ScanStatus {
+        job_id: uuid::Uuid::new_v4().to_string(),
+        root_id: format!("{ROOT_PREFIX}{}", folder.id),
+        state: "running",
+        completed: 0,
+        indexed: 0,
+        reused: 0,
+        inspected: 0,
+        failed: 0,
+        failures: Vec::new(),
+        total: None,
+        error: None,
+    };
+    if let Ok(mut jobs) = JOBS.lock() {
+        jobs.push(job.clone());
+        let extra = jobs.len().saturating_sub(32);
+        jobs.drain(..extra);
+    }
+    let id = job.job_id.clone();
+    tokio::spawn(async move {
+        loop {
+            let result = {
+                let _guard = mutations.lock().await;
+                import_folder(&store, host.clone(), &folder, 50).await
+            };
+            match result {
+                Ok(batch) => {
+                    update_job(&id, |j| {
+                        j.indexed += batch.imported;
+                        j.reused = batch.already_imported;
+                        j.failed = batch.failed;
+                        j.inspected = j.indexed + j.failed;
+                        j.completed = j.indexed + j.reused;
+                        j.total =
+                            Some(j.completed + batch.remaining + batch.failed.min(batch.remaining));
+                    });
+                    if batch.imported == 0 || batch.remaining == 0 {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    update_job(&id, |j| {
+                        j.state = "failed";
+                        j.error = Some(error);
+                    });
+                    return;
+                }
+            }
+        }
+        let store2 = store.clone();
+        let _ = tokio::task::spawn_blocking(move || refresh_availability(&store2)).await;
+        update_job(&id, |j| j.state = "completed");
+    });
+    job
+}
+
+/// Copy the managed playlist files (`.m3u`/`.m3u8`, any depth) of `mirrors_dir` into a granted folder, one way.
+/// Files unchanged since the last copy (same size and modification time) are skipped. Returns how many were written.
+pub fn copy_playlist_files(
+    host: &dyn SafLibraryHost,
+    folder_id: &str,
+    mirrors_dir: &std::path::Path,
+) -> Result<usize, String> {
+    static COPIED: std::sync::Mutex<
+        Option<std::collections::HashMap<String, (u64, std::time::SystemTime)>>,
+    > = std::sync::Mutex::new(None);
+    let mut written = 0usize;
+    let mut stack = vec![(mirrors_dir.to_path_buf(), String::new())];
+    let mut first_error: Option<String> = None;
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.contains('\t') || name.contains('\n') {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if kind.is_dir() {
+                stack.push((entry.path(), rel));
+                continue;
+            }
+            let lower = name.to_lowercase();
+            if !(lower.ends_with(".m3u8") || lower.ends_with(".m3u")) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
+            let key = format!("{folder_id}/{rel}");
+            let unchanged = COPIED
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|m| m.get(&key).copied()))
+                == Some(stamp);
+            if unchanged {
+                continue;
+            }
+            match host.write(folder_id, &rel, &entry.path()) {
+                Ok(()) => {
+                    written += 1;
+                    if let Ok(mut guard) = COPIED.lock() {
+                        guard
+                            .get_or_insert_with(Default::default)
+                            .insert(key, stamp);
+                    }
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) if written == 0 => Err(error),
+        _ => Ok(written),
+    }
 }
 
 /// Result of one import batch.
@@ -420,6 +740,141 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(back.imported, 1);
+    }
+
+    #[test]
+    fn browse_page_lists_folders_then_files_with_breadcrumbs_and_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = burrata_store::storage::Store::open(
+            &dir.path().join("library.db"),
+            Arc::new(burrata_store::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let doc = |rel: &str| SafAudio {
+            locator: format!("doc:{rel}"),
+            relative_path: rel.into(),
+            size: 1,
+            modified_ms: 1,
+            mime: "audio/flac".into(),
+        };
+        let audio = vec![
+            doc("Beta/Album/02 b.flac"),
+            doc("alpha/01 a.flac"),
+            doc("root.flac"),
+            doc("Beta/Album/01 a.flac"),
+        ];
+        let folder = SafFolder {
+            id: "f1".into(),
+            label: "Music".into(),
+        };
+        let top = browse_page(&store, &folder, &audio, "", 0, 50, None).unwrap();
+        assert_eq!(top["rootId"], "saf:f1");
+        let names: Vec<_> = top["directories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["alpha", "Beta"]);
+        assert_eq!(top["total"], 1);
+        assert_eq!(top["files"][0]["name"], "root.flac");
+        assert!(top["files"][0]["track"].is_null());
+        let inner = browse_page(&store, &folder, &audio, "Beta/Album", 0, 1, None).unwrap();
+        assert_eq!(inner["total"], 2);
+        assert_eq!(inner["files"].as_array().unwrap().len(), 1);
+        assert_eq!(inner["files"][0]["name"], "01 a.flac");
+        assert_eq!(inner["breadcrumbs"].as_array().unwrap().len(), 3);
+        assert_eq!(inner["breadcrumbs"][2]["relativePath"], "Beta/Album");
+        let hit = browse_page(&store, &folder, &audio, "Beta/Album", 0, 50, Some("02")).unwrap();
+        assert_eq!(hit["total"], 1);
+        assert!(browse_page(&store, &folder, &audio, "../x", 0, 50, None).is_err());
+        assert_eq!(folder_id_of_root("saf:f1"), Some("f1"));
+        assert_eq!(folder_id_of_root("abc"), None);
+    }
+
+    struct RecordingHost {
+        writes: std::sync::Mutex<Vec<(String, String, Vec<u8>)>>,
+        fail: bool,
+    }
+    impl SafLibraryHost for RecordingHost {
+        fn folders(&self) -> Result<Vec<SafFolder>, String> {
+            Ok(Vec::new())
+        }
+        fn scan(&self, _: &str) -> Result<Vec<SafAudio>, String> {
+            Ok(Vec::new())
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&self, _: &str) -> Result<std::fs::File, String> {
+            Err("unused".into())
+        }
+        fn write(&self, folder: &str, rel: &str, source: &std::path::Path) -> Result<(), String> {
+            if self.fail {
+                return Err("read-only grant".into());
+            }
+            self.writes.lock().unwrap().push((
+                folder.into(),
+                rel.into(),
+                std::fs::read(source).unwrap(),
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn playlist_files_are_copied_one_way_and_unchanged_ones_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Road Trip.m3u8"), "#EXTM3U\n").unwrap();
+        std::fs::create_dir(dir.path().join("Folder")).unwrap();
+        std::fs::write(dir.path().join("Folder/Inner.m3u"), "x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "ignored").unwrap();
+        std::fs::write(dir.path().join(".hidden.m3u8"), "ignored").unwrap();
+        let host = RecordingHost {
+            writes: Default::default(),
+            fail: false,
+        };
+        assert_eq!(
+            copy_playlist_files(&host, "copy-test", dir.path()).unwrap(),
+            2
+        );
+        let mut names: Vec<String> = host
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.1.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Folder/Inner.m3u", "Road Trip.m3u8"]);
+        // Nothing changed: nothing is rewritten.
+        assert_eq!(
+            copy_playlist_files(&host, "copy-test", dir.path()).unwrap(),
+            0
+        );
+        // A changed file is written again.
+        std::fs::write(dir.path().join("Road Trip.m3u8"), "#EXTM3U\n#EXTINF:1,a\n").unwrap();
+        assert_eq!(
+            copy_playlist_files(&host, "copy-test", dir.path()).unwrap(),
+            1
+        );
+        // A host that refuses the write reports why when nothing could be copied.
+        let failing = RecordingHost {
+            writes: Default::default(),
+            fail: true,
+        };
+        assert_eq!(
+            copy_playlist_files(&failing, "copy-test-2", dir.path()).unwrap_err(),
+            "read-only grant"
+        );
+        // A host that cannot write at all (the default) is an error too.
+        let default_host = FakeHost {
+            dir: dir.path().to_path_buf(),
+        };
+        assert!(copy_playlist_files(&default_host, "copy-test-3", dir.path()).is_err());
     }
 
     #[test]

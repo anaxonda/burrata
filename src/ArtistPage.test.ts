@@ -2422,8 +2422,10 @@ it("plays and shuffles the loaded artist tracks without changing the displayed o
   const target = render({ initialArtistRef: ref.artist, initialSection: "tracks", onPlayTrack,
     getArtistTracks: async () => ({ artist: ref.artist, items, source: "MusicBrainz", warnings: [] }) });
   await settle();
-  const buttons = target.querySelectorAll<HTMLButtonElement>('[aria-label="Play artist"] button');
+  const buttons = target.querySelectorAll<HTMLButtonElement>('.collection-actions .collection-play, .collection-actions .collection-shuffle');
   expect(buttons).toHaveLength(2);
+  expect(buttons[0]!.getAttribute("aria-label")).toMatch(/^Play /);
+  expect(buttons[1]!.getAttribute("aria-label")).toMatch(/^Shuffle /);
   buttons[0]!.click();
   expect(onPlayTrack).toHaveBeenLastCalledWith(items[0], items, 0);
   vi.spyOn(Math, "random").mockReturnValue(0);
