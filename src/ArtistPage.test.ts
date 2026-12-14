@@ -64,6 +64,16 @@ describe("ArtistPage", () => {
     };
   }
 
+  it("offers the artist note in the ⋯ menu and shows no separate Add button", async () => {
+    const ref = artist("note-artist", "Note Artist");
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref) });
+    await settle();
+    const action = target.querySelector<HTMLButtonElement>('[data-testid="artist-note-action"]');
+    expect(action?.textContent).toBe("Add artist note");
+    expect(target.querySelector(".artist-provider-menu")?.contains(action!)).toBe(true);
+    expect(target.querySelector(".note-add")).toBeNull();
+  });
+
   it("renders linked editions as one row with a Latin alias and stored edition labels and independent album actions", async () => {
     const ref = { ...artist("trifonov", "Даниил Трифонов"),
       nameAliases: [{ name: "Daniil Trifonov", locale: "en", primary: true }] };

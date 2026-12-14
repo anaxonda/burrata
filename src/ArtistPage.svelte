@@ -17,8 +17,9 @@ import { compareTrackText } from "./lib/track-sort";
   import ListFilter from "./ListFilter.svelte";
   import { libraryOriginLabel, normalizeLibraryTrackProviderFilter } from "./lib/library";
   import NoteCard from "./NoteCard.svelte";
+  import { openNoteEditor } from "./lib/note-editor";
   import AlbumNoteBadge from "./AlbumNoteBadge.svelte";
-  import { NOTES_CHANGED_EVENT, notedTrackIds } from "./lib/notes";
+  import { NOTES_CHANGED_EVENT, noteFor, notedTrackIds } from "./lib/notes";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
@@ -2085,6 +2086,26 @@ import { compareTrackText } from "./lib/track-sort";
     }
     return message(cause);
   }
+  // The artist note lives in the ⋯ menu (Add or Edit); the page only shows the note itself once one exists.
+  const artistNoteArgs = $derived(selectedArtist?.name ? { artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) } : null);
+  let artistHasNote = $state(false);
+  let artistNoteRevision = $state(0);
+  $effect(() => {
+    const refresh = () => artistNoteRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void artistNoteRevision;
+    const args = artistNoteArgs;
+    if (!args) { artistHasNote = false; return; }
+    let current = true;
+    void noteFor({ ...args, kind: "artist" }).then(result => { if (current) artistHasNote = Boolean(result?.note); }).catch(() => { if (current) artistHasNote = false; });
+    return () => { current = false; };
+  });
+  function editArtistNote() {
+    if (selectedArtist?.name && artistNoteArgs) openNoteEditor({ target: { kind: "artist", label: selectedArtist.name, args: artistNoteArgs } });
+  }
 </script>
 
 <section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
@@ -2166,6 +2187,7 @@ import { compareTrackText } from "./lib/track-sort";
             </div>
           {/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
+            {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if providerMenuRows.length}
               <p class="provider-menu-heading">Linked sources</p>
@@ -2228,7 +2250,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/each}
     </nav>
     {#if section === "overview"}
-      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" />{/if}
+      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#if profile || topProvider === "youtube-music"}
