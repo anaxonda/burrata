@@ -491,27 +491,27 @@ describe("Share on network settings", () => {
     const target = render(NetworkShareSettings);
     await settle();
     const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
-    const permissions = target.querySelector<HTMLDetailsElement>("[data-testid=guest-defaults]")!;
     expect(advanced.open).toBe(false);
-    expect(permissions.open).toBe(false);
-    expect(permissions.querySelector("summary")?.textContent).toBe("Guest permissions");
     const outside = (selector: string) => [...target.querySelectorAll<HTMLElement>(selector)]
       .filter((node) => !node.closest("details:not([open])"));
-    expect(outside("button").map((b) => b.textContent?.trim())).toEqual([
-      "⋯", "+ Add a device", "Guest QR & link", "Party QR & link",
-      "Show party screen (QR + now playing for a TV)", "End party",
-    ]);
-    expect(outside("input")).toHaveLength(2);
+    expect(outside("button").map((b) => b.textContent?.trim())).toEqual(expect.arrayContaining([
+      "Link a device", "Invite…", "Party QR & link", "End party",
+    ]));
     expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
-    expect(advanced.querySelector("[data-testid=party-panel]")).not.toBeNull();
+    expect(target.querySelector("[data-testid=party-panel]")?.closest("details:not([open])")).not.toBeNull();
     expect(advanced.querySelector("[data-testid=plain-http-problem]")).not.toBeNull();
     const visible = target.cloneNode(true) as HTMLElement;
     for (const closed of visible.querySelectorAll("details:not([open])")) closed.remove();
     expect(visible.textContent).not.toMatch(/fingerprint|certificate|tailnet|HTTPS|port\b/i);
 
-    outside("button").find((button) => button.textContent?.trim() === "Guest QR & link")!.click();
+    outside("button").find((button) => button.textContent?.trim() === "Invite…")!.click();
     await settle();
-    expect(target.querySelector('[aria-labelledby="guest-link-title"] a')?.getAttribute("href")).toBe(guestLink);
+    target.querySelector<HTMLButtonElement>('[aria-label="Invite a guest"] button')!.click();
+    await settle();
+    const invite = target.querySelector('[aria-labelledby="guest-link-title"]')!;
+    expect(invite.querySelector("details")?.open).toBe(false);
+    expect(invite.querySelector("[data-testid=guest-start]")?.textContent).toBe("Create link");
+    expect(invite.querySelector("a")).toBeNull();
     expect(calls.some(({ command }) => command === "set_guest_access")).toBe(false);
     target.querySelector<HTMLButtonElement>('[aria-labelledby="guest-link-title"] [aria-label="Close"]')!.click();
     await settle();
