@@ -493,7 +493,7 @@
     {#if !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
   </div>{/snippet}
   {#if !albumDetailView}
-    <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} options={controlsBar} />
+    <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} />
     {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
   {/if}
   {#if !albumDetailView}

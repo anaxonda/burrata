@@ -439,7 +439,7 @@
       {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter inline {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
   {/snippet}
   {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
-  <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName="this list" options={sortOptions.length || onDirectionChange || availabilityOptions.length || onDurationChange ? trackOptions : undefined} />
+  <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName="this list" options={trackOptions} />
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
