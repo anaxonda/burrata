@@ -2275,6 +2275,29 @@ pub async fn enqueue_job(
     if explicit {
         track.provenance["userSelectedSource"] = json!(true);
     }
+    if let Some(provenance) = track.provenance.as_object_mut() {
+        provenance.remove("directLibraryPublication");
+    }
+    let mut settings = settings.clone();
+    if ctx.downloads.destination == DESTINATION_SERVER {
+        let connectors = crate::connectors::load_settings(&ctx.store)?;
+        if connectors.direct_library() {
+            let library = std::path::Path::new(&connectors.direct_library_folder);
+            // Keep staging under the same root the daemon scans for recovery on startup.
+            burrata_core::safe_copy::directory(library, false)
+                .map_err(|_| "The direct music library folder does not exist or is linked")?;
+            if std::path::Path::new(&settings.music_directory) != library {
+                return Err(
+                    "Set the server music directory to the direct library folder first".into(),
+                );
+            }
+            if !matches!(options.output_profile, "" | "source") {
+                return Err("Direct library downloads use one file in the source format".into());
+            }
+            track.provenance["directLibraryPublication"] = json!(true);
+            settings.download_layout = burrata_core::models::DownloadLayout::LidarrJellyfin;
+        }
+    }
     let request = DownloadRequest {
         track,
         candidate,
@@ -2288,7 +2311,7 @@ pub async fn enqueue_job(
         chapter_ids: options.chapter_ids,
         playlist_context: options.playlist_context,
     };
-    let job = ctx.acquisition.enqueue(request, settings.clone()).await?;
+    let job = ctx.acquisition.enqueue(request, settings).await?;
     ctx.downloads.emit_job_status(&job.id, ImportStatus::Queued);
     Ok(job)
 }

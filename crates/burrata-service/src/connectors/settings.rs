@@ -118,6 +118,20 @@ pub struct ConnectorSettings {
     pub jellyfin: JellyfinNotifySettings,
     /// Where loose tracks and sets are written (Lidarr is album-only).
     pub extras_folder: String,
+    /// A pre-existing music library. When set, downloads go directly here.
+    pub direct_library_folder: String,
+    /// The same root in Jellyfin's filesystem, when mounted at a different path.
+    pub jellyfin_library_folder: String,
+}
+
+impl ConnectorSettings {
+    pub(crate) fn direct_library(&self) -> bool {
+        !self.direct_library_folder.is_empty()
+    }
+
+    pub(crate) fn retires_source(&self) -> bool {
+        !self.direct_library() && self.lidarr.import_mode == ImportMode::Move
+    }
 }
 
 pub fn load_settings(store: &Store) -> Result<ConnectorSettings, String> {
@@ -182,7 +196,27 @@ pub fn validate_settings(settings: &ConnectorSettings) -> Result<(), String> {
             return Err("lidarr.pathMap lists the same local folder twice".into());
         }
     }
-    absolute_or_empty("extrasFolder", &settings.extras_folder)
+    absolute_or_empty("extrasFolder", &settings.extras_folder)?;
+    if settings.direct_library() && !settings.jellyfin.enabled {
+        return Err("Enable Jellyfin before configuring a direct library folder".into());
+    }
+    for (label, path) in [
+        ("directLibraryFolder", &settings.direct_library_folder),
+        ("jellyfinLibraryFolder", &settings.jellyfin_library_folder),
+    ] {
+        absolute_or_empty(label, path)?;
+        if !path.is_empty()
+            && (std::path::Path::new(path).parent().is_none()
+                || std::path::Path::new(path)
+                    .components()
+                    .any(|p| matches!(p, std::path::Component::ParentDir)))
+        {
+            return Err(format!(
+                "{label} must name a library folder without traversal"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn credential_json(status: CredentialStatus) -> Value {

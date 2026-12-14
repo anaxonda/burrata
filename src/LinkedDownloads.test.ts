@@ -47,3 +47,11 @@ describe("LinkedDownloads incomplete albums", () => {
     done();
   });
 });
+
+
+it("shows the server's Jellyfin verification without a local Jellyfin connection", async () => {
+  const op = { ...album([{ ...track(null, true), jellyfin: "verified" }], 1), counts: { requested: 1, completed: 1 } };
+  const { target, done } = await show(op);
+  expect(target.textContent).toContain("Available in Jellyfin");
+  done();
+});

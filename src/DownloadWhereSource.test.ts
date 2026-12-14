@@ -32,7 +32,7 @@ describe("Download sheet: where and source", () => {
 
   it("shows the four steps of a server download in order", () => {
     const states = (phase: Parameters<typeof linkedSteps>[0]) => linkedSteps(phase).map(s => s.state);
-    expect(linkedSteps("matching").map(s => s.label)).toEqual(["Searching", "Downloading", "Importing to Lidarr", "In Jellyfin"]);
+    expect(linkedSteps("matching").map(s => s.label)).toEqual(["Searching", "Downloading", "Adding to library", "In Jellyfin"]);
     expect(states("matching")).toEqual(["current", "todo", "todo", "todo"]);
     expect(states("downloading")).toEqual(["done", "current", "todo", "todo"]);
     expect(states("importing")).toEqual(["done", "done", "current", "todo"]);

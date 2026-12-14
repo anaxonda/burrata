@@ -1705,3 +1705,121 @@ async fn a_failed_handoff_is_retried_from_the_file_without_a_second_download() {
     );
     assert!(event.paths[0].is_file(), "the file is still the one copy");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn direct_library_bypasses_lidarr_and_checks_the_exact_indexed_path() {
+    use burrata_core::models::{DownloadLayout, Settings};
+    use burrata_providers::media::{journaled_publish_with_layout, recover_download_publications};
+
+    let mut env = env();
+    let root = env.dir.join("music");
+    let source = root.join(".burrata-staging/job-x/original.flac");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, b"original audio with tagged metadata").unwrap();
+    let expected = root.join("Art/Alb/10 - track.flac");
+    let mapped = "/music/Art/Alb/10 - track.flac";
+    let (lidarr_url, lidarr_calls) = serve(lidarr(vec![("completed", None)])).await;
+    let (jellyfin_url, jellyfin_calls) = serve(Arc::new(move |request, index| {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/Library/Media/Updated") => (204, Value::Null),
+            ("GET", "/Items") if index == 0 => {
+                (200, json!({"Items": [{"Path": "/another/track.flac"}]}))
+            }
+            ("GET", "/Items") => (200, json!({"Items": [{"Path": mapped}]})),
+            _ => (404, Value::Null),
+        }
+    }))
+    .await;
+    env.configure(Some(&lidarr_url), Some(&jellyfin_url), "", "move")
+        .await;
+    let mut settings = load_settings(&env.store).unwrap();
+    settings.direct_library_folder = root.to_str().unwrap().into();
+    settings.jellyfin_library_folder = "/music".into();
+    save_settings(&env.store, &settings).unwrap();
+    let mut asset = asset_at("track", &source);
+    asset.track.artist = "Art".into();
+    asset.track.album = Some("Alb".into());
+    asset.track.track_number = Some(10);
+    asset.track.provenance["directLibraryPublication"] = json!(true);
+    let job: burrata_core::models::DownloadJob = serde_json::from_value(json!({
+        "id": "job-x", "track": asset.track, "candidate": burrata_core::models::Candidate::default(),
+        "state": "interrupted", "progress": 98.0, "createdAt": "2026-12-11", "outputProfile": "source"
+    })).unwrap();
+    env.store.save_job(&job).unwrap();
+    env.store.pin_download_policy(&job.id).unwrap();
+    let download_settings = Settings {
+        music_directory: root.to_string_lossy().into_owned(),
+        ..Settings::default()
+    };
+    journaled_publish_with_layout(
+        &source,
+        &download_settings,
+        &job.id,
+        "track",
+        "flac",
+        &mut asset,
+        None,
+        DownloadLayout::LidarrJellyfin,
+        None,
+    )
+    .unwrap();
+    // Simulate a restart after durable publication and before the database update.
+    env.reopen();
+    recover_download_publications(&env.store, &download_settings).unwrap();
+    let recovered = env.store.get_job(&job.id).unwrap();
+    assert_eq!(recovered.state, "completed");
+    assert_eq!(recovered.output_path.as_deref(), expected.to_str());
+    let event = PostDownloadEvent {
+        manual_import: false,
+        job_ids: vec![job.id.clone()],
+        job_id: job.id,
+        paths: vec![expected.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let connector = env.connector();
+    let outcome = connector.on_download_finished(event.clone()).await;
+    assert_eq!(outcome.status, ImportStatus::Available, "{outcome:?}");
+    assert_eq!(outcome.jellyfin, "verified");
+    assert_eq!(outcome.library_paths, vec![expected.clone()]);
+    assert_eq!(
+        std::fs::read(&expected).unwrap(),
+        b"original audio with tagged metadata"
+    );
+    assert!(lidarr_calls.lock().unwrap().is_empty());
+    {
+        let calls = jellyfin_calls.lock().unwrap();
+        assert_eq!(calls[0].body["Updates"][0]["Path"], mapped);
+        assert_eq!(calls.iter().filter(|call| call.path == "/Items").count(), 2);
+    }
+
+    // A distinct acquisition for the same target must neither overwrite it
+    // nor create a duplicate with a suffixed filename.
+    let second = root.join(".burrata-staging/job-second/second.opus");
+    std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+    std::fs::write(&second, b"different audio").unwrap();
+    let mut asset = asset_at("track", &second);
+    asset.track.album = Some("Alb".into());
+    asset.track.track_number = Some(10);
+    asset.track.provenance["directLibraryPublication"] = json!(true);
+    let err = journaled_publish_with_layout(
+        &second,
+        &download_settings,
+        "job-second",
+        "track",
+        "opus",
+        &mut asset,
+        None,
+        DownloadLayout::LidarrJellyfin,
+        None,
+    )
+    .unwrap_err();
+    assert!(err.contains("already has a filename"));
+    assert_eq!(
+        std::fs::read(&expected).unwrap(),
+        b"original audio with tagged metadata"
+    );
+    assert!(!source.exists());
+    assert_eq!(expected.parent().unwrap().read_dir().unwrap().count(), 1);
+}

@@ -28,7 +28,7 @@
         {#if phase === "downloading"}
           <progress max={op.counts.requested * 100} value={op.tracks.reduce((n,t) => n + (t.job?.progress ?? 0), 0)}></progress>
         {/if}
-        {#if op.counts.requested > 1}<small>{op.counts.completed}/{op.counts.requested} downloaded · {matches.length} in Jellyfin</small>{/if}
+        {#if op.counts.requested > 1}<small>{op.counts.completed}/{op.counts.requested} downloaded · {Math.max(matches.length, op.tracks.filter(t => t.importDone && t.jellyfin === "verified").length)} in Jellyfin</small>{/if}
         {#if op.albumImport?.decisionNeeded}
           <p>{op.albumImport.ready} of {op.albumImport.total} ready, {op.albumImport.waiting} still waiting on slow sources.
             <button onclick={() => void resolve(op.operationId, "importNow")}>Import now</button>
@@ -38,10 +38,10 @@
           <p>Lidarr needs the whole album. {partial} of {op.counts.requested} ready.
             <button onclick={() => void resolve(op.operationId, "importRecognized")}>Import these {partial}</button>
             <button onclick={() => void link.refresh()}>Keep waiting</button></p>
-        {:else if op.tracks.some(t => t.importStatus === "failed")}<p>Lidarr import failed. Check the server’s import queue and folders.</p>
+        {:else if op.tracks.some(t => t.importStatus === "failed")}<p>Library handoff failed. Check the server’s Downloads and library settings.</p>
         {:else if phase === "failed" || phase === "partial"}<p>{op.tracks.some(t => t.reasonCode === "soulseekDown") ? "The server lost its Soulseek connection. Retry in a minute." : op.tracks.some(t => t.reasonCode === "noSource") ? "Soulseek has no suitable source for this track right now. Try again later." : op.tracks.some(t => t.reasonCode === "timeout") ? "A Soulseek peer did not answer in time. Try again." : "Some tracks could not download. Check Soulseek connectivity and source availability."}</p>
         {:else if phase === "importing"}
-          <p>{op.tracks.some(t => !t.importDone) ? "Waiting for Lidarr import" : op.tracks.some(t => t.jellyfin === "failed" || t.jellyfin === "disabled") ? "Jellyfin scan unavailable. Check the server connector." : "Waiting for Jellyfin scan"}</p>
+          <p>{op.tracks.some(t => !t.importDone) ? "Waiting for the server library" : op.tracks.some(t => t.jellyfin === "failed" || t.jellyfin === "disabled") ? "Jellyfin scan unavailable. Check the server connector." : "Waiting for Jellyfin scan"}</p>
         {/if}
         {#if op.counts.requested > 1 && op.counts.requested > op.counts.completed && op.counts.completed > 0 && op.tracks.every(t => !t.job || t.importDone)}<p>{op.counts.completed} of {op.counts.requested} imported</p>{/if}
         {#if play}{#each matches as track}<button onclick={() => play?.(track)}>▶ {track.title}</button>{/each}{/if}
