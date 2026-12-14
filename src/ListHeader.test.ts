@@ -42,15 +42,23 @@ describe("shared action list", () => {
   });
 });
 
-import { readFileSync, readdirSync } from "node:fs";
+const sources = import.meta.glob("./*.svelte", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const source = (name: string): string => sources[`./${name}.svelte`] ?? "";
 describe("every list uses the shared header", () => {
-  const dir = `${process.cwd()}/src/`;
   it("no list renders the old ListFilter field", () => {
-    for (const file of readdirSync(dir).filter(name => name.endsWith(".svelte") && name !== "ListFilter.svelte")) {
-      expect(readFileSync(dir + file, "utf8"), file).not.toContain("<ListFilter");
-    }
+    for (const [file, text] of Object.entries(sources).filter(([file]) => !file.endsWith("/ListFilter.svelte"))) expect(text, file).not.toContain("<ListFilter");
   });
-  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks"])("%s renders ListHeader", name => {
-    expect(readFileSync(`${dir}${name}.svelte`, "utf8")).toContain("<ListHeader");
+  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks"])("%s renders ListHeader", (name: string) => {
+    expect(source(name)).toContain("<ListHeader");
+  });
+});
+
+describe("every selection surface uses the shared SelectionBar", () => {
+  it.each(["TrackList", "SearchPanel", "PlaybackQueuePanel"])("%s renders SelectionBar", (name: string) => {
+    expect(source(name)).toContain("<SelectionBar");
+  });
+  it("no list keeps a private selection bar", () => {
+    expect(source("TrackList")).not.toContain("phone-selection-bar");
+    expect(source("SearchPanel")).not.toContain("add-search-selected");
   });
 });
