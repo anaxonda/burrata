@@ -2594,12 +2594,12 @@ impl DeviceSyncService {
             peers.push(json!({
                 "peerId": p.peer_id, "name": p.name, "state": state, "categories": p.categories,
                 "role": p.role, "hub": hub, "lastSyncAt": p.last_sync_at,
-                "blockedReason": blocked_reason, "canResume": can_resume,
+                "canResume": can_resume,
                 "pendingLocal": pending,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
-                "blockedReason": blocked.map(|(reason, _)| reason).or(p.last_error.as_deref().filter(|_| p.state == "active")),
+                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),
