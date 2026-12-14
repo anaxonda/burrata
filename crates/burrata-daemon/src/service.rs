@@ -321,6 +321,7 @@ impl Handler for DaemonService {
                 | "revoke_paired_device"
                 | "set_device_sync_access"
                 | "update_paired_device"
+                | "list_paired_devices"
                 | "get_guest_access"
                 | "get_my_permissions"
                 | "set_guest_access"
@@ -329,7 +330,11 @@ impl Handler for DaemonService {
                 | "request_device_sync_access" => {
                     let device_tool = matches!(
                         spec.name.as_str(),
-                        "request_device_sync_access"
+                        // A headless server answers these itself: its own token store and web side.
+                        "get_network_share"
+                            | "create_share_invite"
+                            | "list_paired_devices"
+                            | "request_device_sync_access"
                             | "rename_this_device"
                             | "set_device_sync_access"
                             | "update_paired_device"
@@ -343,8 +348,16 @@ impl Handler for DaemonService {
                     crate::embedded::share_tool(control, &spec.name, &arguments)
                 }
                 "get_server_link_status" | "link_server" | "unlink_server"
-                    if arguments["kind"].as_str() == Some("device") =>
+                    if arguments["kind"].as_str() == Some("device")
+                        // Without a kind the status asks for every kind this host has; a server
+                        // host only has device links, so that is the answer.
+                        || (spec.name == "get_server_link_status"
+                            && arguments.get("kind").map_or(true, Value::is_null)) =>
                 {
+                    let mut arguments = arguments.clone();
+                    if spec.name == "get_server_link_status" {
+                        arguments["kind"] = Value::from("device");
+                    }
                     self.ctx
                         .device_sync
                         .clone()

@@ -129,6 +129,11 @@ pub trait TokenMinter: Send + Sync {
     fn revoke(&self, token_id: &str) -> Result<(), String>;
     /// `(token id, token)`; the token is returned once and never stored here.
     fn mint_owner(&self, name: &str) -> Result<(String, String), String>;
+    /// Seconds since this device token was issued (`None` when unknown). A token issued a moment
+    /// ago by redeeming a pairing code shows an owner added this device on purpose.
+    fn token_age_seconds(&self, _token_id: &str) -> Option<i64> {
+        None
+    }
 }
 
 /// Platform secret storage for the device's sync private key.
@@ -191,6 +196,8 @@ struct Outgoing {
     seq: u64,
     pubkey: String,
     sigkey: String,
+    /// The other device accepted on its own (an own device just paired by its owner).
+    admitted: bool,
 }
 
 #[derive(Default)]
@@ -885,7 +892,39 @@ impl DeviceSyncService {
     }
 
     fn receives_connections(&self) -> bool {
-        self.connection_providers().map_or(true, |l| !l.is_empty())
+        self.connections_enabled() && self.connection_providers().map_or(true, |l| !l.is_empty())
+    }
+
+    /// The per-device switch for the connections category (on by default). Off: nothing is
+    /// sealed for this device, nothing is sealed from it, and received secrets are not opened.
+    pub fn connections_enabled(&self) -> bool {
+        self.store
+            .sync_meta("connections_enabled")
+            .ok()
+            .flatten()
+            .is_none_or(|v| v != "0")
+    }
+
+    pub fn set_connections_enabled(&self, enabled: bool) -> Result<Value, CommandError> {
+        if enabled {
+            self.store
+                .sync_delete_meta("connections_enabled")
+                .map_err(fail)?;
+        } else {
+            self.store
+                .sync_set_meta("connections_enabled", "0")
+                .map_err(fail)?;
+        }
+        self.publish_device()?;
+        self.wake.notify_one();
+        Ok(json!({"connectionsEnabled": enabled}))
+    }
+
+    /// A connection on this device was added or changed: share it now instead of at the next tick.
+    /// (Sign-in and credential saves signal this themselves through
+    /// `burrata_providers::connections::connections_changed`.)
+    pub fn connections_changed(&self) {
+        self.wake.notify_one();
     }
 
     /// Let this device itself use these connections (hubs only relay by default).
@@ -898,6 +937,42 @@ impl DeviceSyncService {
             .map_err(fail)?;
         self.publish_device()?;
         Ok(json!({"providers": providers}))
+    }
+
+    fn stopped_by(&self, id: &str) -> String {
+        if self.store.sync_device_removed(id).unwrap_or(false) {
+            return "removed".into();
+        }
+        self.store
+            .sync_meta(&format!("stopped-by:{id}"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "us".into())
+    }
+
+    /// Tell each device whose link this device stopped, until it has heard.
+    async fn send_stop_notices(&self) {
+        let Ok(me) = self.device_id() else { return };
+        for key in self
+            .store
+            .sync_meta_keys("stop-notice:")
+            .unwrap_or_default()
+        {
+            let id = key.trim_start_matches("stop-notice:").to_owned();
+            let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{id}")) else {
+                continue;
+            };
+            let Ok(client) = self.dial(&dir) else {
+                continue;
+            };
+            let sent = client
+                .call_tool("device_sync_peer", json!({"op":"unlink","deviceId": me}))
+                .await;
+            // A device that already dropped us (removed, unknown) has also heard enough.
+            if sent.is_ok() {
+                let _ = self.store.sync_delete_meta(&key);
+            }
+        }
     }
 
     /// Remove a device from the group: its sync stops everywhere and nothing
@@ -1049,6 +1124,9 @@ impl DeviceSyncService {
         for id in targets {
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
             self.stop_link(&id, "this device was removed from the sync group");
+            let _ = self
+                .store
+                .sync_set_meta(&format!("stopped-by:{id}"), "removed");
             for meta in [
                 format!("member:{id}"),
                 format!("approved:{id}"),
@@ -1138,6 +1216,9 @@ impl DeviceSyncService {
                     .flatten()
                     .map(|p| p.name)
                     .unwrap_or_else(|| "The other device".into());
+                let _ = self
+                    .store
+                    .sync_set_meta(&format!("stopped-by:{id}"), "them");
                 self.stop_link(id, &format!("{who} stopped syncing with this device"));
                 Ok(json!({"ok": true}))
             }
@@ -1548,7 +1629,8 @@ impl DeviceSyncService {
             format!("{n:06}")
         };
         // A member already linked here vouched for this device (see `admit`).
-        let admitted = self.admission_ok(peer_id, &caller.device_id)?;
+        let admitted = self.admission_ok(peer_id, &caller.device_id)?
+            || (a["autoJoin"].as_bool() == Some(true) && self.freshly_paired(caller, peer_id));
         let mut inner = self.inner.lock().map_err(|_| fail("busy"))?;
         inner.incoming.retain(|_, r| r.expires > Instant::now());
         if let Some(existing) = inner.incoming.get(peer_id) {
@@ -1582,7 +1664,20 @@ impl DeviceSyncService {
                 attempts: 0,
             },
         );
-        Ok(json!({"state": "pending"}))
+        Ok(json!({"state": "pending", "admitted": admitted}))
+    }
+
+    /// An own device the owner has just paired (redeemed a pairing code a moment ago) joins the
+    /// sync group without a request/accept/confirm round: adding it was the owner's decision.
+    fn freshly_paired(&self, caller: &Caller, peer_id: &str) -> bool {
+        const FRESH_SECONDS: i64 = 600;
+        caller.owner
+            && !self.store.sync_device_removed(peer_id).unwrap_or(true)
+            && self
+                .minter
+                .get()
+                .and_then(|m| m.token_age_seconds(&caller.device_id))
+                .is_some_and(|age| (0..=FRESH_SECONDS).contains(&age))
     }
 
     fn peer_confirm(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
@@ -1662,6 +1757,11 @@ impl DeviceSyncService {
                     "device sync link is not active: this device was removed from the group",
                 ));
             }
+            // A device that stopped the link on its own side and now calls again has resumed it.
+            if self.stopped_by(&id) == "them" {
+                let _ = self.store.sync_peer_resume(&id);
+                let _ = self.store.sync_delete_meta(&format!("stopped-by:{id}"));
+            }
             self.link(&id)
         })?;
         let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
@@ -1670,6 +1770,7 @@ impl DeviceSyncService {
         if ops.len() > BATCH * 2 {
             return Err(CommandError::invalid_argument("too many ops"));
         }
+        let sealed_in = ops.iter().any(|op| op.kind == KIND_SEALED && !op.deleted);
         let ops_in = ops.len();
         let peer_vv: BTreeMap<String, String> =
             serde_json::from_value(a["vv"].clone()).unwrap_or_default();
@@ -1686,6 +1787,10 @@ impl DeviceSyncService {
         })
         .await?;
         let applied = began.elapsed();
+        if sealed_in {
+            // Secrets sealed for this device are stored: open them now, not at the next tick.
+            self.wake.notify_one();
+        }
         {
             let (id, peer_vv) = (id.clone(), peer_vv.clone());
             on_store(&self.store, move |s| {
@@ -1830,7 +1935,29 @@ impl DeviceSyncService {
             .map_err(explain_pin_mismatch)?;
         paired["kind"] = json!("device");
         paired["address"] = json!(payload.addresses.first());
+        // Own devices sync once added: join the sync group in the same step (the owner just paired
+        // this device). Pass `sync: false` to link without syncing.
+        if args["sync"].as_bool() != Some(false) {
+            if let Some(peer) = paired["peer"].as_str().map(str::to_owned) {
+                match self.join_group(&peer).await {
+                    Ok(joined) => paired["sync"] = joined,
+                    Err(error) => paired["syncError"] = json!(error.message),
+                }
+            }
+        }
         Ok(paired)
+    }
+
+    /// Request, auto-accept and confirm in one step for a device the owner just paired; falls back
+    /// to "awaiting-code" (the other device must accept) when it did not auto-accept.
+    pub async fn join_group(&self, peer: &str) -> Result<Value, CommandError> {
+        let all: Vec<String> = ALL_CATEGORIES.iter().map(|c| c.to_string()).collect();
+        let started = self.start_with(peer, all, false, true).await?;
+        if started["admitted"].as_bool() != Some(true) {
+            return Ok(started);
+        }
+        let peer_id = started["peerId"].as_str().unwrap_or(peer).to_owned();
+        self.confirm(&peer_id, "").await
     }
 
     /// The devices this one dials out to (servers and other devices it paired as a client).
@@ -1904,6 +2031,18 @@ impl DeviceSyncService {
         categories: Vec<String>,
         dry_run: bool,
     ) -> Result<Value, CommandError> {
+        self.start_with(peer, categories, dry_run, false).await
+    }
+
+    /// `auto_join`: ask the other device to accept at once because the owner just paired this
+    /// device (it honours that only for a token issued a moment ago).
+    async fn start_with(
+        &self,
+        peer: &str,
+        categories: Vec<String>,
+        dry_run: bool,
+        auto_join: bool,
+    ) -> Result<Value, CommandError> {
         let dir = self.resolve_directory(peer)?;
         let client = self.dial(&dir.id)?;
         let challenge = hex(&ring_random::<16>()?);
@@ -1950,13 +2089,17 @@ impl DeviceSyncService {
             );
         }
         let nonce = hex(&ring_random::<16>()?);
-        client
-            .call_tool(
-                "device_sync_peer",
-                self.request_args(&nonce, categories.clone())?,
-            )
+        let requested = client
+            .call_tool("device_sync_peer", {
+                let mut args = self.request_args(&nonce, categories.clone())?;
+                if auto_join {
+                    args["autoJoin"] = json!(true);
+                }
+                args
+            })
             .await
             .map_err(remote_error)?;
+        let admitted = requested["admitted"].as_bool() == Some(true);
         let name = hello["name"].as_str().unwrap_or(&dir.name).to_owned();
         self.inner
             .lock()
@@ -1974,10 +2117,11 @@ impl DeviceSyncService {
                     seq: proven.seq,
                     pubkey: proven.pubkey.clone(),
                     sigkey: proven.sigkey.clone(),
+                    admitted,
                 },
             );
         Ok(
-            json!({"state": "awaiting-code", "peerId": peer_id, "hub": hub,
+            json!({"state": if admitted { "accepted" } else { "awaiting-code" }, "peerId": peer_id, "hub": hub, "admitted": admitted,
             "next": "Accept the request on the other device, then enter the code it shows here."}),
         )
     }
@@ -2002,17 +2146,18 @@ impl DeviceSyncService {
                             hub: o.hub,
                             seq: o.seq,
                         },
+                        o.admitted,
                     )
                 })
         };
-        let Some((dir_id, peer_id, name, categories, nonce, proven)) = out else {
+        let Some((dir_id, peer_id, name, categories, nonce, proven, admitted)) = out else {
             return Err(fail("no sync request is waiting for a code"));
         };
         let client = self.dial(&dir_id)?;
         let reply = client
             .call_tool(
                 "device_sync_peer",
-                json!({"op":"confirm","deviceId": self.device_id()?,"proof": proof(&nonce, code.trim()),
+                json!({"op":"confirm","deviceId": self.device_id()?,"proof": if admitted && code.trim().is_empty() { "admitted".to_owned() } else { proof(&nonce, code.trim()) },
                     "endorsement": self.keys()?.sign(&endorse_message(&peer_id, &proven.pubkey, &proven.sigkey))}),
             )
             .await
@@ -2098,6 +2243,31 @@ impl DeviceSyncService {
         }
     }
 
+    /// The links an exchange is running on right now (for the one named, or any when `None`).
+    pub fn already_syncing(&self, peer: Option<&str>) -> Vec<Value> {
+        let peers = self.store.sync_peers().unwrap_or_default();
+        peers
+            .into_iter()
+            .filter(|p| {
+                peer.is_none_or(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name))
+                    && self.is_syncing(&p.peer_id)
+            })
+            .map(|p| {
+                json!({"peerId": p.peer_id, "ok": true, "alreadySyncing": true, "error": null,
+                    "note": "Already syncing with this device",
+                    "syncing": self.progress_of(&p.peer_id)})
+            })
+            .collect()
+    }
+
+    fn is_syncing(&self, peer_id: &str) -> bool {
+        self.progress
+            .lock()
+            .ok()
+            .and_then(|all| all.get(peer_id).map(|p| p.active))
+            .unwrap_or(false)
+    }
+
     fn progress_of(&self, peer_id: &str) -> Value {
         let found = self
             .progress
@@ -2106,7 +2276,10 @@ impl DeviceSyncService {
             .and_then(|all| all.get(peer_id).cloned());
         match found {
             Some(p) if p.active || p.touched.is_some_and(|t| t.elapsed() < PROGRESS_IDLE) => {
-                json!({"received": p.received, "sent": p.sent, "rounds": p.rounds})
+                // `toSend` is what is still waiting to go to this device, so a first sync of
+                // thousands of records shows how far along it is.
+                let to_send = self.store.sync_pending_for(peer_id).unwrap_or(0);
+                json!({"received": p.received, "sent": p.sent, "rounds": p.rounds, "toSend": to_send, "active": p.active})
             }
             _ => Value::Null,
         }
@@ -2175,12 +2348,31 @@ impl DeviceSyncService {
                     continue;
                 }
             }
+            // One exchange per link at a time: wait for the one that is running (the
+            // `syncNow` tool answers "already syncing" at once instead, see `already_syncing`).
+            let waited = Instant::now();
+            while self.is_syncing(&p.peer_id) && waited.elapsed() < Duration::from_secs(900) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             // For a stopped link the other end must still hold it: its "exchange" answers
             // "link is not active" when it does not.
             let result = self.exchange_with(&p).await;
             let error = result.as_ref().err().map(|e| e.message.clone());
             if let Some(message) = &error {
-                if message.contains("link is not active") && !stopped {
+                if (message.contains("link is not active")
+                    || message.contains("no longer accepts this device"))
+                    && !stopped
+                {
+                    let why = if message.contains("removed from the group")
+                        || message.contains("no longer accepts this device")
+                    {
+                        "removed"
+                    } else {
+                        "them"
+                    };
+                    let _ = self
+                        .store
+                        .sync_set_meta(&format!("stopped-by:{}", p.peer_id), why);
                     self.stop_link(&p.peer_id, message);
                 } else if stopped {
                     let reason = if message.contains("link is not active") {
@@ -2333,6 +2525,21 @@ impl DeviceSyncService {
             self.apply_removals();
             let _ = self.publish_device();
         });
+        self.send_stop_notices().await;
+        // The group's Liked Songs playlist was adopted: bring the hearts in line with it.
+        if self
+            .store
+            .sync_meta("favorites-adopted")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let _ = on_store(&self.store, |s| {
+                burrata_providers::playlist_preferences::resync_favorite_flags(s)
+            })
+            .await;
+            let _ = self.store.sync_delete_meta("favorites-adopted");
+        }
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
         let _ = on_store(&self.store, |s| {
@@ -2399,7 +2606,7 @@ impl DeviceSyncService {
     /// Seal this device's connection secrets for every known device that
     /// receives connections and has no sealed copy yet (or `force`).
     pub async fn reseal(&self, force: bool) -> Result<usize, CommandError> {
-        if !self.connection_links_exist() {
+        if !self.connections_enabled() || !self.connection_links_exist() {
             return Ok(0);
         }
         let me = self.device_id()?;
@@ -2445,6 +2652,10 @@ impl DeviceSyncService {
                     .map_err(fail)?;
                 sealed += 1;
             }
+        }
+        if sealed > 0 && !force {
+            // New sealed records travel with the next exchange: run one now.
+            self.wake.notify_one();
         }
         Ok(sealed)
     }
@@ -2531,17 +2742,15 @@ impl DeviceSyncService {
             .ok_or_else(|| {
                 CommandError::new(ErrorCode::NotFound, "no sync link with that device")
             })?;
+        let _ = self
+            .store
+            .sync_set_meta(&format!("stopped-by:{}", link.peer_id), "us");
         self.stop_link(&link.peer_id, "Sync with this device was stopped here");
-        if let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{}", link.peer_id)) {
-            if let Ok(client) = self.dial(&dir) {
-                let _ = client
-                    .call_tool(
-                        "device_sync_peer",
-                        json!({"op":"unlink","deviceId": self.device_id()?}),
-                    )
-                    .await;
-            }
-        }
+        // The other device is told now, or at the next contact if it cannot be reached.
+        let _ = self
+            .store
+            .sync_set_meta(&format!("stop-notice:{}", link.peer_id), "1");
+        self.send_stop_notices().await;
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
@@ -2616,17 +2825,26 @@ impl DeviceSyncService {
                 .map(|_| CLOCK_MESSAGE);
             let blocked =
                 blocked_reason(&p.role, &p.state, p.last_error.as_deref(), not_listening());
+            let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
+            let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
+            // An old stopped direct link to a device that is now a member of the group, reachable
+            // through a hub, is superseded by the membership: it is not a dead peer.
+            let via_hub = p.state == "stopped"
+                && !removed
+                && !hub
+                && !hubs.is_empty()
+                && devices.contains_key(&p.peer_id);
             let state = match (p.state.as_str(), &p.last_error) {
+                _ if via_hub => "via-hub",
                 ("active", Some(_)) => "offline",
                 ("active", None) if blocked.is_some() => "paused",
                 (s, _) => s,
             };
-            let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
-            let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
-            let can_resume = p.state == "stopped" && p.role == "initiator" && !removed;
+            let can_resume = p.state == "stopped" && p.role == "initiator" && !removed && !via_hub;
             // Why this link is not syncing, in words: the reason it stopped, the last failure, or
             // (on the device that waits to be called) that the other one has not come by.
             let blocked_reason = match (p.state.as_str(), &p.last_error) {
+                _ if via_hub => None,
                 ("stopped", Some(reason)) => Some(format!("Stopped: {reason}")),
                 ("stopped", None) => Some("Stopped, no reason was recorded".to_owned()),
                 ("active", Some(error)) => Some(format!("Could not sync: {error}")),
@@ -2639,6 +2857,7 @@ impl DeviceSyncService {
                 "peerId": p.peer_id, "name": p.name, "state": state, "categories": p.categories,
                 "role": p.role, "hub": hub, "lastSyncAt": p.last_sync_at,
                 "canResume": can_resume,
+                "viaHubs": if via_hub { json!(hubs) } else { Value::Null },
                 "pendingLocal": pending,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
@@ -2647,6 +2866,9 @@ impl DeviceSyncService {
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),
+                // Why a stopped link stopped, and what can be done about it.
+                "stoppedBy": (p.state == "stopped").then(|| self.stopped_by(&p.peer_id)),
+                "canLinkAgain": p.state == "stopped",
                 "introducedBy": self.store.sync_meta(&format!("introduced:{}", p.peer_id)).ok().flatten()
                     .and_then(|id| self.store.sync_peer(&id).ok().flatten().map(|m| m.name)),
             }));
@@ -2676,6 +2898,7 @@ impl DeviceSyncService {
             "connectionProviders": self.connection_providers(),
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
+            "connectionsEnabled": self.connections_enabled(),
             "connections": inner.outcomes.iter().map(|(k, v)| json!({"provider": k, "outcome": v})).collect::<Vec<_>>(),
             "incoming": inner.incoming.values().map(|i| json!({
                 "peerId": i.peer_id, "name": i.name, "categories": i.categories,
@@ -2693,10 +2916,14 @@ impl DeviceSyncService {
     pub fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let service = Arc::clone(self);
         tokio::spawn(async move {
+            let (mut changed, mut changed_any) =
+                burrata_providers::connections::watch_connections_changed(&service.store);
             loop {
                 tokio::select! {
                     _ = tokio::time::sleep(TICK) => {}
                     _ = service.wake.notified() => {}
+                    _ = changed.changed() => {}
+                    _ = changed_any.changed() => {}
                 }
                 let _ = service.sync_now(None).await;
             }

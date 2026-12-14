@@ -132,13 +132,13 @@
           <button aria-label={`Create playlist in ${section?.name ?? "Unsorted"}`} onclick={() => onCreatePlaylist(section?.id)}>＋ Playlist</button>
           {#if section}
             <button aria-label={`Rename section ${section.name}`} onclick={() => beginRename(section)}>Rename</button>
-            <button aria-label={`Delete section ${section.name}`} onclick={() => onDeleteSection(section.id)}>Delete</button>
+            <button class="danger" aria-label={`Delete section ${section.name}`} onclick={() => onDeleteSection(section.id)}>Delete</button>
           {/if}
         </div>
         {#if section && renamingSectionId === section.id}
           <form class="section-form rename-form" onsubmit={(event) => submitRename(event, section.id)}>
             <label>Rename section<input aria-label={`New name for ${section.name}`} bind:value={renameValue} maxlength="60" /></label>
-            <div><button type="submit" disabled={!renameValue.trim()}>Save</button><button type="button" onclick={() => { renamingSectionId = null; }}>Cancel</button></div>
+            <div><button type="submit" class="primary" disabled={!renameValue.trim()}>Save</button><button type="button" onclick={() => { renamingSectionId = null; }}>Cancel</button></div>
           </form>
         {/if}
         {#each group.playlists as playlist (playlist.id)}

@@ -1,7 +1,6 @@
 //! Library file health, relocation of moved files and music-folder roots:
 //! the checks the app runs from Settings and Track Info, as tools. Results
 //! never carry host paths: roots are named by id, files by relative path.
-use crate::local_import;
 use crate::{
     args::{optional_str_arg, str_arg, string_array, usize_arg},
     support::{dry_run_requested, planned_change},
@@ -39,8 +38,8 @@ pub(super) const NAMES: &[&str] = &[
     "start_directory_sort_availability",
     "get_directory_sort_availability",
     "cancel_directory_sort_availability",
-    "preview_local_folder_import",
-    "apply_local_folder_import",
+    "get_folder_index_status",
+    "index_folder",
 ];
 
 /// Drop every key that names a host location (`path`, `*Root`, directories,
@@ -634,6 +633,11 @@ pub(super) fn call<'a>(
                 })
                 .await?;
                 let mut result = json!({"root": root_json(ctx, &root)});
+                // A folder that is added is indexed into the library (and watched) at once; there is no import step.
+                crate::folder_index::start_root(ctx, &root.id, Path::new(&root.path));
+                result["index"] = json!(crate::folder_index::status(Some(&root.id))
+                    .into_iter()
+                    .next());
                 // `scan: true` starts the index scan straight away (the same job start_directory_scan starts).
                 if a.get("scan").and_then(Value::as_bool) == Some(true) {
                     let scan = browser.start_scan(&root.id).map_err(not_found_or_failed)?;
@@ -662,6 +666,7 @@ pub(super) fn call<'a>(
                 let _guard = ctx.mutations.lock().await;
                 let id = root_id.clone();
                 blocking(move || browser.remove_root(&id)).await?;
+                crate::folder_index::unwatch(&root_id);
                 Ok(json!({"rootId": root_id, "removed": true}))
             }
             "list_directory_children" => {
@@ -805,101 +810,24 @@ pub(super) fn call<'a>(
                 let job = blocking(move || browser.cancel_sort_availability(&job_id)).await?;
                 sanitized(ctx, &job)
             }
-            "preview_local_folder_import" => {
-                let root_id = str_arg(&a, "rootId", 300)?;
-                let relative = optional_str_arg(&a, "relativePath", 4096)?.unwrap_or_default();
-                let browser = browser(ctx)?;
-                let store = ctx.store.clone();
-                let (tracks, seals) = {
-                    let b = browser.clone();
-                    let (rid, rel) = (root_id.clone(), relative.clone());
-                    let files = blocking(move || {
-                        let path = b.resolve(&rid, &rel)?;
-                        let mut files = Vec::new();
-                        if path.is_dir() {
-                            local_import::collect_audio_files(&path, 0, &mut files)?;
-                        } else if path.is_file()
-                            && burrata_core::file_identity::is_supported_import_audio(&path)
-                        {
-                            files.push(path);
-                        }
-                        files.sort();
-                        files.dedup();
-                        Ok(files)
-                    })
-                    .await?;
-                    let mut tracks = Vec::new();
-                    let mut seals = Vec::new();
-                    for file in files {
-                        let seal = local_import::file_seal(&file).map_err(not_found_or_failed)?;
-                        let track = local_import::inspect(&file, &store)
-                            .await
-                            .map_err(not_found_or_failed)?;
-                        let relative_path = browser
-                            .relative_to_root(&root_id, &file)
-                            .map_err(not_found_or_failed)?;
-                        seals.push(json!({
-                            "relativePath": relative_path,
-                            "sizeBytes": seal.size_bytes,
-                            "modifiedNs": seal.modified_ns,
-                            "fileIdentity": seal.file_identity,
-                        }));
-                        tracks.push(track);
-                    }
-                    (tracks, seals)
-                };
-                let mut value = sanitized(ctx, &json!({"tracks": tracks}))?;
-                value["seals"] = json!(seals);
-                value["rootId"] = json!(root_id);
-                Ok(value)
+            "get_folder_index_status" => {
+                let root_id = optional_str_arg(&a, "rootId", 300)?;
+                let items = crate::folder_index::status(root_id.as_deref());
+                let total = items.len();
+                Ok(json!({"items": items, "total": total}))
             }
-            "apply_local_folder_import" => {
+            "index_folder" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
-                let items = a
-                    .get("seals")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| CommandError::invalid_argument("seals must be an array"))?;
-                if items.is_empty() || items.len() > local_import::MAX_IMPORT_FILES {
-                    return Err(CommandError::invalid_argument(
-                        "Select between 1 and 1000 audio files",
-                    ));
-                }
-                let browser = browser(ctx)?;
-                let mut seals = Vec::with_capacity(items.len());
-                for item in items {
-                    let relative = item
-                        .get("relativePath")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| CommandError::invalid_argument("seal needs relativePath"))?;
-                    let path = browser
-                        .resolve(&root_id, relative)
-                        .map_err(not_found_or_failed)?;
-                    let text = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
-                    seals.push(local_import::LocalAudioFileSeal {
-                        path: path.to_string_lossy().into_owned(),
-                        size_bytes: text("sizeBytes").unwrap_or_default(),
-                        modified_ns: text("modifiedNs"),
-                        file_identity: text("fileIdentity").unwrap_or_default(),
-                    });
-                }
                 if dry_run_requested(&a)? {
-                    return Ok(planned_change(
-                        "apply_local_folder_import",
-                        json!({"rootId": root_id, "files": seals.len()}),
-                    ));
+                    return Ok(planned_change("index_folder", json!({"rootId": root_id})));
                 }
-                let _guard = ctx.mutations.lock().await;
-                let check = seals.clone();
-                blocking(move || local_import::verify_seals(&check)).await?;
-                let mut tracks = Vec::with_capacity(seals.len());
-                for seal in &seals {
-                    tracks.push(
-                        local_import::import_file(&ctx.store, &seal.path, Some(seal))
-                            .await
-                            .map_err(not_found_or_failed)?,
-                    );
-                }
-                sanitized(ctx, &json!({"tracks": tracks}))
+                let started = crate::folder_index::index_folder(ctx, &root_id)
+                    .map_err(not_found_or_failed)?;
+                Ok(json!({
+                    "rootId": root_id,
+                    "started": started,
+                    "status": crate::folder_index::status(Some(&root_id)).into_iter().next(),
+                }))
             }
             other => Err(CommandError::new(
                 ErrorCode::UnknownTool,

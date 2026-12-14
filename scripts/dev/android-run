@@ -9,6 +9,8 @@
 #   scripts/dev/android-run logs            filtered logcat for the app pid (daemon + Rust logs)
 #   scripts/dev/android-run shot [name]     screenshot of the app -> .cache/android-shots/<name>.png
 #   scripts/dev/android-run forward         adb forward the embedded daemon (127.0.0.1:7438) to this PC
+#   scripts/dev/android-run call TOOL [JSON]  call one tool on the phone's daemon (forwards, copies the loopback
+#                                           credentials outside the repo, runs burrata-cli call)
 #   scripts/dev/android-run dev             hot-reload UI: vite dev server (proxying /v1 to the daemon)
 #                                           reached by the phone over adb reverse; edits appear live
 #   scripts/dev/android-run dev-off         back to the packaged UI
@@ -93,6 +95,14 @@ cmd_dev() {
   waiter_pid=$!
   wait "$vite_pid"
 }
+cmd_call() {
+  [ -n "${1:-}" ] || { echo "usage: android-run call TOOL [JSON]" >&2; exit 2; }
+  cmd_forward >/dev/null
+  local cli="${BURRATA_CLI:-$(command -v burrata-cli || true)}"
+  [ -x "$cli" ] || cli="$(ls -t "$root"/src-tauri/target/*/burrata-cli 2>/dev/null | head -1)"
+  [ -x "$cli" ] || { echo "android-run: no burrata-cli found (set BURRATA_CLI)" >&2; exit 2; }
+  BURRATA_DATA_DIR="$cred_dir" "$cli" call "$1" --json "${2:-{\}}"
+}
 cmd_sleep() { adb_ shell input keyevent KEYCODE_SLEEP; }
 
 sub="${1:-}"; shift || true
@@ -104,8 +114,9 @@ case "$sub" in
   logs) cmd_logs ;;
   shot) cmd_shot "$@" ;;
   forward) cmd_forward ;;
+  call) cmd_call "$@" ;;
   dev) cmd_dev ;;
   dev-off) cmd_dev_off ;;
   sleep) cmd_sleep ;;
-  *) sed -n 2,17p "$0"; exit 2 ;;
+  *) sed -n 2,19p "$0"; exit 2 ;;
 esac

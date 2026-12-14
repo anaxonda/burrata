@@ -16,9 +16,13 @@
   let baseAt = $state(Date.now());
   let clock = $state(Date.now());
 
+  // The screen leaves when the party it was showing ends, on every host.
+  let wasActive = false;
   async function refresh(): Promise<void> {
     try {
       party = await partyTool<PartyHostState>("get_party");
+      if (party?.active) wasActive = true;
+      else if (wasActive) { onclose(); return; }
       basePosition = party?.nowPlaying?.position ?? 0;
       baseAt = Date.now();
       error = "";

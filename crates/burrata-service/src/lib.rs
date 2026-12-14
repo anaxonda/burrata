@@ -30,15 +30,18 @@ pub mod envelope;
 mod error;
 pub mod events;
 pub mod events_http;
+pub mod folder_index;
 mod frontend;
 pub mod handlers;
 mod hosts;
 pub mod keeper_host;
+pub mod keeper_transport;
 pub mod legacy_chapters;
 pub mod local_import;
 pub mod media_server;
 pub mod notes;
 pub mod ownership;
+pub mod play_view;
 pub mod policy;
 pub mod radio_song;
 mod registry;
@@ -69,8 +72,8 @@ pub use frontend::{PlaybackFrontend, SpeakerInfo};
 pub use hosts::{
     ArtistLinkHost, AutoTagHost, BrowserHost, CollectionImportHost, LibraryBackfillHost,
     LocalPlaybackGuard, PlaylistEditHost, PlaylistEnrichmentHost, PlaylistExportHost,
-    ProviderSessionHost, ReleaseDownloadHost, ServerLibraryHost, SourceSliceHost, UiBridge,
-    YouTubeSupportHost,
+    ProviderSessionHost, ReleaseDownloadHost, ServerLibraryHost, SourceSliceHost,
+    StoreSortBackfill, UiBridge, YouTubeSupportHost,
 };
 pub use registry::{Registry, RegistryError};
 pub use spec::{CommandSpec, Scope, Surfaces, DEFAULT_TIMEOUT_MS, UI_CONTROL_PREFIX};

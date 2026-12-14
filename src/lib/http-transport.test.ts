@@ -142,6 +142,10 @@ describe("HttpTransport browser playback", () => {
     expect(await http.call("get_playback_snapshot")).toEqual({ status: "idle" });
     await http.call("playback_command", { command: { action: "pause" } });
     expect(backend.command).toHaveBeenCalledWith({ action: "pause" });
+    // A long list is sent as its view and expanded by the host: web and phone carry the same small body as desktop.
+    const fromView = { view: "library", sortField: "title", direction: "asc", startTrackId: "t9" };
+    await http.call("playback_command", { command: { action: "play", tracks: [{ id: "t9" }], index: 0, fromView } });
+    expect(backend.command).toHaveBeenLastCalledWith({ action: "play", tracks: [{ id: "t9" }], index: 0, fromView });
     expect(await http.call("get_live_playback_estimates")).toBeNull();
     const seen: unknown[] = [];
     const stop = await http.listen("native-playback-state", (event) => seen.push(event));
@@ -313,6 +317,16 @@ describe("HttpTransport web parity commands", () => {
       { name: "list_track_bookmarks", arguments: { track: { id: "t1" } } },
       { name: "get_lyrics", arguments: { visibleTrack: { trackName: "S", artistName: "A", durationSeconds: 90 } } },
     ]);
+  });
+
+  it("answers cache_asset_artwork with the daemon artwork key only when the route has art", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/v1/call")) return reply(envelope({ id: "a1", hash: "h9" }));
+      return new Response("img", { status: String(url).includes("asset%3Aa1") ? 200 : 404 });
+    });
+    const http = new HttpTransport({ fetch: fetchMock as never });
+    expect(await http.call("cache_asset_artwork", { assetId: "a1" })).toBe("asset:a1:h9");
+    expect(await http.call("cache_asset_artwork", { assetId: "a2" })).toBeNull();
   });
 
   it("answers cache_artwork with the URL itself and no request", async () => {

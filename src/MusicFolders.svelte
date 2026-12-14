@@ -51,7 +51,7 @@
     {#each roots as root (root.id)}
       <li>
         <span class="music-folder-name"><strong>{root.name}</strong>{#if root.path}<small>{root.path}</small>{/if}</span>
-        <button type="button" disabled={busy} aria-label={`Remove ${root.name}`} onclick={() => void remove(root)}>Remove</button>
+        <button type="button" class="danger" disabled={busy} aria-label={`Remove ${root.name}`} onclick={() => void remove(root)}>Remove</button>
       </li>
     {/each}
   </ul>
@@ -59,7 +59,7 @@
   {#if canTypePath}
     <form onsubmit={(event) => { event.preventDefault(); void addTyped(); }}>
       <input aria-label="Music folder path" placeholder="/path/to/music" bind:value={typedPath} />
-      <button type="submit" disabled={busy || !typedPath.trim()}>Add</button>
+      <button type="submit" class="primary" disabled={busy || !typedPath.trim()}>Add</button>
     </form>
   {/if}
   {#if error}<p role="alert" class="music-folders-error">{error}</p>{/if}

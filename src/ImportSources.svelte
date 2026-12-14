@@ -499,7 +499,7 @@
       <label>Duplicate handling<select bind:value={duplicatePolicy}><option value="skip-repeated">Skip repeats and destination duplicates</option><option value="keep">Keep every occurrence</option></select></label>
       {#if duplicatePolicy === "skip-repeated"}<small>Existing destination duplicates are skipped when applied. The count above covers repeats within this source.</small>{/if}
     </fieldset>
-    <div class="actions"><button type="button" disabled={busy} onclick={() => void apply()}>Apply import</button><button type="button" disabled={busy} onclick={closeImport}>Cancel</button></div>
+    <div class="actions"><button type="button" class="primary" disabled={busy} onclick={() => void apply()}>Apply import</button><button type="button" disabled={busy} onclick={closeImport}>Cancel</button></div>
   {/if}
 </section>
 

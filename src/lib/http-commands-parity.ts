@@ -108,8 +108,6 @@ export const PARITY_EXACT_TOOLS = [
   "retry_autotag",
   "enrich_import_track",
   "set_import_playback_mode",
-  "preview_local_folder_import",
-  "apply_local_folder_import",
   "browse_spotify_track",
   "cached_spotify_artist_ref",
   "catalog_artist_crosswalk",
@@ -213,7 +211,7 @@ export const PARITY_LOCAL_COMMANDS: readonly string[] = [
 export const PARITY_EMPTY_RESULTS: Readonly<Record<string, unknown>> = Object.freeze({
   // Provider reads cancel through the browser's own fetch abort; the app's read-cancel command has nothing to cancel.
   cancel_remote_read: null,
-  // A browser has no embedded-artwork cache; the track's artwork URL is used.
+  // The transport answers this itself with an `asset:<id>:<hash>` key the daemon serves (null here only marks it web-supported).
   cache_asset_artwork: null,
   // The server resolves a browser play's source itself; there is no generation to cancel.
   cancel_playback_resolution: null,

@@ -66,11 +66,8 @@ pub(super) fn call<'a>(
             }
             "list_tracks_page" | "query_tracks" => {
                 let projected = name == "query_tracks";
-                let view = if projected {
-                    optional_str_arg(&a, "view", 20)?.unwrap_or_else(|| "library".into())
-                } else {
-                    str_arg(&a, "view", 20)?
-                };
+                let view = optional_str_arg(&a, "view", 20)?.unwrap_or_else(|| "library".into());
+                let _ = projected;
                 let store_view = match view.as_str() {
                     "library" | "favorites" | "shortlist" => view.as_str(),
                     "collection" | "collections" => "collection",

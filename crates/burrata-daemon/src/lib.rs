@@ -540,7 +540,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         // Which granted-folder files are gone is checked off the database lock, in the background.
         let check = store.clone();
         std::thread::spawn(move || {
-            burrata_service::saf_library::refresh_availability(&check);
+            // The host can still be coming up right after launch (a folder opened too early reads as missing), so a
+            // file reported missing is checked again a few times before it is left flagged.
+            for wait in [0u64, 3, 10, 30] {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                if burrata_service::saf_library::refresh_availability(&check) == 0 {
+                    break;
+                }
+            }
         });
     }
     if let Some(exporter) = &config.storage_exporter {
@@ -737,6 +744,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         };
         let verifier =
             Arc::new(burrata_provider_session::verifier::HttpVerifier::with_system_clock(http));
+        let operations = verifier.clone();
         let storage_kind =
             config
                 .credential_storage_label
@@ -754,14 +762,16 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             config.login_surface.clone(),
             verifier,
         ));
-        (keeper, storage_kind)
+        (keeper, storage_kind, operations)
     };
-    let provider_session_host: Arc<dyn burrata_service::ProviderSessionHost> =
-        Arc::new(burrata_service::keeper_host::KeeperProviderSession::new(
+    let provider_session_host: Arc<dyn burrata_service::ProviderSessionHost> = Arc::new(
+        burrata_service::keeper_host::KeeperProviderSession::new(
             session_keeper.0.clone(),
             session_keeper.1,
             config.login_surface.is_some(),
-        ));
+        )
+        .with_operations(session_keeper.2.clone(), data_dir.clone()),
+    );
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
         Arc::new(sync_peers::StoredPeerDirectory::new(
@@ -802,6 +812,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }))
         });
     let slice_host = Arc::new(stream::SliceHost::default());
+    let remote_playlists = Some(Arc::new(
+        burrata_providers::remote_playlists::RemotePlaylistService::new(
+            store.clone(),
+            Arc::new(burrata_service::keeper_transport::KeeperTransport::new(
+                session_keeper.0.clone(),
+                session_keeper.2.clone(),
+            )),
+        ),
+    ));
+    // The sort-order projection is built from the library in batches. The app has its own worker; the
+    // daemon runs this one (once shortly after start, then whenever a listing finds a sort pending).
+    let sort_backfill = burrata_service::StoreSortBackfill::new(store.clone(), events.clone());
+    {
+        let backfill = sort_backfill.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            burrata_service::LibraryBackfillHost::request_sort_availability(backfill.as_ref());
+        });
+    }
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -812,13 +841,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         history,
         events,
         mutations: Arc::new(tokio::sync::Mutex::new(())),
-        // TODO (step T): remote playlists need a ProviderTransport (managed
-        // browser session); provider session, browser import,
+        // Remote playlists run over the shared keeper (no browser companion). Browser import,
         // collection import, playlist enrichment, artist links, mixxx export,
         // release downloads, YouTube support and the UI bridge are app-side
         // hosts. Queued-playback receipts are not implemented (see
         // `playback.rs`).
-        remote_playlists: None,
+        remote_playlists,
         provider_reads: Some(Arc::new(Default::default())),
         provider_session: Some(provider_session_host),
         autotag: Some(autotag),
@@ -845,7 +873,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback_frontend,
         local_guard: None,
         server_library,
-        library_backfill: None,
+        library_backfill: Some(sort_backfill.clone()),
         source_slices: Some(match config.source_slice_host.clone() {
             Some(host) => host,
             None => slice_host.clone(),
@@ -859,6 +887,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    // Music folders index themselves into the library and stay current (a watcher per registered root).
+    burrata_service::folder_index::start_all(&service.ctx);
     slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
@@ -888,6 +918,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     );
     let _ = service.device_tools.set(Arc::new(embedded::DeviceTools {
         devices: devices.clone(),
+        web: web.clone(),
+        remote_manage: config.remote_manage,
     }));
     let share_manager = config.share_toggle.then(|| {
         // Devices paired over the network never manage this host (only its loopback owner

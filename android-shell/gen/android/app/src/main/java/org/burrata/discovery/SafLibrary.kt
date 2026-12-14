@@ -108,7 +108,10 @@ object SafLibrary {
     val pfd = context.applicationContext.contentResolver.openFileDescriptor(android.net.Uri.parse(locator), "r")
       ?: throw java.io.FileNotFoundException("no document")
     pfd.detachFd().toString()
-  } catch (e: Exception) { "ERR: ${e.message}" }
+  } catch (e: Exception) {
+    android.util.Log.w("BurrataSaf", "openFd failed: ${e.javaClass.simpleName}: ${e.message}")
+    "ERR: ${e.javaClass.simpleName}: ${e.message}"
+  }
 
   /**
    * Open the first document beside `locator` whose display name matches one of `names` (tab-separated, compared

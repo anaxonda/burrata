@@ -198,7 +198,7 @@
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
   import { canBrowseArtistCredit as canBrowseArtistCreditForSources, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
-  import { playbackOperationTrace, type PlaybackOperationTrace } from "./lib/native-playback";
+  import { playbackOperationTrace, type PlaybackOperationTrace, type PlayFromView } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
 import { PLAYING_TRACK_DETECTION_INTERVAL_MS, activeDetectedTrack, playingTrackDetectionOwnerKey, samePlayingTrackDetectionOwner, type PlayingTrackDetectionOwner, type PlayingTrackDetectionView } from "./lib/playing-track-detection";
@@ -3582,13 +3582,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (isCurrent()) error = String(failure);
     }
   }
+  /** Rows the host has prepared for sorting so far, shown while a sort is pending. */
+  let sortPreparedRows = $state(0);
   function handleSortAvailabilityUpdated() {
     pendingSortAvailabilityRefresh.noteUpdated();
-    if (desktop() && localSortPending) {
+    if (localSortPending) {
       void loadLocalPage(false, localPageOptions());
       return;
     }
-    if (desktop() && localSortAvailabilityPending) {
+    if (localSortAvailabilityPending) {
       void refreshLocalSortAvailability(localPageOptions(), localPageQueryRevision, activeContext);
     }
   }
@@ -5779,6 +5781,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (typeof expectedEntryId !== "string" || !expectedEntryId || entryIds.filter(id => id === expectedEntryId).length !== 1) return null;
     return {expectedQueueRevision:snapshot.queueRevision!, expectedEntryId};
   }
+  /** A host-listed view (a folder) the next start plays from, set by the caller just before startPreview. */
+  let playViewOverride: PlayFromView | null = null;
   async function startPreviewInner(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null,trace?:PlaybackOperationTrace,resumeSavedPosition = false, failedQueueRun?: FailedQueueRun,loudnessAlbumResource: LoudnessResourceIdentity | null = null,advanceResumeFailure = false, intentSequence = playbackLoadSequence) {
     if (intentSequence !== playbackLoadSequence) return;
     playbackRunGeneration++;
@@ -5790,6 +5794,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       // Native resolves the reviewed portable identity itself under its queue
       // ownership, so a failed lookup can advance the occurrence safely.
       const candidate = !portablePlaybackSource(t) && sourceIsAuthoritative(t) ? candidateForQueue(t) ?? importedAudioCandidate(t) ?? undefined : undefined;
+      // A long library list is expanded by the host from its own store (same arguments as the list page),
+      // on desktop, web and phone alike, so the request never carries the rows and the queue is never cut.
+      const hostPlayable = index >= 0 && list.length > 1 && !capabilities().browserAudio && !fromQueue;
+      const libraryViewPlay = hostPlayable && (displayedTracks === undefined || (displayedTracks.length === sorted.length && displayedTracks.every((item, at) => item === sorted[at])))
+        && ["library","favorites","collections"].includes(view) && !classicalOnly;
+      const historyViewPlay = hostPlayable && view === "history" && Boolean(historyItems[index])
+        && (displayedTracks === undefined || (displayedTracks.length === historyItems.length && displayedTracks.every((item, at) => item === historyItems[at]?.track)));
+      const override = playViewOverride; playViewOverride = null;
+      const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id}
+        : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.sessionId} : null);
+      const fromViewPlay = playView !== null;
       const canSelectFromNativeQueue = index >= 0 && sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -5798,7 +5813,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const occurrence = nativeQueueSelectIdentity(index, list);
         if (!occurrence) { error = "The playback queue identity is unavailable. Refresh the queue and try again."; return; }
         await nativeCommand({action:"select",index,...occurrence,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,...trace});
-      } else await nativeCommand({action:"play",tracks:list.length ? list : [t],index:index >= 0 ? index : 0,candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
+      } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:playView!} : {}),candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
       return;
 
   }
@@ -9595,7 +9610,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           error = `Could not submit the backup state checkpoint: ${String(failure)}`;
         });
     });
-    void listen<unknown>("sort-availability-updated", () => handleSortAvailabilityUpdated()).then(fn => {
+    void listen<{ status?: string; done?: number } | null>("sort-availability-updated", event => {
+      const progress = event?.payload;
+      if (typeof progress?.done === "number") sortPreparedRows = progress.done;
+      if (progress?.status === "working") return;
+      handleSortAvailabilityUpdated();
+    }).then(fn => {
       if (disposed) fn();
       else {
         extraListeners.push(fn);
@@ -11030,7 +11050,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         and access local files.
       </div>{/if}
     {#if directoryBrowserVisited}<div hidden={view !== "directory-browser"} aria-hidden={view !== "directory-browser"}>
-      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (list.length) void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
+      <LazyView loader={loadDirectoryBrowser} label="directory browser" onInstance={(instance) => directoryBrowser = instance as typeof directoryBrowser} componentProps={{ onTrackAlbum: (track: Track) => void openTrackAlbum(track), call, location: directoryLocation, rootRegistryRevision: directoryRootsRevision, onLocationChange: (location: DirectoryBrowserLocation | null, context: { reason?: string; previousSnapshot: DirectoryBrowserSnapshot } | null) => { if (context?.reason === "user") rememberRoute({directorySnapshot:context.previousSnapshot,directoryLocation:context.previousSnapshot.location}); directoryLocation = location; }, onRootsChanged: () => directoryRootsRevision++, onPlayFile: (_file: unknown, track: Track) => void startPreview(track, false, false, [track], 0), onPlayAll: (tracks: Track[], shuffle: boolean, view?: PlayFromView) => { const list = shuffle ? [...tracks].sort(() => Math.random() - 0.5) : tracks; if (!list.length) return; if (view && !capabilities().browserAudio) playViewOverride = { ...view, shuffle, startTrackId: list[0].id }; void startPreview(list[0], false, false, list, 0); }, onQueueAll: (tracks: Track[]) => queueArtistTracks(tracks, "append"), playingTrack, bufferingTrack: loadingPlaybackTrack, paused, onDownload: openDownloadChooser, onFavorite: favorite, onQueue: (track: Track) => queueArtistTracks([track], "append"), onNext: (track: Track) => queueArtistTracks([track], "next"), onPlaylist: addArtistTrack, onArtist: discoverArtist, onInfo: (track: Track) => openPlayerPanel("info", track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: addTracksToPlaylist }} />
     </div>{/if}
     {#if deletedCollections}<dialog use:modalDialog={() => { deletedCollections = null; }} aria-label="Deleted playlists" class="playlist-trash"><h2>Deleted playlists</h2><p>Restore a playlist with its tracks. Audio files are kept when playlists are deleted.</p>{#each deletedCollections as item (item.id)}<div class="trash-row"><span>{item.name}<small>{item.trackCount} tracks</small></span><button aria-label={`Restore ${item.name}`} onclick={() => void undoDeletePlaylist(item)}>Restore</button></div>{:else}<p>No deleted playlists.</p>{/each}<button onclick={() => (deletedCollections = null)}>Close</button></dialog>{/if}
     {#if showImport}
@@ -11053,7 +11073,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="browser-help">Public tracklists are imported directly when available. Otherwise Burrata sends the source to your connected companion browser; use the companion to import the latest version. Your browser handles sign-in or verification.</p>
         <div class="toolbar">
           <input aria-label="Chart, playlist or album URL" bind:value={browserUrl} placeholder="Chart, Spotify playlist, Bandcamp album or playlist, Shazam or Last.fm URL" />
-          <button disabled={!browserUrl.trim() || Boolean(browserRequest)} onclick={() => void requestBrowserImport()}>Import URL</button>
+          <button class="primary" disabled={!browserUrl.trim() || Boolean(browserRequest)} onclick={() => void requestBrowserImport()}>Import URL</button>
           <button onclick={() => void run(refreshBrowser)}>Refresh connection</button>
         </div>
         <p role="status">{browserCompanionStatus(browserStatus)}{browserStatus?.pendingCount ? ` · ${browserStatus.pendingCount} pending` : ""}{browserMessage ? ` · ${browserMessage}` : ""}</p>
@@ -11081,7 +11101,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {:else}
             <details><summary>Track preview</summary>{#each collectionImportPreview.sample as item}<p>{item.artist} — {item.title}{item.version ? ` (${item.version})` : ""}</p>{/each}</details>
           {/if}
-          <button onclick={()=>void applyCollectionImportPreview()}>Apply import</button><button onclick={()=>collectionImportPreview=null}>Cancel</button>
+          <button class="primary" onclick={()=>void applyCollectionImportPreview()}>Apply import</button><button class="secondary" onclick={()=>collectionImportPreview=null}>Cancel</button>
         </section>{/if}
         {#if browserRequest}<button onclick={() => { browserRequest = ""; browserMessage = "The browser request may still finish. You can submit another URL."; }}>Allow another request</button>{/if}
         {#if browserImports.length}<details open><summary>Saved browser imports</summary><div class="browser-imports">
@@ -11496,11 +11516,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <label>Sort tracks<select aria-label="Sort playback history tracks" bind:value={historySortField} onchange={()=>void loadHistory()}><option value="sourceOrder">Play order</option><option value="title" disabled={!historySortAvailability.title}>{trackSortOptionLabel(historySortAvailability, "title", "Title")}</option><option value="artist" disabled={!historySortAvailability.artist}>{trackSortOptionLabel(historySortAvailability, "artist", "Artist")}</option><option value="album" disabled={!historySortAvailability.album}>{trackSortOptionLabel(historySortAvailability, "album", "Album")}</option><option value="duration" disabled={!historySortAvailability.duration}>{trackSortOptionLabel(historySortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!historySortAvailability.releaseDate}>{trackSortOptionLabel(historySortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!historySortAvailability.dateAdded}>{trackSortOptionLabel(historySortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!historySortAvailability.bpm}>{trackSortOptionLabel(historySortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!historySortAvailability.key}>{trackSortOptionLabel(historySortAvailability, "key", "Key")}</option><option value="plays" disabled={!historySortAvailability.plays}>{trackSortOptionLabel(historySortAvailability, "plays", "Plays")}</option><option value="views" disabled={!historySortAvailability.views}>{trackSortOptionLabel(historySortAvailability, "views", "Views")}</option></select></label>
           {#if historySortField!=="sourceOrder"}<label>Direction<select aria-label="Playback history sort direction" bind:value={historySortDirection} onchange={()=>void loadHistory()}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
           <label>Minimum duration<input aria-label="History minimum duration" bind:value={historyMinDuration} placeholder="seconds or mm:ss"/></label><label>Maximum duration<input aria-label="History maximum duration" bind:value={historyMaxDuration} placeholder="seconds or mm:ss"/></label>
-              <button type="submit" class="history-apply-filters" disabled={historyBusy}>Apply filters</button>
+              <button type="submit" class="history-apply-filters primary" disabled={historyBusy}>Apply filters</button>
             </div>
           </details>
         </form>
-        <div class="detail-actions"><small>{historyTotal} plays</small><button disabled={!historyItems.length} onclick={() => void run(async () => { await call("clear_playback_history"); await loadHistory(); })}>Clear history</button></div>
+        <div class="detail-actions"><small>{historyTotal} plays</small><button class="danger" disabled={!historyItems.length} onclick={() => void run(async () => { await call("clear_playback_history"); await loadHistory(); })}>Clear history</button></div>
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} initialScroll={historyScroll} onScroll={(value)=>historyScroll=value}/>
         {:else}<div class="empty"><h2>{historyBusy?"Loading history…":historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"}</h2><p>Songs appear here when audio starts.</p></div>{/if}
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
@@ -11570,9 +11590,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if collectionId === DOWNLOADS_PLAYLIST_ID}
             <button aria-label="Open download activity" onclick={()=>{openPlayerPanel("downloads");void refreshJobs();}}>Download activity</button>
             {#if desktop()}
-              <button disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
+              <button class="danger" disabled={Boolean(busy)} onclick={() => void removeMissingDownloads()}>Remove missing</button>
               {#if downloadsRedownloadConfirmation}
-                <button disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
+                <button class="primary" disabled={Boolean(busy) || batchRunning} onclick={() => void confirmAbsentDownloads()}>Confirm re-download ({downloadsRedownloadConfirmation.items.length})</button>
                 <button onclick={() => downloadsRedownloadConfirmation = null}>Cancel re-download</button>
               {:else}
                 <button disabled={Boolean(busy) || batchRunning} onclick={() => void previewAbsentDownloads()}>Re-download all not on disk</button>
@@ -11581,7 +11601,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           {#if legacyChapterPlaylist && desktop()}
             <button disabled={Boolean(busy)} onclick={() => void redownloadLegacyChapters()}>Re-download missing chapters</button>
-            <button disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
+            <button class="danger" disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
           {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
@@ -11760,9 +11780,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {:else}
               <button class="sr-only" aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
             {/if}
-            {#if localSortPending}<span aria-live="polite">{tracks.length ? "Preparing results… Showing the previous view." : "Preparing results…"}</span>{/if}
+            {#if localSortPending}<span aria-live="polite">{(tracks.length ? "Preparing results… Showing the previous view." : "Preparing results…") + (sortPreparedRows > 0 ? ` ${sortPreparedRows.toLocaleString()} songs prepared.` : "")}</span>{/if}
             {#if checked.length}<input aria-label="New playlist for selection" bind:value={newCollection} placeholder="New playlist name" />
-              <button disabled={!newCollection.trim()} onclick={() => void createAndAddPlaylist()}>Create & add</button>{/if}
+              <button class="primary" disabled={!newCollection.trim()} onclick={() => void createAndAddPlaylist()}>Create & add</button>{/if}
             {#if checked.length}<button onclick={()=>queueArtistTracks(tracks.filter(track=>checked.includes(track.id)),"append")}>Add {checked.length} to queue</button><button aria-label="Select all filtered tracks" onclick={() => { checked = sorted.map(t => t.id); mergeConfirmed = false; }}>Select all</button><button
                 onclick={() => void addSelected()}
                 disabled={!collectionId}
@@ -11772,7 +11792,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 onclick={() => void queueSelected(undefined, undefined, undefined, currentSavedPlaylistContext())}
                 >Download selected</button
               >
-              {#if view === "collections"}<button onclick={() => void removeSelectedFromPlaylist()}>Remove {checked.length} from playlist</button>{/if}
+              {#if view === "collections"}<button class="danger" onclick={() => void removeSelectedFromPlaylist()}>Remove {checked.length} from playlist</button>{/if}
               <button
                 onclick={() => {
                   checked = [];

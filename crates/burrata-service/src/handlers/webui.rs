@@ -53,6 +53,7 @@ pub(super) const NAMES: &[&str] = &[
     "create_collection",
     "rename_collection",
     "delete_collection",
+    "delete_playlist",
     "remove_from_collection",
     "save_sidebar_layout",
     "playback_command",
@@ -378,13 +379,18 @@ struct ViewArgs {
     offset: Option<usize>,
 }
 
+fn default_view() -> String {
+    "library".into()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PageArgs {
+    #[serde(default = "default_view")]
     view: String,
     collection_id: Option<String>,
-    limit: usize,
-    offset: usize,
+    limit: Option<usize>,
+    offset: Option<usize>,
     query: Option<String>,
     sort_field: Option<String>,
     direction: Option<String>,
@@ -462,11 +468,23 @@ fn track_info_file(mut asset: Value) -> Value {
     let presence = asset
         .get("path")
         .and_then(Value::as_str)
-        .map(|path| match std::fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() => "present",
-            Ok(_) => "missing",
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
-            Err(_) => "unverified",
+        .map(|path| {
+            // A granted-folder file has no filesystem path: use the host check's last outcome, never `metadata`.
+            if burrata_core::local_source::is_saf(std::path::Path::new(path)) {
+                return if burrata_core::local_source::is_file_without_host(std::path::Path::new(
+                    path,
+                )) {
+                    "present"
+                } else {
+                    "missing"
+                };
+            }
+            match std::fs::metadata(path) {
+                Ok(metadata) if metadata.is_file() => "present",
+                Ok(_) => "missing",
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+                Err(_) => "unverified",
+            }
         })
         .unwrap_or("unverified");
     asset["presence"] = json!(presence);
@@ -507,14 +525,14 @@ pub(super) fn call<'a>(
             }
             "ui_list_tracks_page" => {
                 let args: PageArgs = parse(&a)?;
-                let limit = args.limit.clamp(1, 1000);
+                let limit = args.limit.unwrap_or(100).clamp(1, 1000);
                 let (tracks, total, availability, sort_pending) = ctx
                     .store
                     .list_tracks_page_filtered(
                         view_name(&args.view),
                         args.collection_id.as_deref(),
                         limit,
-                        args.offset,
+                        args.offset.unwrap_or(0),
                         args.query.as_deref(),
                         args.sort_field.as_deref(),
                         args.direction.as_deref(),
@@ -536,7 +554,7 @@ pub(super) fn call<'a>(
                     }
                     _ => None,
                 };
-                if sort_pending || (pending && args.offset == 0) {
+                if sort_pending || (pending && args.offset.unwrap_or(0) == 0) {
                     if let Some(backfill) = ctx.library_backfill.as_ref() {
                         backfill.request_sort_availability();
                     }
@@ -544,7 +562,7 @@ pub(super) fn call<'a>(
                 let mut sort_availability = to_json(sort_availability)?;
                 strip_file_fields_for(ctx.caller, &mut sort_availability);
                 Ok(json!({
-                    "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset,
+                    "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset.unwrap_or(0),
                     "limit": limit, "sortAvailability": sort_availability,
                     "sortAvailabilityPending": pending, "sortPending": sort_pending
                 }))
@@ -1050,7 +1068,7 @@ pub(super) fn call<'a>(
                 ctx.notify_library();
                 to_json(collection)
             }
-            "delete_collection" => {
+            "delete_collection" | "delete_playlist" => {
                 let id = crate::args::str_arg(&a, "collectionId", 300)?;
                 let _guard = ctx.mutations.lock().await;
                 let _library_write = ctx.store.try_library_write().map_err(failed)?;
@@ -1093,6 +1111,7 @@ pub(super) fn call<'a>(
                     .cloned()
                     .filter(Value::is_object)
                     .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                crate::play_view::expand_for_play(ctx, &mut command).await?;
                 resolve_queue_sources(&ctx.store, &mut command);
                 let result = native(ctx)?.execute(command).await.map_err(failed)?;
                 let mut result = result;
@@ -1206,5 +1225,22 @@ mod discovery_shape_tests {
             discovery_page_json(crate::tracks::CallerScope::Remote, page()).unwrap(),
             typed
         );
+    }
+}
+
+#[cfg(test)]
+mod track_info_presence_tests {
+    use super::track_info_file;
+    use serde_json::json;
+
+    #[test]
+    fn a_granted_folder_file_is_not_reported_missing_because_it_has_no_filesystem_path() {
+        let path = "saf://presence-test-folder/Audio/song.m4a";
+        let present = track_info_file(json!({ "path": path }));
+        assert_eq!(present["presence"], "present");
+        burrata_core::local_source::set_saf_missing(path, true);
+        let missing = track_info_file(json!({ "path": path }));
+        assert_eq!(missing["presence"], "missing");
+        burrata_core::local_source::set_saf_missing(path, false);
     }
 }

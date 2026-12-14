@@ -180,6 +180,8 @@ pub use burrata_store::storage;
 mod storage_app_tests;
 pub mod storage_open;
 mod store_hooks;
+#[cfg(test)]
+mod typed_decode_guard_tests;
 pub use burrata_engine::stream_analysis;
 mod media_secrets;
 pub use burrata_providers::subsonic_cache;
@@ -195,6 +197,8 @@ pub(crate) mod subsonic {
         keyring::Entry::new(service, user)
     }
 }
+#[cfg(test)]
+mod live_session_check;
 pub mod system_media;
 pub use burrata_providers::tools;
 
@@ -4090,6 +4094,12 @@ async fn playback_command(
 ) -> Result<serde_json::Value> {
     // The UI names the playlist and each row's position; entry occurrence ids
     // come from the store so entry notes survive later reorders.
+    burrata_service::play_view::expand_for_play(
+        &state.automation.service_ctx_local(),
+        &mut command,
+    )
+    .await
+    .map_err(|error| error.message)?;
     burrata_service::notes::resolve_queue_sources(&state.store, &mut command);
     state.playback.execute(command).await
 }
@@ -10513,6 +10523,11 @@ pub fn run() {
             app.manage(AppState { discovery, autotag, store, organize_download_jobs: Arc::default(), _profile_lock: profile_lock, profile_dir: dir, factory_reset_freeze: Arc::default(), backup_manager, import_drops, directory_browser, automation, playback, _system_media: system_media, #[cfg(target_os = "linux")] _mpris: mpris, local_audio, subsonic, jellyfin, webview_audio_transport, webview_audio_transcoder, acquisition, diagnostics: startup_diagnostics, browser, managed_provider_session, playback_provider_session_status, remote_playlists, preview_warmup_cancel:std::sync::Mutex::new(None), playback_resolution, startup_readiness, webview_identification: webview_identification::WebViewIdentification::default(), connections, artists, analysis, analysis_selection_jobs: analysis_selection::AnalysisSelectionJobs::new(), stream_analysis_selection_jobs: analysis_stream_selection::SelectedStreamAnalysisJobs::new(), loudness_analysis_jobs: Arc::default(), waveform_analysis_jobs: Arc::default(), history, playlist_watcher, provider_reads: Arc::new(provider_read_requests::ProviderReadRequests::default()), sort_availability_backfill, backup_frontend_preference_session_id });
             // A share left on comes back once the services exist.
             tauri::async_runtime::spawn(async move { network_share.resume().await });
+            // Music folders index themselves into the library and stay current (a watcher per registered root).
+            {
+                let index_ctx = app.state::<AppState>().automation.service_ctx_local();
+                tauri::async_runtime::spawn(async move { burrata_service::folder_index::start_all(&index_ctx) });
+            }
             startup_mark("setup.end");
             Ok(())
         })

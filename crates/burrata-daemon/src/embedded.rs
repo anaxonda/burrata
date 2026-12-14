@@ -159,6 +159,8 @@ pub trait ShareControl: Send + Sync {
     ) -> Result<Value, String>;
     /// `get_guest_access`, `set_guest_access` and `give_guest_lasting_access`.
     fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String>;
+    /// `list_paired_devices`: every device and guest paired with this host.
+    fn paired_devices(&self) -> Result<Value, String>;
 }
 
 /// The guest-listening tools: the policy new guests start with, one guest's switches, and
@@ -599,6 +601,10 @@ pub fn share_tool(
                 .rename_self(name)
                 .map_err(CommandError::failed)
         }
+        "list_paired_devices" => control
+            .ok_or_else(|| unsupported("Paired devices"))?
+            .paired_devices()
+            .map_err(CommandError::failed),
         "create_share_invite" => {
             let request = parse_invite_request(arguments)?;
             control
@@ -669,6 +675,35 @@ fn client_list(devices: &[tokens::TokenInfo]) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// `list_paired_devices`: id, name, kind, what it may do, and when it was last seen.
+fn paired_devices(devices: &tokens::TokenStore) -> Result<Value, String> {
+    let list = devices.list()?;
+    let items: Vec<Value> = client_list(&list)
+        .into_iter()
+        .map(|c| {
+            let kind = if c["guest"].is_null() || c["guest"] == false {
+                "device"
+            } else {
+                "guest"
+            };
+            json!({
+                "id": c["id"],
+                "name": c["name"],
+                "kind": kind,
+                "tier": c["tier"],
+                "permissions": c["access"],
+                "lastSeenAt": c["lastUsedAt"],
+                "connected": c["connected"],
+                "expiresAt": c["expiresAt"],
+                "syncAllowed": c["syncAllowed"],
+                "syncRequested": c["syncRequested"],
+            })
+        })
+        .collect();
+    let total = items.len();
+    Ok(json!({"items": items, "total": total}))
 }
 
 pub(crate) struct Inner {
@@ -848,14 +883,81 @@ impl Inner {
 /// server for sync access and its owner can answer.
 pub struct DeviceTools {
     pub devices: Arc<tokens::TokenStore>,
+    /// The server's own web side: its addresses, certificate fingerprint and invitation codes.
+    pub web: Arc<Web>,
+    /// This server only accepts remote management when it was started that way (the owner tier an invitation may carry).
+    pub remote_manage: bool,
 }
 
 impl ShareControl for DeviceTools {
     fn status(&self) -> Value {
-        json!({"running": false, "pairedDevices": self.devices.list().map(|d| d.len()).unwrap_or(0)})
+        let devices = self.devices.list().unwrap_or_default();
+        let clients = client_list(&devices);
+        let connected = clients.iter().filter(|c| c["connected"] == true).count();
+        let setup = self.web.setup();
+        json!({
+            // A headless server is the listener: it runs while this answers.
+            "running": true,
+            "headless": true,
+            "url": self.web.primary_url(),
+            "urls": self.web.urls(),
+            "fingerprint": self.web.fingerprint().map(|fp| format!("SHA256:{fp}")),
+            "tls": {
+                "state": setup["state"],
+                "kind": setup["kind"],
+                "message": setup["message"],
+                "caUrl": setup["caUrl"],
+                "warnings": setup["warnings"],
+            },
+            "guestOpenUntil": self.web.invites.guest_expiry(),
+            "guestOpen": self.web.invites.guest_open(std::time::Instant::now()),
+            "remoteManage": self.remote_manage,
+            "uiServed": self.web.serves_ui(),
+            "pairedDevices": devices.len(),
+            "connected": connected,
+            "clients": clients,
+        })
     }
-    fn invite(&self, _request: InviteRequest) -> Result<Value, String> {
-        Err("Share invitations are created with `burrata-daemon pair` on a headless server".into())
+    fn invite(&self, request: InviteRequest) -> Result<Value, String> {
+        // A remote device may not mint an owner invitation that confers more authority than it holds.
+        if request.role == Role::Owner {
+            let ceiling = self.web.owner_tier();
+            if crate::party::CALLER
+                .try_with(|device| device.tier < ceiling)
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "this device cannot invite owners with {} access",
+                    ceiling.as_str()
+                ));
+            }
+        }
+        let default_ttl = match request.role {
+            Role::Owner | Role::Embedded => web::DEFAULT_PAIR_TTL,
+            Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
+        };
+        let mut invitation = self.web.issue_invitation(
+            request.role,
+            request.ttl.unwrap_or(default_ttl),
+            request.network_wide,
+        );
+        // The same text the shell's `burrata-daemon pair` prints, for an agent or a terminal.
+        let link = invitation["links"]
+            .as_array()
+            .and_then(|links| {
+                links
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|l| !l.contains("127.0.0.1"))
+                    .or_else(|| links.first().and_then(Value::as_str))
+            })
+            .map(str::to_owned);
+        if let Some(link) = link {
+            invitation["link"] = json!(link);
+            invitation["qrText"] = json!(crate::admin::qr_text(&link).ok());
+            invitation["qrSvg"] = json!(qr_svg(&link).ok());
+        }
+        Ok(invitation)
     }
     fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
         revoke_paired_device(&self.devices, id, dry_run)
@@ -881,6 +983,9 @@ impl ShareControl for DeviceTools {
     }
     fn request_device_sync(&self) -> Result<Value, String> {
         request_device_sync(&self.devices)
+    }
+    fn paired_devices(&self) -> Result<Value, String> {
+        paired_devices(&self.devices)
     }
 }
 
@@ -973,6 +1078,10 @@ impl ShareControl for Inner {
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
         self.invite_inner(request)
+    }
+
+    fn paired_devices(&self) -> Result<Value, String> {
+        paired_devices(&self.devices)
     }
 }
 
@@ -1870,6 +1979,10 @@ impl ShareControl for ShareManager {
     }
     fn request_device_sync(&self) -> Result<Value, String> {
         request_device_sync(&self.devices)
+    }
+
+    fn paired_devices(&self) -> Result<Value, String> {
+        paired_devices(&self.devices)
     }
 
     fn invite(&self, request: InviteRequest) -> Result<Value, String> {
