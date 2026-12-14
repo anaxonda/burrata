@@ -176,7 +176,7 @@
   const activeNativeProvider = $derived<Provider | null>(managed?.mode === "native-login:spotify" ? "spotify" : managed?.mode === "native-login:youtube" || (managed?.mode === "native-awaiting-youtube-confirmation" && managed.pendingYoutubeAccountId) ? "youtube" : null);
   function opensManagedLogin(provider: Provider) {
     return nativeSession || (managed?.nativeLoginAvailable === true
-      && accounts[provider]?.error === companionDisconnected);
+      && (managed.transport === "rust-http" || accounts[provider]?.error === companionDisconnected));
   }
   async function connectAccount(provider: Provider) {
     if (opensManagedLogin(provider)) await managedAction("start_managed_provider_login", provider);
