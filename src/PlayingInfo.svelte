@@ -22,7 +22,7 @@ import { trackSource } from "./lib/source-link";
   import MenuIcon from "./MenuIcon.svelte";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate } from "./lib/types";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
-  import { loudnessMeasurementSourceLabel, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
+  import { loudnessMeasurementSourceLabel, streamLoudnessText, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
 
   function estimateNote(track: Track, field: "bpm" | "key"): string {
     const provenance = (track.provenance ?? {}) as Record<string, unknown>;
@@ -513,6 +513,7 @@ import { trackSource } from "./lib/source-link";
     {/if}
 
     <PlaybackQuality {track} {asset} {streamQuality} />
+    {#if loudnessStatus?.stream}<p class="stream-loudness" aria-label="Stream loudness">{streamLoudnessText(loudnessStatus.stream)}</p>{/if}
     {#if availableFiles.length}<TrackFiles assets={availableFiles} {preferredAssetId} onPreferred={onPreferredFile} verifyPresence={verifyFilePresence} onLocate={onLocateFile} onRedownload={onRedownloadFile} onRemoveRecord={onRemoveFileRecord} compact />{/if}
     {#if loudnessMode !== "off" && loudnessStatus?.mode !== "off" && loudnessStatus?.status !== "off"}<section class="loudness-details" aria-label="Loudness normalization playback details">
       <strong>Loudness normalization</strong>
@@ -629,6 +630,7 @@ import { trackSource } from "./lib/source-link";
   .history-occurrence,.playlist-membership-link{min-height:28px;padding:2px 4px;border:0;background:transparent;color:var(--accent);text-align:left;text-decoration:underline;cursor:pointer}
   .history-occurrence:focus-visible,.playlist-membership-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
   .track-library-loading{margin:12px 0 0;color:var(--muted);font-size:11px}
+  .stream-loudness{margin:6px 0 0;color:var(--muted);font-size:11px}
   .loudness-details{display:grid;gap:5px;margin-top:12px;padding:9px;border:1px solid var(--line);border-radius:8px}.loudness-details strong{font-size:12px}.loudness-details p{margin:0;color:var(--muted);font-size:11px;line-height:1.4}.loudness-details progress{width:100%}.loudness-details button{justify-self:start}
   dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; margin: 18px 0 0; }
   dl > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }

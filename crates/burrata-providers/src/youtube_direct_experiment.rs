@@ -579,6 +579,10 @@ struct FreshPlayerIdentity {
     channel_id: Option<String>,
     // Bounded `youtubeMusicFields` of the same player response.
     music_fields: Value,
+    // YouTube's own level for this audio (`playerConfig.audioConfig`), used
+    // only as a first-play loudness estimate until a measurement exists.
+    loudness_db: Option<f64>,
+    perceptual_loudness_db: Option<f64>,
 }
 impl Resolved {
     fn into_explicit_audio(self) -> DirectResolved {
@@ -586,11 +590,20 @@ impl Resolved {
         let source_channel_id = self.fresh_identity.channel_id.clone();
         let valid_until_unix_ms = self.valid_until_unix_ms;
         let music_fields = self.fresh_identity.music_fields.clone();
+        let loudness_db = self.fresh_identity.loudness_db;
+        let perceptual_loudness_db = self.fresh_identity.perceptual_loudness_db;
         let (mut audio, _) = self.into_preview_audio();
-        audio.source_metadata = Some(json!({
+        let mut metadata = json!({
             "resolvedProviderId": audio.resolved_provider_id.clone(),
             crate::youtube_autoplay_metadata::FIELDS_KEY: music_fields,
-        }));
+        });
+        if let Some(db) = loudness_db {
+            metadata["loudnessDb"] = json!(db);
+        }
+        if let Some(db) = perceptual_loudness_db {
+            metadata["perceptualLoudnessDb"] = json!(db);
+        }
+        audio.source_metadata = Some(metadata);
         // This is the title from the same fresh player response and ID. Never
         // substitute the requested title or infer artist/channel verification.
         audio.resolved_title = Some(title);
@@ -643,6 +656,13 @@ impl std::fmt::Debug for Resolved {
             .finish()
     }
 }
+/// A finite, plausible dB figure from the player response (a JSON number).
+fn loudness_field(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .filter(|db| db.is_finite() && (-40.0..=40.0).contains(db))
+}
+
 fn numeric(value: &Value) -> Option<f64> {
     let number = if let Some(number) = value.as_f64() {
         number
@@ -830,6 +850,10 @@ fn select_audio(body: &Value, request: &Request, now: f64) -> Result<Resolved> {
                 &request.video_id,
                 metadata,
                 &body["microformat"]["playerMicroformatRenderer"],
+            ),
+            loudness_db: loudness_field(&body["playerConfig"]["audioConfig"]["loudnessDb"]),
+            perceptual_loudness_db: loudness_field(
+                &body["playerConfig"]["audioConfig"]["perceptualLoudnessDb"],
             ),
         },
         report: SafeReport {
@@ -1148,6 +1172,36 @@ mod tests {
         assert!(audio.chapters.is_none());
         let absent = select_audio(&body(), &request(), 1_000_000.).unwrap();
         assert!(absent.fresh_identity.channel_id.is_none());
+    }
+
+    #[test]
+    fn explicit_adapter_carries_the_player_response_loudness_hint() {
+        let now = 1_000_000.;
+        let mut response = body();
+        response["playerConfig"] =
+            json!({"audioConfig":{"loudnessDb":4.5,"perceptualLoudnessDb":-9.5}});
+        let direct = select_audio(&response, &request(), now)
+            .unwrap()
+            .into_explicit_audio();
+        let metadata = direct.audio.source_metadata.unwrap();
+        assert_eq!(metadata["loudnessDb"], 4.5);
+        assert_eq!(metadata["perceptualLoudnessDb"], -9.5);
+        // A response without the field, or with nonsense, carries no hint.
+        for audio_config in [
+            json!({}),
+            json!({"loudnessDb":"loud"}),
+            json!({"loudnessDb":900.0}),
+        ] {
+            let mut response = body();
+            response["playerConfig"] = json!({"audioConfig": audio_config});
+            let metadata = select_audio(&response, &request(), now)
+                .unwrap()
+                .into_explicit_audio()
+                .audio
+                .source_metadata
+                .unwrap();
+            assert!(metadata.get("loudnessDb").is_none());
+        }
     }
 
     #[test]
