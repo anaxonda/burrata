@@ -871,15 +871,29 @@ impl Web {
         label: &str,
         tier: Tier,
     ) -> Result<(Device, String), String> {
+        self.mint_native_device_as(label, tier, crate::device_access::DeviceType::App)
+    }
+
+    /// Like [`Web::mint_native_device_at`], recording what kind of device paired (the app, or a
+    /// server acting as a hub). The kind comes from the pairing path, never a user agent.
+    pub fn mint_native_device_as(
+        &self,
+        label: &str,
+        tier: Tier,
+        kind: crate::device_access::DeviceType,
+    ) -> Result<(Device, String), String> {
         let (info, token) = self
             .devices
             .create(&owner_name(&self.devices, label), tier)?;
+        self.devices.set_device_type(&info.id, kind)?;
         Ok((
             Device {
                 id: info.id,
                 name: info.name,
                 tier: info.tier,
                 sync_allowed: info.sync_allowed,
+                device_type: kind,
+                permissions: None,
             },
             token,
         ))
@@ -907,12 +921,16 @@ impl Web {
                     tier,
                     Some(expires),
                 )?;
+                self.devices
+                    .set_device_type(&info.id, crate::device_access::DeviceType::Browser)?;
                 Ok((
                     Device {
                         id: info.id,
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: crate::device_access::DeviceType::Browser,
+                        permissions: None,
                     },
                     token,
                     OWNER_SESSION.as_secs(),
@@ -960,6 +978,8 @@ impl Web {
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: crate::device_access::DeviceType::Browser,
+                        permissions: None,
                     },
                     token,
                     max_age,
@@ -1449,6 +1469,9 @@ async fn pair(
 struct DeviceBody {
     #[serde(default, rename = "downloadsOnly")]
     downloads_only: bool,
+    /// "app" (default) or "server": what is pairing. Never a browser: that is the web page's path.
+    #[serde(default, rename = "deviceType")]
+    device_type: Option<String>,
     code: Option<String>,
     /// No code: the caller is a device of the same Tailscale account (checked with Tailscale).
     #[serde(default)]
@@ -1555,14 +1578,27 @@ async fn pair_device(
             )
         }
     }
+    let kind = match body.device_type.as_deref() {
+        None | Some("app") => crate::device_access::DeviceType::App,
+        Some("server") => crate::device_access::DeviceType::Server,
+        Some(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "deviceType must be app or server",
+            )
+        }
+    };
     let (device, token) = match if body.downloads_only {
         state
             .web
-            .mint_native_device_at("Desktop downloads", Tier::Downloads)
+            .mint_native_device_as("Desktop downloads", Tier::Downloads, kind)
     } else {
-        state
-            .web
-            .mint_native_device(body.name.as_deref().unwrap_or("Burrata app"))
+        state.web.mint_native_device_as(
+            body.name.as_deref().unwrap_or("Burrata app"),
+            state.web.owner_tier(),
+            kind,
+        )
     } {
         Ok(minted) => minted,
         Err(message) => {

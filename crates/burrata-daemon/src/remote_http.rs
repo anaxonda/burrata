@@ -593,6 +593,8 @@ mod tests {
                 name: info.name.clone(),
                 tier: info.tier,
                 sync_allowed: info.sync_allowed,
+                device_type: info.device_type,
+                permissions: None,
             }),
         );
         let mut live = std::pin::pin!(live);

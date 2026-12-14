@@ -1,7 +1,6 @@
 /** View model for Settings → Devices and Sharing: one list of every paired, linked or synced device. */
 import type { ShareClient } from "./network-share";
 import type { DeviceSyncStatus, SyncPeerRow } from "./device-sync";
-import { friendlyDeviceName } from "./device-name";
 
 export interface DeviceRow {
   /** Stable key for the list. */
@@ -70,6 +69,7 @@ export const controlTier = (tier: string) => tier === "control" || tier === "man
 export function statusTip(row: Omit<DeviceRow, "status">): string {
   const tier = row.client?.tier;
   const tips: string[] = [];
+  if (row.client?.access) return "Open the menu to see and change what this device may do.";
   if (tier === "manage" || tier === "admin") tips.push("This device has full access: it can play, change the queue and change settings on this computer.");
   else if (row.control) tips.push("This device can play, pause and change the queue on this computer.");
   else if (row.client) tips.push("This device can see your library and what is playing, but cannot change anything.");
@@ -83,6 +83,11 @@ function statusLine(row: Omit<DeviceRow, "status">): string {
   if (row.blocked) parts.push("Paused");
   else if (row.offline) parts.push("Offline");
   else {
+    // A device with switches shows what is switched on; an older answer falls back to the words below.
+    if (row.client?.access) {
+      parts.push(row.client.access.summary);
+      return parts.join(" · ");
+    }
     if (row.syncing) parts.push("Syncing");
     if (row.control) parts.push(row.client?.tier === "manage" || row.client?.tier === "admin" ? "Full access" : "Can play music here");
     if (!row.syncing && !row.control && row.client) parts.push(row.client.connected ? "Connected" : "Paired");
@@ -114,13 +119,13 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
     const syncing = Boolean(client.syncAllowed) || (peer !== null && peer.state !== "stopped");
     const base = {
       key: `client:${client.id}`,
-      name: friendlyDeviceName(client.name),
+      name: client.name,
       client,
       peer,
       syncing,
-      control: controlTier(client.tier),
-      controlSwitchable: client.tier === "read" || client.tier === "control",
-      syncSwitchable: controlTier(client.tier),
+      control: client.access ? client.access.permissions.playback === "full" : controlTier(client.tier),
+      controlSwitchable: client.access ? client.access.available.playback : client.tier === "read" || client.tier === "control",
+      syncSwitchable: client.access ? client.access.available.syncLibrary : controlTier(client.tier),
       offline: !client.connected && peer?.state === "offline",
       blocked: blockedOf(peer),
     };

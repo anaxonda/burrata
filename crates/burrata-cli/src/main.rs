@@ -3438,6 +3438,7 @@ const CACHING_TOOLS: &[&str] = &[
     "prepare_playback_catalog_identity",
     "prepare_spotify_recording_crosswalk",
     "read_analysis_cache_record",
+    "rename_this_device",
     "resolve_artist_biography_entities",
     "resolve_bandcamp_artist_alias",
     "resolve_classical_work_composer",

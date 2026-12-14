@@ -244,6 +244,7 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "set_guest_access",
     "give_guest_lasting_access",
     "request_device_sync_access",
+    "rename_this_device",
     // Desktop-only: the saved library and download servers (keyring tokens).
     "get_server_link_status",
     "link_server",

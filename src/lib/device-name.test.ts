@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deviceNameFromUserAgent, friendlyDeviceName, uniqueDeviceName } from "./device-name";
+import { deviceNameFromUserAgent, isOldBrowserName, renameOldBrowser, uniqueDeviceName } from "./device-name";
 
 describe("device names", () => {
   it("derives a human name from the user agent", () => {
@@ -17,9 +17,15 @@ describe("device names", () => {
     expect(uniqueDeviceName("Firefox on Android", ["Firefox on Android", "Firefox on Android (2)"])).toBe("Firefox on Android (3)");
   });
 
-  it("shows the old platform-and-id names readably", () => {
-    expect(friendlyDeviceName("Linux armv81 f9fa94")).toBe("Android browser (fa94)");
-    expect(friendlyDeviceName("MacIntel 0a1b2c")).toBe("Mac browser (1b2c)");
-    expect(friendlyDeviceName("Studio laptop")).toBe("Studio laptop");
+  it("renames an old platform-and-id browser name once, numbering on a collision", async () => {
+    const tried: string[] = [];
+    const taken = new Set(["Firefox on Android"]);
+    const rename = async (name: string) => { tried.push(name); if (taken.has(name)) throw new Error("exists"); };
+    const ua = "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0";
+    expect(await renameOldBrowser(rename, "Linux armv81 f9fa94", ua)).toBe("Firefox on Android (2)");
+    expect(tried).toEqual(["Firefox on Android", "Firefox on Android (2)"]);
+    // A readable name is left alone.
+    expect(await renameOldBrowser(rename, "Studio laptop", ua)).toBeNull();
+    expect(isOldBrowserName("MacIntel 0a1b2c")).toBe(true);
   });
 });

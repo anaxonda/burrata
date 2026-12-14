@@ -15,6 +15,7 @@
   import PartySection from "./PartySection.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import ServerVisibility from "./ServerVisibility.svelte";
+  import DeviceAccess from "./DeviceAccess.svelte";
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
@@ -227,8 +228,10 @@
     if (row.client && row.syncSwitchable) await run("set_device_sync_access", { deviceId: row.client.id, allowed: on }, "Could not change this device's sync.");
     else if (row.peer && !on) await run("stop_device_sync", { peer: row.peer.peerId });
   }
-  const setControl = (row: DeviceRow, on: boolean) =>
-    row.client && run("update_paired_device", { deviceId: row.client.id, control: on }, "Could not change what this device can do.");
+  /** Change some of a device's switches (or give it Full access / nothing). */
+  const setAccess = (row: DeviceRow, permissions: Record<string, unknown>, preset?: "full" | "none") =>
+    row.client && run("update_paired_device", { deviceId: row.client.id, access: { ...(preset ? { preset } : {}), ...(Object.keys(permissions).length ? { permissions } : {}) } }, "Could not change what this device can do.");
+  const setControl = (row: DeviceRow, on: boolean) => setAccess(row, { playback: on ? "full" : "queue" });
 
   /** This device's own name (what linked devices and party guests see), editable in place. */
   let ownName = $state<{ name: string; default: string; custom: boolean } | null>(null);
@@ -500,13 +503,19 @@
                     <label><input type="checkbox" checked={destination === "server"} onchange={(event) => makeDefaultDestination(event.currentTarget.checked)} /> Send downloads here by default</label>
                   {/if}
                 {:else}
-                <label>
-                  <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
-                </label>
-                {#if row.client}
+                {#if row.client?.access}
+                  <DeviceAccess name={row.name} access={row.client.access} {busy} onchange={(change, preset) => void setAccess(row, change, preset)} />
+                {:else}
                   <label>
-                    <input type="checkbox" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
+                    <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
                   </label>
+                  {#if row.client}
+                    <label>
+                      <input type="checkbox" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
+                    </label>
+                  {/if}
+                {/if}
+                {#if row.client}
                   <button type="button" onclick={() => { renaming = { key: row.key, value: row.name }; menu = null; }}>Rename</button>
                 {/if}
                 {/if}

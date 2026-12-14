@@ -536,6 +536,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_history_mirror_options": {
       "reason": "",
       "status": "supported"
@@ -597,6 +601,10 @@
       "status": "supported"
     },
     "get_musicbrainz_recording_credits": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_my_permissions": {
       "reason": "",
       "status": "supported"
     },
@@ -796,6 +804,10 @@
       "reason": "",
       "status": "supported"
     },
+    "give_guest_lasting_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "identify_playing_track": {
       "reason": "needs the playback engine (present in the app)",
       "status": "supported"
@@ -810,6 +822,10 @@
     },
     "import_onetagger_discogs": {
       "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
+    "import_provider_session": {
+      "reason": "",
       "status": "supported"
     },
     "import_remote_playlists": {
@@ -1136,6 +1152,10 @@
       "reason": "",
       "status": "supported"
     },
+    "play_on_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "play_radio_station": {
       "reason": "",
       "status": "supported"
@@ -1357,6 +1377,10 @@
       "status": "supported"
     },
     "rename_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "rename_this_device": {
       "reason": "",
       "status": "supported"
     },
@@ -1648,6 +1672,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_history_mirror_options": {
       "reason": "",
       "status": "supported"
@@ -1885,30 +1913,6 @@
       "status": "supported"
     },
     "youtube_upload_dates": {
-      "reason": "",
-      "status": "supported"
-    },
-    "play_on_device": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_guest_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_my_permissions": {
-      "reason": "",
-      "status": "supported"
-    },
-    "set_guest_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "give_guest_lasting_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "import_provider_session": {
       "reason": "",
       "status": "supported"
     }

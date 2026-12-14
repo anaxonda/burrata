@@ -210,14 +210,24 @@ impl RemotePolicy {
             ));
         }
         // One device the owner allowed to sync may use the sync tools without
-        // the global remoteManage switch; nothing else of the manage scope.
+        // the global remoteManage switch; nothing else of the manage scope. A web browser never
+        // syncs: it uses the host's library directly and must not receive synced connections.
         if device.sync_allowed
+            && device.device_type != crate::device_access::DeviceType::Browser
             && crate::tokens::can_hold_sync(device.tier, &device.name)
             && SYNC_TOOLS.contains(&spec.name.as_str())
         {
             return Ok(Verdict::Allow);
         }
-        self.check(device.tier, spec)
+        let verdict = self.check(device.tier, spec)?;
+        // A device (not a guest: guests have their own switches) is held to its switches, too.
+        if !device.is_guest()
+            && !device.is_party_guest()
+            && device.tier != crate::tokens::Tier::Downloads
+        {
+            crate::device_access::gate(&crate::device_access::of(device), spec)?;
+        }
+        Ok(verdict)
     }
 
     pub fn visible_to(&self, device: &Device, spec: &CommandSpec) -> bool {
@@ -240,6 +250,7 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "rename_this_device",
     "get_device_name",
     "browse_jellyfin",
     "get_jellyfin_status",
@@ -589,6 +600,8 @@ mod tests {
             name: "phone".into(),
             tier,
             sync_allowed: false,
+            device_type: crate::device_access::DeviceType::App,
+            permissions: None,
         }
     }
 
@@ -1116,6 +1129,8 @@ mod tests {
             name: format!("{}x", crate::tokens::PARTY_GUEST_PREFIX),
             tier: Tier::Read,
             sync_allowed: false,
+            device_type: crate::device_access::DeviceType::Browser,
+            permissions: None,
         };
         assert!(party.is_party_guest());
         let policy = RemotePolicy {

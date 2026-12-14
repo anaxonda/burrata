@@ -40,12 +40,30 @@ export function uniqueDeviceName(name: string, taken: Iterable<string>): string 
 /** Names browsers got before: the platform string and a six-character id ("Linux armv81 f9fa94"). */
 const OLD_BROWSER_NAME = /^(Linux [\w_]+|Win32|Win64|MacIntel|MacPPC|iPhone|iPad|Android|Browser|Linux)\s+[0-9a-f]{6}$/;
 
-/** What to show for a paired browser whose stored name is the old pattern: a readable stand-in that keeps the short id apart. */
-export function friendlyDeviceName(name: string): string {
-  const match = OLD_BROWSER_NAME.exec(name.trim());
-  if (!match) return name;
-  const id = name.trim().slice(-4);
-  const platform = match[1];
-  const kind = /^Linux arm|Android/.test(platform) ? "Android browser" : /iPhone/.test(platform) ? "iPhone browser" : /iPad/.test(platform) ? "iPad browser" : /Win/.test(platform) ? "Windows browser" : /Mac/.test(platform) ? "Mac browser" : /Linux/.test(platform) ? "Linux browser" : "Browser";
-  return `${kind} (${id})`;
+/** Whether a stored name is one an older version gave a browser. */
+export const isOldBrowserName = (name: string): boolean => OLD_BROWSER_NAME.test(name.trim());
+
+/**
+ * A browser paired with an older version carries a name like "Linux armv81 f9fa94". Once, when it
+ * connects, it renames itself (its own token only) to a readable one, numbered if that name is taken.
+ * Returns the new name, or null when nothing was changed.
+ */
+export async function renameOldBrowser(
+  rename: (name: string) => Promise<unknown>,
+  currentName: string,
+  ua: string,
+  platform = "",
+): Promise<string | null> {
+  if (!isOldBrowserName(currentName)) return null;
+  const base = deviceNameFromUserAgent(ua, platform);
+  for (let n = 1; n <= 6; n += 1) {
+    const candidate = n === 1 ? base : `${base} (${n})`;
+    try {
+      await rename(candidate);
+      return candidate;
+    } catch {
+      // The name is taken: try the next number. Any other failure also ends here after a few tries.
+    }
+  }
+  return null;
 }
