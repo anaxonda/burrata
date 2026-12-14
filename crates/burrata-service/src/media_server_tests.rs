@@ -9,6 +9,7 @@ const ALBUM_ID: &str = "33333333333333333333333333333333";
 const ARTIST_ID: &str = "44444444444444444444444444444444";
 const SERVER_ID: &str = "55555555555555555555555555555555";
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
+const FIXTURE_PASSWORD: &str = "example-fixture-password";
 
 fn assert_authenticated(headers: &HeaderMap) {
     let value = headers[header::AUTHORIZATION].to_str().unwrap();
@@ -29,7 +30,7 @@ fn song_item() -> serde_json::Value {
 fn jellyfin_upstream(album_removed: Arc<AtomicBool>) -> Router {
     Router::new()
         .route("/Users/AuthenticateByName", post(|headers: HeaderMap, Json(login): Json<serde_json::Value>| async move {
-            assert_eq!(login, json!({"Username":"fixture-user", "Pw":"fixture-password"}));
+            assert_eq!(login, json!({"Username":"fixture-user", "Pw":FIXTURE_PASSWORD}));
             let auth = headers[header::AUTHORIZATION].to_str().unwrap();
             assert!(auth.contains("Client=\"Burrata\""));
             assert!(!auth.contains("Token="));
@@ -136,7 +137,7 @@ async fn jellyfin_refresh_publishes_scoped_library_and_plays_through_native_rela
     let client = jellyfin_client::Client::connect_with_device_id(
         &endpoint,
         "fixture-user",
-        "fixture-password".into(),
+        FIXTURE_PASSWORD.into(),
         &service.profile,
         env!("CARGO_PKG_VERSION"),
     )
@@ -302,7 +303,7 @@ async fn an_unsaved_jellyfin_id_resolves_from_the_server_then_the_cache() {
     let client = jellyfin_client::Client::connect_with_device_id(
         &endpoint,
         "fixture-user",
-        "fixture-password".into(),
+        FIXTURE_PASSWORD.into(),
         &service.profile,
         env!("CARGO_PKG_VERSION"),
     )
@@ -505,7 +506,7 @@ async fn jellyfin_sync_import_password_uses_password_login_and_exports_as_passwo
     let builtin = builtin_connections(store, root.path(), service.clone());
     let item = ConnItem {
         provider: "jellyfin".into(),
-        secret: "fixture-password".into(),
+        secret: FIXTURE_PASSWORD.into(),
         settings: json!({
             "endpoint": endpoint.clone(),
             "username": "fixture-user",
@@ -513,13 +514,13 @@ async fn jellyfin_sync_import_password_uses_password_login_and_exports_as_passwo
         }),
     };
     assert!(item.is_password());
-    assert!(!format!("{item:?}").contains("fixture-password"));
+    assert!(!format!("{item:?}").contains(FIXTURE_PASSWORD));
     assert_eq!(builtin.import(item, "Phone", false).await, "copied");
     let status = service.status().unwrap();
     assert!(!status.uses_server_key);
     assert_eq!(status.username.as_deref(), Some("fixture-user"));
     let status_json = serde_json::to_string(&status).unwrap();
-    assert!(!status_json.contains("fixture-password"));
+    assert!(!status_json.contains(FIXTURE_PASSWORD));
     assert!(!status_json.contains("jellyfin-example-token"));
     let exported = builtin.export().await;
     let jellyfin: Vec<_> = exported
@@ -527,7 +528,7 @@ async fn jellyfin_sync_import_password_uses_password_login_and_exports_as_passwo
         .filter(|item| item.provider == "jellyfin")
         .collect();
     assert_eq!(jellyfin.len(), 1);
-    assert_eq!(jellyfin[0].secret, "fixture-password");
+    assert_eq!(jellyfin[0].secret, FIXTURE_PASSWORD);
     assert_eq!(jellyfin[0].settings["secretKind"], "password");
     assert_eq!(jellyfin[0].settings["endpoint"], endpoint.as_str());
     assert_eq!(jellyfin[0].settings["username"], "fixture-user");
@@ -601,7 +602,7 @@ async fn jellyfin_sync_import_non_password_verifies_and_keeps_key_semantics() {
 
     let incoming_password = ConnItem {
         provider: "jellyfin".into(),
-        secret: "incoming-password".into(),
+        secret: "different-example-password".into(),
         settings: json!({
             "endpoint": endpoint.clone(),
             "username": "fixture-user",
