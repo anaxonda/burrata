@@ -534,18 +534,19 @@ pub async fn probe_ogg_opus(
     cancel: &mut watch::Receiver<bool>,
 ) -> Option<bool> {
     let mut command = Command::new(ffprobe);
-    command
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_name:format=format_name",
-            "-of",
-            "json",
-        ])
-        .arg(input);
+    command.args([
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=codec_name:format=format_name",
+        "-of",
+        "json",
+    ]);
+    let mut input_args = Vec::new();
+    burrata_core::local_source::push_child_input(&mut input_args, None, input);
+    command.args(input_args);
     let output = tokio::select! {
         biased;
         _ = cancel.wait_for(|cancelled| *cancelled) => return None,

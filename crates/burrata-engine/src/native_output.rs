@@ -4508,7 +4508,9 @@ fn decode_ffmpeg_with_diagnostics(
                 burrata_core::local_source::open_for_child(std::path::Path::new(&source.input))
                     .map_err(|e| format!("could not open the library file: {e}"))?;
             saf_input_guard = Some(file);
-            command.arg("-i").arg(fd_path);
+            let mut input = Vec::new();
+            burrata_core::local_source::push_child_input(&mut input, Some("-i"), &fd_path);
+            command.args(input);
         } else {
             command.arg("-i").arg(&source.input);
         }

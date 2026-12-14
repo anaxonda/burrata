@@ -369,6 +369,9 @@ pub struct ImportSummary {
     pub failed: usize,
     /// Audio files of the folder not looked at yet (run again to continue).
     pub remaining: usize,
+    /// Why the first file that failed could not be imported (which step, and the system's reason).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_error: Option<String>,
 }
 
 /// Import up to `limit` audio documents of a granted folder that are not in the library yet: tags and duration
@@ -404,42 +407,69 @@ pub async fn import_folder(
         tried += 1;
         let file = match host.open(&doc.locator) {
             Ok(file) => file,
-            Err(_) => {
+            Err(e) => {
                 summary.failed += 1;
+                summary.first_error.get_or_insert(format!("open: {e}"));
                 continue;
             }
         };
-        // The open document is read through its descriptor for the whole import of this file.
+        // The document is read through its open descriptor only (hashing here, tags from a duplicate, and
+        // ffprobe as `fd:N` on the inherited descriptor): re-opening it by path is refused for a folder grant.
         #[cfg(unix)]
         let read_path = {
             use std::os::fd::AsRawFd;
             let fd = file.as_raw_fd();
-            // The inspection runs ffprobe as a child: let it inherit this descriptor so the same
-            // `/proc/self/fd/N` names the document there too.
+            // SAFETY: plain fcntl on a descriptor this function owns; the child inherits it.
             unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
-            std::path::PathBuf::from(format!("/proc/self/fd/{fd}"))
+            std::path::PathBuf::from(format!("fd:{fd}"))
         };
         #[cfg(not(unix))]
         let read_path = std::path::PathBuf::new();
-        let hash = match burrata_core::file_identity::hash_file(&read_path) {
-            Ok(hash) => hash,
-            Err(_) => {
-                summary.failed += 1;
-                continue;
+        let hash = {
+            use std::io::{Seek, SeekFrom};
+            let mut reader = match file.try_clone() {
+                Ok(reader) => reader,
+                Err(e) => {
+                    summary.failed += 1;
+                    summary.first_error.get_or_insert(format!("read: {e}"));
+                    continue;
+                }
+            };
+            match reader
+                .seek(SeekFrom::Start(0))
+                .map_err(|e| e.to_string())
+                .and_then(|_| burrata_core::file_identity::hash_reader(&mut reader))
+            {
+                Ok(hash) => hash,
+                Err(e) => {
+                    summary.failed += 1;
+                    summary.first_error.get_or_insert(format!("read: {e}"));
+                    continue;
+                }
             }
         };
         if store.find_asset_by_hash(&hash)?.is_some() {
             summary.already_imported += 1;
             continue;
         }
-        let mut track =
-            match burrata_providers::media::inspect_local_file(&read_path, &settings).await {
-                Ok(track) => track,
-                Err(_) => {
-                    summary.failed += 1;
-                    continue;
-                }
-            };
+        let mut track = match burrata_providers::media::inspect_local_document(
+            &file,
+            &read_path,
+            hash.clone(),
+            &settings,
+        )
+        .await
+        {
+            Ok(track) => track,
+            Err(e) => {
+                summary.failed += 1;
+                summary.first_error.get_or_insert(format!(
+                    "inspect: {}",
+                    e.chars().take(300).collect::<String>()
+                ));
+                continue;
+            }
+        };
         drop(file);
         let pseudo_path = format!("{PATH_SCHEME}{}/{}", folder.id, doc.relative_path);
         let descriptor_name = read_path
@@ -593,7 +623,9 @@ mod tests {
             .unwrap();
         assert_eq!(
             (first.imported, first.failed, first.already_imported),
-            (1, 1, 0)
+            (1, 1, 0),
+            "{:?}",
+            first.first_error
         );
         let asset_id = store
             .find_asset_id_by_locator("saf", "doc:good")

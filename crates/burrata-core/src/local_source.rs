@@ -40,7 +40,9 @@ pub fn open(path: &Path) -> io::Result<File> {
 }
 
 /// Open a `saf://` file so a child process (ffmpeg) can read it too: the descriptor is made inheritable and the
-/// returned path (`/proc/self/fd/N`) names it in the child. Keep the `File` alive until the child has exited.
+/// returned input (`fd:N`, ffmpeg's descriptor protocol) names it in the child. Re-opening `/proc/self/fd/N` is
+/// not an option: that is a fresh open of the document's real path, which the system refuses to an app that only
+/// holds a folder grant. Keep the `File` alive until the child has exited.
 #[cfg(unix)]
 pub fn open_for_child(path: &Path) -> io::Result<(File, std::path::PathBuf)> {
     use std::os::fd::AsRawFd;
@@ -48,10 +50,45 @@ pub fn open_for_child(path: &Path) -> io::Result<(File, std::path::PathBuf)> {
     let fd = file.as_raw_fd();
     // SAFETY: plain fcntl on a descriptor this function owns.
     unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
-    Ok((
-        file,
-        std::path::PathBuf::from(format!("/proc/self/fd/{fd}")),
-    ))
+    Ok((file, std::path::PathBuf::from(format!("fd:{fd}"))))
+}
+
+/// The descriptor number of a child-process input made by `open_for_child` (`fd:N`).
+pub fn fd_input(path: &Path) -> Option<u32> {
+    path.to_str()?.strip_prefix("fd:")?.parse().ok()
+}
+
+/// Whether a child-process input names an inherited descriptor (see `open_for_child`).
+pub fn is_fd_input(path: &Path) -> bool {
+    fd_input(path).is_some()
+}
+
+/// Add a local input to an ffmpeg/ffprobe command line. An inherited descriptor is passed the way ffmpeg's `fd`
+/// protocol wants it (`-fd N` before the URL `fd:`); anything else is the path itself. `flag` is `Some("-i")`
+/// for ffmpeg and `None` for ffprobe's positional input.
+pub fn push_child_input(args: &mut Vec<std::ffi::OsString>, flag: Option<&str>, path: &Path) {
+    if let Some(fd) = fd_input(path) {
+        args.push("-fd".into());
+        args.push(fd.to_string().into());
+    }
+    if let Some(flag) = flag {
+        args.push(flag.into());
+    }
+    if is_fd_input(path) {
+        args.push("fd:".into());
+    } else {
+        args.push(path.as_os_str().to_owned());
+    }
+}
+
+/// The `-protocol_whitelist` for a local-file ffprobe/ffmpeg input: plain files, plus ffmpeg's `fd` protocol
+/// when the input is an inherited descriptor.
+pub fn local_input_protocols(path: &Path) -> &'static str {
+    if is_fd_input(path) {
+        "file,fd"
+    } else {
+        "file"
+    }
 }
 
 /// A temporary copy of a `saf://` file for jobs that insist on a verified filesystem path (loudness and
