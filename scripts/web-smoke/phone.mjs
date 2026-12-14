@@ -132,6 +132,13 @@ async function phoneWalk({ P, check, sleep }) {
   check("mini-player is compact (<=80px)", mini0 <= 80, String(mini0));
   const tabs = await P.eval(`[...document.querySelectorAll('.phone-tab')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]})`);
   check("5 tabs, each >=48px", tabs.length === 5 && tabs.every(([w,h]) => w >= 48 && h >= 48), JSON.stringify(tabs));
+  // A tap never moves the row: no transform at rest, the title stays at the same x (also while it becomes the playing row).
+  const rowBox = () => P.eval(`(()=>{const li=document.querySelector('li[data-track-index="2"]');const t=li.querySelector('.track-title, strong, .row-title');return JSON.stringify({transform:getComputedStyle(li).transform,x:Math.round(li.getBoundingClientRect().x*10)/10,title:t&&Math.round(t.getBoundingClientRect().x*10)/10})})()`);
+  const rowBefore = JSON.parse(await rowBox());
+  await P.tap('li[data-track-index="2"]');
+  const rowSamples = [];
+  for (let i = 0; i < 8; i++) { rowSamples.push(JSON.parse(await rowBox())); await sleep(120); }
+  check("tapping a row causes no horizontal movement", rowBefore.transform === "none" && rowSamples.every((r) => r.transform === "none" && r.x === rowBefore.x && r.title === rowBefore.title), JSON.stringify([rowBefore, rowSamples.find((r) => r.transform !== "none" || r.x !== rowBefore.x || r.title !== rowBefore.title) ?? "steady"]));
   // play a row by tapping it
   await P.tap('li[data-track-index="2"]');
   await P.waitFor(`window.__burrataWebPlayer.diagnostics().currentTime>0.5`, "playback", 20000);
