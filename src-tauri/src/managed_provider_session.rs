@@ -395,10 +395,10 @@ impl ManagedProviderSession {
             binding
         };
         let username = format!("{provider}:{}", binding.session_id);
-        // Mirror the Spotify cookie under the keeper's per-account name (additive: the entry
-        // read here is never changed or removed).
-        let mirror = (provider == "spotify")
-            .then(|| (binding.session_id.clone(), expected_account.to_owned()));
+        // Spotify: the keeper's per-account name first; the pre-keeper per-install name is read
+        // (and copied forward, never removed) only when the new one is absent.
+        let spotify_names = (provider == "spotify")
+            .then(|| provider_key_migration::spotify_names(&binding.session_id, expected_account));
         let loaded = native_credential_read::read(
             self.native_credential_reads.clone(),
             async {
@@ -408,20 +408,30 @@ impl ManagedProviderSession {
                 }
             },
             move || {
+                if let Some((old_name, new_name)) = spotify_names {
+                    let store = provider_key_migration::OsKeyStore(NATIVE_KEYRING_SERVICE);
+                    use provider_key_migration::KeyStore;
+                    if let Ok(Some(value)) = store.read(&new_name) {
+                        return Ok(SecretString(value));
+                    }
+                    let session_id = old_name.trim_start_matches("spotify:").to_owned();
+                    let account_id = new_name.trim_start_matches("spotify:").to_owned();
+                    if let Ok(Some(value)) = store.read(&old_name) {
+                        let _ = provider_key_migration::migrate_spotify_key(
+                            &store,
+                            &session_id,
+                            &account_id,
+                        );
+                        return Ok(SecretString(value));
+                    }
+                    return Err(read_error.to_owned());
+                }
                 let entry = crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &username)
                     .map_err(|_| entry_error.to_owned())?;
-                let secret = entry
+                entry
                     .get_password()
                     .map(SecretString)
-                    .map_err(|_| read_error.to_owned())?;
-                if let Some((session_id, account_id)) = mirror {
-                    let _ = provider_key_migration::migrate_spotify_key(
-                        &provider_key_migration::OsKeyStore(NATIVE_KEYRING_SERVICE),
-                        &session_id,
-                        &account_id,
-                    );
-                }
-                Ok(secret)
+                    .map_err(|_| read_error.to_owned())
             },
         )
         .await?;
@@ -459,15 +469,10 @@ impl ManagedProviderSession {
         Ok(value)
     }
 
-    fn persist_native_cookie(&self, cookie: &str) -> Result<(), String> {
-        let session_id = self
-            .state
-            .lock()
-            .map_err(|_| "Provider session is unavailable")?
-            .persisted
-            .session_id
-            .clone();
-        let username = format!("spotify:{session_id}");
+    /// Stored under the keeper's per-account name. The pre-keeper `spotify:{session_id}` entry is
+    /// left as it is (never rewritten or deleted here) so an older build can still read it.
+    fn persist_native_cookie(&self, cookie: &str, account_id: &str) -> Result<(), String> {
+        let username = format!("spotify:{account_id}");
         let entry = crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &username)
             .map_err(|_| SPOTIFY_STORAGE_ERROR.to_owned())?;
         let saved = verify_persisted_spotify_cookie(
@@ -602,13 +607,16 @@ impl ManagedProviderSession {
         let cached = self.native_cookie_header.lock().ok()?.clone();
         let cookie = match cached {
             Some(secret) => secret.0.clone(),
-            None => crate::subsonic::os_keyring_entry(
-                NATIVE_KEYRING_SERVICE,
-                &format!("spotify:{session_id}"),
-            )
-            .ok()?
-            .get_password()
-            .ok()?,
+            None => {
+                let read = |name: String| {
+                    crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &name)
+                        .ok()?
+                        .get_password()
+                        .ok()
+                };
+                read(format!("spotify:{account}"))
+                    .or_else(|| read(format!("spotify:{session_id}")))?
+            }
         };
         Some((cookie, account))
     }
@@ -648,7 +656,7 @@ impl ManagedProviderSession {
         if self.native_generation.load(Ordering::SeqCst) != generation {
             return Err("Spotify sign-in was cancelled".into());
         }
-        self.persist_native_cookie(&cookie_header.0)?;
+        self.persist_native_cookie(&cookie_header.0, &account_id)?;
         self.record_account("spotify", &account_id)?;
         let mut state = self
             .state
@@ -1405,7 +1413,7 @@ impl ManagedProviderSession {
             if self.native_generation.load(Ordering::SeqCst) != generation {
                 return Err("Spotify account confirmation was cancelled".into());
             }
-            self.persist_native_cookie(&cookie_header.0)?;
+            self.persist_native_cookie(&cookie_header.0, &account_id)?;
             self.record_account("spotify", &account_id)?;
             let mut state = self
                 .state
@@ -3271,12 +3279,20 @@ pub(crate) fn reset_profile_credentials(old_profile: &Path) -> Option<String> {
     let Some(session) = read_persisted_session(old_profile) else {
         return Some("Old managed provider credentials could not be identified. The new profile requires reconnecting.".into());
     };
-    let failed = ["spotify", "youtube"]
+    let spotify_account = session
+        .accounts
+        .get("spotify")
+        .map(|a| a.account_id.clone());
+    let mut names: Vec<String> = ["spotify", "youtube"]
         .into_iter()
-        .filter(|provider| {
-            let name = format!("{provider}:{}", session.session_id);
+        .map(|provider| format!("{provider}:{}", session.session_id))
+        .collect();
+    names.extend(spotify_account.map(|account| format!("spotify:{account}")));
+    let failed = names
+        .into_iter()
+        .filter(|name| {
             !matches!(
-                crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &name)
+                crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, name)
                     .and_then(|entry| entry.delete_credential()),
                 Ok(()) | Err(keyring::Error::NoEntry)
             )
