@@ -2,10 +2,10 @@
 //! The sessions belong to the host (`ServerLibraryHost`); the tools are the same for the app,
 //! the CLI, the web player and Android.
 use crate::{
-    args::{str_arg, usize_arg},
+    args::{optional_str_arg, str_arg, usize_arg},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub(super) const NAMES: &[&str] = &[
     "browse_jellyfin",
@@ -78,6 +78,20 @@ fn browse_with(
         .map_err(CommandError::failed)
 }
 
+/// The Jellyfin API key this server holds for its library connector, if any.
+async fn server_key(ctx: &ServiceCtx) -> Option<String> {
+    let connections = ctx.connections.clone();
+    tokio::task::spawn_blocking(move || {
+        connections
+            .credential(crate::connectors::JELLYFIN_CREDENTIAL)
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
     name: &'a str,
@@ -106,12 +120,41 @@ pub(super) fn call<'a>(
                 .refresh(provider)
                 .await
                 .map_err(CommandError::failed),
-            "get_jellyfin_status" | "get_subsonic_status" => host(ctx)?
-                .status(provider)
-                .await
-                .map_err(CommandError::failed),
+            "get_jellyfin_status" | "get_subsonic_status" => {
+                let mut status = host(ctx)?
+                    .status(provider)
+                    .await
+                    .map_err(CommandError::failed)?;
+                if provider == "jellyfin" {
+                    // Only whether this server holds a Jellyfin API key, never the key.
+                    status["serverKeyAvailable"] = json!(server_key(ctx).await.is_some());
+                }
+                Ok(status)
+            }
             "connect_jellyfin" | "connect_subsonic" => {
                 let endpoint = str_arg(&a, "endpoint", 2000)?;
+                if a.get("useConfiguredApiKey").and_then(Value::as_bool) == Some(true) {
+                    if provider != "jellyfin" {
+                        return Err(CommandError::invalid_argument(
+                            "useConfiguredApiKey applies to Jellyfin only",
+                        ));
+                    }
+                    if a.get("username").is_some_and(|v| !v.is_null())
+                        || a.get("password").is_some_and(|v| !v.is_null())
+                    {
+                        return Err(CommandError::invalid_argument(
+                            "Send either a username and password or useConfiguredApiKey",
+                        ));
+                    }
+                    let user = optional_str_arg(&a, "user", 500)?;
+                    let key = server_key(ctx).await.ok_or_else(|| {
+                        CommandError::failed("This server has no Jellyfin API key saved")
+                    })?;
+                    return host(ctx)?
+                        .connect_with_key(provider, &endpoint, user.as_deref(), key)
+                        .await
+                        .map_err(CommandError::failed);
+                }
                 let username = str_arg(&a, "username", 500)?;
                 let password = str_arg(&a, "password", 2000)?;
                 host(ctx)?

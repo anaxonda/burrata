@@ -221,7 +221,10 @@ pub(super) fn call<'a>(
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if destination.exists() {
+                // The desktop's own save dialog has already asked about replacing a file it chose.
+                let chosen_in_app_dialog =
+                    ctx.caller.shows_host_paths() && optional_str_arg(&a, "path", 4096)?.is_some();
+                if destination.exists() && !chosen_in_app_dialog {
                     return Err(CommandError::failed("A file with that name already exists"));
                 }
                 if dry_run_requested(&a)? {

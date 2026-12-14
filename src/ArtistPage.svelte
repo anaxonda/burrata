@@ -1,4 +1,5 @@
 <script lang="ts">
+import { compareTrackText } from "./lib/track-sort";
   import { isPhone } from "./lib/phone.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import { autoPage, roundRobinPages, type PageSource } from "./lib/auto-page";
@@ -1131,11 +1132,11 @@
       return dates[0] ?? "";
     };
     return result.sort((a,b) => {
-      if (releaseSort === "title") return a.editions[0].title.localeCompare(b.editions[0].title);
+      if (releaseSort === "title") return compareTrackText(a.editions[0].title, b.editions[0].title);
       const aYear = chronology(a), bYear = chronology(b);
-      if (!aYear) return !bYear ? a.editions[0].title.localeCompare(b.editions[0].title) : 1;
+      if (!aYear) return !bYear ? compareTrackText(a.editions[0].title, b.editions[0].title) : 1;
       if (!bYear) return -1;
-      return (releaseSort === "oldest" ? aYear.localeCompare(bYear) : bYear.localeCompare(aYear)) || a.editions[0].title.localeCompare(b.editions[0].title);
+      return (releaseSort === "oldest" ? aYear.localeCompare(bYear) : bYear.localeCompare(aYear)) || compareTrackText(a.editions[0].title, b.editions[0].title);
     });
   });
 

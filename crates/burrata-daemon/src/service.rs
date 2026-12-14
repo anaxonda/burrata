@@ -143,6 +143,22 @@ impl DaemonService {
             status =
                 json!({"running":true,"headless":true,"playback":status["playback"]["status"]});
         }
+        let (downloads, analyses) = burrata_service::app_status::active_jobs(&self.ctx.store)
+            .map_err(CommandError::failed)?;
+        let playing = if summary {
+            status["playback"].as_str()
+        } else {
+            status["playback"]["status"].as_str()
+        }
+        .unwrap_or("idle")
+        .to_owned();
+        let info = crate::version::server_info();
+        burrata_service::app_status::add_build_and_busy(
+            &mut status,
+            &info.app_version,
+            &info.build_id,
+            burrata_service::app_status::is_busy(&playing, downloads, analyses),
+        );
         Ok(status)
     }
 

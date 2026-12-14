@@ -68,6 +68,67 @@ impl Client {
         })
     }
 
+    /// Sign in with a Jellyfin API key the server already holds, browsing as one of the server's
+    /// users: `user` by name, or the first administrator (else the first user) when none is named.
+    /// Returns the client and the name of the user it browses as.
+    pub async fn connect_with_api_key(
+        endpoint: &str,
+        api_key: &str,
+        user: Option<&str>,
+        device_id: &str,
+        app_version: &str,
+    ) -> Result<(Self, String), String> {
+        let endpoint = canonical_endpoint(endpoint).map_err(|_| "Enter a Jellyfin HTTPS URL or a private HTTP URL without credentials, query or fragment.")?;
+        let http = server_http(&endpoint).await.map_err(|_| UNREACHABLE)?;
+        let authorization = authorization(device_id, Some(api_key), app_version)?;
+        let users: Vec<KeyUser> = metadata(
+            http.get(format!("{endpoint}/Users"))
+                .header(AUTHORIZATION, authorization.clone()),
+        )
+        .await
+        .map_err(|_| "The Jellyfin server did not accept its API key.".to_owned())?;
+        let wanted = user.map(str::trim).filter(|name| !name.is_empty());
+        let chosen = match wanted {
+            Some(name) => users
+                .iter()
+                .find(|candidate| candidate.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("The Jellyfin server has no user named {name}."))?,
+            None => users
+                .iter()
+                .find(|candidate| {
+                    candidate
+                        .policy
+                        .as_ref()
+                        .is_some_and(|p| p.is_administrator)
+                })
+                .or_else(|| users.first())
+                .ok_or("The Jellyfin server has no users.")?,
+        };
+        let user_id = jellyfin_id(&chosen.id).ok_or(BAD_RESPONSE)?;
+        let server: PublicInfo = metadata(http.get(format!("{endpoint}/System/Info/Public")))
+            .await
+            .unwrap_or_default();
+        let account_identity = format!(
+            "{}:{user_id}",
+            server
+                .id
+                .as_deref()
+                .and_then(jellyfin_id)
+                .unwrap_or_default()
+        );
+        let name = canonical_username(&chosen.name).map_err(|_| BAD_RESPONSE)?;
+        Ok((
+            Self {
+                http,
+                endpoint,
+                user_id,
+                account_identity,
+                authorization,
+            },
+            name,
+        ))
+    }
+
     pub fn account_identity(&self) -> &str {
         &self.account_identity
     }
@@ -304,6 +365,27 @@ struct LoginResponse {
     user: LoginUser,
     access_token: String,
     server_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct KeyUser {
+    id: String,
+    name: String,
+    policy: Option<KeyUserPolicy>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct KeyUserPolicy {
+    #[serde(default)]
+    is_administrator: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct PublicInfo {
+    id: Option<String>,
 }
 
 #[derive(Deserialize)]

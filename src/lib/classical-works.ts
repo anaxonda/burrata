@@ -1,3 +1,4 @@
+import { compareTrackText } from "./track-sort";
 import type { Track } from "./types";
 
 type Metadata = Record<string, unknown>;
@@ -599,8 +600,8 @@ export function findClassicalWorks(tracks: Track[], query = ""): ClassicalWork[]
   return filterClassicalWorks(
     [...entries.values()].sort((a, b) => {
       const [aOrder, aNumber, aValue] = sortKey(a), [bOrder, bNumber, bValue] = sortKey(b);
-      return composerName(a).localeCompare(composerName(b)) || aOrder - bOrder || aNumber - bNumber
-        || aValue.localeCompare(bValue) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key);
+      return compareTrackText(composerName(a), composerName(b)) || aOrder - bOrder || aNumber - bNumber
+        || aValue.localeCompare(bValue) || compareTrackText(a.title, b.title) || a.key.localeCompare(b.key);
     }),
     query,
   );
@@ -637,7 +638,7 @@ export function classicalWorksByComposer(works: ClassicalWork[]): ComposerWorks[
       if (name.length > group.name.length) group.name = name;
     } else groups.set(key, { key, name: composerName(work), works: [work] });
   }
-  return [...groups.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name));
+  return [...groups.values()].sort((a, b) => Number(!a.key) - Number(!b.key) || compareTrackText(a.name, b.name));
 }
 
 /** Group a work's recordings by performance: the same album and the same performer set. */

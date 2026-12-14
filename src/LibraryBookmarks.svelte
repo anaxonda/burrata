@@ -1,4 +1,5 @@
 <script lang="ts">
+import { compareTrackText } from "./lib/track-sort";
   import { onMount } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import ListFilter from "./ListFilter.svelte";
@@ -54,8 +55,8 @@
     const rows = items.filter(item => matchesLibraryCopySource(item.track?.provider, entitySource) && (!source || item.track?.provider === source));
     const compare = (left: TrackBookmark, right: TrackBookmark) =>
       sort === "recent" ? recency(right).localeCompare(recency(left)) || left.positionSeconds - right.positionSeconds
-        : sort === "title" ? titleKey(left).localeCompare(titleKey(right)) || left.positionSeconds - right.positionSeconds
-          : left.positionSeconds - right.positionSeconds || titleKey(left).localeCompare(titleKey(right));
+        : sort === "title" ? compareTrackText(titleKey(left), titleKey(right)) || left.positionSeconds - right.positionSeconds
+          : left.positionSeconds - right.positionSeconds || compareTrackText(titleKey(left), titleKey(right));
     return [...rows].sort(compare);
   });
   // Groups follow the chosen order of their first bookmark; bookmarks within a track stay in position order.

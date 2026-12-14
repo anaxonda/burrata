@@ -373,6 +373,9 @@ fn artist_field(a: &Value) -> Result<ArtistRef, CommandError> {
 struct ViewArgs {
     view: String,
     collection_id: Option<String>,
+    /// With `limit` (or `offset`) the same ordered list is cut to one page.
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -483,6 +486,16 @@ pub(super) fn call<'a>(
                     .store
                     .list_tracks(view_name(&args.view), args.collection_id.as_deref())
                     .map_err(failed)?;
+                let tracks = if args.limit.is_some() || args.offset.is_some() {
+                    let limit = args.limit.unwrap_or(1000).clamp(1, 1000);
+                    tracks
+                        .into_iter()
+                        .skip(args.offset.unwrap_or(0))
+                        .take(limit)
+                        .collect()
+                } else {
+                    tracks
+                };
                 Ok(tracks_json(ctx, tracks))
             }
             "get_tracks" => {

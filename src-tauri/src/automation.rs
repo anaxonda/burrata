@@ -1539,6 +1539,21 @@ impl burrata_service::ServerLibraryHost for AutomationService {
         })
     }
 
+    fn connect_with_key<'a>(
+        &'a self,
+        provider: &'a str,
+        endpoint: &'a str,
+        user: Option<&'a str>,
+        api_key: String,
+    ) -> burrata_service::BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            self.media_servers()
+                .ok_or(SERVERS_NOT_READY)?
+                .connect_with_key(provider, endpoint, user, api_key)
+                .await
+        })
+    }
+
     fn disconnect<'a>(
         &'a self,
         provider: &'a str,
@@ -4987,22 +5002,27 @@ impl AutomationService {
                 }
             }
         });
+        let (downloads, analyses) =
+            burrata_service::app_status::active_jobs(&self.store).unwrap_or((0, 0));
+        let info = burrata_daemon::version::server_info();
+        let busy = burrata_service::app_status::is_busy(
+            state["status"].as_str().unwrap_or("idle"),
+            downloads,
+            analyses,
+        );
+        burrata_service::app_status::add_build_and_busy(
+            &mut status,
+            &info.app_version,
+            &info.build_id,
+            busy,
+        );
         status
     }
     fn status_summary(&self) -> Result<Value, ToolError> {
         let state = self.playback_tracking_snapshot();
         let accounts = self.state_with(|app| app.managed_provider_session.status());
-        let (downloads, analyses) = self.store.with_backup_connection(|connection| {
-            let downloads = connection.query_row(
-                "SELECT COUNT(*) FROM download_jobs WHERE state NOT IN ('completed','failed','interrupted','cancelled')",
-                [], |row| row.get::<_, u64>(0),
-            ).map_err(|error| error.to_string())?;
-            let analyses = connection.query_row(
-                "SELECT COUNT(DISTINCT asset_id) FROM asset_analyses WHERE status IN ('queued','running')",
-                [], |row| row.get::<_, u64>(0),
-            ).map_err(|error| error.to_string())?;
-            Ok((downloads, analyses))
-        }).map_err(ToolError::failed)?;
+        let (downloads, analyses) =
+            burrata_service::app_status::active_jobs(&self.store).map_err(ToolError::failed)?;
         let mut summary = compact_app_status(
             &state,
             accounts
@@ -5017,6 +5037,18 @@ impl AutomationService {
         if let Some(phases) = crate::startup_phases::snapshot() {
             summary["startupPhasesMs"] = json!(phases);
         }
+        let info = burrata_daemon::version::server_info();
+        let busy = burrata_service::app_status::is_busy(
+            summary["status"].as_str().unwrap_or("idle"),
+            downloads,
+            analyses,
+        );
+        burrata_service::app_status::add_build_and_busy(
+            &mut summary,
+            &info.app_version,
+            &info.build_id,
+            busy,
+        );
         Ok(summary)
     }
 

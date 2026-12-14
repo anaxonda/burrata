@@ -64,6 +64,30 @@
         "Αθήνα",
         "Αθηνα"
       ]
+    },
+    {
+      "input": [
+        "Zebra",
+        "(What's the Story) Morning Glory?",
+        "'Round Midnight",
+        "\"Heroes\"",
+        "¿Quién?",
+        "Apple",
+        "99 Problems",
+        "...Baby One More Time",
+        "Heroes Reborn"
+      ],
+      "expected": [
+        "99 Problems",
+        "Apple",
+        "...Baby One More Time",
+        "\"Heroes\"",
+        "Heroes Reborn",
+        "¿Quién?",
+        "'Round Midnight",
+        "(What's the Story) Morning Glory?",
+        "Zebra"
+      ]
     }
   ],
   "equalPairs": [
@@ -78,6 +102,10 @@
     [
       "Track 2",
       "Track 02"
+    ],
+    [
+      "\"Heroes\"",
+      "Heroes"
     ]
   ],
   "stableTies": [

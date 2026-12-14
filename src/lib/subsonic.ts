@@ -11,6 +11,10 @@ export type SubsonicStatus = {
   refreshAfterLogin?: boolean;
   snapshotStale?: boolean;
   warning?: string | null;
+  /** Jellyfin only: this server holds a Jellyfin API key that connect_jellyfin can use. */
+  serverKeyAvailable?: boolean;
+  /** Jellyfin only: the connection browses with the server's own key rather than a password. */
+  usesServerKey?: boolean;
 };
 
 export type SubsonicPage = { tracks: Track[]; total: number; snapshotId?: string | null };
