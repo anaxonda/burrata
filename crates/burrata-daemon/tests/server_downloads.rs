@@ -2,7 +2,7 @@
 //! serves searches and "downloads" generated audio into a temp folder; the
 //! credential store is in memory. Nothing touches real services, the real
 //! keyring or any user data.
-use burrata_core::models::Track;
+use burrata_core::models::{DownloadLayout, Track};
 use burrata_daemon::{service::PERMISSIONS_KEY, start, DaemonConfig, RunningDaemon};
 use burrata_providers::connections::{ConnectionSettings, ConnectionUpdate, CredentialStore};
 use futures_util::StreamExt;
@@ -212,6 +212,89 @@ async fn fake_slskd(
                     "remotePath": "Music", "files": 3, "directories": 1, "isExcluded": false}]}))
             })
             .put(|| async { axum::http::StatusCode::NO_CONTENT }),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (base, state, task)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+struct JellyfinCall {
+    method: String,
+    path: String,
+    body: Value,
+}
+
+#[cfg(target_os = "linux")]
+struct JellyfinState {
+    exact_path: PathBuf,
+    calls: Mutex<Vec<JellyfinCall>>,
+    item_lookups: AtomicUsize,
+}
+
+/// A Jellyfin connector fixture: exact-path update accepted, the first Items
+/// response names a different path, later ones the exact indexed library file.
+#[cfg(target_os = "linux")]
+async fn fake_jellyfin(
+    exact_path: &Path,
+) -> (String, Arc<JellyfinState>, tokio::task::JoinHandle<()>) {
+    use axum::{
+        extract::State,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+    let state = Arc::new(JellyfinState {
+        exact_path: exact_path.to_path_buf(),
+        calls: Mutex::new(Vec::new()),
+        item_lookups: AtomicUsize::new(0),
+    });
+    let app = Router::new()
+        .route(
+            "/Library/Media/Updated",
+            post(
+                |State(s): State<Arc<JellyfinState>>, Json(body): Json<Value>| async move {
+                    s.calls.lock().unwrap().push(JellyfinCall {
+                        method: "POST".into(),
+                        path: "/Library/Media/Updated".into(),
+                        body,
+                    });
+                    StatusCode::NO_CONTENT
+                },
+            ),
+        )
+        .route(
+            "/Library/Refresh",
+            post(|State(s): State<Arc<JellyfinState>>| async move {
+                s.calls.lock().unwrap().push(JellyfinCall {
+                    method: "POST".into(),
+                    path: "/Library/Refresh".into(),
+                    body: Value::Null,
+                });
+                StatusCode::NO_CONTENT
+            }),
+        )
+        .route(
+            "/Items",
+            get(|State(s): State<Arc<JellyfinState>>| async move {
+                let lookup = s.item_lookups.fetch_add(1, Ordering::SeqCst);
+                s.calls.lock().unwrap().push(JellyfinCall {
+                    method: "GET".into(),
+                    path: "/Items".into(),
+                    body: Value::Null,
+                });
+                let path = if lookup == 0 {
+                    s.exact_path.with_file_name("01 - Track One.wrong.wav")
+                } else {
+                    s.exact_path.clone()
+                };
+                Json(json!({"Items": [{"Name": "Track One", "Path": path}]}))
+            }),
         )
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -630,6 +713,213 @@ async fn single_track_search_pick_and_download() {
         assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 1);
         assert_eq!(h.slskd.deletes.load(Ordering::SeqCst), 0);
     }
+    h.finish().await;
+}
+
+/// Junco direct-library mode: a track submitted by a remote client is placed
+/// in the existing music root, Jellyfin confirms the exact indexed path, and
+/// Lidarr is not needed. The submitting client disconnects while the transfer
+/// is held.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_library_track_survives_client_disconnect_and_confirms_exact_jellyfin_path() {
+    const JELLYFIN_KEY: &str = "fake-jellyfin-key";
+    let h = Harness::start().await;
+    let track = h.save_track(1, TITLES[0]);
+    let music = std::fs::canonicalize(h.dir.path().join("music")).unwrap();
+    let music_text = music.to_string_lossy().into_owned();
+    let mut settings = h.store().settings().unwrap();
+    settings.music_directory = music_text.clone();
+    h.store().save_settings(&settings).unwrap();
+    let expected = burrata_providers::media::publication_directory(
+        &music,
+        &track,
+        DownloadLayout::LidarrJellyfin,
+        None,
+    )
+    .join(format!(
+        "{}.wav",
+        burrata_providers::media::direct_library_publication_stem(&track)
+    ));
+    let expected_text = expected.to_string_lossy().into_owned();
+    let (jellyfin_url, jellyfin, jellyfin_server) = fake_jellyfin(&expected).await;
+
+    // save_library_connectors legitimately returns the configured folder path,
+    // so call it without the harness's path-free result check.
+    let configured: Value = h
+        .client
+        .post(format!("{}/v1/call", h.base))
+        .bearer_auth(&h.daemon.tokens.full)
+        .json(&json!({
+            "name": "save_library_connectors",
+            "arguments": {
+                "settings": {
+                    "lidarr": {
+                        "enabled": false,
+                        "url": "",
+                        "importMode": "copy",
+                        "stagingFolder": ""
+                    },
+                    "jellyfin": {"enabled": true, "url": jellyfin_url},
+                    "extrasFolder": "",
+                    "directLibraryFolder": music_text,
+                    "jellyfinLibraryFolder": ""
+                },
+                "jellyfinApiKey": JELLYFIN_KEY
+            }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(configured["isError"], json!(true), "{configured}");
+
+    // Hold the remote transfer so the client can leave while the job is live.
+    h.slskd.mode.store(HOLD, Ordering::SeqCst);
+    let client = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+    let body: Value = client
+        .post(format!("{}/v1/call", h.base))
+        .bearer_auth(&h.daemon.tokens.full)
+        .json(&json!({
+            "name": "download_on_server",
+            "arguments": {"kind": "track", "trackId": track.id}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(body["isError"], json!(true), "{body}");
+    let started = body["structuredContent"]["result"].clone();
+    let operation_id = op_id(&started);
+    // No HTTP client remains for the rest of the test.
+    drop(client);
+
+    let until = tokio::time::Instant::now() + Duration::from_secs(20);
+    while h.slskd.holds.load(Ordering::SeqCst) == 0 {
+        assert!(
+            tokio::time::Instant::now() < until,
+            "the worker never polled the held transfer"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    h.slskd.mode.store(OK, Ordering::SeqCst);
+
+    let done = h
+        .wait_operation(&operation_id, &["completed", "partial", "failed"])
+        .await;
+    assert_eq!(done["state"], "completed", "{done}");
+    let job_id = done["tracks"][0]["jobId"]
+        .as_str()
+        .expect("the operation recorded its track job")
+        .to_owned();
+    let handoff = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Some(row) = h.store().download_import(&job_id).unwrap() {
+                if row["done"] == true {
+                    break row;
+                }
+                if let Some(attempt) = row["attempt"].as_str() {
+                    if let Ok(text) = h.store().download_handoff(attempt) {
+                        let manifest: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                        assert!(
+                            manifest["phase"] != "Failed"
+                                && manifest["result"]["status"] != "failed",
+                            "direct-library handoff failed: {manifest}"
+                        );
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("direct-library handoff did not finish");
+    let attempt = handoff["attempt"].as_str().unwrap();
+    let manifest: Value =
+        serde_json::from_str(&h.store().download_handoff(attempt).unwrap()).unwrap();
+    assert_eq!(manifest["phase"], "Completed", "{manifest}");
+    assert_eq!(manifest["result"]["status"], "available", "{manifest}");
+    assert_eq!(manifest["result"]["jellyfin"], "verified", "{manifest}");
+    assert_eq!(
+        manifest["files"][0]["confirmed"].as_str(),
+        Some(expected_text.as_str())
+    );
+    assert_eq!(
+        manifest["result"]["libraryPaths"],
+        json!([expected_text.clone()])
+    );
+
+    // The sanitized operation status exposes the handoff verdict, not paths.
+    let finished = h
+        .read_only(
+            "get_download_operation",
+            json!({"operationId": operation_id.clone()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        finished["tracks"][0]["importStatus"], "available",
+        "{finished}"
+    );
+    assert_eq!(finished["tracks"][0]["jellyfin"], "verified", "{finished}");
+    assert_eq!(finished["tracks"][0]["importDone"], true, "{finished}");
+
+    let calls = jellyfin.calls.lock().unwrap().clone();
+    let posts: Vec<_> = calls
+        .iter()
+        .filter(|call| call.method == "POST" && call.path == "/Library/Media/Updated")
+        .collect();
+    assert_eq!(posts.len(), 1, "{calls:?}");
+    assert_eq!(
+        posts[0].body["Updates"],
+        json!([{"Path": expected_text.clone(), "UpdateType": "Created"}])
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.path == "/Library/Refresh")
+            .count(),
+        0,
+        "exact path notification must not fall back to a full refresh: {calls:?}"
+    );
+    let items: Vec<_> = calls
+        .iter()
+        .filter(|call| call.method == "GET" && call.path == "/Items")
+        .collect();
+    assert_eq!(items.len(), 2, "{calls:?}");
+    let first_post = calls
+        .iter()
+        .position(|call| call.path == "/Library/Media/Updated")
+        .unwrap();
+    let first_get = calls.iter().position(|call| call.path == "/Items").unwrap();
+    assert!(first_post < first_get, "{calls:?}");
+
+    h.daemon.service.ctx.shutdown_workers().await;
+    let job = h.store().get_job(&job_id).unwrap();
+    assert_eq!(job.output_path.as_deref(), Some(expected_text.as_str()));
+    assert_eq!(h.music_names(), ["01 - Track One.wav"]);
+    let asset = h
+        .store()
+        .get_asset_by_path(&expected_text)
+        .unwrap()
+        .expect("the published file is registered");
+    assert_eq!(asset.path, expected_text);
+    assert_eq!(
+        burrata_core::safe_copy::digest(&expected).unwrap(),
+        asset.hash
+    );
+    assert!(h.store().pending_purges(None).unwrap().is_empty());
+    assert_eq!(h.slskd.enqueued.load(Ordering::SeqCst), 1);
+    assert_eq!(h.slskd.deletes.load(Ordering::SeqCst), 0);
+
+    jellyfin_server.abort();
     h.finish().await;
 }
 
