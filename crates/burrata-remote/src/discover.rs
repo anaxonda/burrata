@@ -513,6 +513,17 @@ pub fn default_bind() -> SocketAddr {
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT))
 }
 
+/// Where a host listens for pairing searches: `BURRATA_DISCOVERY_BIND` (`off` disables
+/// it, or an `ip:port`, `127.0.0.1:0` for an ephemeral port) or [`default_bind`].
+/// Tests use this so several daemons on one machine never fight over the port.
+pub fn configured_bind() -> Option<SocketAddr> {
+    match std::env::var("BURRATA_DISCOVERY_BIND") {
+        Ok(value) if value.eq_ignore_ascii_case("off") => None,
+        Ok(value) => Some(value.parse().unwrap_or_else(|_| default_bind())),
+        Err(_) => Some(default_bind()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

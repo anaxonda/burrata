@@ -24,6 +24,8 @@ async fn net(remote_manage: bool) -> Net {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.remote_manage = remote_manage;
     let daemon = start(config).await.unwrap();
     // The user's own manage switch is a separate, local gate.

@@ -676,10 +676,8 @@ impl Web {
                 fingerprint,
             })
         };
-        match burrata_remote::discover::Responder::spawn(
-            burrata_remote::discover::default_bind(),
-            offer,
-        ) {
+        let bind = burrata_remote::discover::configured_bind()?;
+        match burrata_remote::discover::Responder::spawn(bind, offer) {
             Ok(responder) => Some(responder),
             Err(error) => {
                 eprintln!("burrata: {error}");

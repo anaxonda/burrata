@@ -46,6 +46,8 @@ async fn node(name: &str, hub: bool) -> Node {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.credentials = Some(keyring.clone());
     config.sync_name = Some(name.into());
     config.sync_hub = Some(hub);

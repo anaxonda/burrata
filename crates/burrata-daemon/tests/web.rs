@@ -906,6 +906,8 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.tls_sans.push("share.example".into());
     config.chain.disable_tailscale = true;
     config.web_ui = Some(ui.path().to_path_buf());

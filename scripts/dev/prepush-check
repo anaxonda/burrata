@@ -1004,7 +1004,7 @@ def main(argv=None):
     else:
         crates = [c for c in crates if c != "burrata"]
     for crate in crates:
-        run_command(report, f"test {crate}", heavy + ["cargo", "test", "--locked", "-p", crate], root, test_timeout=args.test_timeout, **timeouts)
+        run_command(report, f"test {crate}", heavy + ["cargo", "test", "--locked", "--no-fail-fast", "-p", crate], root, test_timeout=args.test_timeout, **timeouts)
 
     if not args.quick and "burrata" not in crates:
         filters = set()

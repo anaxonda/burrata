@@ -18,6 +18,8 @@ async fn daemon(
     // the wildcard so the HTTPS listener exists.
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.tls_sans.push("share.example".into());
     config.chain = ChainConfig {
         disable_tailscale: true,
