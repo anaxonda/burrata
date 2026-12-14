@@ -18,6 +18,7 @@
  * `null` arguments are dropped before sending (a Tauri `Option` and an absent
  * JSON property mean the same).
  */
+import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { PARITY_COMMAND_TOOLS, PARITY_EMPTY_RESULTS, PARITY_LOCAL_COMMANDS } from "./http-commands-parity";
 
 export interface ToolMapping {
@@ -227,7 +228,8 @@ export function toolFor(command: string): ToolMapping | undefined {
 }
 
 export function supportsOnWeb(command: string): boolean {
-  return toolFor(command) !== undefined || WEB_LOCAL_COMMANDS.includes(command) || Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command);
+  // A shared tool with no desktop command of its own is the tool of that name on the web too.
+  return toolFor(command) !== undefined || SHARED_ONLY_TOOLS.has(command) || WEB_LOCAL_COMMANDS.includes(command) || Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command);
 }
 
 /** Core-subset commands that still lack a registry tool. */
