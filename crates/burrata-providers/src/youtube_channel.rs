@@ -274,12 +274,27 @@ fn parse_root(
         return Err("yt-dlp returned too many YouTube channel entries".into());
     }
     let has_more = entries.len() > limit;
+    // One malformed entry (a bad id or title, another channel's video) is skipped and counted; it must not
+    // make the whole page fail.
+    let mut skipped = 0usize;
     let tracks = entries
         .iter()
         .take(limit)
         .enumerate()
-        .map(|(index, entry)| parse_entry(entry, channel_id, &title, offset + index + 1))
-        .collect::<Result<Vec<_>, _>>()?;
+        .filter_map(|(index, entry)| {
+            match parse_entry(entry, channel_id, &title, offset + index + 1) {
+                Ok(track) => Some(track),
+                Err(_) => {
+                    skipped += 1;
+                    None
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    // A page where every entry is unreadable is bad provider output, not a channel with a few odd videos.
+    if tracks.is_empty() && skipped > 0 {
+        return Err("YouTube returned channel entries that could not be read".into());
+    }
     let next_cursor = if has_more {
         Some(encode_cursor(
             channel_id,
@@ -298,7 +313,15 @@ fn parse_root(
         tracks,
         complete: !has_more,
         next_cursor,
-        warnings: Vec::new(),
+        warnings: if skipped == 0 {
+            Vec::new()
+        } else {
+            vec![format!(
+                "{skipped} {} could not be read and {} left out",
+                if skipped == 1 { "video" } else { "videos" },
+                if skipped == 1 { "was" } else { "were" }
+            )]
+        },
     })
 }
 
@@ -336,13 +359,10 @@ fn parse_entry(
     let upcoming = entry["live_status"].as_str() == Some("is_upcoming");
     let duration = match entry.get("duration") {
         None | Some(Value::Null) => None,
-        Some(value) => {
-            let seconds = value
-                .as_f64()
-                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0 && *seconds <= 86_400.0)
-                .ok_or("YouTube channel entry has an invalid duration")?;
-            (seconds > 0.0).then_some(seconds)
-        }
+        // A duration that is not a number, or is outside 0..=24 h (a stream archive), is unknown, not an error.
+        Some(value) => value
+            .as_f64()
+            .filter(|seconds| seconds.is_finite() && *seconds > 0.0 && *seconds <= 86_400.0),
     };
     // Derive the artwork URL from the already-validated video ID. This avoids
     // trusting arbitrary thumbnail URLs from provider metadata while ensuring
@@ -525,6 +545,53 @@ mod tests {
         assert_eq!(track.provenance["uploaderName"], "MAJ");
         assert_eq!(track.provenance["sourceKind"], "youtubeChannelUpload");
         assert!(page.complete && page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn an_odd_duration_is_unknown_and_one_bad_entry_does_not_fail_the_page() {
+        let owner = normalize_owner("UC8TZwtZ17WKFJSmwTZQpBTA").unwrap();
+        let entries = json!([
+            {"id":"aaaaaaaaaaa","title":"Normal","duration":300},
+            // A stream archive longer than 24 hours, a string, a negative number and an object: all unknown.
+            {"id":"bbbbbbbbbbb","title":"Long archive","duration":100000},
+            {"id":"ccccccccccc","title":"Text duration","duration":"1:02:03"},
+            {"id":"ddddddddddd","title":"Negative","duration":-5},
+            {"id":"eeeeeeeeeee","title":"Object","duration":{"a":1}},
+            // Bad entries are skipped: a short id, an empty title, another channel's video.
+            {"id":"short","title":"Bad id","duration":10},
+            {"id":"fffffffffff","title":"  ","duration":10},
+            {"id":"ggggggggggg","title":"Elsewhere","channel_id":"UCQRinDihvyVgXhh2lqICsPw"},
+            {"id":"hhhhhhhhhhh","title":"Last good","duration":61}
+        ]);
+        let page = parse_root(
+            &root(entries),
+            &owner,
+            Some("UC8TZwtZ17WKFJSmwTZQpBTA"),
+            0,
+            25,
+        )
+        .unwrap();
+        let shown: Vec<(&str, Option<f64>)> = page
+            .tracks
+            .iter()
+            .map(|t| (t.title.as_str(), t.duration_seconds))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Normal", Some(300.0)),
+                ("Long archive", None),
+                ("Text duration", None),
+                ("Negative", None),
+                ("Object", None),
+                ("Last good", Some(61.0)),
+            ]
+        );
+        assert_eq!(
+            page.warnings,
+            ["3 videos could not be read and were left out"]
+        );
+        assert!(page.complete);
     }
 
     #[test]
