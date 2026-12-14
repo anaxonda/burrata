@@ -344,6 +344,12 @@ pub fn gate(
             Err(denied("Guests may not add to the host's queue"))
         };
     }
+    if name == "playback_command"
+        && (args["command"]["action"] == "resolve_artist_library"
+            || args["command"]["fromView"]["view"] == "artistLibrary")
+    {
+        return Err(denied("Guests may not browse the host's artist library"));
+    }
     if FULL_PLAYBACK_TOOLS.contains(&name) {
         return if perms.playback == PlaybackAccess::Full {
             Ok(())
@@ -543,6 +549,15 @@ mod tests {
             ok(&p, "playback_command", json!({"command":{}}))
                 && ok(&p, "pause_playback", json!({}))
         );
+        for action in ["play", "resolve_artist_library"] {
+            assert!(!ok(
+                &p,
+                "playback_command",
+                json!({
+                    "command":{"action":action,"fromView":{"view":"artistLibrary"}}
+                })
+            ));
+        }
     }
 
     #[test]

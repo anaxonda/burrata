@@ -138,6 +138,27 @@ fn keeper_account(status: &Value, provider: &str, error: Option<&str>) -> Value 
     })
 }
 
+pub(crate) fn artist_library_tracks(
+    store: &burrata_store::storage::Store,
+    a: &Value,
+    page: Option<(usize, usize)>,
+) -> Result<(Vec<Track>, usize, std::collections::BTreeMap<String, bool>), CommandError> {
+    let names = string_array(a, "names", MAX_ROWS)?;
+    store
+        .list_artist_library_tracks(
+            &names,
+            page,
+            optional_str_arg(a, "query", 500)?.as_deref(),
+            optional_str_arg(a, "sortField", 40)?.as_deref(),
+            optional_str_arg(a, "direction", 10)?.as_deref(),
+            crate::args::optional_u32_arg(a, "minDurationSeconds")?,
+            crate::args::optional_u32_arg(a, "maxDurationSeconds")?,
+            optional_str_arg(a, "availability", 20)?.as_deref(),
+            optional_str_arg(a, "provider", 80)?.as_deref(),
+        )
+        .map_err(failed)
+}
+
 async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandError> {
     match name {
         "match_artist_playback_sources" => {
@@ -149,20 +170,19 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             Ok(json!(matches))
         }
         "list_artist_local_assets_page" => {
-            let names = string_array(&a, "names", MAX_ROWS)?;
             let limit = usize_arg(&a, "limit", MAX_ROWS)?.unwrap_or(50);
             let offset = usize_arg(&a, "offset", 1_000_000)?.unwrap_or(0);
-            let query = optional_str_arg(&a, "query", 500)?;
-            let sort_field = optional_str_arg(&a, "sortField", 40)?;
-            let direction = optional_str_arg(&a, "direction", 10)?;
-            let availability = optional_str_arg(&a, "availability", 20)?;
-            let provider = optional_str_arg(&a, "provider", 80)?;
             let scope = optional_str_arg(&a, "scope", 10)?.unwrap_or_else(|| "local".into());
-            let min = crate::args::optional_u32_arg(&a, "minDurationSeconds")?;
-            let max = crate::args::optional_u32_arg(&a, "maxDurationSeconds")?;
             let store = ctx.store.clone();
             match scope.as_str() {
                 "local" => {
+                    let names = string_array(&a, "names", MAX_ROWS)?;
+                    let query = optional_str_arg(&a, "query", 500)?;
+                    let sort_field = optional_str_arg(&a, "sortField", 40)?;
+                    let direction = optional_str_arg(&a, "direction", 10)?;
+                    let availability = optional_str_arg(&a, "availability", 20)?;
+                    let min = crate::args::optional_u32_arg(&a, "minDurationSeconds")?;
+                    let max = crate::args::optional_u32_arg(&a, "maxDurationSeconds")?;
                     let (items, total, sort_availability) = blocking(move || {
                         store.list_artist_local_assets_page(
                             &names,
@@ -182,27 +202,18 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
                     )
                 }
                 "library" => {
-                    let (items, total, sort_availability) = blocking(move || {
-                        store.list_artist_library_tracks_page(
-                            &names,
-                            limit,
-                            offset,
-                            query.as_deref(),
-                            sort_field.as_deref(),
-                            direction.as_deref(),
-                            min,
-                            max,
-                            availability.as_deref(),
-                            provider.as_deref(),
-                        )
-                    })
-                    .await?;
+                    let (items, total, sort_availability) =
+                        tokio::task::spawn_blocking(move || {
+                            artist_library_tracks(&store, &a, Some((limit, offset)))
+                        })
+                        .await
+                        .map_err(failed)??;
                     let items: Vec<Value> = items
                         .into_iter()
                         .map(|track| json!({"track": track}))
                         .collect();
                     Ok(
-                        json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability}),
+                        json!({"items": items, "total": total, "limit": limit.clamp(1, 200), "offset": offset, "sortAvailability": sort_availability, "playFromView": true}),
                     )
                 }
                 _ => Err(CommandError::invalid_argument(

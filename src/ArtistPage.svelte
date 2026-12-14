@@ -79,7 +79,7 @@ import { compareTrackText } from "./lib/track-sort";
     onScroll,
     localTracks,
     libraryServers = { jellyfin: false, subsonic: false },
-    onLoadLocalAssetsPage,
+    onLoadLocalAssetsPage, onPlayLocalView,
     searchArtists,
     getArtistProfile, prepareArtistProfileTopTracks,
     onCancelBandcampReads,
@@ -875,19 +875,23 @@ import { compareTrackText } from "./lib/track-sort";
   const currentTopTrackIndex = $derived(currentAlbumIndex(playingTrack, topTracks));
   const visibleTopTracks = $derived(visibleTopTrackOccurrences.map(row => row.track));
 
-  async function loadLocalArtistPage(append = false) {
-    if (!selectedArtist || !onLoadLocalAssetsPage || localArtistLoading) return;
-    const generation = ++localArtistRequestGeneration;
-    const artistKey = `${selectedArtist.artist.provider}:${selectedArtist.artist.id}`;
-    const offset = append ? localArtistTracks.length : 0;
+  function localArtistPageRequest(offset: number): ArtistLocalAssetsPageRequest {
     const minimum = parseDurationBound(localArtistMinDuration), maximum = parseDurationBound(localArtistMaxDuration);
-    const request: ArtistLocalAssetsPageRequest = {
+    return {
       names: localArtistNames(), limit: 200, offset, query: localArtistQuery,
       sortField: localArtistSort, direction: localArtistDirection, availability: localArtistAvailability,
       provider: normalizeLibraryTrackProviderFilter(localArtistSource),
       ...(minimum === null ? {} : { minDurationSeconds: minimum }),
       ...(maximum === null ? {} : { maxDurationSeconds: maximum }),
     };
+  }
+
+  async function loadLocalArtistPage(append = false) {
+    if (!selectedArtist || !onLoadLocalAssetsPage || localArtistLoading) return;
+    const generation = ++localArtistRequestGeneration;
+    const artistKey = `${selectedArtist.artist.provider}:${selectedArtist.artist.id}`;
+    const offset = append ? localArtistTracks.length : 0;
+    const request = localArtistPageRequest(offset);
     localArtistLoading = true; localArtistError = "";
     try {
       const page: ArtistLocalAssetsPage = await onLoadLocalAssetsPage(request);
@@ -1713,6 +1717,8 @@ import { compareTrackText } from "./lib/track-sort";
   let loadingArtistPlayback = $state(false);
   async function playArtist(shuffle: boolean) {
     if (!selectedArtist || loadingArtistPlayback) return;
+    if (section === "local" && visibleLocalArtistTracks[0]
+      && onPlayLocalView?.(visibleLocalArtistTracks[0], localArtistPageRequest(0), shuffle)) return;
     const generation = requestGeneration;
     const queue = [...artistPlayback];
     // An artist opened directly on Discography may not have any top tracks.
@@ -2586,7 +2592,9 @@ import { compareTrackText } from "./lib/track-sort";
         {#if localArtistError}<p class="notice error" role="alert">This artist's library tracks are unavailable.</p>{/if}
         {#if localArtistLoading}<p class="muted" role="status">Loading this artist's tracks…</p>{/if}
       {/if}
-      <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleLocalArtistTracks} isCurrentRow={playingTrack ? (_, index) => visibleLocalArtistOccurrences[index]?.sourceIndex === currentLocalArtistIndex : undefined} selectionContext={`artist-local:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${onLoadLocalAssetsPage ? "paged" : "fallback"}`} selectionKeys={visibleLocalArtistOccurrences.map(row => String(row.sourceIndex))} selectionTracks={onLoadLocalAssetsPage ? localArtistTracks : localTracks} selectionTrackKeys={(onLoadLocalAssetsPage ? localArtistTracks : localTracks).map((_, index) => String(index))} listLabel="Local artist recordings" meta={track => libraryOriginLabel(track.provider)} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
+      <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleLocalArtistTracks} isCurrentRow={playingTrack ? (_, index) => visibleLocalArtistOccurrences[index]?.sourceIndex === currentLocalArtistIndex : undefined} selectionContext={`artist-local:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${onLoadLocalAssetsPage ? "paged" : "fallback"}`} selectionKeys={visibleLocalArtistOccurrences.map(row => String(row.sourceIndex))} selectionTracks={onLoadLocalAssetsPage ? localArtistTracks : localTracks} selectionTrackKeys={(onLoadLocalAssetsPage ? localArtistTracks : localTracks).map((_, index) => String(index))} listLabel="Local artist recordings" meta={track => libraryOriginLabel(track.provider)} onPlay={(track, displayed, index) => {
+        if (!onPlayLocalView?.(track, localArtistPageRequest(0), false)) return onPlayTrack?.(track, displayed, index);
+      }} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if onLoadLocalAssetsPage && localArtistTracks.length < localArtistTotal}<button class="secondary" use:autoPage={{key:`${selectedArtist?.artist.id}:${localArtistTracks.length}`,enabled:!localArtistLoading,onMore:()=>loadLocalArtistPage(true)}} disabled={localArtistLoading} onclick={() => void loadLocalArtistPage(true)}>Load more tracks</button>{/if}
       {#if !visibleLocalArtistTracks.length && !localArtistLoading}<p class="muted">None of this artist's tracks are in your library yet.</p>{/if}
     {/if}

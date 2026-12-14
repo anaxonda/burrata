@@ -1120,6 +1120,18 @@ pub(super) fn call<'a>(
                     .cloned()
                     .filter(Value::is_object)
                     .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                if command["action"] == "resolve_artist_library" {
+                    if command["fromView"]["view"] != "artistLibrary" {
+                        return Err(CommandError::invalid_argument(
+                            "An artist library view is required",
+                        ));
+                    }
+                    crate::play_view::expand_for_play(ctx, &mut command).await?;
+                    let mut result =
+                        json!({"tracks": command["tracks"], "index": command["index"]});
+                    strip_native_playback_fields(&mut result);
+                    return Ok(result);
+                }
                 crate::play_view::expand_for_play(ctx, &mut command).await?;
                 resolve_queue_sources(&ctx.store, &mut command);
                 let result = native(ctx)?.execute(command).await.map_err(failed)?;

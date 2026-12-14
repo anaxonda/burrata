@@ -126,6 +126,20 @@ describe("HttpTransport.call", () => {
 });
 
 describe("HttpTransport browser playback", () => {
+  it("lets the host build the artist library queue for browser audio", async () => {
+    const tracks = [{ id: "t1" }, { id: "t2" }];
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ tracks, index: 1 })));
+    const http = new HttpTransport({ fetch: fetchMock });
+    const command = vi.fn(async () => undefined);
+    http.setPlayback({ command } as never);
+    const fromView = { view: "artistLibrary", names: ["A"], startTrackId: "t2" };
+    await http.call("playback_command", { command: { action: "play", tracks: [tracks[1]], index: 0, fromView } });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      name: "playback_command", arguments: { command: { action: "resolve_artist_library", fromView } },
+    });
+    expect(command).toHaveBeenCalledWith({ action: "play", tracks, index: 1 });
+  });
+
   it("answers player commands and native events from the browser player, not the server", async () => {
     const fetchMock = vi.fn();
     const http = new HttpTransport({ fetch: fetchMock });

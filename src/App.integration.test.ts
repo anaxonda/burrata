@@ -811,7 +811,7 @@ beforeEach(() => {
       case "list_artist_local_assets_page": {
         if (unsupportedArtistCommands) throw new Error("unknown Tauri command list_artist_local_assets_page");
         if (artistCommandFailure) throw new Error(artistCommandFailure);
-        return { items: savedAssets, total: savedAssets.length, limit: args?.limit ?? 200, offset: args?.offset ?? 0, sortAvailability: { title: true, sourceOrder: true } };
+        return { items: savedAssets, total: savedAssets.length, limit: args?.limit ?? 200, offset: args?.offset ?? 0, sortAvailability: { title: true, sourceOrder: true }, playFromView: true };
       }
       case "match_artist_playback_sources": {
         if (unsupportedArtistCommands) throw new Error("unknown Tauri command match_artist_playback_sources");
@@ -8602,7 +8602,16 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("list_artist_local_assets_page", {
       names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all", scope: "library", provider: "all",
     });
-    expect(document.querySelector("[aria-label=\"Local artist recordings\"]")?.textContent).toContain("Saved Recording");
+    const artistTracks = document.querySelector('[aria-label="Local artist recordings"]')!;
+    expect(artistTracks.textContent).toContain("Saved Recording");
+    artistTracks.querySelector<HTMLButtonElement>('[aria-label="Play Saved Recording"]')!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({
+      action: "play",
+      tracks: [expect.objectContaining({ id: savedTrack.id })],
+      fromView: expect.objectContaining({ view: "artistLibrary", names: ["Visible Artist"],
+        sortField: "sourceOrder", direction: "asc", provider: "all", startTrackId: savedTrack.id }),
+    }) });
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
   });
 

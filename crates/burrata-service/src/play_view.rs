@@ -196,6 +196,28 @@ fn shuffle<T>(rows: &mut Vec<T>) {
     rows.extend(keyed.into_iter().map(|(_, row)| row));
 }
 
+fn expand_artist_library(store: &Store, command: &mut Value) -> Result<(), CommandError> {
+    let view = command
+        .as_object_mut()
+        .and_then(|object| object.remove("fromView"))
+        .unwrap_or(Value::Null);
+    let (mut tracks, _, _) = crate::handlers::ui_gaps::artist_library_tracks(store, &view, None)?;
+    if view["shuffle"] == true {
+        shuffle(&mut tracks);
+    }
+    let index = match view["startTrackId"].as_str() {
+        Some(id) => tracks.iter().position(|track| track.id == id),
+        None if !tracks.is_empty() => Some(0),
+        None => None,
+    }
+    .ok_or_else(|| {
+        CommandError::new(ErrorCode::NotFound, "That track is no longer in this list.")
+    })?;
+    command["tracks"] = json!(tracks);
+    command["index"] = json!(index);
+    Ok(())
+}
+
 /// `expand_play_from_view` for a host with a service context: also gives each radio-identified song in
 /// the queue its catalog recording first (the same step the UI applies to a list it sends itself).
 pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<(), CommandError> {
@@ -203,6 +225,16 @@ pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<()
     let kind = command["fromView"]["view"].as_str().map(str::to_owned);
     match kind.as_deref() {
         Some("history" | "folder") => expand_service_view(ctx, command).await?,
+        Some("artistLibrary") => {
+            let store = ctx.store.clone();
+            let mut playback = std::mem::take(command);
+            *command = tokio::task::spawn_blocking(move || {
+                expand_artist_library(&store, &mut playback)?;
+                Ok::<_, CommandError>(playback)
+            })
+            .await
+            .map_err(|error| CommandError::failed(error.to_string()))??;
+        }
         _ => expand_play_from_view(&ctx.store, command)?,
     }
     if !expanded {
@@ -280,6 +312,32 @@ mod tests {
             "view":"library","sortField":"title","direction":"desc","startTrackId":"catalog:t02300"}});
         expand_play_from_view(&store, &mut descending).unwrap();
         assert_eq!(descending["index"], 199);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn artist_library_play_uses_the_full_filtered_order() {
+        let (store, dir) = store_with(225);
+        store
+            .save_track(&Track {
+                id: "catalog:other".into(),
+                provider: "catalog".into(),
+                provider_id: "other".into(),
+                title: "Song 99999".into(),
+                artist: "Other Artist".into(),
+                ..Track::default()
+            })
+            .unwrap();
+        let mut command = json!({"action": "play", "fromView": {
+            "view": "artistLibrary", "names": ["Artist"], "query": "Song 00",
+            "sortField": "title", "direction": "desc", "startTrackId": "catalog:t00003"
+        }});
+        expand_artist_library(&store, &mut command).unwrap();
+        let tracks = command["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 225);
+        assert_eq!(tracks[0]["id"], "catalog:t00224");
+        assert_eq!(command["index"], 221);
+        assert_eq!(tracks[221]["id"], "catalog:t00003");
         let _ = std::fs::remove_dir_all(dir);
     }
 

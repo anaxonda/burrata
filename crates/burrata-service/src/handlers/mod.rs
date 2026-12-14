@@ -53,7 +53,7 @@ mod settings;
 mod slskd_admin;
 mod speakers;
 mod ui;
-mod ui_gaps;
+pub(crate) mod ui_gaps;
 mod watches;
 mod webui;
 mod youtube_support;

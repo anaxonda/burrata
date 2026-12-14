@@ -3353,19 +3353,38 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       sortAvailability: trackSortAvailability(filtered),
     };
   }
+  let artistLibraryPlayFromView = false;
+  function artistLibraryPageArguments(request: ArtistLocalAssetsPageRequest) {
+    return {
+      names: request.names.slice(0, 200),
+      query: request.query, sortField: request.sortField, direction: request.direction,
+      minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds,
+      availability: request.availability, provider: request.provider,
+    };
+  }
   async function getArtistLocalAssetsPage(request: ArtistLocalAssetsPageRequest): Promise<ArtistLocalAssetsPage> {
     try {
-      const page = await call<{ items: LocalAsset[]; total: number; limit: number; offset: number; sortAvailability?: ArtistLocalAssetsPage["sortAvailability"] }>("list_artist_local_assets_page", {
-        names: request.names.slice(0, 200), limit: Math.min(200, Math.max(1, request.limit)), offset: Math.max(0, request.offset),
-        query: request.query, sortField: request.sortField, direction: request.direction,
-        minDurationSeconds: request.minDurationSeconds, maxDurationSeconds: request.maxDurationSeconds, availability: request.availability,
-        scope: "library", provider: request.provider,
+      const page = await call<{ items: LocalAsset[]; total: number; limit: number; offset: number; sortAvailability?: ArtistLocalAssetsPage["sortAvailability"]; playFromView?: boolean }>("list_artist_local_assets_page", {
+        ...artistLibraryPageArguments(request), limit: Math.min(200, Math.max(1, request.limit)),
+        offset: Math.max(0, request.offset), scope: "library",
       });
+      artistLibraryPlayFromView = page.playFromView === true;
       return { ...page, items: page.items.map(asset => asset.track) };
     } catch (failure) {
       if (!isUnknownArtistCommand(failure, "list_artist_local_assets_page")) throw failure;
+      artistLibraryPlayFromView = false;
       return getLegacyArtistLocalAssetsPage(request);
     }
+  }
+  function playArtistLibraryView(track: Track, request: ArtistLocalAssetsPageRequest, shuffle: boolean) {
+    if (!artistLibraryPlayFromView) return false;
+    playViewOverride = {
+      ...artistLibraryPageArguments(request), view: "artistLibrary",
+      ...(shuffle ? { shuffle: true } : { startTrackId: track.id }),
+    };
+    selected = track;
+    void startPreview(track, false, false, [track], 0);
+    return true;
   }
   function artistPlaybackMatchKey(track: Track): string {
     return [track.provider, track.providerId ?? "", normalizeArtistLookup(track.artist), normalizeArtistLookup(track.title), normalizeArtistLookup(track.version ?? ""),
@@ -5781,7 +5800,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (typeof expectedEntryId !== "string" || !expectedEntryId || entryIds.filter(id => id === expectedEntryId).length !== 1) return null;
     return {expectedQueueRevision:snapshot.queueRevision!, expectedEntryId};
   }
-  /** A host-listed view (a folder) the next start plays from, set by the caller just before startPreview. */
+  /** A host-listed view the caller passes to the next startPreview. */
   let playViewOverride: PlayFromView | null = null;
   async function startPreviewInner(t: Track, fromQueue = false, automaticContinuation = false, displayedTracks?: Track[], displayedIndex?: number, failedSkips = 0, automationRequestId: string | null = null,trace?:PlaybackOperationTrace,resumeSavedPosition = false, failedQueueRun?: FailedQueueRun,loudnessAlbumResource: LoudnessResourceIdentity | null = null,advanceResumeFailure = false, intentSequence = playbackLoadSequence) {
     if (intentSequence !== playbackLoadSequence) return;
@@ -5809,11 +5828,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
       // owns restoration of paused playback, including its saved playhead.
-      if (canSelectFromNativeQueue) {
+      if (canSelectFromNativeQueue && playView?.view !== "artistLibrary") {
         const occurrence = nativeQueueSelectIdentity(index, list);
         if (!occurrence) { error = "The playback queue identity is unavailable. Refresh the queue and try again."; return; }
         await nativeCommand({action:"select",index,...occurrence,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,...trace});
-      } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:playView!} : {}),candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
+      } else await nativeCommand({action:"play",tracks:fromViewPlay ? [t] : list.length ? list : [t],index:fromViewPlay ? 0 : index >= 0 ? index : 0,...(fromViewPlay ? {fromView:playView!} : {}),candidate:playView?.view === "artistLibrary" ? undefined : candidate,position:0,loudnessAlbumResource,trackSelection: !automaticContinuation && !automationRequestId,contextName:automationRequestId ? sharedTrackContextName(list) : playbackContextNameFor(displayedTracks ?? list),...(automationRequestId || fromQueue ? {} : playlistQueueSource(list)),...trace});
       return;
 
   }
@@ -10404,7 +10423,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onScroll: (position: number) => artistScroll = position,
     onSectionChange: (section: string) => { if (artistSection !== section) { rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); } artistSection = section as typeof artistSection; },
     onArtistSelected: (artist: ArtistRef | null, name?: string, recordRoute = true) => { if (activeArtistRef?.id === artist?.id && activeArtistRef?.provider === artist?.provider) { if (name && !activeArtistName) activeArtistName = name; return; } if (recordRoute) rememberRoute(); if (!restoringRoute) restoreArtistScroll(0); activeArtistRef = artist; linkedArtistRefs = []; activeArtistName = name ?? ""; },
-    localTracks: [], libraryServers, onLoadLocalAssetsPage: getArtistLocalAssetsPage,
+    localTracks: [], libraryServers, onLoadLocalAssetsPage: getArtistLocalAssetsPage, onPlayLocalView: playArtistLibraryView,
     searchArtists, getArtistProfile: getArtistPageProfile, prepareArtistProfileTopTracks, getArtistReleases, getReleaseEditions, getReleaseTracks, getArtistTracks, getArtistTopTracks,
     onCancelBandcampReads: () => bandcampArtistReads.cancelAll(),
     albumPlaybackSourceOrder: [

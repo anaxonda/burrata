@@ -254,6 +254,7 @@ export interface ArtistPageProps {
   libraryServers?: { jellyfin: boolean; subsonic: boolean };
   localTracks: Track[];
   onLoadLocalAssetsPage?: (request: ArtistLocalAssetsPageRequest) => Promise<ArtistLocalAssetsPage>;
+  onPlayLocalView?: (track: Track, request: ArtistLocalAssetsPageRequest, shuffle: boolean) => boolean;
   searchArtists: (query: string, page: number) => Promise<ArtistSearchPage>;
   getArtistProfile: (artist: ArtistRef) => Promise<ArtistProfile>;
   prepareArtistProfileTopTracks?: (profile: ArtistProfile) => Promise<Track[]>;

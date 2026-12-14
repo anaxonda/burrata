@@ -1,7 +1,9 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
 import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
+import type { NativeCommand } from "./native-playback";
 import type { PlaybackBackend } from "./playback-backend";
+import type { Track } from "./types";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
 
 /** Header every browser POST carries; a cross-site form cannot set it. */
@@ -171,7 +173,17 @@ export class HttpTransport implements Transport {
     const local = await this.callInBrowser(command, args);
     if (local.handled) return local.value as T;
     if (this.playback) {
-      if (command === "playback_command") return (await this.playback.command(args.command as never)) as T;
+      if (command === "playback_command") {
+        let playback = args.command as NativeCommand;
+        if (!this.playback.usesDaemonPlayback && playback.action === "play" && playback.fromView?.view === "artistLibrary") {
+          const { fromView, ...localPlayback } = playback;
+          const resolved = await this.invoke<{ tracks: Track[]; index: number }>("playback_command", {
+            command: { action: "resolve_artist_library", fromView },
+          });
+          playback = { ...localPlayback, ...resolved };
+        }
+        return (await this.playback.command(playback)) as T;
+      }
       if (command === "get_playback_snapshot") return this.playback.snapshot() as T;
       if (command === "get_live_playback_estimates") return null as T;
     }

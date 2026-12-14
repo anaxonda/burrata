@@ -8891,11 +8891,10 @@ impl Store {
     /// candidates come from the ordinary library listing (so `provider` is the
     /// same source filter as Library -> Tracks) and are then filtered, sorted and
     /// paged here.
-    pub fn list_artist_library_tracks_page(
+    pub fn list_artist_library_tracks(
         &self,
         names: &[String],
-        limit: usize,
-        offset: usize,
+        page: Option<(usize, usize)>,
         query: Option<&str>,
         sort_field: Option<&str>,
         direction: Option<&str>,
@@ -9031,12 +9030,14 @@ impl Store {
             });
         }
         let total = matches.len();
-        let page = matches
-            .into_iter()
-            .skip(offset)
-            .take(limit.clamp(1, 200))
-            .collect();
-        Ok((page, total, sort_availability))
+        if let Some((limit, offset)) = page {
+            matches = matches
+                .into_iter()
+                .skip(offset)
+                .take(limit.clamp(1, 200))
+                .collect();
+        }
+        Ok((matches, total, sort_availability))
     }
 
     /// Resolve only the exact source tracks requested, preserving unique local-match semantics.
