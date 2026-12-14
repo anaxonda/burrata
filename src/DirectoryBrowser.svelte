@@ -248,32 +248,33 @@
   let androidImportNote = $state("");
   const canAddByPath = $derived(!supports("choose_directory_browser_root") && supports("add_directory_browser_root"));
 
-  type ImportSeal = { relativePath: string; sizeBytes: string; modifiedNs: string | null; fileIdentity: string };
-  let importPreview = $state<{ rootId: string; seals: ImportSeal[]; tracks: Track[] } | null>(null);
-  let importBusy = $state(false);
-  let importMessage = $state("");
-  async function previewImport() {
-    if (importBusy || !selectedRootId) return;
-    importBusy = true; importMessage = ""; importPreview = null;
+  // Folders index themselves into the library: a pass starts when a folder is added and when it is opened
+  // (a cheap diff), and this line only reports it. There is no import step and no button.
+  type FolderIndexStatus = { rootId: string; state: string; total: number; done: number; added: number; failed: number; missing: number };
+  let indexStatus = $state<FolderIndexStatus | null>(null);
+  let indexRoot = "";
+  let indexTimer: ReturnType<typeof setTimeout> | null = null;
+  async function pollIndex(rootId: string) {
+    if (destroyed || indexRoot !== rootId) return;
     try {
-      const preview = await call<{ rootId: string; seals: ImportSeal[]; tracks: Track[] }>("preview_local_folder_import", { rootId: selectedRootId, relativePath: selectedRelativePath });
-      if (destroyed) return;
-      if (!preview.seals.length) importMessage = "No supported audio files were found in this folder.";
-      else importPreview = preview;
-    } catch (cause) { importMessage = String(cause); } finally { importBusy = false; }
+      const result = await call<{ items: FolderIndexStatus[] }>("get_folder_index_status", { rootId });
+      if (destroyed || indexRoot !== rootId) return;
+      indexStatus = result.items?.[0] ?? null;
+      if (indexStatus?.state === "indexing") indexTimer = setTimeout(() => void pollIndex(rootId), 1500);
+    } catch { indexStatus = null; }
   }
-  async function applyImport() {
-    if (importBusy || !importPreview) return;
-    importBusy = true; importMessage = "";
-    const { rootId, seals } = importPreview;
-    try {
-      const result = await call<{ tracks: Track[] }>("apply_local_folder_import", { rootId, seals });
-      if (destroyed) return;
-      importMessage = `Imported ${result.tracks.length} ${result.tracks.length === 1 ? "track" : "tracks"} into the library.`;
-      importPreview = null;
-      void browseDirectory(selectedRelativePath, false);
-    } catch (cause) { importMessage = String(cause); } finally { importBusy = false; }
+  function followIndex(rootId: string) {
+    if (indexTimer !== null) clearTimeout(indexTimer);
+    indexTimer = null;
+    indexRoot = rootId; indexStatus = null;
+    if (!rootId || !supports("index_folder")) return;
+    void (async () => {
+      try { await call("index_folder", { rootId }); } catch { /* a host without the index just shows nothing */ }
+      void pollIndex(rootId);
+    })();
   }
+  $effect(() => { const rootId = selectedRootId; untrack(() => followIndex(rootId)); });
+  onDestroy(() => { if (indexTimer !== null) clearTimeout(indexTimer); });
 
   function clearAvailabilityTimer() { if (availabilityTimer !== null) clearTimeout(availabilityTimer); availabilityTimer = null; }
   function invalidateSortAvailability() {
@@ -532,7 +533,6 @@
             <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
             <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
             <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onQueueAll?.(folderTracks))}>Add to queue</button>
-            {#if supports("preview_local_folder_import")}<button type="button" class="sheet-row" disabled={rootsLevel || importBusy || loadingPage} onclick={() => menuAction(() => void previewImport())}>Import to library…</button>{/if}
             {#if supports("start_directory_browser_scan")}<button type="button" class="sheet-row" disabled={rootsLevel || scan?.state === "running" || loadingPage} onclick={() => menuAction(() => void startScan())}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>{/if}
             <button type="button" class="sheet-row" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
             {#if canPickFolder}<button type="button" class="sheet-row" disabled={rootBusy} onclick={() => menuAction(() => void chooseRoot())}>Add folder…</button>{/if}
@@ -601,9 +601,6 @@
         {:else}<button type="button" onclick={() => void selectLocation({rootId:selectedRootId,relativePath:crumb.relativePath},true)}>{crumb.name}</button><span aria-hidden="true">/</span>{/if}
       {/each}
     </nav>
-    {#if supports("preview_local_folder_import")}
-      <button type="button" disabled={importBusy || loadingPage} onclick={() => void previewImport()}>{importBusy && !importPreview ? "Checking…" : "Import to library…"}</button>
-    {/if}
     {#if canPickFolder}<button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add folder…</button>{/if}
     {#if canAddByPath}<details class="directory-add-path-details"><summary>Add by path</summary><form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
       <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
@@ -613,12 +610,7 @@
       <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
     {/if}
   </div>{/if}
-  {#if importPreview}<div class="directory-import-review" role="group" aria-label="Review import">
-    <span>{importPreview.seals.length} audio {importPreview.seals.length === 1 ? "file" : "files"} ready to import from this folder.</span>
-    <button type="button" disabled={importBusy} onclick={() => void applyImport()}>{importBusy ? "Importing…" : "Import"}</button>
-    <button type="button" disabled={importBusy} onclick={() => (importPreview = null)}>Cancel</button>
-  </div>{/if}
-  {#if importMessage}<p class="directory-scan-note" role="status">{importMessage}</p>{/if}
+  {#if indexStatus?.state === "indexing" && indexStatus.total > 0}<p class="directory-scan-note directory-index-status" role="status">Indexing {indexStatus.done} of {indexStatus.total}…</p>{:else if indexStatus && indexStatus.state !== "indexing" && indexStatus.failed > 0}<p class="directory-scan-note directory-index-status" role="status">{indexStatus.failed} {indexStatus.failed === 1 ? "file" : "files"} in this folder could not be read.</p>{/if}
 
   {#if error}<p class="directory-error" role="alert">{error}</p>{/if}
   {#if scan?.state === "running"}<div class="directory-scan-status" role="status"><span>{formatScanProgress(scan)}</span><button type="button" onclick={() => void cancelScan()}>Cancel scan</button></div>{/if}
@@ -715,8 +707,6 @@
   .phone-add-path { padding:8px 12px; justify-content:flex-start; }
   .directory-add-path-details summary { cursor:pointer; min-height:34px; display:inline-flex; align-items:center; }
   .directory-add-path input { flex:1 1 200px; min-width:0; min-height:34px; }
-  .directory-import-review { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; }
-  .directory-import-review span { flex:1 1 100%; }
   .phone .directory-scan-note,.phone .directory-error,.phone .directory-scan-status { padding:4px 12px; }
   .directory-error { color:var(--danger); }.directory-scan-note { color:var(--muted); }
   .directory-scan-status { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; background:var(--raised); border-radius:6px; font-size:.85rem; }

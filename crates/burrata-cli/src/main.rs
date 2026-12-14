@@ -3698,7 +3698,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "preview_artist_links",
     "preview_backup_restore",
     "preview_history_playlist_export",
-    "preview_local_folder_import",
+    "get_folder_index_status",
     "preview_organize_downloads",
     "preview_portable_playlist_export",
     "preview_relocate_assets",
