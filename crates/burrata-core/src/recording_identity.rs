@@ -303,23 +303,33 @@ pub fn parse_recording_text(value: &str) -> ParsedRecordingText {
     result
 }
 
-/// Peel a complete, recognized presentation label after a spaced separator.
-/// One-word labels can also be track titles in artist/title captions. A pipe
-/// only peels after an already-delimited artist/title caption so that an
-/// artist-first caption such as "Artist | Official Video" stays literal.
-fn trailing_delimited_presentation(value: &str) -> Option<(&str, &str)> {
-    [" - ", " – ", " — ", " | "]
-        .into_iter()
-        .find_map(|separator| {
-            let (base, label) = value.rsplit_once(separator)?;
-            let pipe_has_artist_title_base =
-                separator != " | " || [" - ", " – ", " — "].iter().any(|dash| base.contains(dash));
-            (pipe_has_artist_title_base
-                && !base.trim().is_empty()
-                && label.split_whitespace().nth(1).is_some()
-                && is_presentation_label(label))
-            .then_some((base, label))
+const CAPTION_DASHES: [&str; 3] = [" - ", " – ", " — "];
+
+fn split_presentation<'a>(value: &'a str, separator: &str) -> Option<(&'a str, &'a str)> {
+    let (base, label) = value.rsplit_once(separator)?;
+    (!base.trim().is_empty()
+        && label.split_whitespace().nth(1).is_some()
+        && is_presentation_label(label))
+    .then_some((base, label))
+}
+
+/// A pipe only peels after a dash-delimited caption with an artist and title.
+/// A caption such as "Artist | Official Video" might name a real track.
+pub(crate) fn trailing_pipe_presentation(value: &str) -> Option<(&str, &str)> {
+    split_presentation(value, " | ").filter(|(base, _)| {
+        CAPTION_DASHES.iter().any(|dash| {
+            base.split_once(dash)
+                .is_some_and(|(left, right)| !left.trim().is_empty() && !right.trim().is_empty())
         })
+    })
+}
+
+/// One-word labels can also be track titles after a spaced dash.
+fn trailing_delimited_presentation(value: &str) -> Option<(&str, &str)> {
+    CAPTION_DASHES
+        .into_iter()
+        .find_map(|separator| split_presentation(value, separator))
+        .or_else(|| trailing_pipe_presentation(value))
 }
 
 fn trailing_promotion_tags(value: &str) -> Option<(&str, &str)> {

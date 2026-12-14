@@ -15,7 +15,7 @@ use serde_json::Value;
 mod beatport_release;
 pub use beatport_release::soundcloud_purchase_release_id;
 
-pub const EVALUATOR_VERSION: &str = "59";
+pub const EVALUATOR_VERSION: &str = "60";
 // Repeated whitespace is also a common uploader artist/title separator.
 const CAPTION_SEPARATORS: [&str; 8] = [" - ", " – ", " — ", " | ", "  ", "－", "｜", "："];
 
@@ -2406,7 +2406,13 @@ fn caption_track_title(raw: &str, requested: &str, caption: &str, label: Option<
     if title_key(raw) == title_key(requested) {
         return raw.to_owned();
     }
-    for source in [raw, caption] {
+    // Keep the literal interpretation first. A pipe presentation label can
+    // only be recognized before splitting off the artist from the title.
+    let sources = [raw, caption];
+    let stripped = sources.into_iter().filter_map(|source| {
+        crate::recording_identity::trailing_pipe_presentation(source).map(|(base, _)| base)
+    });
+    for source in sources.into_iter().chain(stripped) {
         for (_, suffix) in caption_splits(source, true) {
             let cleaned = suffix.trim();
             if title_key(cleaned) == title_key(requested) {
