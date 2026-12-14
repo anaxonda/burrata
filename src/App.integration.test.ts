@@ -13971,9 +13971,7 @@ describe("narrow phone navigation", () => {
     expect(page.querySelector('button[aria-label="New playlist"]')).not.toBeNull();
     for (const name of ["Liked Songs", "History"]) expect(page.querySelector(`button[aria-label="More actions for ${name}"]`)).not.toBeNull();
     expect(document.querySelector(".sheet-playlists.drawer-open")).toBeNull();
-    // The shared filter: a search icon that expands, then narrows the list instantly.
-    page.querySelector<HTMLButtonElement>('button[aria-label="Filter playlists"]')!.click();
-    await settle();
+    // The shared header: the field is always there and narrows the list instantly.
     const field = page.querySelector<HTMLInputElement>('input[aria-label="Filter playlists"]')!;
     field.value = "history"; field.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
