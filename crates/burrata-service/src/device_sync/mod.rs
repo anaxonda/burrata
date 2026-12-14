@@ -1801,6 +1801,16 @@ impl DeviceSyncService {
 
     async fn peer_exchange(&self, caller: &Caller, a: &Value) -> Result<Value, CommandError> {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
+        inline(|| self.require_link_owner(caller, &id))?;
+        let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
+            serde_json::from_value(a["ops"].clone())
+                .map_err(|_| CommandError::invalid_argument("bad ops"))?;
+        if ops.len() > BATCH * 2 {
+            return Err(CommandError::invalid_argument("too many ops"));
+        }
+        let began = Instant::now();
+        let mut gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
+        let gate_wait = began.elapsed();
         let link = inline(|| -> Result<SyncPeer, CommandError> {
             self.require_link_owner(caller, &id)?;
             if self.store.sync_device_removed(&id).map_err(fail)? {
@@ -1816,12 +1826,6 @@ impl DeviceSyncService {
             }
             self.link(&id)
         })?;
-        let ops: Vec<burrata_store::storage::device_sync::SyncOp> =
-            serde_json::from_value(a["ops"].clone())
-                .map_err(|_| CommandError::invalid_argument("bad ops"))?;
-        if ops.len() > BATCH * 2 {
-            return Err(CommandError::invalid_argument("too many ops"));
-        }
         let sealed_in = ops.iter().any(|op| op.kind == KIND_SEALED && !op.deleted);
         let ops_in = ops.len();
         let peer_vv: BTreeMap<String, String> =
@@ -1830,9 +1834,6 @@ impl DeviceSyncService {
         // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
-        let began = Instant::now();
-        let mut gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
-        let gate_wait = began.elapsed();
         let categories = link.categories.clone();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
             s.sync_apply_with(&ops, &categories, first)
@@ -2425,10 +2426,12 @@ impl DeviceSyncService {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             };
-            // The previous exchange may have advanced the cursor or stopped the link.
-            let Some(link) = self.store.sync_peer(&p.peer_id).map_err(fail)? else {
-                continue;
+            // A cancelled exchange may still be committing its cursor.
+            let link = {
+                let _gate = Arc::clone(&self.gate).lock_owned().await;
+                self.store.sync_peer(&p.peer_id).map_err(fail)?
             };
+            let Some(link) = link else { continue };
             let stopped = link.state != "active";
             if stopped
                 && (!named
@@ -2447,6 +2450,7 @@ impl DeviceSyncService {
             // "link is not active" when it does not.
             let result = self.exchange_with(&link).await;
             let error = result.as_ref().err().map(|e| e.message.clone());
+            let _gate = Arc::clone(&self.gate).lock_owned().await;
             if let Some(message) = &error {
                 if (message.contains("link is not active")
                     || message.contains("no longer accepts this device"))
@@ -2569,24 +2573,21 @@ impl DeviceSyncService {
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
-            let outcome = {
-                let gate = Arc::clone(&self.gate).lock_owned().await;
-                let categories = link.categories.clone();
-                let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
-                    s.sync_apply_with(&incoming, &categories, false)
-                })
-                .await?;
-                result.map_err(fail)?
-            };
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
-            {
-                let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
-                on_store(&self.store, move |s| {
-                    s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)
-                })
-                .await?;
-            }
-            inline(|| self.note_skew(&link.peer_id, outcome.skewed > 0));
+            let gate = Arc::clone(&self.gate).lock_owned().await;
+            let (peer_id, vv, categories) = (
+                link.peer_id.clone(),
+                peer_vv.clone(),
+                link.categories.clone(),
+            );
+            let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
+                let outcome = s.sync_apply_with(&incoming, &categories, false)?;
+                s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
+                Ok::<_, String>(outcome.skewed > 0)
+            })
+            .await?;
+            let skewed = result.map_err(fail)?;
+            inline(|| self.note_skew(&link.peer_id, skewed));
             if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
             }
