@@ -80,9 +80,10 @@ test('app-link transport refuses non-loopback addresses and reports envelope err
 
 // The desktop native host: every message type and field the extension sends must be
 // accepted by the host's closed (deny_unknown_fields) NativeRequest enum.
-function nativeRequestShapes(){
-  const rust=read('../../src-tauri/src/browser_bridge.rs');
+function nativeRequestShapes(source=read('../../src-tauri/src/browser_bridge.rs')){
+  const rust=source.replaceAll('\r\n','\n');
   const start=rust.indexOf('enum NativeRequest {'),end=rust.indexOf('\n}\n',start);
+  assert.ok(start>=0 && end>start,'NativeRequest enum boundaries');
   const body=rust.slice(start,end);
   const shapes=new Map();
   const variants=[...body.matchAll(/(?:#\[serde\(rename = "(\w+)"\)\]\s*)?^    (\w+)(?: \{([^}]*)\}|,)/gm)];
@@ -110,6 +111,8 @@ const SENT={
 };
 test('native-host messages sent by background.js match the desktop host protocol',()=>{
   const shapes=nativeRequestShapes();
+  const windows=read('../../src-tauri/src/browser_bridge.rs').replace(/\r?\n/g,'\r\n');
+  assert.deepEqual(nativeRequestShapes(windows),shapes);
   assert.deepEqual([...shapes.keys()].sort(),Object.keys(SENT).sort(),'NativeRequest variants changed');
   const background=read('../background.js');
   const sentTypes=new Set([...background.matchAll(/native\(\{type:'(\w+)'/g)].map(match=>match[1]));
