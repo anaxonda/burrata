@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListHeader from "./ListHeader.svelte";
   import TrackList from "./TrackList.svelte";
   import AlbumDetailView from "./AlbumDetailView.svelte";
   import type { Track } from "./lib/types";
@@ -164,8 +165,7 @@
     {#if tracks.length < total}<button type="button" disabled={busy} onclick={() => { offset = tracks.length; }}>Load more album tracks</button>{/if}
   {:else}
   <div class="catalog-tools">
-    <input type="search" aria-label={`Filter ${sourceLabel} tracks`} placeholder="Filter by track, album, or artist"
-      bind:value={filter} oninput={() => offset = 0} />
+    <ListHeader bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} />
     <button type="button" disabled={refreshing} onclick={() => void refresh()}>{refreshing ? "Refreshing catalog…" : "Refresh catalog"}</button>
   </div>
   {#if error}<p role="alert">{error}</p>{/if}

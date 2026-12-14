@@ -64,9 +64,11 @@
 </script>
 
 <section class="library-notes" aria-label="Notes">
-  <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" />
+  {#snippet noteOptions()}
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
+  {/snippet}
+  <div class="controls">
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} />
     <small>{items.length} of {total} notes</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}

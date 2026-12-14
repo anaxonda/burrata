@@ -48,8 +48,24 @@ describe("every list uses the shared header", () => {
   it("no list renders the old ListFilter field", () => {
     for (const [file, text] of Object.entries(sources).filter(([file]) => !file.endsWith("/ListFilter.svelte"))) expect(text, file).not.toContain("<ListFilter");
   });
-  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks"])("%s renders ListHeader", (name: string) => {
+  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks", "SpotifyArtist", "RemotePlaylistDetail", "SubsonicLibrary", "LibraryBookmarks", "LibraryNotes", "DownloadActivity"])("%s renders ListHeader", (name: string) => {
     expect(source(name)).toContain("<ListHeader");
+  });
+});
+
+describe("no list renders its own filter or sort controls", () => {
+  // ArtistHistory shows a fixed recent-plays list; RemotePlaylists is a catalog search form, not a list filter.
+  const exempt = new Set(["ArtistHistory", "RemotePlaylists", "ListHeader"]);
+  const withTracks = Object.entries(sources).filter(([file, text]) => text.includes("<TrackList") && !exempt.has(file.replace(/^\.\/|\.svelte$/g, "")));
+  it("every file that renders a TrackList uses ListHeader", () => {
+    expect(withTracks.length).toBeGreaterThan(8);
+    for (const [file, text] of withTracks) expect(text, file).toContain("<ListHeader");
+  });
+  it("no filter or search text field is rendered outside ListHeader", () => {
+    for (const [file, text] of withTracks) {
+      expect(text, file).not.toMatch(/<input(?![^>]*type="checkbox")(?![^>]*(destinations|artist name|by year|Search music))[^>]*aria-label=["{`][^>]*(Filter|Search)[^>]*>/);
+      expect(text.replace(/<input[^>]*Search music[^>]*>/, ""), file).not.toMatch(/<input[^>]*type="search"/);
+    }
   });
 });
 

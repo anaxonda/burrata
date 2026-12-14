@@ -223,3 +223,8 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
 - [soulseek] 2026-12-13 (claude): new `get_soulseek_share` (read) and `set_soulseek_share` (manage, dryRun; CLI `burrata soulseek-share [off|library|chosen [TRACK_ID...]] [--dry-run]`). Sharing is off by default. Shared files are hard links in `<music>/.burrata-share` (never the library folder, so staging and in-progress downloads cannot be shared, and no extra disk is used). Gaps: the links are refreshed only when `set_soulseek_share` runs again (a retag replaces the library file, so a link keeps the old bytes until then) and there is no tool yet to add or remove single tracks from `chosen` without sending the whole list; an external (non-managed) slskd must add the share folder itself; no UI for picking the chosen tracks (track menu) yet.
 
 - 2026-12-13 (list header work): there is no command that reports why a Library Tracks search is empty (e.g. "media server not connected"); the UI infers it from `get_jellyfin_status.endpoint`. A `ui_list_tracks_page` field such as `sourcesQueried` would let every client explain empty results. Also no play-count field (`playCount`/`playCountSource`) exists on the shared track model yet.
+
+## list_search_sources gives no reason for missing kinds (2026-12-14)
+
+- Gap: `list_search_sources` lists `kinds` per source but no reason when a kind is absent (YouTube playlist/channel were silently dropped without a YouTube sign-in, so Android showed "connect YouTube" with nothing to check). Public playlist and channel search now works anonymously and is always listed.
+- Wanted: a per-kind `unavailable` map (for example `{"playlist": "needs sign-in"}`) so clients and agents can explain a missing kind instead of guessing.

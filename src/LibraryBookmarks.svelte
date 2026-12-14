@@ -138,8 +138,7 @@ import { compareTrackText } from "./lib/track-sort";
 {/if}
 
 <section class="library-bookmarks" aria-label="Bookmarks">
-  <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" />
+  {#snippet bookmarkOptions()}
     {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
     {#if sources.length > 1 || source}
       <select aria-label="Added from" bind:value={source}>
@@ -156,6 +155,9 @@ import { compareTrackText } from "./lib/track-sort";
       <button type="button" aria-pressed={grouped} onclick={() => { grouped = true; savePreferences(); }}>By track</button>
       <button type="button" aria-pressed={!grouped} onclick={() => { grouped = false; savePreferences(); }}>Flat list</button>
     </div>
+  {/snippet}
+  <div class="controls">
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions} />
     <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load(query)}>Retry</button>{/if}
