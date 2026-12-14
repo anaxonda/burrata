@@ -329,6 +329,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "list_saf_library_folders",
     "scan_saf_library_folder",
     "list_download_operations",
+    "download_server_status",
     "list_download_watches",
     "list_notes",
     "list_playback_history",

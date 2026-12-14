@@ -920,6 +920,10 @@
       "reason": "",
       "status": "supported"
     },
+    "download_server_status": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_download_operations": {
       "reason": "",
       "status": "supported"

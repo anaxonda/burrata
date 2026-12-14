@@ -356,11 +356,17 @@ fn download_link(dir: &std::path::Path) -> RemoteMode {
 pub async fn linked_call(dir: &std::path::Path, tool: &str, args: Value) -> Result<Value, String> {
     if !matches!(
         tool,
-        "download_on_server" | "list_download_operations" | "find_server_candidates"
+        "download_on_server"
+            | "list_download_operations"
+            | "find_server_candidates"
+            | "download_server_status"
     ) {
         return Err("Unsupported download action".into());
     }
     let link = download_link(dir);
+    if tool == "download_server_status" {
+        return Ok(download_server_status(&link).await);
+    }
     let profile = link
         .profile()
         .ok_or("Pair a download server in Settings.")?;
@@ -376,6 +382,38 @@ pub async fn linked_call(dir: &std::path::Path, tool: &str, args: Value) -> Resu
         RemoteError::Daemon{..}=>"The server declined this download request. Check its version and download settings.".into(),
         _=>"Cannot reach the download server. Check the connection.".into(),
     })
+}
+
+/// Who the download link points at and whether it answers. Never an error: an
+/// unlinked or unreachable server is an answer the caller needs to see.
+async fn download_server_status(link: &RemoteMode) -> Value {
+    let Some(profile) = link.profile() else {
+        return json!({"linked": false, "reachable": false, "reason": "No download server is paired"});
+    };
+    let mut status = json!({
+        "linked": true,
+        "name": profile.name,
+        "address": profile.address,
+        "enabled": profile.enabled,
+        "role": "device",
+    });
+    let probe = match link.client() {
+        Ok(client) => client
+            .call_tool("list_download_operations", json!({"linked": true}))
+            .await
+            .map(|_| ())
+            .map_err(|error| match error {
+                RemoteError::Unauthorized => "Access was revoked; pair again".to_string(),
+                RemoteError::PinMismatch => "The server certificate changed".to_string(),
+                _ => "The server did not answer".to_string(),
+            }),
+        Err(_) => Err("Pair your download server again".to_string()),
+    };
+    status["reachable"] = json!(probe.is_ok());
+    if let Err(reason) = probe {
+        status["reason"] = json!(reason);
+    }
+    status
 }
 
 #[tauri::command]

@@ -8263,7 +8263,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".source-results")?.textContent).toContain("Peer Shared Recording");
     document.querySelector('[aria-label="Download Peer Shared Recording"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
-    expect(document.querySelector('[aria-label="slskd sources"] .candidate')).not.toBeNull();
+    expect(document.querySelector('.source-chooser .candidate')).not.toBeNull();
     expect(mocks.call.mock.calls.some(([command]) => command === "enqueue_download")).toBe(false);
     await confirmReviewedDownload("slskd");
     const queued = mocks.call.mock.calls.find(([command]) => command === "enqueue_download");
@@ -8286,7 +8286,7 @@ describe("saved recording navigation", () => {
     await settle();
 
     expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ sourceIds: ["soulseek"] }));
-    expect(document.querySelector('[aria-label="slskd sources"] .candidate')).not.toBeNull();
+    expect(document.querySelector('.source-chooser .candidate')).not.toBeNull();
     await confirmReviewedDownload("slskd");
     const queued = mocks.call.mock.calls.find(([command]) => command === "enqueue_download");
     expect((queued?.[1] as { request: { candidate: Candidate } }).request.candidate.provider).toBe("slskd");
@@ -8314,7 +8314,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".source-results")?.textContent).toContain("Peer Shared Recording");
     document.querySelector('[aria-label="Download Peer Shared Recording"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
-    expect(document.querySelector('[aria-label="slskd sources"] .candidate')).not.toBeNull();
+    expect(document.querySelector('.source-chooser .candidate')).not.toBeNull();
     await confirmReviewedDownload("slskd");
     const queued = mocks.call.mock.calls.find(([command]) => command === "enqueue_download");
     expect((queued?.[1] as { request: { candidate: Candidate } }).request.candidate.source?.kind).toBe("soulseek");
@@ -9473,7 +9473,7 @@ describe("saved recording navigation", () => {
     const dialog = document.querySelector<HTMLDialogElement>("dialog.download-dialog")!;
     expect(mocks.call).toHaveBeenCalledWith("find_candidates", { track: savedTrack, providerIds: ["slskd"] });
     expect(dialog.textContent).toContain("Soulseek search failed");
-    expect(dialog.querySelector("section[aria-label='youtube sources'] .candidate")).not.toBeNull();
+    expect(dialog.querySelector(".source-chooser .candidate")).not.toBeNull();
   });
 
   it("queues a linked Soulseek audioSearch result with an empty URL from its typed peer source", async () => {

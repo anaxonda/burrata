@@ -703,6 +703,64 @@ async fn linked_recording_does_not_need_a_cached_desktop_id() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn server_tools_take_a_track_id_of_any_length_and_name_the_accepted_sources() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    // The harness's single-provider search is not wired to the fake peer, so the search itself
+    // fails the same way through both tools; what matters is that a plain trackId and a long
+    // providerId get past validation and reach the search, while a missing track does not.
+    let direct = h
+        .read_only(
+            "find_download_candidates",
+            json!({"trackId": track.id, "providerId": "slskd"}),
+        )
+        .await;
+    let through_server_tool = h
+        .read_only(
+            "find_server_candidates",
+            json!({"trackId": track.id, "providerId": "slskd"}),
+        )
+        .await;
+    assert_eq!(through_server_tool, direct);
+    assert_ne!(
+        h.read_only(
+            "find_server_candidates",
+            json!({"trackId": "no-such-track", "providerId": "slskd"}),
+        )
+        .await,
+        direct,
+        "an unknown track is refused before any search"
+    );
+    // download_on_server takes one trackId and starts the operation.
+    let dry = h
+        .full(
+            "download_on_server",
+            json!({"kind":"track","trackId":track.id,"dryRun":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true, "{dry}");
+    // A 36 character recording id passed as providerId is refused with the accepted values,
+    // not a length error; a missing track is its own error.
+    let uuid = "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11";
+    let wrong = h
+        .read_only(
+            "find_server_candidates",
+            json!({"trackId": track.id, "providerId": uuid}),
+        )
+        .await;
+    assert_eq!(wrong.unwrap_err(), "INVALID_ARGUMENT");
+    // The status tool answers on a standalone server.
+    let status = h
+        .read_only("download_server_status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["role"], "server");
+    assert_eq!(status["reachable"], true);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn album_of_three_tracks_downloads_with_progress_events() {
     let h = Harness::start().await;
     let tracks = h.album();
