@@ -53,6 +53,7 @@ pub(super) const NAMES: &[&str] = &[
     "create_collection",
     "rename_collection",
     "delete_collection",
+    "delete_playlist",
     "remove_from_collection",
     "save_sidebar_layout",
     "playback_command",
@@ -378,13 +379,18 @@ struct ViewArgs {
     offset: Option<usize>,
 }
 
+fn default_view() -> String {
+    "library".into()
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PageArgs {
+    #[serde(default = "default_view")]
     view: String,
     collection_id: Option<String>,
-    limit: usize,
-    offset: usize,
+    limit: Option<usize>,
+    offset: Option<usize>,
     query: Option<String>,
     sort_field: Option<String>,
     direction: Option<String>,
@@ -507,14 +513,14 @@ pub(super) fn call<'a>(
             }
             "ui_list_tracks_page" => {
                 let args: PageArgs = parse(&a)?;
-                let limit = args.limit.clamp(1, 1000);
+                let limit = args.limit.unwrap_or(100).clamp(1, 1000);
                 let (tracks, total, availability, sort_pending) = ctx
                     .store
                     .list_tracks_page_filtered(
                         view_name(&args.view),
                         args.collection_id.as_deref(),
                         limit,
-                        args.offset,
+                        args.offset.unwrap_or(0),
                         args.query.as_deref(),
                         args.sort_field.as_deref(),
                         args.direction.as_deref(),
@@ -536,7 +542,7 @@ pub(super) fn call<'a>(
                     }
                     _ => None,
                 };
-                if sort_pending || (pending && args.offset == 0) {
+                if sort_pending || (pending && args.offset.unwrap_or(0) == 0) {
                     if let Some(backfill) = ctx.library_backfill.as_ref() {
                         backfill.request_sort_availability();
                     }
@@ -544,7 +550,7 @@ pub(super) fn call<'a>(
                 let mut sort_availability = to_json(sort_availability)?;
                 strip_file_fields_for(ctx.caller, &mut sort_availability);
                 Ok(json!({
-                    "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset,
+                    "tracks": tracks_json(ctx, tracks), "total": total, "offset": args.offset.unwrap_or(0),
                     "limit": limit, "sortAvailability": sort_availability,
                     "sortAvailabilityPending": pending, "sortPending": sort_pending
                 }))
@@ -1050,7 +1056,7 @@ pub(super) fn call<'a>(
                 ctx.notify_library();
                 to_json(collection)
             }
-            "delete_collection" => {
+            "delete_collection" | "delete_playlist" => {
                 let id = crate::args::str_arg(&a, "collectionId", 300)?;
                 let _guard = ctx.mutations.lock().await;
                 let _library_write = ctx.store.try_library_write().map_err(failed)?;

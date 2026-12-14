@@ -208,9 +208,11 @@ describe("command to tool table", () => {
 
   it("rejects what the schema check should reject (the validator is not vacuous)", () => {
     const schema = registry.get("ui_list_tracks_page")!.inputSchema;
-    expect(violation({ view: "library", limit: 1 }, schema)).toMatch(/missing offset/);
+    // view, limit and offset all have defaults now, so an empty request is valid and a wrong type is not.
+    expect(violation({}, schema)).toBeNull();
+    expect(violation({ view: "library", limit: "many" }, schema)).not.toBeNull();
     expect(violation({ view: "library", limit: 1, offset: 0, bogus: 1 }, schema)).toMatch(/unexpected property/);
-    // The automation-shaped tool needs `view` and refuses the UI's filter fields.
+    // The automation-shaped tool refuses the UI's filter fields.
     expect(violation(UI_REQUESTS.list_tracks_page, registry.get("list_tracks_page")!.inputSchema)).not.toBeNull();
   });
 

@@ -172,8 +172,19 @@ pub(super) fn call<'a>(
                         CommandError::invalid_argument(format!("{key} must be true or false"))
                     })
                 };
+                let visible = flag("visible")?;
+                // allowFallback is optional: left out, the current choice stays.
+                let allow_fallback = match a.get("allowFallback").filter(|v| !v.is_null()) {
+                    Some(_) => flag("allowFallback")?,
+                    None => host(ctx)?
+                        .status(provider)
+                        .await
+                        .map_err(CommandError::failed)?["allowFallback"]
+                        .as_bool()
+                        .unwrap_or(false),
+                };
                 host(ctx)?
-                    .preferences(provider, flag("visible")?, flag("allowFallback")?)
+                    .preferences(provider, visible, allow_fallback)
                     .await
                     .map_err(CommandError::failed)
             }

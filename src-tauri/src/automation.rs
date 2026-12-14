@@ -6702,6 +6702,7 @@ impl AutomationService {
             "get_network_share"
             | "set_network_share"
             | "create_share_invite"
+            | "list_paired_devices"
             | "revoke_paired_device"
             | "set_device_sync_access"
             | "update_paired_device"

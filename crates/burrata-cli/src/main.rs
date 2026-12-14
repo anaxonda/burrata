@@ -2666,7 +2666,8 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             call.envelope = envelope;
             Action::Call(call)
         }
-        "status" => query(
+        // `version` and `get_version` read the same summary: version, commit, build and busy.
+        "status" | "version" | "get_version" => query(
             "get_app_status",
             json!({"detail":"summary"})
                 .as_object()
@@ -4613,9 +4614,32 @@ fn check_tool_known(ep: &Endpoint, token: &str, tool: &str) -> Result<(), CliErr
     }
 }
 
+/// True when the command line asks for `--format json` (or `--format=json`): errors then go to stdout as JSON
+/// too, so a script reads one stream.
+fn wants_json_errors(args: &[String]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        a == "--format=json"
+            || (a == "--format" && args.get(i + 1).map(String::as_str) == Some("json"))
+    })
+}
+
+fn error_json(e: &CliError) -> Value {
+    let kind = match e {
+        CliError::Usage(_) => "USAGE",
+        CliError::Unreachable(_) => "UNREACHABLE",
+        CliError::Tool(_) => "TOOL_ERROR",
+    };
+    json!({"error": {"code": kind, "message": e.message(), "exitCode": e.code()}})
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = run() {
-        eprintln!("burrata-cli: {}", e.message());
+        if wants_json_errors(&args) {
+            println!("{}", error_json(&e));
+        } else {
+            eprintln!("burrata-cli: {}", e.message());
+        }
         std::process::exit(e.code());
     }
 }
@@ -4645,6 +4669,21 @@ mod tests {
     }
     fn action_of(v: &[&str]) -> Action {
         parse_args(&s(v), None).unwrap().action
+    }
+
+    #[test]
+    fn errors_are_json_on_stdout_only_with_format_json() {
+        assert!(wants_json_errors(&s(&["status", "--format", "json"])));
+        assert!(wants_json_errors(&s(&["--format=json", "status"])));
+        assert!(!wants_json_errors(&s(&["status", "--format", "table"])));
+        assert!(!wants_json_errors(&s(&["status"])));
+        let error = error_json(&CliError::Tool("boom".into()));
+        assert_eq!(error["error"]["code"], "TOOL_ERROR");
+        assert_eq!(error["error"]["message"], "boom");
+        assert_eq!(error["error"]["exitCode"], 4);
+        // `version` and `get_version` read the same summary as `status`.
+        assert_eq!(call_of(&["version"]).tool, "get_app_status");
+        assert_eq!(call_of(&["get_version"]).tool, "get_app_status");
     }
 
     #[test]
