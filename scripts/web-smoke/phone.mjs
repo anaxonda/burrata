@@ -106,6 +106,7 @@ async function browser(name, port, size) {
     async rect(sel) { const r = await api.eval(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;const b=e.getBoundingClientRect();return {x:b.x,y:b.y,w:b.width,h:b.height}})()`); if (!r) throw new Error("no element " + sel); return r; },
     async touch(type, x, y) { await send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] }); },
     async tap(sel) { const r = await api.rect(sel); const x = r.x + r.w / 2, y = r.y + r.h / 2; await api.touch("touchStart", x, y); await sleep(60); await api.touch("touchEnd", x, y); await sleep(250); },
+    async mouseClick(sel) { const r = await api.rect(sel); const x = r.x + r.w / 2, y = r.y + r.h / 2; await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }); await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }); await sleep(60); await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }); await sleep(250); },
     async swipe(x0, y0, x1, y1, steps = 8, dt = 16) {
       await api.touch("touchStart", x0, y0);
       for (let i = 1; i <= steps; i++) { await sleep(dt); await api.touch("touchMove", x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps); }
@@ -126,12 +127,15 @@ async function browser(name, port, size) {
 async function phoneWalk({ P, check, sleep }) {
   const tab = (n) => `.phone-tab[aria-label="${n}"]`;
   const hlen = () => P.eval("history.length");
+  // The Library home covers the list and leaves it unrendered: open Tracks first.
+  check("the Library home renders no track rows under it", await P.eval(`document.querySelectorAll('li[data-track-index]').length`) === 0);
+  await P.eval(`[...document.querySelectorAll('.phone-library-home button')].find(b=>/Tracks/.test(b.textContent)).click()`);
   await P.waitFor(`document.querySelectorAll('li[data-track-index]').length>=6`, "rows");
   await sleep(500);
   const mini0 = await P.eval(`document.querySelector('footer.player').getBoundingClientRect().height`);
   check("mini-player is compact (<=80px)", mini0 <= 80, String(mini0));
   const tabs = await P.eval(`[...document.querySelectorAll('.phone-tab')].map(b=>{const r=b.getBoundingClientRect();return [r.width,r.height]})`);
-  check("5 tabs, each >=48px", tabs.length === 5 && tabs.every(([w,h]) => w >= 48 && h >= 48), JSON.stringify(tabs));
+  check("3 tabs, each >=48px", tabs.length === 3 && tabs.every(([w,h]) => w >= 48 && h >= 48), JSON.stringify(tabs));
   // A tap never moves the row: no transform at rest, the title stays at the same x (also while it becomes the playing row).
   const rowBox = () => P.eval(`(()=>{const li=document.querySelector('li[data-track-index="2"]');const t=li.querySelector('.track-title, strong, .row-title');return JSON.stringify({transform:getComputedStyle(li).transform,x:Math.round(li.getBoundingClientRect().x*10)/10,title:t&&Math.round(t.getBoundingClientRect().x*10)/10})})()`);
   const rowBefore = JSON.parse(await rowBox());
@@ -139,6 +143,15 @@ async function phoneWalk({ P, check, sleep }) {
   const rowSamples = [];
   for (let i = 0; i < 8; i++) { rowSamples.push(JSON.parse(await rowBox())); await sleep(120); }
   check("tapping a row causes no horizontal movement", rowBefore.transform === "none" && rowSamples.every((r) => r.transform === "none" && r.x === rowBefore.x && r.title === rowBefore.title), JSON.stringify([rowBefore, rowSamples.find((r) => r.transform !== "none" || r.x !== rowBefore.x || r.title !== rowBefore.title) ?? "steady"]));
+  // The same with a mouse click in the narrow desktop window (no touch emulation).
+  await P.emulate({ width: 570, height: 900, touch: false }); await sleep(700);
+  const mouseBox = (i) => P.eval(`(()=>{const li=document.querySelector('li[data-track-index="${i}"]');if(!li)return "null";const t=li.querySelector('.track-title, strong, .row-title');return JSON.stringify({transform:getComputedStyle(li).transform,x:Math.round(li.getBoundingClientRect().x*10)/10,title:t&&Math.round(t.getBoundingClientRect().x*10)/10})})()`);
+  const mouseBefore = JSON.parse(await mouseBox(3));
+  await P.mouseClick('li[data-track-index="3"]');
+  const mouseSamples = [];
+  for (let i = 0; i < 8; i++) { mouseSamples.push(JSON.parse(await mouseBox(3))); await sleep(120); }
+  check("clicking a row with a mouse causes no horizontal movement", mouseBefore.transform === "none" && mouseSamples.every((r) => r.transform === "none" && r.x === mouseBefore.x && r.title === mouseBefore.title), JSON.stringify([mouseBefore, mouseSamples.find((r) => r.transform !== "none" || r.x !== mouseBefore.x || r.title !== mouseBefore.title) ?? "steady"]));
+  await P.emulate({ width: 412, height: 915, touch: true }); await sleep(700);
   // play a row by tapping it
   await P.tap('li[data-track-index="2"]');
   await P.waitFor(`window.__burrataWebPlayer.diagnostics().currentTime>0.5`, "playback", 20000);
@@ -268,7 +281,7 @@ try {
   await P.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.__unsupported=[];window.__burrataCallLog=(c,ok)=>{if(!ok)window.__unsupported.push(c)}" });
   await P.goto(`${BASE}/#pair=${pairCode()}`);
   await P.waitFor("!!window.__burrataWebPlayer", "web player installed");
-  await P.waitFor(`document.body.innerText.includes("Night Drive")`, "library rows").catch(() => {});
+  await P.waitFor(`!!document.querySelector('.phone-library-home')`, "library home");
   await sleep(800);
   await P.shot("01-home");
   const scenario = process.env.PHONE_SCENARIO ? (await import(path.resolve(process.env.PHONE_SCENARIO))).default : HAVE_SEED ? phoneWalk : null;

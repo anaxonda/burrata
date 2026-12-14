@@ -198,7 +198,9 @@
 .app-shell.phone .track-list-viewport li .note-mark-wrap { position: relative; z-index: 2; }
 .app-shell.phone .track-list-viewport li .row-actions { position: relative; z-index: 2; flex: none; gap: 0; }
 .app-shell.phone .track-list-viewport li .row-actions > :not(.row-more):not(.favorite) { display: none; }
-.app-shell.phone .track-list-viewport li .row-actions button { min-width: 36px; min-height: 44px; }
+.app-shell.phone .track-list-viewport li .row-actions button { min-width: 44px; min-height: 44px; }
+/* Form controls are at least 44 px tall on the phone (Settings pickers were 34 px). */
+.app-shell.phone select { min-height: 44px; }
 .app-shell.phone .track-list-viewport li .duration,
 .app-shell.phone .track-list-viewport li .track-time,
 .app-shell.phone .track-list-viewport li .library-saved-status { display: none; }
