@@ -3448,6 +3448,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_backup_schedule",
     "get_cached_track_album",
     "get_capabilities",
+    "get_device_name",
     "get_catalog_release_download_status",
     "get_changes",
     "get_chart_memberships",
