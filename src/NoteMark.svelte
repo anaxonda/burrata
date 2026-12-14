@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissable } from "./lib/dismiss";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import { isVersionNote, MARKER_GLYPH, MARKER_LABEL, NOTES_CHANGED_EVENT, noteLevelOf, noteStack, type MarkerKind, type Note } from "./lib/notes";
@@ -41,6 +42,10 @@
     void load();
   }
   const close = () => { clearTimeout(hoverTimer); clearTimeout(closeTimer); open = false; pinned = false; };
+  $effect(() => {
+    if (!open || !pinned || !wrap) return;
+    return dismissable(wrap, { onDismiss: close, restoreFocus: () => button }).destroy;
+  });
   onMount(() => {
     const refresh = () => { if (open) void load(); };
     window.addEventListener(NOTES_CHANGED_EVENT, refresh);
@@ -48,7 +53,6 @@
   });
 </script>
 
-<svelte:window onclick={(event) => { if (open && pinned && wrap && !wrap.contains(event.target as Node)) close(); }} />
 <span bind:this={wrap} class="note-mark-wrap" role="presentation" onmouseenter={() => { clearTimeout(closeTimer); if (!open) hoverTimer = setTimeout(show, 250); }} onmouseleave={() => { clearTimeout(hoverTimer); if (open && !pinned) closeTimer = setTimeout(close, 250); }}>
   <button bind:this={button} type="button" class={`note-mark note-${kind}`} aria-label={MARKER_LABEL[kind]} aria-expanded={open} aria-controls={open ? popoverId : undefined}
     onclick={(event) => { event.stopPropagation(); clearTimeout(hoverTimer); if (open && pinned) close(); else { if (!open) show(); pinned = true; } }}>{MARKER_GLYPH[kind]}</button>

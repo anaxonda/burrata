@@ -1291,6 +1291,30 @@ mod tests {
         );
     }
 
+    /// The engine keys detections by the live candidate (its measured duration) while a client
+    /// that only knows the saved track derives the key from the track's duration. The two differ
+    /// by one second on a real mix (7820 vs 7821), which is why every host must key by the live
+    /// source (`PlaybackService::playing_detection_key`) instead of the saved track.
+    #[test]
+    fn live_candidate_and_saved_track_keys_differ_when_durations_differ() {
+        let (_dir, store) = store();
+        let mut mix = track("youtube", "zrCl0cDo2HM");
+        mix.duration_seconds = Some(7821.0);
+        let saved = saved_track_detection_key(&store, &mix).unwrap();
+        let live = SourceIdentity::new("youtube", "zrCl0cDo2HM")
+            .unwrap()
+            .with_duration_seconds(Some(7820.0));
+        let engine = DetectionResourceKey::for_playback_source(&mix, Some(&live), None).unwrap();
+        assert_ne!(saved, engine);
+        let same = SourceIdentity::new("youtube", "zrCl0cDo2HM")
+            .unwrap()
+            .with_duration_seconds(Some(7821.0));
+        assert_eq!(
+            saved,
+            DetectionResourceKey::for_playback_source(&mix, Some(&same), None).unwrap()
+        );
+    }
+
     #[test]
     fn explicit_remote_source_skips_attached_local_asset_hash_verification() {
         let mut catalog_track = track("musicbrainz", "recording:shared");

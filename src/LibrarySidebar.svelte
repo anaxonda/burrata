@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissDetails } from "./lib/dismiss";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
@@ -438,7 +439,7 @@
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
     <div class="drawer-heading"><strong>Playlists</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
     <div class="sidebar-tools">
-      <details class="sidebar-filter-dropdown">
+      <details use:dismissDetails class="sidebar-filter-dropdown">
         <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>
         <label class="playlist-filter-label">Filter by name or owner<input class="playlist-filter" type="search" bind:value={playlistFilter} placeholder="Name or owner" aria-label="Filter playlists by name or owner" /></label>
       </details>

@@ -181,10 +181,20 @@ mod storage_app_tests;
 pub mod storage_open;
 mod store_hooks;
 pub use burrata_engine::stream_analysis;
-mod subsonic;
+mod media_secrets;
 pub use burrata_providers::subsonic_cache;
 pub use burrata_providers::subsonic_client;
 pub use burrata_providers::subsonic_login;
+pub(crate) mod subsonic {
+    pub use burrata_service::media_server::*;
+
+    /// Keyring entry for secrets this app keeps itself. Panics in a test: a test must
+    /// never reach the real OS keyring (see `connections::forbid_real_keyring_in_tests`).
+    pub(crate) fn os_keyring_entry(service: &str, user: &str) -> keyring::Result<keyring::Entry> {
+        burrata_providers::connections::forbid_real_keyring_in_tests();
+        keyring::Entry::new(service, user)
+    }
+}
 pub mod system_media;
 pub use burrata_providers::tools;
 
@@ -314,6 +324,30 @@ fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()
     burrata_service::ui_gaps::set_radio_recognition(&state.store, enabled)
 }
 #[tauri::command]
+async fn preview_orphaned_retag_temps(
+    state: State<'_, AppState>,
+    include_unmatched: Option<bool>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "preview_orphaned_retag_temps",
+        serde_json::json!({"includeUnmatched": include_unmatched.unwrap_or(false)}),
+    )
+    .await
+}
+#[tauri::command]
+async fn remove_orphaned_retag_temps(
+    state: State<'_, AppState>,
+    include_unmatched: Option<bool>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "remove_orphaned_retag_temps",
+        serde_json::json!({"includeUnmatched": include_unmatched.unwrap_or(false)}),
+    )
+    .await
+}
+#[tauri::command]
 async fn check_library_files(state: State<'_, AppState>) -> Result<serde_json::Value> {
     service_tool(&state, "check_library_files", serde_json::json!({})).await
 }
@@ -369,53 +403,49 @@ async fn relocate_assets(
     old_root: String,
     new_root: String,
     asset_ids: Option<Vec<String>>,
-) -> Result<library_files::RelocateAssetsResult> {
-    let store = state.store.clone();
-    let app_for_emit = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let result = library_files::apply_relocate_assets(
-            &store,
-            &old_root,
-            &new_root,
-            asset_ids.as_deref(),
-        )?;
-        for path in &result.updated_paths {
-            app_for_emit
-                .asset_protocol_scope()
-                .allow_file(path)
-                .map_err(|error| error.to_string())?;
-        }
-        let _ = app_for_emit.emit("asset-facts-updated", "");
-        let _ = app_for_emit.emit("sort-availability-updated", ());
-        Ok(result)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    let result = service_tool(
+        &state,
+        "relocate_assets",
+        serde_json::json!({"oldRoot": old_root, "newRoot": new_root, "assetIds": asset_ids}),
+    )
+    .await?;
+    for path in result["updatedPaths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+    {
+        app.asset_protocol_scope()
+            .allow_file(path)
+            .map_err(|error| error.to_string())?;
+    }
+    let _ = app.emit("asset-facts-updated", "");
+    let _ = app.emit("sort-availability-updated", ());
+    Ok(result)
 }
 
 #[tauri::command]
 async fn undo_relocate_assets(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-) -> Result<library_files::UndoRelocateAssetsResult> {
-    let store = state.store.clone();
-    let app_for_emit = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let result = library_files::undo_relocate_assets(&store)?;
-        for path in &result.restored_paths {
-            if std::path::Path::new(path).is_file() {
-                app_for_emit
-                    .asset_protocol_scope()
-                    .allow_file(path)
-                    .map_err(|error| error.to_string())?;
-            }
+) -> Result<serde_json::Value> {
+    let result = service_tool(&state, "undo_relocate_assets", serde_json::json!({})).await?;
+    for path in result["restoredPaths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str())
+    {
+        if std::path::Path::new(path).is_file() {
+            app.asset_protocol_scope()
+                .allow_file(path)
+                .map_err(|error| error.to_string())?;
         }
-        let _ = app_for_emit.emit("asset-facts-updated", "");
-        let _ = app_for_emit.emit("sort-availability-updated", ());
-        Ok(result)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    }
+    let _ = app.emit("asset-facts-updated", "");
+    let _ = app.emit("sort-availability-updated", ());
+    Ok(result)
 }
 
 #[tauri::command]
@@ -424,22 +454,9 @@ async fn get_relocate_assets_undo(state: State<'_, AppState>) -> Result<serde_js
 }
 
 #[tauri::command]
-async fn repair_soulseek_metadata(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-) -> Result<storage::SoulseekMetadataRepairReport> {
-    let store = state.store.clone();
-    let app_for_emit = app.clone();
-    tokio::task::spawn_blocking(move || {
-        let report = store.repair_soulseek_missing_metadata_job()?;
-        if report.repaired_count > 0 {
-            let _ = app_for_emit.emit("asset-facts-updated", "");
-            let _ = app_for_emit.emit("sort-availability-updated", ());
-        }
-        Ok(report)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+async fn repair_soulseek_metadata(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    // The tool emits the asset and sort events itself when rows were repaired.
+    service_tool(&state, "repair_soulseek_metadata", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -584,11 +601,8 @@ fn unregister_browser_host() -> Result<install_integration::InstallStatus> {
 }
 
 #[tauri::command]
-async fn get_subsonic_status(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let Ok(_library_write) = state.store.try_library_write() else {
-        return state.subsonic.status();
-    };
-    state.subsonic.status_with_existing_login().await
+async fn get_subsonic_status(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "get_subsonic_status", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -597,15 +611,18 @@ async fn connect_subsonic(
     endpoint: String,
     username: String,
     password: String,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.connect(&endpoint, &username, password).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_subsonic",
+        serde_json::json!({"endpoint": endpoint, "username": username, "password": password}),
+    )
+    .await
 }
 
 #[tauri::command]
-async fn disconnect_subsonic(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.disconnect().await
+async fn disconnect_subsonic(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "disconnect_subsonic", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -613,20 +630,29 @@ async fn set_subsonic_preferences(
     state: State<'_, AppState>,
     visible: bool,
     allow_fallback: bool,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.preferences(visible, allow_fallback).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "set_subsonic_preferences",
+        serde_json::json!({"visible": visible, "allowFallback": allow_fallback}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn browse_subsonic(
+async fn browse_subsonic(
     state: State<'_, AppState>,
     query: String,
     offset: usize,
     limit: usize,
-    scope: Option<subsonic::BrowseScope>,
-) -> Result<subsonic::Page> {
-    state.subsonic.page(&query, offset, limit, scope)
+    scope: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "browse_subsonic",
+        serde_json::json!({"query": query, "offset": offset, "limit": limit, "scope": scope}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -634,21 +660,23 @@ async fn get_subsonic_track_artwork(
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<Option<String>> {
-    state.subsonic.track_artwork(&track_id).await
+    service_field(
+        &state,
+        "get_subsonic_track_artwork",
+        serde_json::json!({"trackId": track_id}),
+        "artwork",
+    )
+    .await
 }
 
 #[tauri::command]
-async fn refresh_subsonic(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.subsonic.refresh().await
+async fn refresh_subsonic(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "refresh_subsonic", serde_json::json!({})).await
 }
 
 #[tauri::command]
-async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let Ok(_library_write) = state.store.try_library_write() else {
-        return state.jellyfin.status();
-    };
-    state.jellyfin.status_with_existing_login().await
+async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "get_jellyfin_status", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -657,21 +685,23 @@ async fn connect_jellyfin(
     endpoint: String,
     username: String,
     password: String,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.connect(&endpoint, &username, password).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "connect_jellyfin",
+        serde_json::json!({"endpoint": endpoint, "username": username, "password": password}),
+    )
+    .await
 }
 
 #[tauri::command]
-async fn disconnect_jellyfin(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.disconnect().await
+async fn disconnect_jellyfin(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "disconnect_jellyfin", serde_json::json!({})).await
 }
 
 #[tauri::command]
-async fn refresh_jellyfin(state: State<'_, AppState>) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.refresh().await
+async fn refresh_jellyfin(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "refresh_jellyfin", serde_json::json!({})).await
 }
 
 #[tauri::command]
@@ -679,20 +709,29 @@ async fn set_jellyfin_preferences(
     state: State<'_, AppState>,
     visible: bool,
     allow_fallback: bool,
-) -> Result<subsonic::Status> {
-    let _library_write = state.store.try_library_write()?;
-    state.jellyfin.preferences(visible, allow_fallback).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "set_jellyfin_preferences",
+        serde_json::json!({"visible": visible, "allowFallback": allow_fallback}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn browse_jellyfin(
+async fn browse_jellyfin(
     state: State<'_, AppState>,
     query: String,
     offset: usize,
     limit: usize,
-    scope: Option<subsonic::BrowseScope>,
-) -> Result<subsonic::Page> {
-    state.jellyfin.page(&query, offset, limit, scope)
+    scope: Option<serde_json::Value>,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "browse_jellyfin",
+        serde_json::json!({"query": query, "offset": offset, "limit": limit, "scope": scope}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -700,7 +739,13 @@ async fn get_jellyfin_track_artwork(
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<Option<String>> {
-    state.jellyfin.track_artwork(&track_id).await
+    service_field(
+        &state,
+        "get_jellyfin_track_artwork",
+        serde_json::json!({"trackId": track_id}),
+        "artwork",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -812,24 +857,20 @@ async fn youtube_support_update(
     result
 }
 #[tauri::command]
-async fn youtube_support_rollback(
-    state: State<'_, AppState>,
-) -> Result<youtube_support::SupportStatus> {
-    if state
-        .store
-        .list_jobs()?
-        .iter()
-        .any(|j| !matches!(j.state.as_str(), "completed" | "failed" | "cancelled"))
-    {
-        return Err("Finish or cancel active downloads before changing YouTube support".into());
-    }
-    youtube_manager()?.rollback().await
+async fn youtube_support_rollback(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "rollback_youtube_support", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn youtube_support_diagnose(
+    state: State<'_, AppState>,
     url: Option<String>,
 ) -> Result<youtube_support::SupportDiagnosis> {
-    Ok(youtube_manager()?.diagnose_url(url.as_deref()).await)
+    service_typed(
+        &state,
+        "diagnose_youtube_support",
+        serde_json::json!({"url": url}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -981,65 +1022,26 @@ async fn poll_radio_station(
     state: State<'_, AppState>,
     station_id: String,
     recognize: bool,
-) -> Result<radio::RadioMetadata> {
-    let enabled = state
-        .store
-        .get_json_preference("radioRecognitionEnabled.v1")?
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
-    let before = if state.playback.native_enabled() {
-        state.playback.snapshot()
-    } else {
-        state.automation.playback_tracking_snapshot()
-    };
-    let mut result =
-        radio::poll_radio_station(station_id.clone(), recognize && enabled, &state.store).await?;
-    let snapshot = if state.playback.native_enabled() {
-        state.playback.snapshot()
-    } else {
-        state.automation.playback_tracking_snapshot()
-    };
-    let generation_field = if state.playback.native_enabled() {
-        "generation"
-    } else {
-        "sourceGeneration"
-    };
-    if before[generation_field] != snapshot[generation_field]
-        || before["sessionId"] != snapshot["sessionId"]
-    {
-        return Err("Playback changed during station metadata lookup".into());
-    }
-    let active_id = snapshot["trackId"]
-        .as_str()
-        .or_else(|| snapshot["track"]["id"].as_str());
-    if active_id == Some(format!("radio:{station_id}").as_str()) {
-        if let Some(generation) = snapshot[if state.playback.native_enabled() {
-            "generation"
-        } else {
-            "sourceGeneration"
-        }]
-        .as_u64()
-        {
-            result.now_playing =
-                radio::reconcile_played_radio_metadata(&station_id, generation, result.now_playing);
-        }
-    }
-    Ok(result)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "poll_radio_station",
+        serde_json::json!({"stationId": station_id, "recognize": recognize}),
+    )
+    .await
 }
 #[tauri::command]
 async fn identify_radio_station(
     state: State<'_, AppState>,
     station_id: String,
     capture_id: Option<String>,
-) -> Result<radio::RadioMetadata> {
-    if state.playback.native_enabled() {
-        state
-            .playback
-            .identify_radio_for(&station_id, capture_id)
-            .await
-    } else {
-        radio::identify_radio_station(station_id, &state.store).await
-    }
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "identify_radio_station",
+        serde_json::json!({"stationId": station_id, "captureId": capture_id}),
+    )
+    .await
 }
 #[tauri::command]
 fn get_mpv_status() -> external_player::MpvStatus {
@@ -1185,26 +1187,29 @@ fn submit_backup_checkpoint(
 async fn estimate_backup(
     state: State<'_, AppState>,
     include_media: bool,
-) -> Result<backup_manager::BackupEstimate> {
-    let manager = state.backup_manager.clone();
-    tauri::async_runtime::spawn_blocking(move || manager.estimate(include_media))
-        .await
-        .map_err(|e| e.to_string())?
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "estimate_backup",
+        serde_json::json!({"includeMedia": include_media}),
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_backup_job(
-    state: State<'_, AppState>,
-    job_id: String,
-) -> Result<backup_manager::BackupJobStatus> {
-    state.backup_manager.status(&job_id)
+async fn get_backup_job(state: State<'_, AppState>, job_id: String) -> Result<serde_json::Value> {
+    service_field(
+        &state,
+        "get_backup_job",
+        serde_json::json!({"jobId": job_id}),
+        "job",
+    )
+    .await
 }
 
 #[tauri::command]
-fn get_active_backup_job(
-    state: State<'_, AppState>,
-) -> Result<Option<backup_manager::BackupJobStatus>> {
-    state.backup_manager.active_job_status()
+async fn get_active_backup_job(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_field(&state, "get_backup_job", serde_json::json!({}), "job").await
 }
 
 #[tauri::command]
@@ -1343,14 +1348,17 @@ async fn review_restored_automatic_work(
 }
 
 #[tauri::command]
-fn preview_backup_restore(
+async fn preview_backup_restore(
     state: State<'_, AppState>,
     preview_id: String,
     options: backup_manager::RestorePreviewOptions,
 ) -> Result<backup_state::RestoreStateSummary> {
-    state
-        .backup_manager
-        .preview_restore_selection(&preview_id, options)
+    service_typed(
+        &state,
+        "preview_backup_restore",
+        serde_json::json!({"previewId": preview_id, "options": options}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1601,10 +1609,13 @@ async fn import_onetagger_discogs(
 async fn list_directory_browser_roots(
     state: State<'_, AppState>,
 ) -> Result<Vec<directory_browser::DirectoryRoot>> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.roots())
-        .await
-        .map_err(|error| error.to_string())?
+    service_field(
+        &state,
+        "list_directory_roots",
+        serde_json::json!({}),
+        "items",
+    )
+    .await
 }
 #[tauri::command]
 async fn list_directory_browser_children(
@@ -1645,10 +1656,13 @@ async fn add_directory_browser_root(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<directory_browser::DirectoryRoot> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || manager.add_root(&path))
-        .await
-        .map_err(|error| error.to_string())?
+    service_field(
+        &state,
+        "add_directory_root",
+        serde_json::json!({"path": path}),
+        "root",
+    )
+    .await
 }
 #[tauri::command]
 async fn remove_directory_browser_root(state: State<'_, AppState>, root_id: String) -> Result<()> {
@@ -1708,38 +1722,36 @@ async fn browse_directory_browser(
     sort_direction: Option<String>,
     duration_min: Option<f64>,
     duration_max: Option<f64>,
-) -> Result<directory_browser::DirectoryPage> {
-    let manager = state.directory_browser.clone();
-    tokio::task::spawn_blocking(move || -> Result<directory_browser::DirectoryPage> {
-        let options = directory_browser::DirectoryBrowseOptions {
-            query,
-            sort_field,
-            sort_direction,
-            duration_min,
-            duration_max,
+) -> Result<serde_json::Value> {
+    let page = service_tool(
+        &state,
+        "browse_directory",
+        serde_json::json!({
+            "rootId": root_id, "relativePath": relative_path, "offset": offset, "limit": limit,
+            "query": query, "sortField": sort_field, "sortDirection": sort_direction,
+            "durationMin": duration_min, "durationMax": duration_max
+        }),
+    )
+    .await?;
+    for file in page["files"].as_array().into_iter().flatten() {
+        let Some(track) = file.get("track").filter(|track| !track.is_null()) else {
+            continue;
         };
-        let page =
-            manager.browse_with_options(&root_id, &relative_path, offset, limit, &options)?;
-        for file in &page.files {
-            let Some(track) = file.track.as_ref() else {
-                continue;
-            };
-            // Only fingerprint-validated, indexed files returned by this registered
-            // directory browse receive exact-file scope. Never grant a root/glob.
-            if track.local_path.as_deref() != Some(file.path.as_str())
-                || file.asset_id.is_none()
-                || track.asset_id != file.asset_id
-            {
-                return Err("Directory file asset binding is invalid".into());
-            }
-            app.asset_protocol_scope()
-                .allow_file(Path::new(&file.path))
-                .map_err(|_| "Directory file playback scope is unavailable".to_owned())?;
+        // Only fingerprint-validated, indexed files returned by this registered
+        // directory browse receive exact-file scope. Never grant a root/glob.
+        let path = file["path"].as_str();
+        if path.is_none()
+            || track["localPath"].as_str() != path
+            || file["assetId"].is_null()
+            || track["assetId"] != file["assetId"]
+        {
+            return Err("Directory file asset binding is invalid".into());
         }
-        Ok(page)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+        app.asset_protocol_scope()
+            .allow_file(Path::new(path.unwrap_or_default()))
+            .map_err(|_| "Directory file playback scope is unavailable".to_owned())?;
+    }
+    Ok(page)
 }
 #[tauri::command]
 async fn start_directory_browser_scan(
@@ -2275,8 +2287,14 @@ async fn start_slskd_search(
     state: State<'_, AppState>,
     query: String,
 ) -> Result<serde_json::Value> {
-    let id = state.acquisition.start_slskd_search(&query).await?;
-    Ok(serde_json::json!({"id":id}))
+    let id: String = service_field(
+        &state,
+        "start_slskd_search",
+        serde_json::json!({"query": query}),
+        "searchId",
+    )
+    .await?;
+    Ok(serde_json::json!({"id": id}))
 }
 #[tauri::command]
 async fn get_slskd_search(
@@ -2309,9 +2327,13 @@ async fn search_artists(
     query: String,
     page: Option<u32>,
     page_size: Option<u32>,
-) -> Result<artists::ArtistSearchPage> {
-    let credentials = artist_credentials(state.connections.clone()).await?;
-    search_artist_request(&state.artists, &credentials, &query, page, page_size).await
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "search_artists",
+        serde_json::json!({"query": query, "page": page, "pageSize": page_size}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3004,11 +3026,7 @@ fn analyze_local_assets(
 }
 #[tauri::command]
 async fn get_analysis_status(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let analysis = state.analysis.clone();
-    tokio::task::spawn_blocking(move || analysis.status())
-        .await
-        .map_err(|error| error.to_string())?
+    service_all_items(&state, "analysis_status").await
 }
 
 #[tauri::command]
@@ -3971,12 +3989,8 @@ async fn enrich_search_result(state: State<'_, AppState>, track: Track) -> Resul
     burrata_service::ui_gaps::enrich_search_result(&state.store, track).await
 }
 #[tauri::command]
-async fn get_autotag_jobs(state: State<'_, AppState>) -> Result<Vec<autotag::AutoTagJob>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let autotag = state.autotag.clone();
-    tokio::task::spawn_blocking(move || autotag.records())
-        .await
-        .map_err(|error| error.to_string())?
+async fn get_autotag_jobs(state: State<'_, AppState>) -> Result<Vec<serde_json::Value>> {
+    service_all_items(&state, "get_autotag_status").await
 }
 #[tauri::command]
 async fn get_autotag_settings(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -4017,12 +4031,18 @@ async fn repair_download_source_tags(
     .await
 }
 #[tauri::command]
-fn review_autotag_candidate(
+async fn review_autotag_candidate(
     state: State<'_, AppState>,
     asset_id: String,
     provider_id: String,
-) -> Result<autotag::AutoTagJob> {
-    state.autotag.review(&asset_id, &provider_id)
+) -> Result<serde_json::Value> {
+    service_field(
+        &state,
+        "review_autotag_candidate",
+        serde_json::json!({"assetId": asset_id, "providerId": provider_id}),
+        "job",
+    )
+    .await
 }
 #[tauri::command]
 async fn apply_autotag_review(
@@ -4030,10 +4050,12 @@ async fn apply_autotag_review(
     asset_id: String,
     field_keys: Option<Vec<String>>,
 ) -> Result<LocalAsset> {
-    state
-        .autotag
-        .apply_review(&asset_id, &field_keys.unwrap_or_default())
-        .await
+    service_typed(
+        &state,
+        "apply_autotag_review",
+        serde_json::json!({"assetId": asset_id, "fieldKeys": field_keys}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4042,10 +4064,12 @@ async fn apply_recognition_review(
     asset_id: String,
     field_keys: Vec<String>,
 ) -> Result<LocalAsset> {
-    state
-        .autotag
-        .apply_recognition_review(&asset_id, &field_keys)
-        .await
+    service_typed(
+        &state,
+        "review_recognition",
+        serde_json::json!({"assetId": asset_id, "fieldKeys": field_keys}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -4076,8 +4100,8 @@ async fn migrate_native_playback(
     state.playback.migrate_native_playback(legacy).await
 }
 #[tauri::command]
-fn get_playback_snapshot(state: State<'_, AppState>) -> serde_json::Value {
-    state.playback.snapshot()
+async fn get_playback_snapshot(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_tool(&state, "get_playback_snapshot", serde_json::json!({})).await
 }
 #[tauri::command]
 async fn playback_command(
@@ -4536,8 +4560,14 @@ fn create_youtube_handoff_pairing_code(
         .create_youtube_handoff_pairing_code()
 }
 #[tauri::command]
-fn request_browser_import(state: State<'_, AppState>, url: String) -> Result<String> {
-    state.browser.request_import(&url)
+async fn request_browser_import(state: State<'_, AppState>, url: String) -> Result<String> {
+    service_field(
+        &state,
+        "request_browser_import",
+        serde_json::json!({"url": url}),
+        "requestId",
+    )
+    .await
 }
 
 fn beatport_browser_artist_credits(
@@ -4747,71 +4777,39 @@ async fn list_enrichment_suggestions(
     .await
     .map_err(|error| error.to_string())?
 }
-async fn run_enrichment_decision(
-    app: &tauri::AppHandle,
-    store: Arc<Store>,
-    track_id: String,
-    decision: fn(
-        &Store,
-        &str,
-    ) -> std::result::Result<
-        burrata_store::storage::enrichment::EnrichmentRecord,
-        String,
-    >,
-) -> Result<serde_json::Value> {
-    let result = tokio::task::spawn_blocking(move || {
-        let record = decision(&store, &track_id)?;
-        Ok::<_, String>(burrata_service::handlers::catalog_enrichment::describe(
-            &store, &record,
-        ))
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-    let _ = app.emit(
-        "automation-library-changed",
-        serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}),
-    );
-    Ok(result)
-}
 #[tauri::command]
 async fn accept_enrichment_suggestion(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<serde_json::Value> {
-    run_enrichment_decision(
-        &app,
-        state.store.clone(),
-        track_id,
-        youtube_enrichment_apply::accept,
+    service_tool(
+        &state,
+        "accept_enrichment_suggestion",
+        serde_json::json!({"trackId": track_id}),
     )
     .await
 }
 #[tauri::command]
 async fn dismiss_enrichment_suggestion(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<serde_json::Value> {
-    run_enrichment_decision(
-        &app,
-        state.store.clone(),
-        track_id,
-        youtube_enrichment_apply::dismiss,
+    service_tool(
+        &state,
+        "dismiss_enrichment_suggestion",
+        serde_json::json!({"trackId": track_id}),
     )
     .await
 }
 #[tauri::command]
 async fn undo_enrichment(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_id: String,
 ) -> Result<serde_json::Value> {
-    run_enrichment_decision(
-        &app,
-        state.store.clone(),
-        track_id,
-        youtube_enrichment_apply::undo,
+    service_tool(
+        &state,
+        "undo_enrichment",
+        serde_json::json!({"trackId": track_id}),
     )
     .await
 }
@@ -6152,10 +6150,13 @@ async fn remove_missing_downloads(
     state: State<'_, AppState>,
     track_id: Option<String>,
 ) -> Result<usize> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.remove_missing_downloads(track_id.as_deref()))
-        .await
-        .map_err(|error| error.to_string())?
+    service_field(
+        &state,
+        "remove_missing_downloads",
+        serde_json::json!({"trackId": track_id}),
+        "removed",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -6175,7 +6176,6 @@ async fn list_tracks_page(
     added_from: Option<String>,
     has_note: Option<bool>,
 ) -> Result<serde_json::Value> {
-    let limit = limit.clamp(1, 1000);
     // Debug builds only: hold the first page back so UI checks can see a cached paint.
     #[cfg(debug_assertions)]
     if offset == 0 {
@@ -6186,47 +6186,18 @@ async fn list_tracks_page(
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
     }
-    let store = state.store.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        store.list_tracks_page_filtered(
-            if view == "collections" {
-                "collection"
-            } else {
-                &view
-            },
-            collection_id.as_deref(),
-            limit,
-            offset,
-            query.as_deref(),
-            sort_field.as_deref(),
-            direction.as_deref(),
-            min_duration_seconds,
-            max_duration_seconds,
-            availability.as_deref(),
-            provider.as_deref(),
-            added_from.as_deref(),
-            has_note.unwrap_or(false),
-        )
-    })
+    service_tool(
+        &state,
+        "ui_list_tracks_page",
+        serde_json::json!({
+            "view": view, "collectionId": collection_id, "limit": limit, "offset": offset,
+            "query": query, "sortField": sort_field, "direction": direction,
+            "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds,
+            "availability": availability, "provider": provider, "addedFrom": added_from,
+            "hasNote": has_note,
+        }),
+    )
     .await
-    .map_err(|error| error.to_string())??;
-    let (tracks, total, availability_state, sort_pending) = result;
-    let pending = matches!(
-        &availability_state,
-        Some(storage::SortAvailabilityState::Pending)
-    );
-    let sort_availability = match availability_state {
-        Some(storage::SortAvailabilityState::Ready(fields)) => Some(fields),
-        Some(storage::SortAvailabilityState::Pending) | None => None,
-    };
-    if sort_pending || (pending && offset == 0) {
-        state.sort_availability_backfill.request();
-    }
-    Ok(serde_json::json!({
-        "tracks": tracks, "total": total, "offset": offset, "limit": limit,
-        "sortAvailability": sort_availability, "sortAvailabilityPending": pending,
-        "sortPending": sort_pending
-    }))
 }
 #[tauri::command]
 async fn list_track_prefix(
@@ -6991,17 +6962,15 @@ async fn get_playing_track_detections(
 /// callers cannot select an arbitrary cache key.
 #[tauri::command]
 async fn get_saved_track_detections(
-    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     track: models::Track,
-) -> Result<playing_track_detections::DetectionResourceView> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let key = saved_track_detection_key(&state.store, &track)
-            .ok_or("This track has no stable saved source identity for track detections")?;
-        playing_track_detections::read(&state.store, &key)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_track_detections",
+        serde_json::json!({"trackId": track.id, "track": track}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 /// Bookmarks for one playable source. Keys come from the same persisted
@@ -7059,28 +7028,29 @@ async fn update_track_bookmark(
 }
 
 #[tauri::command]
-async fn delete_track_bookmark(app: tauri::AppHandle, id: String) -> Result<bool> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>().store.delete_track_bookmark(&id)
-    })
+async fn delete_track_bookmark(state: State<'_, AppState>, id: String) -> Result<bool> {
+    service_field(
+        &state,
+        "delete_track_bookmark",
+        serde_json::json!({"id": id}),
+        "deleted",
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
 async fn list_all_track_bookmarks(
-    app: tauri::AppHandle,
+    state: State<'_, AppState>,
     query: Option<String>,
     limit: u32,
     offset: u32,
-) -> Result<storage::bookmarks::TrackBookmarkPage> {
-    tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AppState>()
-            .store
-            .list_all_track_bookmarks(query.as_deref(), limit, offset)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "list_track_bookmarks",
+        serde_json::json!({"query": query, "limit": limit, "offset": offset}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 fn note_error(error: burrata_service::CommandError) -> String {
@@ -7350,12 +7320,14 @@ async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>>
     service_typed(&state, "list_collections", serde_json::json!({})).await
 }
 #[tauri::command]
-async fn list_deleted_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || store.list_deleted_collections())
-        .await
-        .map_err(|error| error.to_string())?
+async fn list_deleted_collections(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_field(
+        &state,
+        "list_deleted_collections",
+        serde_json::json!({}),
+        "items",
+    )
+    .await
 }
 #[tauri::command]
 async fn delete_collection(
@@ -7641,6 +7613,40 @@ async fn service_tool(
     burrata_service::handlers::call(&state.automation.service_ctx_local(), tool, args)
         .await
         .map_err(|error| error.message)
+}
+
+/// One field of a shared tool's result, as the app command's own typed result.
+async fn service_field<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    tool: &str,
+    args: serde_json::Value,
+    field: &str,
+) -> Result<T> {
+    let mut value = service_tool(state, tool, args).await?;
+    let part = value
+        .get_mut(field)
+        .map(serde_json::Value::take)
+        .unwrap_or_default();
+    serde_json::from_value(part).map_err(|error| format!("{tool}: {error}"))
+}
+
+/// Every row of a paged shared tool: the desktop shows the whole list, the tool pages by 100.
+async fn service_all_items(state: &AppState, tool: &str) -> Result<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    loop {
+        let page = service_tool(
+            state,
+            tool,
+            serde_json::json!({"limit": 100, "offset": rows.len()}),
+        )
+        .await?;
+        let items = page["items"].as_array().cloned().unwrap_or_default();
+        let more = page["hasMore"].as_bool().unwrap_or(false) && !items.is_empty();
+        rows.extend(items);
+        if !more {
+            return Ok(rows);
+        }
+    }
 }
 
 /// A shared tool whose result is the app command's own typed result.
@@ -8196,14 +8202,17 @@ async fn set_playlist_enrichment_enabled(
 /// Pre-resolve the top visible MusicBrainz search results in the background
 /// (setting-gated, bounded, cancelled by a new call or a play request).
 #[tauri::command]
-fn prepare_search_result_sources(state: State<'_, AppState>, tracks: Vec<Track>) -> Result<usize> {
-    if tracks.len() > 200 {
-        return Err("Too many search results to prepare".into());
-    }
-    Ok(search_result_preparation::schedule(
-        state.acquisition.clone(),
-        tracks,
-    ))
+async fn prepare_search_result_sources(
+    state: State<'_, AppState>,
+    tracks: Vec<Track>,
+) -> Result<usize> {
+    service_field(
+        &state,
+        "prepare_search_result_sources",
+        serde_json::json!({"tracks": tracks}),
+        "scheduled",
+    )
+    .await
 }
 
 // Resolve and validate the next WebView track while the current track is
@@ -8268,11 +8277,15 @@ fn assess_download_candidate(
 async fn enqueue_download(
     state: State<'_, AppState>,
     request: DownloadRequest,
-) -> Result<DownloadJob> {
-    state
-        .acquisition
-        .download(request, state.store.settings()?)
-        .await
+) -> Result<serde_json::Value> {
+    let request = serde_json::to_value(request).map_err(|error| error.to_string())?;
+    service_field(
+        &state,
+        "enqueue_download",
+        serde_json::json!({"request": request}),
+        "job",
+    )
+    .await
 }
 #[tauri::command]
 async fn remove_download_job(state: State<'_, AppState>, job_id: String) -> Result<()> {
@@ -8296,18 +8309,27 @@ async fn retry_download(state: State<'_, AppState>, job_id: String) -> Result<Do
     burrata_service::shared::retry_download(&state.acquisition, &state.store, &job_id).await
 }
 #[tauri::command]
-fn list_download_watches(state: State<'_, AppState>) -> Result<Vec<acquisition::DownloadWatch>> {
-    state.acquisition.list_download_watches()
+async fn list_download_watches(state: State<'_, AppState>) -> Result<serde_json::Value> {
+    service_field(
+        &state,
+        "list_download_watches",
+        serde_json::json!({}),
+        "items",
+    )
+    .await
 }
 #[tauri::command]
 async fn queue_download_watch(
     state: State<'_, AppState>,
     request: acquisition::DownloadWatchRequest,
-) -> Result<acquisition::DownloadWatch> {
-    state
-        .acquisition
-        .queue_download_watch(request, &state.store.settings()?)
-        .await
+) -> Result<serde_json::Value> {
+    service_field(
+        &state,
+        "queue_download_watch",
+        serde_json::json!({"request": request}),
+        "watch",
+    )
+    .await
 }
 #[tauri::command]
 async fn control_download_watch(
@@ -8426,33 +8448,18 @@ fn current_lyrics_snapshot(state: &AppState) -> serde_json::Value {
 async fn get_current_youtube_transcript(
     state: State<'_, AppState>,
     video_id: String,
-) -> Result<Option<youtube_transcript::Transcript>> {
-    let current_upload = || {
-        let snapshot = state.playback.snapshot_page(0, 1);
-        let track = &snapshot["track"];
-        let candidate = &snapshot["candidate"];
-        track["provider"].as_str() == Some("youtube")
-            && track["providerId"].as_str() == Some(video_id.as_str())
-            && crate::acquisition::youtube_video_id(track["sourceUrl"].as_str().unwrap_or_default())
-                .as_deref()
-                == Some(video_id.as_str())
-            && (candidate.is_null()
-                || (candidate["provider"].as_str() == Some("youtube")
-                    && crate::acquisition::youtube_video_id(
-                        candidate["url"].as_str().unwrap_or_default(),
-                    )
-                    .as_deref()
-                        == Some(video_id.as_str())))
-    };
-    if !current_upload() {
-        return Err("The current YouTube video changed".into());
+) -> Result<serde_json::Value> {
+    let result = service_tool(
+        &state,
+        "get_youtube_transcript",
+        serde_json::json!({"videoId": video_id}),
+    )
+    .await?;
+    // The tool answers {"available": false} when the video has no transcript.
+    if result["available"] == serde_json::json!(false) {
+        return Ok(serde_json::Value::Null);
     }
-    let settings = state.store.settings()?;
-    let result = youtube_transcript::load(&video_id, &settings).await;
-    if !current_upload() {
-        return Err("The current YouTube video changed".into());
-    }
-    result
+    Ok(result)
 }
 
 #[tauri::command]
@@ -8900,15 +8907,13 @@ fn track_info_file(asset: LocalAsset) -> TrackInfoFile {
 async fn list_track_info_files(
     state: State<'_, AppState>,
     track_id: String,
-) -> Result<Vec<TrackInfoFile>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store
-            .list_track_files(&track_id)
-            .map(|files| files.into_iter().map(track_info_file).collect())
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "list_track_info_files",
+        serde_json::json!({"trackId": track_id}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -8919,24 +8924,20 @@ async fn locate_missing_track_file(
     asset_id: String,
     path: String,
 ) -> Result<()> {
-    let store = state.store.clone();
-    let app_for_emit = app.clone();
-    let tid = track_id.clone();
-    tokio::task::spawn_blocking(move || {
-        let (path, _size_bytes, hash) =
-            library_files::validate_relocated_audio_file(Path::new(&path))?;
-        store.locate_missing_track_file(&tid, &asset_id, &path.to_string_lossy(), &hash)?;
-        app_for_emit
-            .asset_protocol_scope()
-            .allow_file(&path)
-            .map_err(|error| error.to_string())?;
-        if let Ok(Some(updated)) = store.get_track(&tid) {
-            let _ = app_for_emit.emit("library-updated", &updated);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    service_tool(
+        &state,
+        "locate_missing_track_file",
+        serde_json::json!({"trackId": track_id, "assetId": asset_id, "path": path}),
+    )
+    .await?;
+    // The desktop's own follow-ups: let the webview read the located file and refresh the row.
+    app.asset_protocol_scope()
+        .allow_file(&path)
+        .map_err(|error| error.to_string())?;
+    if let Ok(Some(updated)) = state.store.get_track(&track_id) {
+        let _ = app.emit("library-updated", &updated);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -8946,26 +8947,31 @@ async fn remove_missing_track_file_record(
     track_id: String,
     asset_id: String,
 ) -> Result<()> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.remove_missing_track_file_record(&track_id, &asset_id)?;
-        if let Ok(Some(updated)) = store.get_track(&track_id) {
-            let _ = app.emit("library-updated", &updated);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    service_tool(
+        &state,
+        "remove_missing_track_file_record",
+        serde_json::json!({"trackId": track_id, "assetId": asset_id}),
+    )
+    .await?;
+    if let Ok(Some(updated)) = state.store.get_track(&track_id) {
+        let _ = app.emit("library-updated", &updated);
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn set_preferred_track_file(
+async fn set_preferred_track_file(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     track_id: String,
     asset_id: String,
 ) -> Result<Track> {
-    let track = state.store.set_preferred_track_file(&track_id, &asset_id)?;
+    let track: Track = service_typed(
+        &state,
+        "set_preferred_track_file",
+        serde_json::json!({"trackId": track_id, "assetId": asset_id}),
+    )
+    .await?;
     let _ = app.emit("library-updated", &track);
     Ok(track)
 }
@@ -9211,27 +9217,37 @@ async fn repair_spotify_durations_public(state: State<'_, AppState>) -> Result<s
     .await
 }
 #[tauri::command]
-fn cancel_public_spotify_duration_repair(state: State<'_, AppState>) -> Result<bool> {
-    state
-        .remote_playlists
-        .cancel_public_spotify_duration_repair()
+async fn cancel_public_spotify_duration_repair(state: State<'_, AppState>) -> Result<bool> {
+    service_field(
+        &state,
+        "cancel_public_spotify_duration_repair",
+        serde_json::json!({}),
+        "cancelled",
+    )
+    .await
 }
 #[tauri::command]
-fn public_spotify_duration_repair_running(state: State<'_, AppState>) -> bool {
-    state
-        .remote_playlists
-        .public_spotify_duration_repair_running()
+async fn public_spotify_duration_repair_running(state: State<'_, AppState>) -> Result<bool> {
+    service_field(
+        &state,
+        "public_spotify_duration_repair_running",
+        serde_json::json!({}),
+        "running",
+    )
+    .await
 }
 #[tauri::command]
 async fn list_remote_playlist_bindings(
     state: State<'_, AppState>,
     provider: Option<String>,
-) -> Result<Vec<remote_playlists::RemotePlaylistBindingStatus>> {
-    // Store reads run on the blocking pool so lock waits never freeze the main thread.
-    let remote_playlists = state.remote_playlists.clone();
-    tokio::task::spawn_blocking(move || remote_playlists.list_bindings(provider.as_deref()))
-        .await
-        .map_err(|error| error.to_string())?
+) -> Result<serde_json::Value> {
+    service_field(
+        &state,
+        "list_remote_playlist_bindings",
+        serde_json::json!({"provider": provider}),
+        "bindings",
+    )
+    .await
 }
 #[tauri::command]
 async fn import_remote_playlists(
@@ -9301,10 +9317,12 @@ async fn search_remote_playlist_writeback_candidates(
     binding_id: String,
     local_track_id: String,
 ) -> Result<remote_playlists::RemotePlaylistTrackMatches> {
-    state
-        .remote_playlists
-        .search_remote_playlist_writeback_candidates(&binding_id, &local_track_id)
-        .await
+    service_typed(
+        &state,
+        "search_remote_playlist_writeback_candidates",
+        serde_json::json!({"bindingId": binding_id, "localTrackId": local_track_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn apply_remote_playlist_sync_preview(
@@ -9418,65 +9436,20 @@ async fn list_artist_local_assets_page(
     provider: Option<String>,
     scope: Option<String>,
 ) -> Result<serde_json::Value> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        if scope.as_deref() == Some("library") {
-            // Same store function as the shared `list_artist_local_assets_page` tool.
-            let (items, total, sort_availability) = store.list_artist_library_tracks_page(
-                &names,
-                limit,
-                offset,
-                query.as_deref(),
-                sort_field.as_deref(),
-                direction.as_deref(),
-                min_duration_seconds,
-                max_duration_seconds,
-                availability.as_deref(),
-                provider.as_deref(),
-            )?;
-            let items: Vec<_> = items
-                .into_iter()
-                .map(|track| serde_json::json!({"track": track}))
-                .collect();
-            return Ok(serde_json::json!({
-                "items": items, "total": total, "limit": limit.clamp(1, 200),
-                "offset": offset, "sortAvailability": sort_availability,
-            }));
-        }
-        let (items, total, sort_availability) = store.list_artist_local_assets_page(
-            &names,
-            limit,
-            offset,
-            query.as_deref(),
-            sort_field.as_deref(),
-            direction.as_deref(),
-            min_duration_seconds,
-            max_duration_seconds,
-            availability.as_deref(),
-        )?;
-        Ok(serde_json::json!({
-            "items": items,
-            "total": total,
-            "limit": limit.clamp(1, 200),
-            "offset": offset,
-            "sortAvailability": sort_availability,
-        }))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    service_tool(&state, "list_artist_local_assets_page", serde_json::json!({"names": names, "limit": limit, "offset": offset, "query": query, "sortField": sort_field, "direction": direction, "minDurationSeconds": min_duration_seconds, "maxDurationSeconds": max_duration_seconds, "availability": availability, "provider": provider, "scope": scope})).await
 }
 #[tauri::command]
 async fn match_artist_playback_sources(
     state: State<'_, AppState>,
     artist_names: Vec<String>,
     source_tracks: Vec<Track>,
-) -> Result<Vec<Option<LocalAsset>>> {
-    let store = state.store.clone();
-    tokio::task::spawn_blocking(move || {
-        store.match_artist_playback_sources(&artist_names, &source_tracks)
-    })
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "match_artist_playback_sources",
+        serde_json::json!({"artistNames": artist_names, "sourceTracks": source_tracks}),
+    )
     .await
-    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 async fn list_track_files_for_recordings(
@@ -9545,19 +9518,12 @@ fn set_loudness_album_context(
 }
 
 #[tauri::command]
-fn start_loudness_analysis(
+async fn start_loudness_analysis(
     state: State<'_, AppState>,
     asset_ids: Vec<String>,
     inter_track_gaps_seconds: Option<Vec<f64>>,
 ) -> Result<String> {
-    let settings = state.store.settings()?;
-    state.loudness_analysis_jobs.start(
-        state.store.clone(),
-        asset_ids,
-        inter_track_gaps_seconds,
-        tools::executable(&settings.ffmpeg_path, "ffmpeg"),
-        tools::executable(&settings.ffprobe_path, "ffprobe"),
-    )
+    service_field(&state, "start_loudness_analysis", serde_json::json!({"assetIds": asset_ids, "interTrackGapsSeconds": inter_track_gaps_seconds}), "jobId").await
 }
 
 #[tauri::command]
@@ -9586,31 +9552,37 @@ async fn cancel_loudness_analysis(
     .await
 }
 #[tauri::command]
-fn start_local_waveform_analysis(
+async fn start_local_waveform_analysis(
     state: State<'_, AppState>,
     asset_id: String,
     expected_hash: String,
     bin_count: usize,
 ) -> Result<String> {
-    let settings = state.store.settings()?;
-    state.waveform_analysis_jobs.start(
-        state.store.clone(),
-        asset_id,
-        expected_hash,
-        bin_count,
-        tools::executable(&settings.ffmpeg_path, "ffmpeg"),
-    )
+    service_field(&state, "start_waveform_analysis", serde_json::json!({"assetId": asset_id, "expectedHash": expected_hash, "binCount": bin_count}), "jobId").await
 }
 #[tauri::command]
-fn get_local_waveform_analysis_status(
+async fn get_local_waveform_analysis_status(
     state: State<'_, AppState>,
     job_id: String,
-) -> Result<waveform_analysis::WaveformJobStatus> {
-    state.waveform_analysis_jobs.status(&job_id)
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "get_waveform_analysis",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
-fn cancel_local_waveform_analysis(state: State<'_, AppState>, job_id: String) -> Result<()> {
-    state.waveform_analysis_jobs.cancel(&job_id)
+async fn cancel_local_waveform_analysis(
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<serde_json::Value> {
+    service_tool(
+        &state,
+        "cancel_waveform_analysis",
+        serde_json::json!({"jobId": job_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_local_waveform_analysis(
@@ -9618,9 +9590,19 @@ async fn get_local_waveform_analysis(
     asset_id: String,
     expected_hash: String,
     bin_count: usize,
-) -> Result<Option<waveform_analysis::LocalWaveform>> {
-    waveform_analysis::cached_waveform(state.store.clone(), asset_id, expected_hash, bin_count)
-        .await
+) -> Result<serde_json::Value> {
+    let result = service_tool(
+        &state,
+        "get_waveform_analysis",
+        serde_json::json!({"assetId": asset_id, "expectedHash": expected_hash, "binCount": bin_count}),
+    )
+    .await?;
+    // The tool answers {"cached": false} when nothing is stored for this file.
+    Ok(if result["cached"] == serde_json::json!(false) {
+        serde_json::Value::Null
+    } else {
+        result
+    })
 }
 #[tauri::command]
 async fn read_analysis_cache_record(
@@ -9675,15 +9657,12 @@ async fn import_local_file_inner(
 }
 #[tauri::command]
 async fn export_mp3(state: State<'_, AppState>, asset_id: String) -> Result<LocalAsset> {
-    let a = state
-        .store
-        .get_asset_by_id(&asset_id)?
-        .ok_or("Asset not found")?;
-    let _writer_lease = state.store.try_library_write()?;
-    let a = media::export_mp3(&a, &state.store.settings()?).await?;
-    state.store.save_asset(&a)?;
-    media::acknowledge_publication(&state.store.settings()?, &a.id)?;
-    Ok(a)
+    service_typed(
+        &state,
+        "export_mp3",
+        serde_json::json!({"assetId": asset_id}),
+    )
+    .await
 }
 #[tauri::command]
 async fn get_playlist_hierarchy(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -9725,12 +9704,18 @@ async fn preview_portable_playlist_export(
     .await
 }
 #[tauri::command]
-fn render_portable_playlist_export(
+async fn render_portable_playlist_export(
     state: State<'_, AppState>,
     collection_id: String,
     options: portable_playlist::PlaylistExportOptions,
 ) -> Result<String> {
-    playlist_sync::render_portable_playlist_export(&state.store, &collection_id, &options)
+    service_field(
+        &state,
+        "render_portable_playlist_export",
+        serde_json::json!({"collectionId": collection_id, "options": options}),
+        "text",
+    )
+    .await
 }
 #[tauri::command]
 fn export_portable_playlist(
@@ -9779,14 +9764,11 @@ async fn resolve_portable_playback_candidate(
     state: State<'_, AppState>,
     track: Track,
 ) -> Result<Option<Candidate>> {
-    let settings = state.store.settings()?;
-    let (_cancel, receiver) = tokio::sync::watch::channel(false);
-    playlist_sync::resolve_portable_playback_candidate(
-        &state.store,
-        &state.acquisition,
-        &track,
-        &settings,
-        receiver,
+    service_field(
+        &state,
+        "resolve_portable_playback_candidate",
+        serde_json::json!({"trackId": track.id, "track": track}),
+        "candidate",
     )
     .await
 }
@@ -9803,11 +9785,17 @@ async fn preview_history_playlist_export(
     .await
 }
 #[tauri::command]
-fn render_history_playlist_export(
+async fn render_history_playlist_export(
     state: State<'_, AppState>,
     options: portable_playlist::PlaylistExportOptions,
 ) -> Result<String> {
-    playlist_sync::render_history_export(&state.history, &options)
+    service_field(
+        &state,
+        "render_history_playlist_export",
+        serde_json::json!({"options": options}),
+        "text",
+    )
+    .await
 }
 #[tauri::command]
 async fn get_history_mirror_options(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -10097,7 +10085,7 @@ pub fn run() {
                 if default_profile {
                     warnings.extend(managed_provider_session::reset_profile_credentials(&quarantine));
                 }
-                warnings.extend(subsonic::reset_profile_credentials(&dir, &quarantine));
+                warnings.extend(subsonic::reset_profile_credentials(&dir, &quarantine, &media_secrets::KeyringSecrets));
                 subsonic::suppress_automatic_login(&store).map_err(std::io::Error::other)?;
                 factory_reset::finish(&dir, warnings).map_err(std::io::Error::other)?;
             }
@@ -10259,10 +10247,10 @@ pub fn run() {
             startup_mark("playback.ready");
             let system_media = match system_media::SystemMediaService::start(app.handle().clone(), playback.clone()) { Ok(service)=>Some(service),Err(error)=>{diagnostics.push(format!("System media controls unavailable: {error}"));None} };
             let local_audio = local_audio::LocalAudioManager::new(store.clone());
-            let subsonic = subsonic::Service::new(store.clone(), &dir);
-            acquisition.set_app_service_once(Arc::new(acquisition_host::SubsonicService(subsonic.clone())));
-            let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin);
-            acquisition.set_app_service_once(Arc::new(acquisition_host::JellyfinService(jellyfin.clone())));
+            let media_secrets: Arc<dyn subsonic::ServerSecrets> = Arc::new(media_secrets::KeyringSecrets);
+            let subsonic = subsonic::Service::new(store.clone(), &dir, media_secrets.clone());
+            let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin, media_secrets);
+            subsonic::register_with(&acquisition, &subsonic, &jellyfin);
             let youtube_sync_session: Arc<std::sync::OnceLock<Arc<managed_provider_session::ManagedProviderSession>>> = Arc::default();
             {
                 let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
@@ -10277,7 +10265,7 @@ pub fn run() {
                     Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
                         store: store.clone(),
                         manager: connections.clone(),
-                        sign_ins: Some(Arc::new(subsonic::DesktopSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone(), session: youtube_sync_session.clone() })),
+                        sign_ins: Some(Arc::new(managed_provider_session::DesktopSignIns { servers: subsonic::MediaServerSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() }, session: youtube_sync_session.clone() })),
                     }),
                     sync_name,
                     false,
@@ -10652,7 +10640,7 @@ pub fn run() {
             submit_backup_checkpoint,
             inspect_backup_settings,
             apply_backup_settings,
-            list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
+            list_track_files,list_track_info_files,preview_orphaned_retag_temps,remove_orphaned_retag_temps,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,

@@ -4,7 +4,7 @@
   import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
   import type { Track } from "./lib/types";
   import {
-    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine,
+    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine, rememberParty,
     type PartyGuestState, type PartyTrack,
   } from "./lib/party";
 
@@ -42,6 +42,7 @@
       view = await partyTool<PartyGuestState>("get_party_state");
       fetchedAt = Date.now();
       now = fetchedAt;
+      rememberParty(view?.partyName || view?.settings?.hostName || "Party", view?.history);
     } catch (failure) {
       fail(errorText(failure, "Lost contact with the party."));
     }
@@ -105,7 +106,7 @@
 
 <main class="party-guest" data-testid="party-guest" data-tab={tab}>
   <header>
-    <h1>Party</h1>
+    <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
     <span class="who" data-testid="party-who">{you?.name ?? name}</span>
   </header>
 

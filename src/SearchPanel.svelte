@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissDetails } from "./lib/dismiss";
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListFilter from "./ListFilter.svelte";
@@ -31,6 +32,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import VirtualResults from "./VirtualResults.svelte";
   import { boundedDescription } from "./lib/youtube-description";
+  import { isUndownloadedSoulseek } from "./lib/soulseek-result";
 
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
@@ -713,7 +715,7 @@
     : selectedSourceNames[0]);
   function portalSourcePicker(node: HTMLDivElement) {
     const theme = sourceButton && getComputedStyle(sourceButton);
-    for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent",
+    for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
       "--button-min-height", "--button-radius", "--button-fill", "--button-edge", "--button-hover", "--button-down"]) {
       const value = theme?.getPropertyValue(property);
       if (value) node.style.setProperty(property, value);
@@ -2313,7 +2315,7 @@
 
 
     </div>
-      <details class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : uploadActive ? ", active upload filter" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" || uploadActive} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
+      <details use:dismissDetails class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : uploadActive ? ", active upload filter" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" || uploadActive} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
     {#if onQueueTracks}<label class="continue-setting"><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={(event) => setAutoQueueSearchResults(event.currentTarget.checked)} /> Automatically queue newly loaded results</label>{/if}
     <ListFilter bind:value={resultFilter} compact={phone} label="Filter results" placeholder="Filter results…" />
     {#if !guest}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
@@ -2410,7 +2412,7 @@
                 {#if bandcampAliasUrl(row)}<a href={bandcampAliasUrl(row)} target="_blank" rel="noreferrer">Open Bandcamp source ↗</a>{/if}
                 {#if track}
                   {#if onPlaylistTracks && searchSelectionMode}<label class="search-track-select"><input type="checkbox" aria-label={`Select ${track.title} for playlist`} checked={isSearchTrackSelected(row)} onchange={() => toggleSelectedSearchTrack(row)} />Select</label>{/if}
-                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
+                  <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
                   {#if canLookUpChapters(row) && cachedChapterState && typeof cachedChapterState === "object"}

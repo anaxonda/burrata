@@ -986,8 +986,9 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
+  servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
-  download --on-server [--album|--playlist] ID...  use the desktop download link
+  download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
   settings get [key]          app settings (host paths hidden), or one setting
   note list [TEXT] [--kind artist|album|track|playlist|playlist_entry]   (also: notes)
@@ -2327,12 +2328,15 @@ fn parse_roots(rest: &[String]) -> Result<Action, String> {
 /// relocate|undo-relocate|remove-missing-downloads` (mutating, `--dry-run`).
 fn parse_files(rest: &[String]) -> Result<Action, String> {
     let (verb, tail) = rest.split_first().ok_or(
-        "files needs check, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
+        "files needs check, leftovers, remove-leftovers, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
     )?;
-    let o = parse_opts(tail, &[], &["--dry-run"])?;
+    let o = parse_opts(tail, &[], &["--dry-run", "--include-unmatched"])?;
     let mut m = Map::new();
     if o.has("--dry-run") {
         m.insert("dryRun".into(), json!(true));
+    }
+    if o.has("--include-unmatched") {
+        m.insert("includeUnmatched".into(), json!(true));
     }
     let need = |n: usize, usage: &str| -> Result<(), String> {
         if o.pos.len() == n {
@@ -2361,6 +2365,24 @@ fn parse_files(rest: &[String]) -> Result<Action, String> {
                 true,
                 None,
             ))
+        }
+        "leftovers" => {
+            need(0, "")?;
+            let mut q = Map::new();
+            if o.has("--include-unmatched") {
+                q.insert("includeUnmatched".into(), json!(true));
+            }
+            Ok(query(
+                "preview_orphaned_retag_temps",
+                q,
+                Shape::Record,
+                true,
+                None,
+            ))
+        }
+        "remove-leftovers" => {
+            need(0, "")?;
+            Ok(mutating("remove_orphaned_retag_temps", Value::Object(m)))
         }
         "undo-info" => {
             need(0, "")?;
@@ -2860,7 +2882,11 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             query("get_playlist", m, Shape::Tracks, true, None)
         }
         "download" => {
-            let opts = parse_opts(rest, &[], &["--on-server", "--album", "--playlist"])?;
+            let opts = parse_opts(
+                rest,
+                &["--source"],
+                &["--on-server", "--album", "--playlist"],
+            )?;
             let album = opts.has("--album");
             let playlist = opts.has("--playlist");
             if !opts.has("--on-server")
@@ -2869,13 +2895,16 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                 || (!album && opts.pos.len() != 1)
                 || opts.pos.len() > 500
             {
-                return Err("usage: download --on-server [--album|--playlist] ID...".into());
+                return Err("usage: download --on-server [--source best|slskd|youtube|bandcamp|soundcloud|monochrome] [--album|--playlist] ID...".into());
             }
-            let args = if playlist {
+            let mut args = if playlist {
                 json!({"playlistId":opts.pos[0]})
             } else {
                 json!({"kind":if album{"album"}else{"track"},"trackIds":opts.pos})
             };
+            if let Some(source) = opts.val("--source") {
+                args["sourceProvider"] = json!(source);
+            }
             mutating("download_on_server", args)
         }
         "downloads" if rest == ["--on-server"] => query(
@@ -2897,6 +2926,7 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
+        "server" | "servers" => parse_server_link(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
         "watches" | "watch" => parse_watches(rest)?,
@@ -3084,6 +3114,77 @@ fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
         return Err(format!("{what} is empty"));
     }
     Ok(line)
+}
+
+/// `servers [status|list [library|downloads|device]] | servers link <library|downloads|device>
+/// <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>
+/// | servers unlink device <peer> | servers access <peer>`. `device` is a server or device to
+/// sync with; this device only dials out, so its own sharing can stay off.
+fn parse_server_link(rest: &[String]) -> Result<Action, String> {
+    let kind_of = |value: Option<&String>| match value.map(String::as_str) {
+        Some(kind @ ("library" | "downloads" | "device")) => Ok(kind.to_owned()),
+        _ => Err("name the server kind: library, downloads or device".to_owned()),
+    };
+    let sub = rest.first().map(String::as_str);
+    let tail = if rest.is_empty() { rest } else { &rest[1..] };
+    Ok(match sub {
+        None | Some("status") | Some("list") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let mut args = Map::new();
+            if let Some(kind) = o.pos.first() {
+                args.insert("kind".into(), json!(kind_of(Some(kind))?));
+            }
+            query("get_server_link_status", args, Shape::Record, false, None)
+        }
+        Some("link") => {
+            let o = parse_opts(tail, &["--name", "--fingerprint"], &[])?;
+            let kind = kind_of(o.pos.first())?;
+            let text = o.pos[1..].join(" ");
+            if text.trim().is_empty() {
+                return Err("servers link <library|downloads> <pairing link or number>".into());
+            }
+            let mut args = json!({"kind": kind});
+            // A bare number is searched for; anything else is a pasted link.
+            if text
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
+            {
+                args["code"] = json!(text);
+            } else {
+                args["link"] = json!(text);
+            }
+            if let Some(name) = o.val("--name") {
+                args["name"] = json!(name);
+            }
+            if let Some(fp) = o.val("--fingerprint") {
+                args["fingerprint"] = json!(fp);
+            }
+            mutating("link_server", args)
+        }
+        Some("unlink") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let kind = kind_of(o.pos.first())?;
+            let mut args = json!({"kind": kind});
+            if kind == "device" {
+                let peer = o
+                    .pos
+                    .get(1)
+                    .ok_or("servers unlink device <peer id or name>")?;
+                args["peer"] = json!(peer);
+            }
+            mutating("unlink_server", args)
+        }
+        Some("access") => {
+            let o = parse_opts(tail, &[], &[])?;
+            let peer = o.pos.first().ok_or("servers access <peer id or name>")?;
+            mutating("request_device_sync_access", json!({"peer": peer}))
+        }
+        Some(other) => {
+            return Err(format!(
+                "unknown servers action {other}; use status, list, link, unlink or access"
+            ))
+        }
+    })
 }
 
 fn parse_sync(rest: &[String]) -> Result<Action, String> {
@@ -3312,7 +3413,9 @@ const PURE_READ_TOOLS: &[&str] = &[
     "analysis_status",
     "assess_download_source",
     "browse_directory",
+    "browse_jellyfin",
     "browse_remote_artist_tracks",
+    "browse_subsonic",
     "browse_youtube_channel_videos",
     "cached_spotify_artist_ref",
     "cancel_slskd_search",
@@ -3320,6 +3423,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "catalog_search_verified_playback_links",
     "check_dependencies",
     "check_library_files",
+    "preview_orphaned_retag_temps",
     "check_youtube_support_update",
     "count_assets",
     "diagnose_youtube_support",
@@ -3328,6 +3432,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "explain_playback_failure",
     "filter_owned_for_download",
     "find_download_candidates",
+    "find_server_candidates",
     "get_acquisition_preferences",
     "get_app_status",
     "get_artist_artwork",
@@ -3351,6 +3456,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_download_operation",
     "get_history_mirror_options",
     "get_library_entity",
+    "get_jellyfin_status",
+    "get_jellyfin_track_artwork",
     "get_library_track_membership",
     "get_lidarr_status",
     "get_live_bpm",
@@ -3380,6 +3487,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_radio_song_track",
     "get_release_editions",
     "get_release_setup",
+    "get_subsonic_status",
+    "get_subsonic_track_artwork",
     "get_cached_stream_analysis",
     "get_cached_stream_media_analysis",
     "find_soulseek_album_candidates",
@@ -3395,6 +3504,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_selected_analysis",
     "get_settings",
     "get_my_permissions",
+    "get_server_link_status",
     "get_sidebar_layout",
     "get_slskd_search",
     "get_slskd_shares",
@@ -4424,6 +4534,11 @@ mod tests {
         let call = call_of(&["download", "--on-server", "t"]);
         assert_eq!(call.tool, "download_on_server");
         assert_eq!(call.args, json!({"kind":"track","trackIds":["t"]}));
+        assert_eq!(
+            call_of(&["download", "--on-server", "--source", "youtube", "t"]).args
+                ["sourceProvider"],
+            "youtube"
+        );
         assert_eq!(
             call_of(&["download", "--on-server", "--playlist", "p"]).args["playlistId"],
             "p"

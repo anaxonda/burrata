@@ -406,6 +406,9 @@ mod guard_tests {
         fn lyrics_snapshot(&self) -> Value {
             json!({"status":"playing"})
         }
+        fn playback_tracking_snapshot(&self) -> Value {
+            json!({})
+        }
         fn authorize_lyrics(
             &self,
             _snapshot: &Value,

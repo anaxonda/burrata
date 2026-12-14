@@ -89,11 +89,15 @@ pub struct DaemonConfig {
     pub default_music_directory: Option<PathBuf>,
     /// Replaces the desktop yt-dlp support host (Android's managed zipapp).
     pub youtube_support_host: Option<Arc<dyn burrata_service::YouTubeSupportHost>>,
+    /// Replaces the stream-based slice reader that browser-player detection uses (tests).
+    pub source_slice_host: Option<Arc<dyn burrata_service::SourceSliceHost>>,
     /// Android: move finished downloads from `default_music_directory` into shared storage.
     pub storage_exporter: Option<Arc<dyn burrata_service::storage_export::StorageExporter>>,
     /// Let the owner switch the LAN listener on and off at runtime (`set_network_share`),
     /// as the Android app does. Off by default; `listen`/`allow_network` stay the static route.
     pub share_toggle: bool,
+    /// Connected Subsonic/Jellyfin sessions, when the host owns them (the desktop app does).
+    pub server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>>,
     /// Offer this machine's speakers to clients as an output target
     /// (`--no-speakers`, config `speakers: false` turn it off). Needs
     /// `start_playback` and an audio output device. Turning it off also
@@ -150,8 +154,10 @@ impl DaemonConfig {
             own_device_label: None,
             default_music_directory: None,
             youtube_support_host: None,
+            source_slice_host: None,
             storage_exporter: None,
             share_toggle: false,
+            server_library: None,
             speakers: true,
             web_ui: None,
             chain: chain::ChainConfig::default(),
@@ -184,9 +190,16 @@ pub fn default_data_dir() -> Option<PathBuf> {
 pub struct FileConfig {
     /// Listen address; a non-loopback value enables the HTTPS network listener.
     pub listen: Option<String>,
-    /// Allow remote manage-scope calls and admin-token deletions (default false).
+    /// Old switch for remote manage-scope calls. Owner devices now manage by
+    /// default, so this is still read (old files stay valid) but no longer
+    /// restricts anything: use `onlyLocalChanges` to lock the server.
     #[serde(default)]
     pub remote_manage: bool,
+    /// Server lock "Only allow changes from this machine" (default false): paired
+    /// devices, owners included, cannot call manage-scope tools; only the
+    /// machine itself can change settings and connections.
+    #[serde(default)]
+    pub only_local_changes: bool,
     /// Extra certificate names (host names or IPs).
     #[serde(default)]
     pub tls_sans: Vec<String>,
@@ -237,6 +250,12 @@ impl Default for FileConfig {
 }
 
 impl FileConfig {
+    /// Whether paired owner devices may call manage-scope tools: always, unless
+    /// the server is locked to this machine.
+    pub fn owners_may_manage(&self) -> bool {
+        !self.only_local_changes
+    }
+
     /// The TLS chain settings of the file.
     pub fn chain(&self) -> chain::ChainConfig {
         chain::ChainConfig {
@@ -402,6 +421,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         ));
     }
     config.chain.validate()?;
+    burrata_service::handlers::register_task_context(&party::CALLER_CONTEXT);
     stream::set_direct_youtube_streams(config.direct_youtube_streams);
     let data_dir = config.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
@@ -629,6 +649,21 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let directory_browser = Arc::new(burrata_providers::directory_browser::DirectoryBrowser::new(
         store.clone(),
     ));
+    let media_secrets: Arc<dyn burrata_service::media_server::ServerSecrets> = Arc::new(
+        burrata_service::media_server::StoreSecrets(credentials.clone()),
+    );
+    let subsonic = burrata_service::media_server::Service::new(
+        store.clone(),
+        &data_dir,
+        media_secrets.clone(),
+    );
+    let jellyfin = burrata_service::media_server::Service::new_for(
+        store.clone(),
+        &data_dir,
+        burrata_service::media_server::Protocol::Jellyfin,
+        media_secrets,
+    );
+    burrata_service::media_server::register_with(&acquisition, &subsonic, &jellyfin);
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
         Arc::new(sync_peers::StoredPeerDirectory::new(
@@ -640,7 +675,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             burrata_service::device_sync::connections::BuiltinConnections {
                 store: store.clone(),
                 manager: connections.clone(),
-                sign_ins: None,
+                sign_ins: Some(Arc::new(
+                    burrata_service::media_server::MediaServerSignIns {
+                        subsonic: subsonic.clone(),
+                        jellyfin: jellyfin.clone(),
+                    },
+                )),
             },
         ),
         config.sync_name.clone().unwrap_or_else(|| {
@@ -652,6 +692,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         history.clone(),
     )));
     let sync_task = device_sync.spawn();
+    let server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>> =
+        config.server_library.clone().or_else(|| {
+            Some(Arc::new(burrata_service::media_server::MediaServers {
+                store: store.clone(),
+                subsonic: subsonic.clone(),
+                jellyfin: jellyfin.clone(),
+            }))
+        });
+    let slice_host = Arc::new(stream::SliceHost::default());
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -694,6 +743,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback,
         playback_frontend,
         local_guard: None,
+        server_library,
+        library_backfill: None,
+        source_slices: Some(match config.source_slice_host.clone() {
+            Some(host) => host,
+            None => slice_host.clone(),
+        }),
         device_sync: Some(device_sync.clone()),
     };
     // Remote management enabled on the server (daemon.json `remoteManage` or
@@ -703,6 +758,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     device_sync.set_token_minter(Arc::new(sync_peers::OwnerMinter(devices.clone())));
@@ -726,6 +782,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         },
         web.signer(),
     );
+    let _ = service.device_tools.set(Arc::new(embedded::DeviceTools {
+        devices: devices.clone(),
+    }));
     let share_manager = config.share_toggle.then(|| {
         // Devices paired over the network never manage this host (only its loopback owner
         // does), whatever `remote_manage` says for the loopback listener.
@@ -766,7 +825,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         Some(loopback_tokens),
         false,
     ))
-    .layer(axum::middleware::from_fn(version::negotiate));
+    .layer(axum::middleware::from_fn(version::negotiate))
+    // The loopback audio relay the playback engine reads Subsonic and Jellyfin streams through
+    // (lease tokens in the path; no other client is told the address).
+    .merge(subsonic.router())
+    .merge(jellyfin.router());
 
     // Loopback listener: plain HTTP for the discovery files and the local CLI.
     // With a network listen it binds its own ephemeral port; the configured
@@ -780,6 +843,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         .await
         .map_err(|error| format!("cannot listen on {local_bind}: {error}"))?;
     let addr = listener.local_addr().map_err(|error| error.to_string())?;
+    subsonic.set_base_url(format!("http://{addr}"));
+    jellyfin.set_base_url(format!("http://{addr}"));
     let app = web::guard_host(app, addr, None);
     let (shutdown, mut stop) = watch::channel(false);
 

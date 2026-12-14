@@ -76,6 +76,10 @@
       "reason": "",
       "status": "supported"
     },
+    "browse_jellyfin": {
+      "reason": "",
+      "status": "supported"
+    },
     "browse_remote_artist_tracks": {
       "reason": "",
       "status": "supported"
@@ -85,6 +89,10 @@
       "status": "supported"
     },
     "browse_spotify_track": {
+      "reason": "",
+      "status": "supported"
+    },
+    "browse_subsonic": {
       "reason": "",
       "status": "supported"
     },
@@ -105,7 +113,7 @@
       "status": "supported"
     },
     "cancel_directory_sort_availability": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "cancel_download": {
@@ -185,7 +193,7 @@
       "status": "supported"
     },
     "check_downloads_page": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "check_library_files": {
@@ -220,8 +228,16 @@
       "reason": "",
       "status": "supported"
     },
+    "connect_jellyfin": {
+      "reason": "",
+      "status": "supported"
+    },
     "connect_remote_playlist_provider": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
+      "status": "supported"
+    },
+    "connect_subsonic": {
+      "reason": "",
       "status": "supported"
     },
     "control_download_watch": {
@@ -284,7 +300,15 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "disconnect_jellyfin": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
     "disconnect_remote_playlist_provider": {
+      "reason": "",
+      "status": "supported"
+    },
+    "disconnect_subsonic": {
       "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
@@ -293,7 +317,7 @@
       "status": "supported"
     },
     "discover_pairing_host": {
-      "reason": "not probed here (searches the local network); same shared handler as the daemon",
+      "reason": "",
       "status": "supported"
     },
     "dismiss_enrichment_suggestion": {
@@ -381,6 +405,10 @@
       "status": "supported"
     },
     "find_download_candidates": {
+      "reason": "",
+      "status": "supported"
+    },
+    "find_server_candidates": {
       "reason": "",
       "status": "supported"
     },
@@ -497,7 +525,7 @@
       "status": "supported"
     },
     "get_directory_sort_availability": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "get_download_operation": {
@@ -505,6 +533,14 @@
       "status": "supported"
     },
     "get_history_mirror_options": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_jellyfin_status": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
+    "get_jellyfin_track_artwork": {
       "reason": "",
       "status": "supported"
     },
@@ -684,6 +720,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_server_link_status": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
+    },
     "get_settings": {
       "reason": "",
       "status": "supported"
@@ -705,6 +745,14 @@
       "status": "supported"
     },
     "get_station_details": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_subsonic_status": {
+      "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
+    "get_subsonic_track_artwork": {
       "reason": "",
       "status": "supported"
     },
@@ -823,6 +871,10 @@
     "lidarr_album_status": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
+    },
+    "link_server": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
     },
     "list_artist_local_assets_page": {
       "reason": "",
@@ -973,7 +1025,7 @@
       "status": "supported"
     },
     "load_browser_import": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "load_snapshot": {
@@ -1149,7 +1201,7 @@
       "status": "supported"
     },
     "preview_import_tracks": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "preview_local_folder_import": {
@@ -1157,6 +1209,10 @@
       "status": "supported"
     },
     "preview_organize_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
+    "preview_orphaned_retag_temps": {
       "reason": "",
       "status": "supported"
     },
@@ -1173,7 +1229,7 @@
       "status": "supported"
     },
     "preview_unsorted_library_entries": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "preview_verification_playlist_intent": {
@@ -1205,11 +1261,19 @@
       "status": "supported"
     },
     "redownload_legacy_chapters": {
+      "reason": "",
+      "status": "supported"
+    },
+    "refresh_jellyfin": {
       "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "refresh_remote_playlist": {
       "reason": "",
+      "status": "supported"
+    },
+    "refresh_subsonic": {
+      "reason": "not probed: reaches the network or host state; review",
       "status": "supported"
     },
     "register_backup_restore_root": {
@@ -1221,6 +1285,10 @@
       "status": "supported"
     },
     "relocate_assets": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remap_saved_server_tracks": {
       "reason": "",
       "status": "supported"
     },
@@ -1260,6 +1328,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remove_orphaned_retag_temps": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_playlist_entries": {
       "reason": "",
       "status": "supported"
@@ -1273,7 +1345,7 @@
       "status": "supported"
     },
     "remove_unsorted_library_entries": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "rename_collection": {
@@ -1308,6 +1380,10 @@
       "reason": "",
       "status": "supported"
     },
+    "request_device_sync_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "rescan_slskd_shares": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
@@ -1319,6 +1395,10 @@
     "resize_app_window": {
       "reason": "resize_app_window (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
+    },
+    "resolve_album_import": {
+      "reason": "",
+      "status": "supported"
     },
     "resolve_any": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
@@ -1412,43 +1492,7 @@
       "reason": "",
       "status": "supported"
     },
-    "request_device_sync_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "resolve_album_import": {
-      "reason": "",
-      "status": "supported"
-    },
     "revoke_paired_device": {
-      "reason": "",
-      "status": "supported"
-    },
-    "update_paired_device": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_guest_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "play_on_device": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_my_permissions": {
-      "reason": "",
-      "status": "supported"
-    },
-    "set_guest_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "give_guest_lasting_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "set_device_sync_access": {
       "reason": "",
       "status": "supported"
     },
@@ -1572,6 +1616,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "set_device_sync_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_disposition": {
       "reason": "",
       "status": "supported"
@@ -1597,6 +1645,10 @@
       "status": "supported"
     },
     "set_import_playback_mode": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_jellyfin_preferences": {
       "reason": "",
       "status": "supported"
     },
@@ -1672,6 +1724,10 @@
       "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "set_subsonic_preferences": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_track_detection_enabled": {
       "reason": "",
       "status": "supported"
@@ -1709,7 +1765,7 @@
       "status": "supported"
     },
     "start_directory_sort_availability": {
-      "reason": "not probed: reaches the network or host state; review",
+      "reason": "",
       "status": "supported"
     },
     "start_loudness_analysis": {
@@ -1780,6 +1836,14 @@
       "reason": "",
       "status": "supported"
     },
+    "unlink_server": {
+      "reason": "Linking servers is only available in the desktop app",
+      "status": "unsupported"
+    },
+    "update_paired_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "update_settings": {
       "reason": "",
       "status": "supported"
@@ -1809,6 +1873,26 @@
       "status": "supported"
     },
     "youtube_upload_dates": {
+      "reason": "",
+      "status": "supported"
+    },
+    "play_on_device": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_my_permissions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "give_guest_lasting_access": {
       "reason": "",
       "status": "supported"
     }

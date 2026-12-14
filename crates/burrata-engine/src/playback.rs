@@ -8247,6 +8247,74 @@ impl PlaybackService {
         })
     }
 
+    /// The detection key of the audio this engine plays now, when it is still `track_id` at this
+    /// source generation and seek serial. Every host derives the key from the live source here, so
+    /// a client that reads or enables detections addresses the same record the engine writes.
+    pub async fn playing_detection_key(
+        &self,
+        track_id: &str,
+        generation: u64,
+        seek_serial: u64,
+    ) -> Result<burrata_providers::playing_track_detections::DetectionResourceKey, String> {
+        let (track, identity, asset_id) = {
+            let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            let track = state.track().ok_or("There is no current playback track")?;
+            if track.id != track_id
+                || state.generation != generation
+                || state.seek_serial != seek_serial
+            {
+                return Err("Playback changed before track detection started".into());
+            }
+            let asset_id = (state.quality["sourceKind"].as_str() == Some("localAsset"))
+                .then(|| state.quality["assetId"].as_str())
+                .flatten()
+                .map(str::to_owned);
+            let identity =
+                native_detection_source_identity(asset_id.as_deref(), state.candidate.as_ref());
+            (track.clone(), identity, asset_id)
+        };
+        self.detection_resource_for(track, identity, asset_id)
+            .await?
+            .ok_or_else(|| "This audio has no stable source identity for detections".into())
+    }
+
+    async fn detection_resource_for(
+        &self,
+        track: Track,
+        identity: Option<burrata_providers::playing_track_detections::SourceIdentity>,
+        asset_id: Option<String>,
+    ) -> Result<Option<burrata_providers::playing_track_detections::DetectionResourceKey>, String>
+    {
+        let store = self.inner.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let verified_local_hash =
+                if burrata_providers::playing_track_detections::requires_verified_local_hash(
+                    &track,
+                    identity.as_ref(),
+                    asset_id.is_some(),
+                ) {
+                    asset_id
+                        .as_deref()
+                        .or(track.asset_id.as_deref())
+                        .and_then(|asset_id| {
+                            burrata_providers::playing_track_detections::verified_local_asset_hash(
+                                store.as_ref(),
+                                asset_id,
+                            )
+                        })
+                } else {
+                    None
+                };
+            burrata_providers::playing_track_detections::DetectionResourceKey::for_playback_source(
+                &track,
+                identity.as_ref(),
+                verified_local_hash.as_deref(),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
+
     /// Identify the current pre-volume PCM without changing track metadata, queue,
     /// or radio history. Legacy automation callers receive a private request ID.
     pub async fn identify_playing_track(&self) -> Result<PlayingTrackIdentification, String> {
@@ -8375,37 +8443,13 @@ impl PlaybackService {
             active_local_asset_id.as_deref(),
             active_candidate.as_ref(),
         );
-        let detection_store = self.inner.store.clone();
-        let detection_track = requested_track.clone();
-        let detection_identity = active_source_identity.clone();
-        let detection_asset_id = active_local_asset_id.clone();
-        let detection_resource = tokio::task::spawn_blocking(move || {
-            let verified_local_hash =
-                if burrata_providers::playing_track_detections::requires_verified_local_hash(
-                    &detection_track,
-                    detection_identity.as_ref(),
-                    detection_asset_id.is_some(),
-                ) {
-                    detection_asset_id
-                        .as_deref()
-                        .or(detection_track.asset_id.as_deref())
-                        .and_then(|asset_id| {
-                            burrata_providers::playing_track_detections::verified_local_asset_hash(
-                                detection_store.as_ref(),
-                                asset_id,
-                            )
-                        })
-                } else {
-                    None
-                };
-            burrata_providers::playing_track_detections::DetectionResourceKey::for_playback_source(
-                &detection_track,
-                detection_identity.as_ref(),
-                verified_local_hash.as_deref(),
+        let detection_resource = self
+            .detection_resource_for(
+                requested_track.clone(),
+                active_source_identity.clone(),
+                active_local_asset_id.clone(),
             )
-        })
-        .await
-        .map_err(|error| error.to_string())?;
+            .await?;
         let path =
             std::env::temp_dir().join(format!("burrata-recognition-{}.wav", uuid::Uuid::new_v4()));
         let cleanup = Arc::new(TemporaryPcmFile(path.clone()));

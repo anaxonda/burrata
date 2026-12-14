@@ -26,6 +26,9 @@ const SIDEBAR_PREFERENCE: &str = "sidebarLayout.v1";
 pub const KIND_HISTORY: &str = "play_history";
 /// A saved (library) track from a provider; local files are not synced.
 pub const KIND_SAVED_TRACK: &str = "saved_track";
+/// A confirmed source match for a saved track (the verified playback source cache). Advisory: a
+/// receiving device re-checks the evidence before it plays from the source.
+pub const KIND_PLAYBACK_SOURCE: &str = "playback_source";
 /// Grant of a link to a hub for a new member (sealed to that member).
 pub const KIND_GRANT: &str = "link_grant";
 /// A device's public record: name, sync public key, hub flag, whether it wants connections.
@@ -42,12 +45,15 @@ pub const CATEGORY_LIBRARY: &str = "library";
 pub const CATEGORY_CONNECTIONS: &str = "connections";
 pub const CATEGORY_HISTORY: &str = "history";
 pub const CATEGORY_SETTINGS: &str = "settings";
+/// Confirmed source matches, so a first play on another device skips matching.
+pub const CATEGORY_SOURCES: &str = "sources";
 /// Every category is on by default; each device may switch any of them off.
-pub const ALL_CATEGORIES: [&str; 4] = [
+pub const ALL_CATEGORIES: [&str; 5] = [
     CATEGORY_LIBRARY,
     CATEGORY_HISTORY,
     CATEGORY_SETTINGS,
     CATEGORY_CONNECTIONS,
+    CATEGORY_SOURCES,
 ];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
@@ -282,6 +288,29 @@ fn fingerprint(kind: &str, payload: &Value) -> String {
     canonical(&basis).to_string()
 }
 
+/// A match proof as the source cache keeps it: only its known fields, small and plain.
+fn sanitized_source_proof(value: Value) -> Option<Value> {
+    let object = value.as_object()?;
+    const KEYS: [&str; 6] = [
+        "version",
+        "kind",
+        "videoId",
+        "channelId",
+        "title",
+        "durationSeconds",
+    ];
+    if object.is_empty()
+        || object.len() > KEYS.len()
+        || object.keys().any(|key| !KEYS.contains(&key.as_str()))
+        || object
+            .values()
+            .any(|v| v.as_str().is_some_and(|text| text.chars().count() > 512))
+    {
+        return None;
+    }
+    Some(value)
+}
+
 pub fn valid_kind_name(kind: &str) -> bool {
     valid_kind(kind)
 }
@@ -291,6 +320,7 @@ fn valid_kind(kind: &str) -> bool {
         return true;
     }
     LIBRARY_KINDS.contains(&kind)
+        || kind == KIND_PLAYBACK_SOURCE
         || kind == KIND_DEVICE
         || kind == KIND_SEALED
         || kind == KIND_GRANT
@@ -319,6 +349,7 @@ pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
         KIND_DEVICE | KIND_GRANT | KIND_REMOVAL => !categories.is_empty(),
         KIND_HISTORY => has(CATEGORY_HISTORY),
         KIND_SEALED => has(CATEGORY_CONNECTIONS),
+        KIND_PLAYBACK_SOURCE => has(CATEGORY_SOURCES),
         KIND_SETTING => has(CATEGORY_SETTINGS),
         _ => has(CATEGORY_LIBRARY),
     }
@@ -1516,6 +1547,10 @@ impl Store {
                 );
             }
         }
+        snap.kinds.insert(KIND_PLAYBACK_SOURCE);
+        for (key, payload) in self.playback_source_records()? {
+            snap.put(KIND_PLAYBACK_SOURCE, key, payload);
+        }
         // domains owned by higher layers (play history)
         let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
         for domain in domains {
@@ -1726,6 +1761,13 @@ impl Store {
                 self.apply_saved_track(key, *dead, payload).is_ok(),
             );
         }
+        for (_, key, dead, payload) in of(KIND_PLAYBACK_SOURCE) {
+            note(
+                KIND_PLAYBACK_SOURCE,
+                key,
+                self.apply_playback_source(key, *dead, payload).is_ok(),
+            );
+        }
         let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
         for domain in domains {
             for (_, key, dead, payload) in of(domain.kind()) {
@@ -1929,6 +1971,122 @@ impl Store {
             )
             .map_err(err)?;
         Ok(())
+    }
+
+    /// The confirmed source matches of saved provider tracks, by `recording|fingerprint|provider`.
+    /// Only the identifiers and the match evidence travel: no secrets and no file paths.
+    fn playback_source_records(&self) -> Result<Vec<(String, Value)>> {
+        let now = chrono::Utc::now().to_rfc3339();
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT v.recording_id,v.fingerprint,v.provider,v.provider_id,v.permanent_url,
+                        v.expires_at,v.updated_at,v.verification_proof
+                 FROM verified_playback_sources v
+                 JOIN catalog_listings l ON l.id=v.recording_id AND l.id=l.recording_id
+                 WHERE l.in_library=1 AND l.provider!='local' AND v.expires_at>?1
+                 ORDER BY v.recording_id,v.fingerprint,v.provider",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([&now], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                ))
+            })
+            .map_err(err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (recording, fingerprint, provider, provider_id, url, expires, updated, proof) =
+                row.map_err(err)?;
+            let proof = proof
+                .and_then(|text| decode::<Value>(text).ok())
+                .and_then(sanitized_source_proof);
+            out.push((
+                format!("{recording}|{fingerprint}|{provider}"),
+                json!({"providerId":provider_id,"permanentUrl":url,"expiresAt":expires,
+                       "updatedAt":updated,"proof":proof}),
+            ));
+        }
+        Ok(out)
+    }
+
+    fn apply_playback_source(&self, key: &str, dead: bool, p: &Value) -> Result<()> {
+        let mut parts = key.rsplitn(3, '|');
+        let (Some(provider), Some(fingerprint), Some(recording)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return Ok(());
+        };
+        let mut connection = self.lock_connection()?;
+        if dead {
+            connection
+                .execute(
+                    "DELETE FROM verified_playback_sources WHERE recording_id=?1 AND fingerprint=?2 AND provider=?3",
+                    params![recording, fingerprint, provider],
+                )
+                .map_err(err)?;
+            return Ok(());
+        }
+        let (Some(provider_id), Some(url), Some(expires)) = (
+            p["providerId"].as_str(),
+            p["permanentUrl"].as_str(),
+            p["expiresAt"].as_str(),
+        ) else {
+            return Ok(());
+        };
+        // The same checks as saving a source here: an invalid or expired match is ignored.
+        let live =
+            chrono::DateTime::parse_from_rfc3339(expires).is_ok_and(|at| at > chrono::Utc::now());
+        if fingerprint.len() != 64
+            || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || !matches!(provider, "youtube" | "soundcloud")
+            || !stable_provider_id(provider, provider_id)
+            || url.len() > 2048
+            || !stable_playback_source_matches(provider, provider_id, url)
+            || !live
+        {
+            return Ok(());
+        }
+        let known: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND id=recording_id)",
+                [recording],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !known {
+            // The saved track has not arrived yet: kept as unapplied and retried.
+            return Err("the track of this source match is not here yet".into());
+        }
+        let updated = p["updatedAt"]
+            .as_str()
+            .filter(|text| chrono::DateTime::parse_from_rfc3339(text).is_ok())
+            .map(str::to_owned)
+            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
+        let proof = sanitized_source_proof(p["proof"].clone())
+            .map(|proof| encode(&proof))
+            .transpose()?;
+        let transaction = connection.transaction().map_err(err)?;
+        transaction
+            .execute(
+                "INSERT INTO verified_playback_sources(recording_id,fingerprint,provider,provider_id,permanent_url,expires_at,updated_at,verification_proof)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(recording_id,fingerprint,provider) DO UPDATE SET
+                     provider_id=excluded.provider_id,permanent_url=excluded.permanent_url,
+                     expires_at=excluded.expires_at,updated_at=excluded.updated_at,
+                     verification_proof=excluded.verification_proof",
+                params![recording, fingerprint.to_ascii_lowercase(), provider, provider_id, url, expires, updated, proof],
+            )
+            .map_err(err)?;
+        transaction.commit().map_err(err)
     }
 
     fn apply_radio(&self, id: &str, dead: bool, p: &Value) -> Result<()> {

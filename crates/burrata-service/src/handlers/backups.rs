@@ -55,10 +55,12 @@ async fn blocking<T: Send + 'static>(
         .map_err(failed)
 }
 
-fn sanitized<T: serde::Serialize>(value: &T) -> Result<Value, CommandError> {
+fn sanitized<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, CommandError> {
     let mut value = serde_json::to_value(value)
         .map_err(|_| CommandError::failed("Result could not be encoded"))?;
-    strip_host_paths(&mut value);
+    if !ctx.caller.shows_host_paths() {
+        strip_host_paths(&mut value);
+    }
     Ok(value)
 }
 
@@ -86,8 +88,8 @@ fn count_arg(a: &Value, key: &str, max: u64) -> Result<Option<u64>, CommandError
 }
 
 /// The schedule as returned: the destination is reported by folder name.
-fn schedule_json(schedule: &BackupSchedule) -> Result<Value, CommandError> {
-    let mut value = sanitized(schedule)?;
+fn schedule_json(ctx: &ServiceCtx, schedule: &BackupSchedule) -> Result<Value, CommandError> {
+    let mut value = sanitized(ctx, schedule)?;
     value["destinationName"] = json!(schedule
         .destination
         .as_ref()
@@ -172,25 +174,25 @@ pub(super) fn call<'a>(
                     Some(id) => Some(manager.status(&id).map_err(failed)?),
                     None => manager.active_job_status().map_err(failed)?,
                 };
-                Ok(json!({"job": status.map(|s| sanitized(&s)).transpose()?}))
+                Ok(json!({"job": status.map(|s| sanitized(ctx, &s)).transpose()?}))
             }
             "estimate_backup" => {
                 let include_media = bool_arg(&a, "includeMedia")?.unwrap_or(false);
                 let estimate = blocking(move || manager.estimate(include_media)).await?;
-                sanitized(&estimate)
+                sanitized(ctx, &estimate)
             }
             "list_backups" => {
                 let items = blocking(move || manager.list_archives()).await?;
-                Ok(json!({"items": sanitized(&items)?, "total": items.len()}))
+                Ok(json!({"items": sanitized(ctx, &items)?, "total": items.len()}))
             }
             "get_backup_schedule" => {
                 let schedule = blocking(move || manager.get_schedule()).await?;
-                schedule_json(&schedule)
+                schedule_json(ctx, &schedule)
             }
             "inspect_backup" => {
                 let path = PathBuf::from(str_arg(&a, "path", 4096)?);
                 let preview = blocking(move || manager.inspect_path(&path)).await?;
-                sanitized(&preview)
+                sanitized(ctx, &preview)
             }
             "preview_backup_restore" => {
                 let preview_id = str_arg(&a, "previewId", 300)?;
@@ -199,7 +201,7 @@ pub(super) fn call<'a>(
                 let summary =
                     blocking(move || manager.preview_restore_selection(&preview_id, options))
                         .await?;
-                sanitized(&summary)
+                sanitized(ctx, &summary)
             }
             "create_backup" => {
                 let include_media = bool_arg(&a, "includeMedia")?.unwrap_or(false);
@@ -230,7 +232,7 @@ pub(super) fn call<'a>(
                         json!({
                             "fileName": file_name,
                             "includeMedia": include_media,
-                            "estimate": sanitized(&estimate)?,
+                            "estimate": sanitized(ctx, &estimate)?,
                         }),
                     ));
                 }
@@ -287,12 +289,12 @@ pub(super) fn call<'a>(
                 if dry_run_requested(&a)? {
                     return Ok(planned_change(
                         "set_backup_schedule",
-                        json!({"schedule": schedule_json(&schedule)?}),
+                        json!({"schedule": schedule_json(ctx, &schedule)?}),
                     ));
                 }
                 let _guard = ctx.mutations.lock().await;
                 let saved = blocking(move || manager.set_schedule(schedule)).await?;
-                schedule_json(&saved)
+                schedule_json(ctx, &saved)
             }
             "register_backup_restore_root" => {
                 let preview_id = str_arg(&a, "previewId", 300)?;
@@ -306,7 +308,7 @@ pub(super) fn call<'a>(
                 let root =
                     blocking(move || manager.register_restore_root(&preview_id, &root_key, &path))
                         .await?;
-                sanitized(&root)
+                sanitized(ctx, &root)
             }
             "restore_backup" => {
                 let preview_id = str_arg(&a, "previewId", 300)?;
@@ -323,7 +325,7 @@ pub(super) fn call<'a>(
                     return Ok(planned_change(
                         "restore_backup",
                         json!({
-                            "summary": sanitized(&summary)?,
+                            "summary": sanitized(ctx, &summary)?,
                             "confirmationToken": token,
                             "restartRequired": true,
                             "warning": "Restoring stages the selected data and restarts the process to apply it",

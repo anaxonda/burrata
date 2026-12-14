@@ -63,6 +63,8 @@ const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
 const TICK: Duration = Duration::from_secs(30);
+/// How long a link counts as syncing after its last batch.
+const PROGRESS_IDLE: Duration = Duration::from_secs(10);
 
 /// Who is calling `device_sync_peer`; set by the network listener from the
 /// authenticated token. Absent for local callers (UI, CLI, loopback).
@@ -183,6 +185,23 @@ struct Inner {
     outcomes: BTreeMap<String, String>,
 }
 
+/// What one link has moved during its current sync, shown by the status so a long first sync is visible.
+#[derive(Default, Clone)]
+struct Progress {
+    received: usize,
+    sent: usize,
+    rounds: u32,
+    /// An initiator exchange is running.
+    active: bool,
+    touched: Option<Instant>,
+}
+
+/// How long one sync batch may take on the peer, queueing included.
+const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A first sync that outlasts this wait carries on in the background loop.
+const FIRST_SYNC_WAIT_MS: u64 = 20_000;
+
 pub struct DeviceSyncService {
     store: Arc<Store>,
     peers: Arc<dyn PeerDirectory>,
@@ -193,6 +212,11 @@ pub struct DeviceSyncService {
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
+    progress: Mutex<BTreeMap<String, Progress>>,
+    /// How long confirming a link waits for its first sync (milliseconds).
+    first_sync_wait_ms: std::sync::atomic::AtomicU64,
+    /// Wakes the background loop (a sync that outlasted the wait for it).
+    wake: tokio::sync::Notify,
     /// One exchange at a time per process keeps merge and materialise atomic.
     gate: tokio::sync::Mutex<()>,
 }
@@ -202,6 +226,24 @@ const CLOCK_MESSAGE: &str =
 
 fn fail(message: impl Into<String>) -> CommandError {
     CommandError::failed(message)
+}
+
+/// Run store work on the blocking pool. Store calls hold a SQLite connection
+/// for as long as a batch takes; on an async worker they starve the accept
+/// path of a small runtime (an Android daemon has two workers).
+async fn on_store<T, E>(
+    store: &Arc<Store>,
+    work: impl FnOnce(&Store) -> Result<T, E> + Send + 'static,
+) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    E: Into<String> + Send + 'static,
+{
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || work(&store))
+        .await
+        .map_err(|e| fail(format!("store task failed: {e}")))?
+        .map_err(fail)
 }
 
 fn denied(message: impl Into<String>) -> CommandError {
@@ -370,7 +412,7 @@ fn clean_categories(value: &Value) -> Result<Vec<String>, CommandError> {
             }
             _ => {
                 return Err(CommandError::invalid_argument(
-                    "categories may only be library, history, settings and connections",
+                    "categories may only be library, history, settings, connections and sources",
                 ))
             }
         }
@@ -419,6 +461,9 @@ impl DeviceSyncService {
             minter: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
+            progress: Mutex::new(BTreeMap::new()),
+            wake: tokio::sync::Notify::new(),
+            first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
             gate: tokio::sync::Mutex::new(()),
         })
     }
@@ -1322,7 +1367,7 @@ impl DeviceSyncService {
         self.store
             .sync_set_meta(&format!("peer_ref:{hub_id}"), dir_id)
             .map_err(fail)?;
-        self.sync_now(Some(&hub_id)).await?;
+        self.first_sync(&hub_id).await?;
         Ok(())
     }
 
@@ -1583,6 +1628,7 @@ impl DeviceSyncService {
         if ops.len() > BATCH * 2 {
             return Err(CommandError::invalid_argument("too many ops"));
         }
+        let ops_in = ops.len();
         let peer_vv: BTreeMap<String, String> =
             serde_json::from_value(a["vv"].clone()).unwrap_or_default();
         // A session pages through the library in batches: the first batch collects local edits, and the
@@ -1590,24 +1636,32 @@ impl DeviceSyncService {
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
         let _gate = self.gate.lock().await;
-        let outcome = self
-            .store
-            .sync_apply_with(&ops, &link.categories, first)
-            .map_err(fail)?;
-        self.store
-            .sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
-            .map_err(fail)?;
+        let categories = link.categories.clone();
+        let outcome = on_store(&self.store, move |s| {
+            s.sync_apply_with(&ops, &categories, first)
+        })
+        .await?;
+        {
+            let (id, peer_vv) = (id.clone(), peer_vv.clone());
+            on_store(&self.store, move |s| {
+                s.sync_peer_progress(&id, Some(&peer_vv), outcome.conflicts as i64, None)
+            })
+            .await?;
+        }
         self.note_skew(&id, outcome.skewed > 0);
         if first {
             self.apply_removals();
             let _ = self.publish_device();
-            self.store.sync_collect().map_err(fail)?;
+            on_store(&self.store, |s| s.sync_collect()).await?;
         }
-        let (out, more) = self
-            .store
-            .sync_ops_for(&peer_vv, &link.categories, BATCH)
-            .map_err(fail)?;
-        Ok(json!({"vv": self.store.sync_vv().map_err(fail)?, "ops": out, "more": more}))
+        let categories = link.categories.clone();
+        let (out, more, vv) = on_store(&self.store, move |s| {
+            let (out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
+            Ok::<_, String>((out, more, s.sync_vv()?))
+        })
+        .await?;
+        self.note_progress(&id, ops_in, out.len(), None);
+        Ok(json!({"vv": vv, "ops": out, "more": more}))
     }
 
     // -------------------------------------------------------- initiator side
@@ -1617,7 +1671,11 @@ impl DeviceSyncService {
             .peers
             .connection(directory_id)
             .ok_or_else(|| fail("that device is not paired with this one"))?;
-        RemoteClient::new(&connection).map_err(remote_error)
+        // One batch can wait behind the peer's other exchange (it handles one at a time), so a batch gets
+        // far longer than an ordinary call before the sync gives up on it.
+        RemoteClient::new(&connection)
+            .map(|client| client.with_call_timeout(BATCH_CALL_TIMEOUT))
+            .map_err(remote_error)
     }
 
     fn resolve_directory(&self, peer: &str) -> Result<DirPeer, CommandError> {
@@ -1692,6 +1750,72 @@ impl DeviceSyncService {
             }
         }
         Err(last)
+    }
+
+    /// Pair with a server from the text a person has: a pairing link (`burrata://pair?...` or the
+    /// https `#pair=` link, also inside the whole text `burrata-daemon pair` printed), a typed
+    /// number (searched on this network, the tailnet and servers seen before), or an address and
+    /// code. This device only dials out: its own "Share on network" can stay off. Returns the
+    /// paired device's id (`peer`), which `start_device_sync` and `unlink_server` take.
+    pub async fn link_device(&self, args: &Value) -> Result<Value, String> {
+        let payload = resolve_pairing(args).await?;
+        let fingerprint = payload.fingerprint.map(|f| f.to_string());
+        let mut paired = self
+            .pair_peer(&payload.addresses, &payload.code, fingerprint.as_deref())
+            .await
+            .map_err(explain_pin_mismatch)?;
+        paired["kind"] = json!("device");
+        paired["address"] = json!(payload.addresses.first());
+        Ok(paired)
+    }
+
+    /// The devices this one dials out to (servers and other devices it paired as a client).
+    pub fn linked_devices(&self) -> Vec<Value> {
+        self.peers
+            .list()
+            .into_iter()
+            .map(|p| json!({"peer": p.id, "name": p.name}))
+            .collect()
+    }
+
+    /// Forget a linked device and its token. Synced data stays; sync with it stops.
+    pub fn unlink_device(&self, peer: &str) -> Result<Value, CommandError> {
+        let dir = self.resolve_directory(peer)?;
+        self.peers.remove(&dir.id);
+        Ok(json!({"unlinked": {"peer": dir.id, "name": dir.name}}))
+    }
+
+    /// Ask the owner of a linked server to let this device sync with it (the server shows the
+    /// request; no sharing needs to be on here).
+    pub async fn request_access_from(&self, peer: &str) -> Result<Value, CommandError> {
+        let dir = self.resolve_directory(peer)?;
+        self.dial(&dir.id)?
+            .call_tool("request_device_sync_access", json!({}))
+            .await
+            .map_err(remote_error)
+    }
+
+    /// `Ok(self)` for a caller at this device, a refusal for a remote token: linking dials out
+    /// and stores a connection, which only a person at this device may do.
+    pub fn require_local_then(self: Arc<Self>) -> Result<Arc<Self>, CommandError> {
+        self.require_local()?;
+        Ok(self)
+    }
+
+    /// `link_server`, `get_server_link_status` and `unlink_server` for `kind: "device"`: the
+    /// servers and devices this one pairs with to sync. The app-side kinds (library, downloads)
+    /// belong to the desktop.
+    pub async fn server_link_tool(&self, name: &str, args: &Value) -> Result<Value, CommandError> {
+        match name {
+            "link_server" => self.link_device(args).await.map_err(CommandError::failed),
+            "unlink_server" => self.unlink_device(
+                args["peer"]
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .ok_or_else(|| CommandError::invalid_argument("peer is required"))?,
+            ),
+            _ => Ok(json!({"devices": self.linked_devices()})),
+        }
     }
 
     /// The `request` message: keys plus the role and sequence this device
@@ -1842,9 +1966,11 @@ impl DeviceSyncService {
         if let Ok(mut inner) = self.inner.lock() {
             inner.outgoing.remove(&peer_id);
         }
-        self.sync_now(Some(&peer_id)).await?;
+        let finished = self.first_sync(&peer_id).await?;
         self.bring_hubs(&peer_id, &dir_id, &agreed).await;
-        Ok(json!({"state": "active", "peerId": peer_id, "categories": agreed}))
+        Ok(
+            json!({"state": "active", "peerId": peer_id, "categories": agreed, "syncing": !finished}),
+        )
     }
 
     pub fn accept(
@@ -1877,6 +2003,74 @@ impl DeviceSyncService {
     }
 
     /// Exchange with one peer (or every active initiator link) now.
+    /// How long confirming a link waits for its first sync before handing it to the background loop.
+    pub fn set_first_sync_wait(&self, wait: Duration) {
+        self.first_sync_wait_ms.store(
+            wait.as_millis() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    fn note_progress(&self, peer_id: &str, received: usize, sent: usize, active: Option<bool>) {
+        if let Ok(mut all) = self.progress.lock() {
+            let p = all.entry(peer_id.to_owned()).or_default();
+            if active == Some(true) {
+                *p = Progress::default();
+            } else if p.touched.is_none_or(|t| t.elapsed() > PROGRESS_IDLE) && !p.active {
+                // A peer's own exchange arriving after a quiet spell starts a new count.
+                *p = Progress::default();
+            }
+            if received + sent > 0 {
+                p.rounds += 1;
+            }
+            p.received += received;
+            p.sent += sent;
+            if let Some(active) = active {
+                p.active = active;
+            }
+            p.touched = Some(Instant::now());
+        }
+    }
+
+    fn progress_of(&self, peer_id: &str) -> Value {
+        let found = self
+            .progress
+            .lock()
+            .ok()
+            .and_then(|all| all.get(peer_id).cloned());
+        match found {
+            Some(p) if p.active || p.touched.is_some_and(|t| t.elapsed() < PROGRESS_IDLE) => {
+                json!({"received": p.received, "sent": p.sent, "rounds": p.rounds})
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// The first sync of a new link: wait for it for a while, then leave it to the background loop
+    /// (progress is saved after every batch, so it carries on where it stopped). Returns whether it finished.
+    async fn first_sync(&self, peer_id: &str) -> Result<bool, CommandError> {
+        match tokio::time::timeout(
+            Duration::from_millis(
+                self.first_sync_wait_ms
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            self.sync_now(Some(peer_id)),
+        )
+        .await
+        {
+            Ok(result) => result.map(|_| true),
+            Err(_) => {
+                if let Ok(mut all) = self.progress.lock() {
+                    if let Some(p) = all.get_mut(peer_id) {
+                        p.active = false;
+                    }
+                }
+                self.wake.notify_one();
+                Ok(false)
+            }
+        }
+    }
+
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
@@ -1911,7 +2105,20 @@ impl DeviceSyncService {
             .ok_or_else(|| fail("no connection for this peer"))?;
         let client = self.dial(&dir_id)?;
         let me = self.device_id()?;
-        let mut peer_vv = link.vv.clone();
+        let peer_vv = link.vv.clone();
+        self.note_progress(&link.peer_id, 0, 0, Some(true));
+        let result = self.exchange_rounds(link, client, me, peer_vv).await;
+        self.note_progress(&link.peer_id, 0, 0, Some(false));
+        result
+    }
+
+    async fn exchange_rounds(
+        &self,
+        link: &SyncPeer,
+        client: RemoteClient,
+        me: String,
+        mut peer_vv: BTreeMap<String, String>,
+    ) -> Result<(), CommandError> {
         let mut older_peer = false;
         for round in 0..200 {
             let first = round == 0;
@@ -1919,15 +2126,17 @@ impl DeviceSyncService {
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
                 let _gate = self.gate.lock().await;
-                if first {
-                    self.store.sync_collect().map_err(fail)?;
-                }
-                let (ops, more) = self
-                    .store
-                    .sync_ops_for(&peer_vv, &link.categories, BATCH)
-                    .map_err(fail)?;
-                (ops, more, self.store.sync_vv().map_err(fail)?)
+                let (pv, categories) = (peer_vv.clone(), link.categories.clone());
+                on_store(&self.store, move |s| {
+                    if first {
+                        s.sync_collect()?;
+                    }
+                    let (ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
+                    Ok::<_, String>((ops, more, s.sync_vv()?))
+                })
+                .await?
             };
+            let ops_sent = ops.len();
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
             if round > 0 && !older_peer {
                 message["continue"] = json!(true);
@@ -1948,21 +2157,23 @@ impl DeviceSyncService {
             };
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
+            self.note_progress(&link.peer_id, incoming.len(), ops_sent, None);
             let outcome = {
                 let _gate = self.gate.lock().await;
-                self.store
-                    .sync_apply_with(&incoming, &link.categories, false)
-                    .map_err(fail)?
+                let categories = link.categories.clone();
+                on_store(&self.store, move |s| {
+                    s.sync_apply_with(&incoming, &categories, false)
+                })
+                .await?
             };
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
-            self.store
-                .sync_peer_progress(
-                    &link.peer_id,
-                    Some(&peer_vv),
-                    outcome.conflicts as i64,
-                    None,
-                )
-                .map_err(fail)?;
+            {
+                let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
+                on_store(&self.store, move |s| {
+                    s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)
+                })
+                .await?;
+            }
             self.note_skew(&link.peer_id, outcome.skewed > 0);
             if !more_out && reply["more"].as_bool() != Some(true) {
                 break;
@@ -1990,9 +2201,12 @@ impl DeviceSyncService {
         let _ = self.publish_device();
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
-        let _ = self.store.sync_retry_unmaterialized();
-        let _ = self.store.sync_compact();
-        let _ = self.store.sync_expire_unconfirmed(7 * 24 * 3600 * 1000);
+        let _ = on_store(&self.store, |s| {
+            let _ = s.sync_retry_unmaterialized();
+            let _ = s.sync_compact();
+            s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
+        })
+        .await;
     }
 
     fn publish_device(&self) -> Result<(), CommandError> {
@@ -2197,6 +2411,11 @@ impl DeviceSyncService {
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
+    /// This device's own name, as other devices and Devices and Sharing see it.
+    pub fn device_name(&self) -> &str {
+        &self.name
+    }
+
     /// Status for `get_device_sync_status`. Never carries secrets.
     pub fn status(&self) -> Result<Value, CommandError> {
         self.status_for(true)
@@ -2247,6 +2466,7 @@ impl DeviceSyncService {
                 "blockedReason": blocked.map(|(reason, _)| reason).or(p.last_error.as_deref().filter(|_| p.state == "active")),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
+                "syncing": self.progress_of(&p.peer_id),
                 "introducedBy": self.store.sync_meta(&format!("introduced:{}", p.peer_id)).ok().flatten()
                     .and_then(|id| self.store.sync_peer(&id).ok().flatten().map(|m| m.name)),
             }));
@@ -2294,7 +2514,10 @@ impl DeviceSyncService {
         let service = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(TICK).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(TICK) => {}
+                    _ = service.wake.notified() => {}
+                }
                 let _ = service.sync_now(None).await;
             }
         })
@@ -2308,6 +2531,60 @@ fn ring_random<const N: usize>() -> Result<[u8; N], CommandError> {
         .fill(&mut out)
         .map_err(|_| fail("no secure random source"))?;
     Ok(out)
+}
+
+/// The pairing payload for `link_server`: the pasted link or code, the optional address and
+/// fingerprint arguments, and discovery for a typed number with no address.
+pub async fn resolve_pairing(
+    args: &Value,
+) -> Result<burrata_remote::pairing::PairingPayload, String> {
+    use burrata_remote::{pairing::PairingPayload, Fingerprint};
+    let text = args["link"]
+        .as_str()
+        .or_else(|| args["code"].as_str())
+        .filter(|t| !t.trim().is_empty());
+    let mut payload = PairingPayload::parse(text.ok_or("give the pairing link or code")?)?;
+    if let Some(addresses) = args["addresses"].as_array() {
+        payload.addresses = addresses
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+    }
+    if let Some(fingerprint) = args["fingerprint"].as_str().filter(|f| !f.is_empty()) {
+        payload.fingerprint = Some(Fingerprint::parse(fingerprint)?);
+    }
+    if payload.addresses.is_empty() {
+        let hosts = args["hosts"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .filter_map(|h| h.trim().trim_matches(['[', ']']).parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let found = burrata_remote::discover::find_with_hosts(payload.code.clone(), hosts).await?;
+        payload.addresses = vec![found.address];
+        payload.fingerprint = Some(found.fingerprint);
+    }
+    Ok(payload)
+}
+
+/// A pin mismatch is the one pairing failure a person cannot read from the raw error: a server
+/// presents a different certificate by name than by IP address, and each form has its own pin.
+pub fn explain_pin_mismatch(error: String) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("certificate") || lower.contains("tls") || lower.contains("handshake") {
+        format!(
+            "{error}. The server's certificate does not match the fingerprint that was given. \
+             A server presents one certificate by IP address and another by its name, each with its \
+             own fingerprint: use the link printed by `burrata-daemon pair` (it carries the right one), \
+             or the typed number, which asks the server itself."
+        )
+    } else {
+        error
+    }
 }
 
 #[cfg(test)]

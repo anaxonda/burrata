@@ -36,6 +36,7 @@ mod provider_host;
 mod radio;
 mod remote;
 mod server_downloads;
+mod server_library;
 pub use server_downloads::linked_metadata;
 mod settings;
 mod slskd_admin;
@@ -60,7 +61,7 @@ pub(crate) fn device_sync_categories(v: &Value) -> Result<Vec<String>, CommandEr
             }
             _ => {
                 return Err(CommandError::invalid_argument(
-                    "categories may only be library, history, settings and connections",
+                    "categories may only be library, history, settings, connections and sources",
                 ))
             }
         }
@@ -107,6 +108,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (extras::NAMES, extras::call),
     (watches::NAMES, watches::call),
     (server_downloads::NAMES, server_downloads::call),
+    (server_library::NAMES, server_library::call),
     (slskd_admin::NAMES, slskd_admin::call),
     (organize::NAMES, organize::call),
     (connections::NAMES, connections::call),
@@ -129,10 +131,81 @@ pub fn migrated_names() -> impl Iterator<Item = &'static str> {
     GROUPS.iter().flat_map(|(names, _)| names.iter().copied())
 }
 
+/// Handlers read and write SQLite and the filesystem inline. Running one on an async worker blocks that
+/// worker for as long as the query takes, and a runtime with two workers (an Android daemon) then stops
+/// accepting connections during a big library page or search. So the whole handler runs on a blocking-pool
+/// thread, driving its own awaits there with `Handle::block_on`; the workers stay free for I/O. Network
+/// and timer waits inside the handler are still driven by the runtime.
+async fn run_off_workers(
+    call: Call,
+    ctx: &ServiceCtx,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, CommandError> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return call(ctx, name, arguments).await;
+    };
+    let (ctx, name) = (ctx.clone(), name.to_owned());
+    // Task-locals do not follow a task onto another thread: carry over who is calling (this crate's own
+    // caller, plus any a host registered with `register_task_context`).
+    let caller = crate::device_sync::CALLER.try_with(Clone::clone).ok();
+    let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
+        .iter()
+        .filter_map(|c| (c.capture)().map(|v| (*c, v)))
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
+        for (context, value) in carried {
+            work = (context.wrap)(value, work);
+        }
+        match caller {
+            Some(caller) => handle.block_on(crate::device_sync::CALLER.scope(caller, work)),
+            None => handle.block_on(work),
+        }
+    })
+    .await
+    .map_err(|error| CommandError::failed(format!("The tool stopped unexpectedly: {error}")))?
+}
+
+/// A host's task-local that a handler may read (the daemon's calling device). `capture` reads it on the calling
+/// task; `wrap` re-enters it around the handler future on the blocking thread.
+pub struct TaskContext {
+    pub capture: fn() -> Option<Box<dyn std::any::Any + Send>>,
+    pub wrap: for<'a> fn(
+        Box<dyn std::any::Any + Send>,
+        BoxFuture<'a, Result<Value, CommandError>>,
+    ) -> BoxFuture<'a, Result<Value, CommandError>>,
+}
+
+static TASK_CONTEXTS: std::sync::Mutex<Vec<&'static TaskContext>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Register a task-local to carry into handlers (once, at start-up).
+pub fn register_task_context(context: &'static TaskContext) {
+    if let Ok(mut all) = TASK_CONTEXTS.lock() {
+        if !all.iter().any(|c| std::ptr::eq(*c, context)) {
+            all.push(context);
+        }
+    }
+}
+
+fn task_contexts() -> Vec<&'static TaskContext> {
+    TASK_CONTEXTS
+        .lock()
+        .map(|all| all.clone())
+        .unwrap_or_default()
+}
+
 /// Run a migrated tool. Callers check [`handles`] first.
 pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Value, CommandError> {
+    let secrets = crate::catalog::registry()
+        .lookup(name)
+        .map(|spec| crate::secrets::secret_values(&spec.input_schema, &arguments))
+        .unwrap_or_default();
     match GROUPS.iter().find(|(names, _)| names.contains(&name)) {
-        Some((_, call)) => call(ctx, name, arguments).await,
+        Some((_, call)) => run_off_workers(*call, ctx, name, arguments)
+            .await
+            .map_err(|error| crate::secrets::scrub_error(error, &secrets)),
         None => Err(CommandError::new(
             crate::ErrorCode::UnknownTool,
             format!("Unknown tool: {name}"),
@@ -171,6 +244,10 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "set_guest_access",
     "give_guest_lasting_access",
     "request_device_sync_access",
+    // Desktop-only: the saved library and download servers (keyring tokens).
+    "get_server_link_status",
+    "link_server",
+    "unlink_server",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",
     "party_end",

@@ -2139,6 +2139,7 @@ impl Store {
         let mut settings = Settings::from_persisted_value(value)?;
         normalize_streaming_fallback_policy(&mut settings)?;
         let migration = settings.migrate_playback_startup_timeout() || migration;
+        let migration = settings.migrate_compact_playback_bar() || migration;
         if migration {
             conn.execute(
                 "UPDATE settings SET value=?1 WHERE key='application'",
@@ -3642,7 +3643,8 @@ impl Store {
         view: &str,
         collection_id: Option<&str>,
     ) -> Result<Vec<Track>> {
-        let conn = self.lock_connection()?;
+        // Reads run on a WAL reader so a long list never holds the writer (sync batches, saves).
+        let conn = self.lock_read_connection()?;
         if view == "collection" {
             let active: bool = conn
                 .query_row(
@@ -3698,18 +3700,20 @@ impl Store {
                 .map_err(err)?
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(err)?;
-            return values
+            let (raws, positions): (Vec<String>, Vec<i64>) = values.into_iter().unzip();
+            let tracks = self.hydrate_reading(&conn, raws)?;
+            return Ok(tracks
                 .into_iter()
-                .map(|(raw, position)| {
-                    let mut track = hydrate(self.hooks.as_ref(), &conn, decode(raw)?)?;
+                .zip(positions)
+                .map(|(mut track, position)| {
                     if !track.provenance.is_object() {
                         track.provenance = serde_json::json!({});
                     }
                     // This view-only occurrence position leaves source capture metadata intact.
                     track.provenance["playlistPosition"] = serde_json::json!(position + 1);
-                    Ok(track)
+                    track
                 })
-                .collect();
+                .collect());
         }
         let mut stmt = conn.prepare(sql).map_err(err)?;
         let values: Vec<String> = if view == "collection" {
@@ -3723,10 +3727,38 @@ impl Store {
                 .collect::<std::result::Result<_, _>>()
                 .map_err(err)?
         };
-        values
-            .into_iter()
-            .map(|v| hydrate(self.hooks.as_ref(), &conn, decode(v)?))
-            .collect()
+        self.hydrate_reading(&conn, values)
+    }
+
+    /// Hydrate decoded listings on the reader; the few whose file matching needs the writer's TEMP tables
+    /// are finished on the writer afterwards, so the common case never takes it.
+    fn hydrate_reading(&self, reader: &Connection, raws: Vec<String>) -> Result<Vec<Track>> {
+        if self.read_connections.is_empty() {
+            // No reader pool (in-memory database): `reader` is the writer itself.
+            return raws
+                .into_iter()
+                .map(|raw| hydrate(self.hooks.as_ref(), reader, decode(raw)?))
+                .collect();
+        }
+        let mut out: Vec<Option<Track>> = Vec::with_capacity(raws.len());
+        let mut later: Vec<(usize, Track)> = Vec::new();
+        for (index, raw) in raws.into_iter().enumerate() {
+            let track: Track = decode(raw)?;
+            match hydrate_read_only(self.hooks.as_ref(), reader, track.clone())? {
+                Some(done) => out.push(Some(done)),
+                None => {
+                    out.push(None);
+                    later.push((index, track));
+                }
+            }
+        }
+        if !later.is_empty() {
+            let writer = self.lock_connection()?;
+            for (index, track) in later {
+                out[index] = Some(hydrate(self.hooks.as_ref(), &writer, track)?);
+            }
+        }
+        Ok(out.into_iter().flatten().collect())
     }
 
     /// Preview Library entries without a favorite, shortlist, collection, or
@@ -8984,13 +9016,54 @@ impl Store {
     }
 
     pub fn list_assets(&self) -> Result<Vec<LocalAsset>> {
-        let conn = self.lock_connection()?;
+        // Listed on a WAL reader (a backup estimate or a library screen must not hold the writer); the few
+        // assets whose track needs the writer's file matching are finished there afterwards.
+        let conn = self.lock_read_connection()?;
         let mut stmt = conn
             .prepare("SELECT payload FROM local_assets ORDER BY rowid DESC")
             .map_err(err)?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)?;
-        rows.map(|r| hydrate_asset(self.hooks.as_ref(), &conn, decode(r.map_err(err)?)?))
-            .collect()
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        if self.read_connections.is_empty() {
+            return rows
+                .into_iter()
+                .map(|raw| hydrate_asset(self.hooks.as_ref(), &conn, decode(raw)?))
+                .collect();
+        }
+        let mut out: Vec<Option<LocalAsset>> = Vec::with_capacity(rows.len());
+        let mut later: Vec<(usize, LocalAsset)> = Vec::new();
+        for (index, raw) in rows.into_iter().enumerate() {
+            let mut asset: LocalAsset = decode(raw)?;
+            asset.recording_id = conn
+                .query_row(
+                    "SELECT recording_id FROM local_assets WHERE id=?1",
+                    [&asset.id],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            match hydrate_read_only(&crate::hooks::NoopStoreHooks, &conn, asset.track.clone())? {
+                Some(track) => {
+                    asset.track = track;
+                    out.push(Some(asset));
+                }
+                None => {
+                    out.push(None);
+                    later.push((index, asset));
+                }
+            }
+        }
+        drop(stmt);
+        if !later.is_empty() {
+            let writer = self.lock_connection()?;
+            for (index, mut asset) in later {
+                asset.track = hydrate(&crate::hooks::NoopStoreHooks, &writer, asset.track)?;
+                out[index] = Some(asset);
+            }
+        }
+        Ok(out.into_iter().flatten().collect())
     }
 
     pub fn list_track_files_for_recordings(
@@ -12263,6 +12336,27 @@ mod tests {
             store.settings().unwrap().playback_startup_timeout_seconds,
             20
         );
+    }
+    #[test]
+    fn compact_playback_bar_turns_on_once_for_existing_installs() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open_for_test(&directory.path().join("library.sqlite")).unwrap();
+        assert!(store.settings().unwrap().compact_playback_bar);
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("compactPlaybackBarVersion");
+        object.insert("compactPlaybackBar".into(), false.into());
+        let raw = serde_json::to_string(&value).unwrap();
+        store.lock_connection().unwrap().execute(
+            "INSERT INTO settings(key,value) VALUES('application',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [raw],
+        ).unwrap();
+        assert!(store.settings().unwrap().compact_playback_bar);
+        // A later deliberate off sticks.
+        let mut settings = store.settings().unwrap();
+        settings.compact_playback_bar = false;
+        store.save_settings(&settings).unwrap();
+        assert!(!store.settings().unwrap().compact_playback_bar);
     }
     #[test]
     fn playback_settings_are_available_while_sqlite_is_busy_and_follow_committed_saves() {

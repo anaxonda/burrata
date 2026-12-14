@@ -16,6 +16,8 @@ use std::{path::Path, sync::Arc};
 
 pub(super) const NAMES: &[&str] = &[
     "check_library_files",
+    "preview_orphaned_retag_temps",
+    "remove_orphaned_retag_temps",
     "locate_missing_track_file",
     "remove_missing_track_file_record",
     "delete_track_file",
@@ -84,6 +86,13 @@ fn sanitized<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, 
         strip_host_paths(&mut value);
     }
     Ok(value)
+}
+
+fn bool_flag(a: &Value, key: &str) -> Result<bool, CommandError> {
+    a.get(key).map_or(Ok(false), |v| {
+        v.as_bool()
+            .ok_or_else(|| CommandError::invalid_argument(&format!("{key} must be a boolean")))
+    })
 }
 
 fn browser(ctx: &ServiceCtx) -> Result<Arc<DirectoryBrowser>, CommandError> {
@@ -163,8 +172,53 @@ fn preview_json(preview: &library_files::RelocateAssetsPreview) -> Result<Value,
     Ok(value)
 }
 
-fn root_json(root: &burrata_providers::directory_browser::DirectoryRoot) -> Value {
-    json!({"id": root.id, "name": root.name})
+/// A root as the caller may see it: the desktop app also gets the folder path.
+fn root_json(
+    ctx: &ServiceCtx,
+    root: &burrata_providers::directory_browser::DirectoryRoot,
+) -> Value {
+    root_view(ctx.caller.shows_host_paths(), root)
+}
+
+fn root_view(
+    shows_host_paths: bool,
+    root: &burrata_providers::directory_browser::DirectoryRoot,
+) -> Value {
+    if shows_host_paths {
+        json!({"id": root.id, "name": root.name, "path": root.path})
+    } else {
+        json!({"id": root.id, "name": root.name})
+    }
+}
+
+fn saf_host() -> Result<Arc<dyn crate::saf_library::SafLibraryHost>, CommandError> {
+    crate::saf_library::host().ok_or_else(|| {
+        CommandError::new(ErrorCode::Unsupported, "This device has no granted folders")
+    })
+}
+
+/// A granted folder and its audio listing, for the shared browse tools.
+async fn saf_listing(
+    folder_id: &str,
+) -> Result<
+    (
+        crate::saf_library::SafFolder,
+        Vec<crate::saf_library::SafAudio>,
+    ),
+    CommandError,
+> {
+    let host = saf_host()?;
+    let id = folder_id.to_owned();
+    blocking(move || {
+        let folder = host
+            .folders()?
+            .into_iter()
+            .find(|f| f.id == id)
+            .ok_or_else(|| "That folder is not granted".to_owned())?;
+        let audio = host.scan(&id)?;
+        Ok((folder, audio))
+    })
+    .await
 }
 
 fn require_root(browser: &DirectoryBrowser, id: &str) -> Result<(), CommandError> {
@@ -236,6 +290,40 @@ pub(super) fn call<'a>(
                 })
                 .await?;
                 sanitized(ctx, &report)
+            }
+            "preview_orphaned_retag_temps" => {
+                let include = bool_flag(&a, "includeUnmatched")?;
+                let store = ctx.store.clone();
+                let report = blocking(move || {
+                    burrata_providers::orphaned_retag_temps::preview(&store, include)
+                })
+                .await?;
+                sanitized(ctx, &report)
+            }
+            "remove_orphaned_retag_temps" => {
+                let include = bool_flag(&a, "includeUnmatched")?;
+                let store = ctx.store.clone();
+                if dry_run_requested(&a)? {
+                    let report = blocking(move || {
+                        burrata_providers::orphaned_retag_temps::preview(&store, include)
+                    })
+                    .await?;
+                    return Ok(planned_change(
+                        "remove_orphaned_retag_temps",
+                        json!({
+                            "removeCount": report.removable_count + report.staging.removable_count,
+                            "freedBytes": report.removable_bytes + report.staging.removable_bytes,
+                            "retagTemps": report.removable_count,
+                            "stagingFolders": report.staging.removable_count,
+                        }),
+                    ));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let result = blocking(move || {
+                    burrata_providers::orphaned_retag_temps::remove(&store, include)
+                })
+                .await?;
+                sanitized(ctx, &result)
             }
             "locate_missing_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
@@ -521,11 +609,26 @@ pub(super) fn call<'a>(
                 Ok(json!({"folderId": folder_id, "removed": true}))
             }
             "list_directory_roots" => {
-                let browser = browser(ctx)?;
-                let roots = blocking(move || browser.roots()).await?;
-                Ok(
-                    json!({"items": roots.iter().map(root_json).collect::<Vec<_>>(), "total": roots.len()}),
-                )
+                let mut items = match browser(ctx) {
+                    Ok(browser) => {
+                        let roots = blocking(move || browser.roots()).await?;
+                        roots
+                            .iter()
+                            .map(|root| root_json(ctx, root))
+                            .collect::<Vec<_>>()
+                    }
+                    Err(_) if crate::saf_library::host().is_some() => Vec::new(),
+                    Err(error) => return Err(error),
+                };
+                // Folders granted through Android's picker are roots of the same list.
+                if let Some(host) = crate::saf_library::host() {
+                    let granted = blocking(move || host.folders()).await?;
+                    items.extend(granted.iter().map(|f| {
+                        json!({"id": format!("{}{}", crate::saf_library::ROOT_PREFIX, f.id), "name": f.label, "kind": "saf"})
+                    }));
+                }
+                let total = items.len();
+                Ok(json!({"items": items, "total": total}))
             }
             "add_directory_root" => {
                 let path = path_arg(&a, "path")?;
@@ -544,10 +647,18 @@ pub(super) fn call<'a>(
                 }
                 let _guard = ctx.mutations.lock().await;
                 let root = blocking(move || browser.add_root(&path)).await?;
-                Ok(json!({"root": root_json(&root)}))
+                Ok(json!({"root": root_json(ctx, &root)}))
             }
             "remove_directory_root" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
+                if let Some(folder_id) = crate::saf_library::folder_id_of_root(&root_id) {
+                    let host = saf_host()?;
+                    let id = folder_id.to_owned();
+                    if !dry_run_requested(&a)? {
+                        blocking(move || host.remove(&id)).await?;
+                    }
+                    return Ok(json!({"rootId": root_id, "removed": true}));
+                }
                 let browser = browser(ctx)?;
                 if dry_run_requested(&a)? {
                     require_root(&browser, &root_id)?;
@@ -564,6 +675,14 @@ pub(super) fn call<'a>(
             "list_directory_children" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
                 let relative = optional_str_arg(&a, "relativePath", 4096)?.unwrap_or_default();
+                if let Some(folder_id) = crate::saf_library::folder_id_of_root(&root_id) {
+                    let (_, audio) = saf_listing(folder_id).await?;
+                    let directories = crate::saf_library::child_directories(&audio, &relative)
+                        .map_err(CommandError::failed)?;
+                    return Ok(
+                        json!({"rootId": root_id, "relativePath": relative, "directories": directories}),
+                    );
+                }
                 let browser = browser(ctx)?;
                 let children = blocking(move || browser.children(&root_id, &relative)).await?;
                 sanitized(ctx, &children)
@@ -580,6 +699,23 @@ pub(super) fn call<'a>(
                     duration_min: a.get("durationMin").and_then(Value::as_f64),
                     duration_max: a.get("durationMax").and_then(Value::as_f64),
                 };
+                if let Some(folder_id) = crate::saf_library::folder_id_of_root(&root_id) {
+                    let (folder, audio) = saf_listing(folder_id).await?;
+                    let store = ctx.store.clone();
+                    let query = options.query.clone();
+                    return blocking(move || {
+                        crate::saf_library::browse_page(
+                            &store,
+                            &folder,
+                            &audio,
+                            &relative,
+                            offset,
+                            limit,
+                            query.as_deref(),
+                        )
+                    })
+                    .await;
+                }
                 let browser = browser(ctx)?;
                 let page = blocking(move || {
                     browser.browse_with_options(&root_id, &relative, offset, limit, &options)
@@ -596,6 +732,17 @@ pub(super) fn call<'a>(
             }
             "start_directory_scan" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
+                if let Some(folder_id) = crate::saf_library::folder_id_of_root(&root_id) {
+                    let (folder, _) = saf_listing(folder_id).await?;
+                    let job = crate::saf_library::start_index(
+                        ctx.store.clone(),
+                        saf_host()?,
+                        folder,
+                        ctx.mutations.clone(),
+                    );
+                    return Ok(serde_json::to_value(job)
+                        .map_err(|e| CommandError::failed(e.to_string()))?);
+                }
                 let browser = browser(ctx)?;
                 if dry_run_requested(&a)? {
                     require_root(&browser, &root_id)?;
@@ -609,12 +756,21 @@ pub(super) fn call<'a>(
             }
             "get_directory_scan" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                if let Some(job) = crate::saf_library::scan_status(&job_id) {
+                    return Ok(serde_json::to_value(job)
+                        .map_err(|e| CommandError::failed(e.to_string()))?);
+                }
                 let browser = browser(ctx)?;
                 let scan = browser.scan_status(&job_id).map_err(not_found_or_failed)?;
                 scan_json(ctx, &scan)
             }
             "cancel_directory_scan" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                // A granted folder's index runs to completion in batches; report where it is.
+                if let Some(job) = crate::saf_library::scan_status(&job_id) {
+                    return Ok(serde_json::to_value(job)
+                        .map_err(|e| CommandError::failed(e.to_string()))?);
+                }
                 let browser = browser(ctx)?;
                 let scan = browser.cancel_scan(&job_id).map_err(not_found_or_failed)?;
                 scan_json(ctx, &scan)
@@ -767,4 +923,23 @@ fn scan_json(
         value["error"] = json!(safe_message(error));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod root_view_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_desktop_app_sees_a_root_path() {
+        let root = burrata_providers::directory_browser::DirectoryRoot {
+            id: "r1".into(),
+            name: "Music".into(),
+            path: "/home/listener/Music".into(),
+        };
+        assert_eq!(
+            root_view(true, &root),
+            json!({"id":"r1","name":"Music","path":"/home/listener/Music"})
+        );
+        assert_eq!(root_view(false, &root), json!({"id":"r1","name":"Music"}));
+    }
 }

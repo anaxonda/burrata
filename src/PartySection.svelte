@@ -29,6 +29,13 @@
     }
     catch (failure) { error = errorText(failure, "Could not start the party."); }
   }
+  let nameDraft = $state<string | null>(null);
+  async function saveName(): Promise<void> {
+    if (nameDraft === null) return;
+    error = "";
+    try { await partyTool("set_party_settings", { hostName: nameDraft }); nameDraft = null; await refresh(); }
+    catch (failure) { error = errorText(failure, "Could not save the party name."); }
+  }
   async function end(): Promise<void> {
     error = "";
     try { await partyTool("party_end"); party = null; await refresh(); }
@@ -50,6 +57,11 @@
         <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start party</button>
       {/if}
     </div>
+    {#if party?.settings}<div class="setting-row">
+      <label for="party-host-name">Party name</label>
+      <input id="party-host-name" type="text" maxlength="40" data-testid="party-host-name" placeholder={party?.partyName ?? "Your device's name"} value={nameDraft ?? party?.settings?.hostName ?? ""} oninput={(event) => (nameDraft = event.currentTarget.value)} onchange={() => void saveName()} />
+    </div>{/if}
+    {#if party?.settings}<p class="settings-group-hint">Shown on the party screen and the guest page, for example "Lena's party". Empty uses this device's name.</p>{/if}
     <p class="settings-group-hint">Start a party to let guests add songs from their phones. The party screen is a full-screen page with the join QR and what is playing, for a TV or tablet.</p>
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>

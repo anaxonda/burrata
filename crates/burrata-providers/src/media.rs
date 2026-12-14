@@ -4499,7 +4499,7 @@ pub async fn embed_lyrics(
                 asset: updated.clone(),
             },
         )?;
-        fs::rename(&temporary, &target).map_err(|e| e.to_string())?;
+        commit_staged_replacement(&temporary, &target, |from, to| fs::rename(from, to))?;
         #[cfg(unix)]
         File::open(target.parent().ok_or("Audio parent missing")?)
             .and_then(|f| f.sync_all())
@@ -4507,10 +4507,22 @@ pub async fn embed_lyrics(
         Ok(updated)
     }
     .await;
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    // After a successful rename the temporary no longer exists; on any failure
+    // only the scratch copy is removed and the original is untouched.
+    let _ = fs::remove_file(&temporary);
     result
+}
+
+/// Make the staged copy durable, then replace `target` with one atomic rename.
+/// The original is never removed first: if the rename fails, `target` is exactly
+/// as it was and the caller deletes only the staged copy.
+fn commit_staged_replacement(
+    staged: &Path,
+    target: &Path,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    flush_staged_audio(staged).map_err(|e| format!("Cannot flush retagged audio: {e}"))?;
+    rename(staged, target).map_err(|e| format!("Cannot atomically replace retagged audio: {e}"))
 }
 
 pub use burrata_core::file_identity::hash_file;
@@ -5202,10 +5214,23 @@ async fn finalize_download_inner(
         .extension()
         .and_then(|e| e.to_str())
         .is_none_or(|e| !e.eq_ignore_ascii_case(extension));
+    let mut in_place = false;
     let result: Result<LocalAsset, String> = async {
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_remux");
         if remux {
             transcode(path, &staged, settings, false).await?;
+        } else if path.starts_with(Path::new(&settings.music_directory).join(".burrata-staging"))
+            // Soulseek sources are ticketed scratch/recovery copies: the purge proves the
+            // published file is a different inode before retiring them, so they are copied.
+            && track.provider != "slskd"
+            && candidate.provider != "slskd"
+            && !path.starts_with(crate::slskd::transfer_root(&settings.music_directory))
+            && fs::rename(path, &staged).is_ok()
+        {
+            // The source already sits in staging on the library's filesystem and
+            // nothing else needs it: tag it in place instead of keeping two copies.
+            // A crash here costs only a staging file that is downloaded again.
+            in_place = true;
         } else {
             tokio::fs::copy(path, &staged)
                 .await
@@ -5224,7 +5249,11 @@ async fn finalize_download_inner(
             } else {
                 None
             };
-        let cover = optional_artwork_or_embedded_with_source(fetched_cover, &staged, Some(path));
+        let cover = optional_artwork_or_embedded_with_source(
+            fetched_cover,
+            &staged,
+            Some(if in_place { staged.as_path() } else { path }),
+        );
         let p = staged.clone();
         let t = tagged_track.clone();
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_tag");
@@ -5300,12 +5329,42 @@ async fn finalize_download_inner(
         let _ = fs::remove_file(&staged);
     }
     let asset = result?;
+    discard_published_source_copy(path, settings, job_id, &asset);
     if profile == "mp3" {
         set_finalize_diagnostic_stage(&mut failure_stage, "finalize_mp3_export");
         export_mp3(&asset, settings).await
     } else {
         Ok(asset)
     }
+}
+
+/// A transferred `source.<ext>` staged under `.burrata-staging/<job>/` is only an
+/// input of finalize. Once the published copy exists with the recorded hash it is
+/// a pure duplicate, so remove it (best effort) instead of leaving two copies.
+fn discard_published_source_copy(
+    source: &Path,
+    settings: &Settings,
+    job_id: &str,
+    asset: &LocalAsset,
+) {
+    let Some(dir) = source.parent() else { return };
+    let owned = Path::new(&settings.music_directory)
+        .join(".burrata-staging")
+        .join(job_id);
+    let is_staged_source = dir == owned
+        && source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("source."));
+    if !is_staged_source || Path::new(&asset.path) == source {
+        return;
+    }
+    if !hash_file(Path::new(&asset.path)).is_ok_and(|h| h == asset.hash) {
+        return;
+    }
+    // The source may already be gone (tagged in place); then only the folder is left.
+    let _ = fs::remove_file(source);
+    let _ = fs::remove_dir(dir);
 }
 
 /// Extract one selected chapter into a temporary audio file. The input is the
@@ -5604,8 +5663,7 @@ pub async fn analyze_locked_asset(
             asset: updated.clone(),
         };
         write_retag_journal(&journal_directory, &journal)?;
-        fs::rename(&temporary, &target)
-            .map_err(|e| format!("Cannot atomically replace retagged audio: {e}"))?;
+        commit_staged_replacement(&temporary, &target, |from, to| fs::rename(from, to))?;
         #[cfg(unix)]
         File::open(parent)
             .and_then(|directory| directory.sync_all())
@@ -5734,9 +5792,12 @@ pub fn recover_retag_journals(settings: &Settings) -> Result<Vec<(String, LocalA
             fs::rename(temporary, target)
                 .map_err(|e| format!("Cannot recover atomic retag: {e}"))?;
             recovered.push((journal.id, journal.asset));
-        } else if target_hash.as_deref() == Some(journal.previous_hash.as_str())
-            && temporary_hash.is_none()
-        {
+        } else if target_hash.as_deref() == Some(journal.previous_hash.as_str()) {
+            // Crash before the rename: the original is intact. Drop the partial
+            // scratch copy (if any) and the journal instead of leaving both.
+            if temporary_hash.is_some() {
+                fs::remove_file(temporary).map_err(|e| e.to_string())?;
+            }
             fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
         } else {
             return Err(format!(
@@ -6095,6 +6156,49 @@ pub async fn open_in_file_manager(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_rename_keeps_original_and_staged_copy_is_removable() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.mp3");
+        let staged = dir.path().join(".burrata-retag-x.mp3");
+        fs::write(&target, b"original").unwrap();
+        fs::write(&staged, b"retagged").unwrap();
+        let error = commit_staged_replacement(&staged, &target, |_, _| {
+            Err(std::io::Error::other("injected rename failure"))
+        })
+        .unwrap_err();
+        assert!(error.contains("injected"));
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        fs::remove_file(&staged).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn missing_staged_copy_fails_before_touching_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.mp3");
+        fs::write(&target, b"original").unwrap();
+        let mut renamed = false;
+        let result = commit_staged_replacement(&dir.path().join("gone.mp3"), &target, |_, _| {
+            renamed = true;
+            Ok(())
+        });
+        assert!(result.is_err() && !renamed);
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+    }
+
+    #[test]
+    fn successful_commit_replaces_target_and_leaves_no_staged_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.mp3");
+        let staged = dir.path().join(".burrata-retag-x.mp3");
+        fs::write(&target, b"original").unwrap();
+        fs::write(&staged, b"retagged").unwrap();
+        commit_staged_replacement(&staged, &target, |f, t| fs::rename(f, t)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"retagged");
+        assert!(!staged.exists());
+    }
+
     #[test]
     fn streamhash_requires_one_sha256_audio_stream_in_both_formats() {
         let digest = "ad".repeat(32);
@@ -8358,6 +8462,103 @@ mod tests {
         .await;
         assert_eq!(forced_blank.bpm, None);
         assert_eq!(forced_blank.key.as_deref(), Some(""));
+    }
+
+    #[tokio::test]
+    async fn staged_download_is_tagged_in_place_and_leaves_no_copies() {
+        use super::*;
+        if std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("Music");
+        let settings = Settings {
+            music_directory: music.to_string_lossy().into_owned(),
+            download_layout: crate::models::DownloadLayout::ArtistAlbum,
+            ..Settings::default()
+        };
+        let job = "job-in-place";
+        let stage = staging(&settings, job).unwrap();
+        let make = |name: &str| {
+            let path = stage.join(name);
+            let out = std::process::Command::new("ffmpeg")
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=2",
+                    "-c:a",
+                    "flac",
+                    "-y",
+                ])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            path
+        };
+        let track = Track {
+            id: "t".into(),
+            provider: "youtube".into(),
+            provider_id: "t".into(),
+            artist: "Artist".into(),
+            title: "Title".into(),
+            ..Track::default()
+        };
+        let mut candidate = Candidate {
+            id: "youtube:t".into(),
+            provider: "youtube".into(),
+            title: "Title".into(),
+            url: "https://example.invalid/t".into(),
+            ..Candidate::default()
+        };
+        let files_in =
+            |dir: &Path| -> usize { fs::read_dir(dir).map(|d| d.flatten().count()).unwrap_or(0) };
+        // Failure before tagging: the library is untouched and no tagged copy is left.
+        let source = make("source.flac");
+        candidate.duration_seconds = Some(600.0);
+        let failed = finalize_download(
+            &source,
+            &track,
+            &candidate,
+            &settings,
+            "source",
+            job,
+            &crate::test_support::stub_key_analyzer(),
+        )
+        .await;
+        assert!(failed.is_err());
+        assert!(
+            source.exists(),
+            "a refused download keeps its source for retry"
+        );
+        assert_eq!(files_in(&stage), 1);
+        // Success: the source itself is tagged and published, nothing stays in staging.
+        candidate.duration_seconds = None;
+        let asset = finalize_download(
+            &source,
+            &track,
+            &candidate,
+            &settings,
+            "source",
+            job,
+            &crate::test_support::stub_key_analyzer(),
+        )
+        .await
+        .unwrap();
+        assert!(Path::new(&asset.path).is_file());
+        assert!(!source.exists());
+        // The publication journal stays until the job commit acknowledges it.
+        acknowledge_publication(&settings, job).unwrap();
+        assert_eq!(files_in(&stage), 0, "no source or tagged copy remains");
+        assert_eq!(hash_file(Path::new(&asset.path)).unwrap(), asset.hash);
     }
 
     #[tokio::test]

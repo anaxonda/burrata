@@ -76,6 +76,18 @@ export class HttpTransport implements Transport {
     this.guest = guest;
   }
 
+  /** Tools this token's tier may call (from get_capabilities). Others are refused here with a plain message. */
+  private visibleTools: Set<string> | null = null;
+
+  setVisibleTools(names: Iterable<string> | null): void {
+    this.visibleTools = names ? new Set(names) : null;
+  }
+
+  /** Whether this session may call `tool` (true while the server's list is unknown). */
+  allows(tool: string): boolean {
+    return !this.visibleTools || this.visibleTools.has(tool);
+  }
+
   /**
    * Route the player commands and native-playback events to a browser player
    * (the daemon has no speaker to drive for a web client).
@@ -122,6 +134,7 @@ export class HttpTransport implements Transport {
     return {
       tauri: false,
       webPlayback: this.playback !== null,
+      browserAudio: this.playback !== null && !this.playback.usesDaemonPlayback,
       fileDialogs: false,
       fileDrop: false,
       assetUrls: true,
@@ -224,6 +237,12 @@ export class HttpTransport implements Transport {
   }
 
   private async invoke<T>(tool: string, args: Record<string, unknown>, keepalive = false): Promise<T> {
+    if (!this.allows(tool)) {
+      throw new WebCallError(
+        "This device is not allowed to change that on the server. Pair it as an owner device, or make the change on the server itself.",
+        "NOT_ALLOWED_FOR_THIS_DEVICE",
+      );
+    }
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",

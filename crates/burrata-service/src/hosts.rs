@@ -259,6 +259,8 @@ pub trait LocalPlaybackGuard: Send + Sync {
         snapshot: &Value,
         visible: Option<burrata_providers::lyrics::LyricsRequestInput>,
     ) -> Result<Option<burrata_providers::lyrics::LyricsRequestInput>, String>;
+    /// The tracked playback state of the app's webview player (source generation, session, track).
+    fn playback_tracking_snapshot(&self) -> Value;
     /// The detection key of what the app plays now, if it is still `track_id` at this source
     /// generation and seek serial (the webview player and the engine map to the same key).
     fn playing_detection_key(
@@ -285,4 +287,81 @@ pub trait LocalPlaybackGuard: Send + Sync {
         provider: &str,
         source_id: &str,
     ) -> Result<Option<burrata_core::models::Candidate>, String>;
+}
+
+/// The connected Subsonic/Navidrome and Jellyfin servers (catalog cache, sign-in, streaming
+/// leases). The app owns the sessions; headless hosts without one leave it out and the tools
+/// answer "unavailable". `provider` is `subsonic` (Navidrome is a Subsonic server) or `jellyfin`.
+pub trait ServerLibraryHost: Send + Sync {
+    /// One page of the cached server catalog (`{tracks,total,snapshotId}`), optionally scoped to
+    /// the artist or album of a track (`{"kind":"artist"|"album","trackId":..}`).
+    fn browse(
+        &self,
+        provider: &str,
+        query: &str,
+        offset: usize,
+        limit: usize,
+        scope: Option<Value>,
+    ) -> Result<Value, String>;
+    /// Re-read the server catalog; answers the connection status.
+    fn refresh<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    /// The connection status (a saved sign-in is reused when needed).
+    fn status<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    /// Sign in to a server; the password is used once and kept only in the credential store.
+    fn connect<'a>(
+        &'a self,
+        provider: &'a str,
+        endpoint: &'a str,
+        username: &'a str,
+        password: String,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Forget the connection and its cached catalog.
+    fn disconnect<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    /// Show the server's tracks in the library, and allow tag-matched fallback playback.
+    fn preferences<'a>(
+        &'a self,
+        provider: &'a str,
+        visible: bool,
+        allow_fallback: bool,
+    ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Point saved tracks and playlist entries whose server item ID is gone at the same
+    /// recording's new ID (MusicBrainz id, then artist, title, duration); reports counts of
+    /// what could not be matched. `dry_run` changes nothing.
+    fn remap_saved<'a>(
+        &'a self,
+        _provider: &'a str,
+        _dry_run: bool,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("Remapping saved tracks is unavailable on this host".to_owned()) })
+    }
+    /// The cover of a server track as a data URL, if the server has one.
+    fn track_artwork<'a>(
+        &'a self,
+        provider: &'a str,
+        track_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>>;
+}
+
+/// Background library work the app runs itself (the sort-availability backfill); headless hosts
+/// leave it out and the listing tools simply do not request it.
+pub trait LibraryBackfillHost: Send + Sync {
+    /// Ask for the sort-availability backfill to (re)run soon.
+    fn request_sort_availability(&self);
+}
+
+/// Reads a short slice of a track's resolved source for the shared track detection.
+///
+/// Browser, phone and headless clients have no native playback tap, so the host decodes
+/// the slice itself with the same resolver, destination policy and ffmpeg limits it uses to
+/// stream the track. Hosts that play through the native engine leave it out.
+pub trait SourceSliceHost: Send + Sync {
+    /// Write `seconds` of audio starting `start` seconds into the track (or its chapter) as a
+    /// WAV at `output`. Returns the chapter's start in the source (0 for a whole track).
+    fn capture_slice<'a>(
+        &'a self,
+        track_id: &'a str,
+        start: f64,
+        seconds: f64,
+        output: &'a std::path::Path,
+    ) -> BoxFuture<'a, Result<f64, String>>;
 }

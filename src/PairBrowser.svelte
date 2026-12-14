@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fetchStatus, logoutBrowser, pairBrowser, type WebSession } from "./lib/http-transport";
-  import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty } from "./lib/party";
+  import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
 
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
@@ -15,6 +15,17 @@
   let name = $state(savedPartyName());
   /** After a party session stopped: ended, or removed (the party is still on). */
   let partyNotice = $state("");
+  const saved = $derived(partyNotice ? lastParty() : null);
+  /** The server signed this guest out when the party ended, so the saved list leaves as a file from this browser. */
+  function savePlaylist(): void {
+    if (!saved) return;
+    const url = URL.createObjectURL(new Blob([partyPlaylistText(saved)], { type: "audio/x-mpegurl" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${saved.name} ${saved.date}.m3u8`.replace(/[\\/:*?"<>|]/g, "_");
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   async function submit(input: { code?: string; guest?: boolean }) {
     busy = true;
@@ -97,7 +108,8 @@
 {:else if partyNotice}
   <main class="pair-browser" data-testid="party-notice">
     <h1 role="status">{partyNotice}</h1>
-    <button type="button" onclick={() => { markPartyJoined(false); partyNotice = ""; }}>Close</button>
+    {#if saved}<button type="button" data-testid="party-save-playlist" onclick={savePlaylist}>Save this party's playlist</button>{/if}
+    <button type="button" onclick={() => { markPartyJoined(false); forgetLastParty(); partyNotice = ""; }}>Close</button>
   </main>
 {:else}
   <main class="pair-browser">

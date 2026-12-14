@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissWhile } from "./lib/dismiss";
   import { call, capabilities } from "./lib/api";
   import type { PairingPayload, RemoteStatus } from "./lib/remote-server";
   import { linkCall, downloadLink, preferredDestination, rememberDestination } from "./lib/download-link.svelte";
@@ -437,7 +438,7 @@
             {/if}
             {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
-          <div class="devices-menu">
+          <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
             <button type="button" aria-label={`More for ${row.name}`} aria-haspopup="true" aria-expanded={menu === row.key} onclick={() => (menu = menu === row.key ? null : row.key)}>⋯</button>
             {#if menu === row.key}
               <div class="devices-menu-list" role="group" aria-label={`Actions for ${row.name}`}>
@@ -505,7 +506,7 @@
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
       <span>Your server <strong>{hub.name}</strong> can keep everything in step, even when your devices are not online together.</span>
-      <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections"] })}>Sync through {hub.name}</button>
+      <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
     </div>
   {/if}
   <div class="setting-row"><button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button></div>
@@ -599,9 +600,9 @@
         </label>
       {/if}
       {#if scanAvailable()}<button type="button" data-testid="scan-qr" onclick={() => void scan()}>Scan the other device's QR code</button>{/if}
-      <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
+      <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} onLink={(text) => { link = text; return reviewLink(); }} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
       <label class="devices-link" data-testid="paste-link">Or paste a link (works over Tailscale or the internet)
-        <input aria-label="Pairing link" placeholder="https://…/#pair=…" bind:value={link} autocomplete="off" autocapitalize="off" spellcheck="false" />
+        <input aria-label="Pairing link" placeholder="burrata://pair?…  or  https://…/#pair=…" bind:value={link} autocomplete="off" autocapitalize="off" spellcheck="false" />
       </label>
       <button type="button" disabled={busy || !link.trim()} onclick={() => void reviewLink()}>{reviewing ? "Check again" : "Connect"}</button>
       {#if reviewing && !reviewing.fromLink}

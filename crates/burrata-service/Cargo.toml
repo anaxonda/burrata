@@ -28,6 +28,9 @@ zeroize = "1"
 ring = "0.17"
 burrata-remote.workspace = true
 async-trait = "0.1"
+base64 = "0.22"
+dirs = "7"
+rusqlite = { version = "0.32", features = ["bundled", "collation", "functions", "backup", "hooks"] }
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 
 [target.'cfg(unix)'.dependencies]

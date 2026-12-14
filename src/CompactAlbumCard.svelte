@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import { observeOwnershipCard, type OwnershipVisibilityTarget } from "./lib/ownership-visibility.svelte";
-  import { dismissDetails } from "./lib/dismiss-details";
+  import { dismissDetails } from "./lib/dismiss";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   let {

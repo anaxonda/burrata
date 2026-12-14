@@ -681,6 +681,43 @@ impl Inner {
     }
 }
 
+/// The paired-device tools of a daemon that has no embedded "Share on network" host (a headless
+/// server): the device list is the daemon's own token store, so a linked device can still ask this
+/// server for sync access and its owner can answer.
+pub struct DeviceTools {
+    pub devices: Arc<tokens::TokenStore>,
+}
+
+impl ShareControl for DeviceTools {
+    fn status(&self) -> Value {
+        json!({"running": false, "pairedDevices": self.devices.list().map(|d| d.len()).unwrap_or(0)})
+    }
+    fn invite(&self, _request: InviteRequest) -> Result<Value, String> {
+        Err("Share invitations are created with `burrata-daemon pair` on a headless server".into())
+    }
+    fn revoke_device(&self, id: &str, dry_run: bool) -> Result<Value, String> {
+        revoke_paired_device(&self.devices, id, dry_run)
+    }
+    fn set_device_sync(&self, id: &str, allowed: bool, dry_run: bool) -> Result<Value, String> {
+        set_device_sync(&self.devices, id, allowed, dry_run)
+    }
+    fn update_device(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        control: Option<bool>,
+        dry_run: bool,
+    ) -> Result<Value, String> {
+        update_device(&self.devices, id, name, control, dry_run)
+    }
+    fn guest_access(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        guest_access_tool(&self.devices, tool, arguments)
+    }
+    fn request_device_sync(&self) -> Result<Value, String> {
+        request_device_sync(&self.devices)
+    }
+}
+
 impl ShareControl for Inner {
     fn status(&self) -> Value {
         let setup = self.web.setup();

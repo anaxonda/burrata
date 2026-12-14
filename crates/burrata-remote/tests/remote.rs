@@ -384,14 +384,13 @@ async fn burrata_daemon_pair_prints_a_link_the_app_can_redeem() {
     .await
     .unwrap()
     .unwrap();
-    assert!(
-        printed.contains("Burrata app (Settings > Connect to a Burrata server)"),
+    // One link, not two: the https link carries the pin and the code.
+    assert_eq!(
+        printed.matches("burrata://").count() + printed.matches("#pair=").count(),
+        1,
         "{printed}"
     );
-    assert!(
-        printed.contains(&format!("Certificate fingerprint: {}", server.fingerprint)),
-        "{printed}"
-    );
+    assert!(!printed.contains("Burrata app (Settings"), "{printed}");
     // The pasted block (as a user copies it) parses to a payload that pairs.
     let payload = PairingPayload::parse(&printed).unwrap();
     assert_eq!(payload.fingerprint, Some(server.fingerprint));

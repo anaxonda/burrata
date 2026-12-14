@@ -41,8 +41,13 @@ pub struct Profile {
     pub enabled: bool,
 }
 
+/// Bumped when a shared tool changes the saved server from outside the live
+/// `RemoteMode` (which caches its client): the next use rebuilds from disk.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Default)]
 struct Inner {
+    generation: u64,
     client: Option<Arc<RemoteClient>>,
     proxy: Option<Arc<AudioProxy>>,
     player: Option<Arc<RemotePlayer>>,
@@ -121,6 +126,11 @@ impl RemoteMode {
 
     /// The client for the paired server (built once, reused).
     fn client(&self) -> Result<Arc<RemoteClient>, String> {
+        let generation = GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+        if self.lock().generation != generation {
+            self.reset();
+            self.lock().generation = generation;
+        }
         if let Some(client) = self.lock().client.clone() {
             return Ok(client);
         }
@@ -339,7 +349,10 @@ fn download_link(dir: &std::path::Path) -> RemoteMode {
 }
 
 pub async fn linked_call(dir: &std::path::Path, tool: &str, args: Value) -> Result<Value, String> {
-    if !matches!(tool, "download_on_server" | "list_download_operations") {
+    if !matches!(
+        tool,
+        "download_on_server" | "list_download_operations" | "find_server_candidates"
+    ) {
         return Err("Unsupported download action".into());
     }
     let link = download_link(dir);
@@ -401,6 +414,15 @@ pub async fn remote_download(
                 .map_err(|_| "Choose 1 to 500 tracks with artists and titles.")?;
             linked_call(&state.dir, "download_on_server", args).await
         }
+        "candidates" => {
+            let provider = args["providerId"].as_str().unwrap_or_default();
+            let row = args["track"].clone();
+            let mut call = json!({"track": row, "providerId": provider});
+            if let Some(id) = args["requestId"].as_str().filter(|id| id.len() <= 64) {
+                call["requestId"] = json!(id);
+            }
+            linked_call(&state.dir, "find_server_candidates", call).await
+        }
         "resolve" => {
             let id = args["operationId"]
                 .as_str()
@@ -454,6 +476,69 @@ pub async fn discover_pairing_host(
     hosts: Option<Vec<String>>,
 ) -> Result<Value, String> {
     burrata_service::ui_gaps::discover_pairing_host(&code, &hosts.unwrap_or_default()).await
+}
+
+/// The shared tools `get_server_link_status`, `link_server` and `unlink_server`.
+fn link_target(dir: &std::path::Path, kind: &str) -> Result<RemoteMode, String> {
+    match kind {
+        "library" => Ok(RemoteMode::with_secrets(
+            dir.to_path_buf(),
+            os_credential_store(),
+        )),
+        "downloads" => Ok(download_link(dir)),
+        _ => Err("kind must be library or downloads".into()),
+    }
+}
+
+/// The shared tools `get_server_link_status`, `link_server` and
+/// `unlink_server`: what Settings does for the library server and the
+/// download server, for automation and the CLI. Tokens stay in the keyring.
+pub async fn server_link_tool(
+    dir: &std::path::Path,
+    tool: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let kind = args["kind"].as_str();
+    match tool {
+        "get_server_link_status" => match kind {
+            Some(kind) => Ok(link_target(dir, kind)?.status_value()),
+            None => Ok(json!({
+                "library": link_target(dir, "library")?.status_value(),
+                "downloads": link_target(dir, "downloads")?.status_value(),
+            })),
+        },
+        "unlink_server" => {
+            let result = link_target(dir, kind.ok_or("kind is required")?)?.forget();
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            result
+        }
+        "link_server" => {
+            let kind = kind.ok_or("kind is required")?;
+            let target = link_target(dir, kind)?;
+            let payload = burrata_service::device_sync::resolve_pairing(&args).await?;
+            if payload.fingerprint.is_none() {
+                return Err("Give the server's certificate fingerprint (a pairing link carries it, or run `burrata-daemon fingerprint` on the server).".into());
+            }
+            let downloads = kind == "downloads";
+            let name = args["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && name.len() <= 64)
+                .unwrap_or("Home");
+            let status = target
+                .pair_profile(
+                    &payload.addresses,
+                    &payload.code,
+                    payload.fingerprint,
+                    downloads.then_some(name),
+                    downloads,
+                )
+                .await;
+            GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            status
+        }
+        _ => Err(format!("Unknown tool: {tool}")),
+    }
 }
 
 #[tauri::command]

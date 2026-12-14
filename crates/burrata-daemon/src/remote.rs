@@ -131,7 +131,10 @@ impl RemotePolicy {
         let tier_allows = if tier == Tier::Downloads {
             matches!(
                 spec.name.as_str(),
-                "download_on_server" | "list_download_operations" | "resolve_album_import"
+                "download_on_server"
+                    | "list_download_operations"
+                    | "resolve_album_import"
+                    | "find_server_candidates"
             )
         } else {
             match spec.scope {
@@ -237,6 +240,14 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "browse_jellyfin",
+    "get_jellyfin_status",
+    "get_jellyfin_track_artwork",
+    "get_subsonic_status",
+    "get_subsonic_track_artwork",
+    "browse_subsonic",
+    "preview_orphaned_retag_temps",
+    "get_server_link_status",
     "preview_import_tracks",
     "load_browser_import",
     "check_downloads_page",
@@ -273,6 +284,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "estimate_backup",
     "explain_playback_failure",
     "find_download_candidates",
+    "find_server_candidates",
     "get_acquisition_preferences",
     "get_artist_overrides",
     "get_automation_audit",
@@ -626,6 +638,38 @@ mod tests {
         assert!(policy
             .check_device(&device(Tier::Downloads), spec("request_device_sync_access"))
             .is_err());
+    }
+
+    #[test]
+    fn owner_devices_manage_by_default_and_the_lock_stops_everyone_remote() {
+        let open = RemotePolicy {
+            remote_manage: true,
+        };
+        let locked = RemotePolicy {
+            remote_manage: false,
+        };
+        for tool in ["update_settings", "link_server", "save_library_connectors"] {
+            // An owner (manage-tier) device may; a control device and a guest may not.
+            assert!(
+                open.check_device(&device(Tier::Manage), spec(tool)).is_ok(),
+                "{tool}"
+            );
+            assert!(
+                open.check_device(&device(Tier::Control), spec(tool))
+                    .is_err(),
+                "{tool}"
+            );
+            let mut guest = device(Tier::Read);
+            guest.name = format!("{}x", crate::tokens::GUEST_PREFIX);
+            assert!(open.check_device(&guest, spec(tool)).is_err(), "{tool}");
+            // "Only allow changes from this machine": not even an owner device.
+            assert!(
+                locked
+                    .check_device(&device(Tier::Manage), spec(tool))
+                    .is_err(),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

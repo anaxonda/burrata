@@ -142,6 +142,19 @@ impl burrata_service::saf_library::SafLibraryHost for SafLibraryBridge {
         }
     }
 
+    fn write(&self, folder_id: &str, relative_path: &str, source: &std::path::Path) -> Result<(), String> {
+        let source = source.to_string_lossy();
+        let out = saf(
+            "writeFile",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            &[folder_id, relative_path, &source],
+        )?;
+        match out.strip_prefix("ERR: ") {
+            Some(reason) => Err(reason.to_string()),
+            None => Ok(()),
+        }
+    }
+
     fn open(&self, locator: &str) -> Result<std::fs::File, String> {
         let out = saf("openFd", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", &[locator])?;
         if let Some(reason) = out.strip_prefix("ERR: ") {
