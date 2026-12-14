@@ -633,6 +633,107 @@ async fn single_track_search_pick_and_download() {
     h.finish().await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn soulseek_sharing_is_off_by_default_and_shares_only_hard_links() {
+    use std::os::unix::fs::MetadataExt;
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let found = h
+        .read_only("find_download_candidates", json!({"trackId": track.id}))
+        .await
+        .unwrap();
+    let recommended = found["recommended"].as_str().unwrap();
+    let chosen = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["candidate"]["id"] == recommended)
+        .unwrap()["candidate"]
+        .clone();
+    let queued = h
+        .full(
+            "enqueue_download",
+            json!({"trackId": track.id, "candidate": chosen}),
+        )
+        .await
+        .unwrap();
+    h.wait_job(queued["job"]["id"].as_str().unwrap(), "completed")
+        .await;
+    let farm = h.dir.path().join("music").join(".burrata-share");
+    let library_file = h.store().list_assets().unwrap().remove(0).path;
+
+    let status = h.read_only("get_soulseek_share", json!({})).await.unwrap();
+    assert_eq!(
+        (status["mode"].as_str(), status["linkedFiles"].as_u64()),
+        (Some("off"), Some(0))
+    );
+    assert!(!farm.exists(), "nothing is shared until the user chooses");
+
+    // A preview changes nothing.
+    h.full(
+        "set_soulseek_share",
+        json!({"mode": "library", "dryRun": true}),
+    )
+    .await
+    .unwrap();
+    assert!(!farm.exists());
+
+    // Chosen with an unknown track shares nothing; the real track is linked, not copied.
+    let none = h
+        .full(
+            "set_soulseek_share",
+            json!({"mode": "chosen", "trackIds": ["nope"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(none["linkedFiles"], 0);
+    let some = h
+        .full("set_soulseek_share", json!({"mode": "chosen", "trackIds": [h.store().list_assets().unwrap()[0].recording_id.clone()]}))
+        .await
+        .unwrap();
+    assert_eq!(some["linkedFiles"], 1, "{some}");
+    let linked: Vec<_> = walk_files(&farm);
+    assert_eq!(linked.len(), 1);
+    assert_eq!(
+        std::fs::metadata(&linked[0]).unwrap().ino(),
+        std::fs::metadata(&library_file).unwrap().ino()
+    );
+
+    // Whole library, then off: the links go, the library file stays.
+    let all = h
+        .full("set_soulseek_share", json!({"mode": "library"}))
+        .await
+        .unwrap();
+    assert_eq!(all["linkedFiles"], 1);
+    let off = h
+        .full("set_soulseek_share", json!({"mode": "off"}))
+        .await
+        .unwrap();
+    assert_eq!(off["linkedFiles"], 0);
+    assert!(!farm.exists());
+    assert!(Path::new(&library_file).is_file());
+    h.daemon.service.ctx.shutdown_workers().await;
+    h.finish().await;
+}
+
+#[cfg(unix)]
+fn walk_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_files(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn auto_pick_dry_run_and_idempotent_replay() {
     let h = Harness::start().await;

@@ -12,6 +12,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_soulseek_share": {
+      "reason": "",
+      "status": "supported"
+    },
     "add_managed_slskd_share": {
       "reason": "",
       "status": "supported"
@@ -741,6 +745,10 @@
       "status": "supported"
     },
     "get_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_soulseek_share": {
       "reason": "",
       "status": "supported"
     },

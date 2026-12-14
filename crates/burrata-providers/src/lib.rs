@@ -57,6 +57,7 @@ pub mod monochrome;
 pub mod recording_match_context;
 pub mod remote_playlists;
 pub mod slskd;
+pub mod soulseek_share;
 pub mod source_fallback;
 pub mod youtube_music;
 pub mod youtube_music_album_crosswalk;

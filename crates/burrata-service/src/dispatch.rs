@@ -604,6 +604,7 @@ mod tests {
                 "retry_download_operation",
                 "add_managed_slskd_share",
                 "remove_managed_slskd_share",
+                "set_soulseek_share",
                 "save_managed_slskd_download_settings",
                 "start_organize_downloads",
                 "save_library_connectors",

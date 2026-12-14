@@ -102,6 +102,26 @@ describe("ConnectionsSetup Soulseek shares", () => {
     expect(saveUpdate.lyricsTranslationApiKey).toBeUndefined();
   });
 
+  it("shares on Soulseek only when chosen, as hard links, and defaults to off", async () => {
+    const off = { mode: "off", chosenTracks: 0, linkedFiles: 0, managed: true, sharedWithSoulseek: false, guidance: "Only the files you chose are shared." };
+    callMock.mockImplementation(async (command: string, args?: { mode?: string }) => {
+      if (command === "get_connections") return status;
+      if (command === "get_slskd_shares") return { managed: true, canEdit: true, guidance: "Managed", shares: [] };
+      if (command === "get_managed_slskd_download_settings") return { managed: true, canEdit: true, settings: managedDownloadSettings, guidance: "" };
+      if (command === "get_soulseek_share") return off;
+      if (command === "set_soulseek_share") return { ...off, mode: args?.mode, linkedFiles: 12, sharedWithSoulseek: true };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const target = render(); await settle(); await openSoulseek(target);
+    const radios = () => [...target.querySelectorAll<HTMLInputElement>('input[name="soulseek-share-mode"]')];
+    expect(radios().map(radio => radio.checked)).toEqual([true, false, false]);
+    expect(target.textContent).toContain("Nothing is shared.");
+    expect(callMock).not.toHaveBeenCalledWith("set_soulseek_share", expect.anything());
+    radios()[1]!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    expect(callMock).toHaveBeenCalledWith("set_soulseek_share", { mode: "library" });
+    expect(target.textContent).toContain("12 files shared");
+  });
+
   it("shows managed shares and warns before explicit add/remove actions", async () => {
     const managed = { managed: true, canEdit: true, guidance: "Managed service", shares: [{ id: "0123456789abcdef", directory: "/music/public", localPath: "/music/public", remotePath: "/burrata-shares/0123456789abcdef", alias: "Public music", files: 42, directories: 3, excluded: false }] };
     callMock.mockImplementation(async (command: string) => {
