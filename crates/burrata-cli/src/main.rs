@@ -2956,6 +2956,24 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             true,
             None,
         ),
+        "downloads" if rest.first().map(String::as_str) == Some("retry-import") => {
+            let id = rest
+                .get(1)
+                .filter(|v| !v.starts_with("--"))
+                .ok_or("downloads retry-import needs a job or operation id")?
+                .clone();
+            let opts = parse_opts(&rest[2..], &[], &["--dry-run"])?;
+            let key = if id.len() == 36 && id.matches('-').count() == 4 {
+                "operationId"
+            } else {
+                "jobId"
+            };
+            let mut args = json!({ key: id });
+            if opts.has("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("retry_download_import", args)
+        }
         "downloads" if rest.first().map(String::as_str) == Some("clean") => {
             let opts = parse_opts(&rest[1..], &[], &["--dry-run"])?;
             let mut args = json!({});
@@ -5467,6 +5485,14 @@ mod tests {
         assert_eq!(
             (clean.tool.as_str(), clean.args["dryRun"].clone()),
             ("remove_unavailable_downloads", json!(true))
+        );
+        let retry = call_of(&["downloads", "retry-import", "job-9", "--dry-run"]);
+        assert_eq!(
+            (retry.tool.as_str(), retry.args),
+            (
+                "retry_download_import",
+                json!({"jobId":"job-9","dryRun":true})
+            )
         );
         assert_eq!(call_of(&["track", "t1"]).args, json!({"trackId":"t1"}));
         assert_eq!(call_of(&["radio"]).tool, "list_radio_stations");

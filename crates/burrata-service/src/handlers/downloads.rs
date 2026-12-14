@@ -105,6 +105,37 @@ fn download_facets(jobs: &[burrata_core::models::DownloadJob]) -> Value {
     })
 }
 
+/// How a finished download's library handoff stands: `imported`, `failed` (with the reason),
+/// `running`, or `pending` (not handed off yet). None when it was never queued for one.
+fn import_state(
+    store: &burrata_store::storage::Store,
+    job: &burrata_core::models::DownloadJob,
+) -> Option<Value> {
+    if job.state != "completed" {
+        return None;
+    }
+    let row = store.download_import(&job.id).ok().flatten()?;
+    if row["done"] == true {
+        return Some(json!({"status": "imported"}));
+    }
+    let Some(attempt) = row["attempt"].as_str() else {
+        return Some(json!({"status": "pending"}));
+    };
+    let manifest: Value = store
+        .download_handoff(attempt)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())?;
+    let finished = matches!(
+        manifest["phase"].as_str(),
+        Some("Completed") | Some("Failed")
+    );
+    if !finished {
+        return Some(json!({"status": "running"}));
+    }
+    let message = manifest["result"]["message"].clone();
+    Some(json!({"status": "failed", "message": message}))
+}
+
 fn file_gone(job: &burrata_core::models::DownloadJob) -> bool {
     job.state == "completed"
         && job
@@ -312,7 +343,11 @@ pub(super) fn call<'a>(
                         .store
                         .transfer_review(&job.id)
                         .map_err(CommandError::failed)?;
+                    let import = import_state(&ctx.store, &job);
                     let mut item = crate::download_ops::job_json(job);
+                    if let Some(import) = import {
+                        item["import"] = import;
+                    }
                     if !review.is_empty() {
                         item["transfers"] = json!(review);
                     }

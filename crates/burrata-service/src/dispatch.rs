@@ -603,6 +603,7 @@ mod tests {
                 "download_album",
                 "download_playlist",
                 "retry_download_operation",
+                "retry_download_import",
                 "add_managed_slskd_share",
                 "remove_managed_slskd_share",
                 "set_soulseek_share",

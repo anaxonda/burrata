@@ -141,6 +141,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "restore_queue",
   "restore_queue_snapshot",
   "resume_playback",
+  "retry_download_import",
   "retry_download_operation",
   "return_youtube_login_to_music",
   "review_recognition",

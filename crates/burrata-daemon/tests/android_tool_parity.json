@@ -1520,6 +1520,10 @@
       "reason": "",
       "status": "supported"
     },
+    "retry_download_import": {
+      "reason": "",
+      "status": "supported"
+    },
     "retry_download_operation": {
       "reason": "",
       "status": "supported"

@@ -19,7 +19,7 @@ const WORKING = new Set(["downloading", "identifying", "validating", "tagging", 
 /** The status a row shows, from the job alone. */
 export function rowStatus(job: DownloadJob): { kind: "queued" | "downloading" | "done" | "failed" | "cancelled" | "missing"; label: string } {
   if (job.fileMissing) return { kind: "missing", label: "File missing" };
-  if (job.state === "completed") return { kind: "done", label: "Done" };
+  if (job.state === "completed") return { kind: "done", label: job.import?.status === "failed" ? "Done · Import failed" : "Done" };
   if (job.state === "failed" || job.state === "interrupted") {
     const reason = job.error?.trim();
     return { kind: "failed", label: reason ? `Failed: ${reason}` : job.state === "interrupted" ? "Interrupted" : "Failed" };
@@ -67,6 +67,7 @@ export const facet = (jobs: readonly DownloadJob[], pick: (job: DownloadJob) => 
 export const activeFilterCount = (status: StatusFilter, filters: ListFilters) =>
   (status !== "all" ? 1 : 0) + (["source", "artist", "album", "format"] as const).filter(key => filters[key]).length + (filters.date !== "any" ? 1 : 0);
 
+export const importFailed = (job: DownloadJob) => job.state === "completed" && !job.fileMissing && job.import?.status === "failed";
 export const canRetry = (job: DownloadJob) => ["failed", "cancelled", "interrupted"].includes(job.state);
 export const canCancel = (job: DownloadJob) => !["completed", "failed", "cancelled", "interrupted"].includes(job.state);
 /** Records that can be dropped from the list: the download is over and failed, or its file is gone. */

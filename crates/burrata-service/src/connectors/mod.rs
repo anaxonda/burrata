@@ -20,7 +20,7 @@ pub use jellyfin::{JellyfinClient, NotifyMode};
 pub use lidarr::{AlbumStanding, LidarrClient};
 pub use pipeline::{
     AlbumMeta, DownloadKind, ImportStatus, LibraryConnector, PollConfig, PostDownloadEvent,
-    PostDownloadHook, PostDownloadOutcome, STATUS_EVENT,
+    PostDownloadHook, PostDownloadOutcome, RetryPlan, STATUS_EVENT,
 };
 pub use settings::{
     credential_summary, load_settings, save_settings, validate_settings, ConnectorSettings,

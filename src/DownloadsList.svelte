@@ -7,7 +7,7 @@
   import ListHeader from "./ListHeader.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import { downloadSourceLabel, downloadTitle, providerLabel } from "./lib/download-display";
-  import { DATE_MS, NO_FILTERS, STATUS_FILTERS, activeFilterCount, canCancel, canRetry, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
+  import { DATE_MS, NO_FILTERS, STATUS_FILTERS, activeFilterCount, canCancel, canRetry, importFailed, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
   import type { DownloadJob } from "./lib/types";
 
   let { refreshKey = 0, canShowFile = false, onShowFile, onFindSource, onSavedSearches }: {
@@ -143,6 +143,14 @@
   async function each(jobs: DownloadJob[], tool: string) {
     await act(async () => { for (const job of jobs) await call(tool, { jobId: job.id }); selected = new Set(); });
   }
+  async function retryImport(args: { jobId?: string; operationId?: string }) {
+    await act(async () => {
+      const plan = await call<{ planned?: { plan?: { rerun?: string[] } } }>("retry_download_import", { ...args, dryRun: true });
+      if (!(plan.planned?.plan?.rerun?.length ?? 1)) { message = "Nothing to import again."; return; }
+      const done = await call<{ retried?: boolean; result?: { status?: string; message?: string | null } }>("retry_download_import", args);
+      message = done.retried ? `Import ${done.result?.status === "failed" ? "failed again" : "finished"}${done.result?.message ? `: ${done.result.message}` : ""}` : "Already imported.";
+    });
+  }
   const retryable = $derived(chosen.filter(canRetry)), cancellable = $derived(chosen.filter(canCancel));
 
   async function cleanUnavailable() {
@@ -204,6 +212,7 @@
       </div>
       <div class="download-row-actions">
         {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
+        {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
         {#if (job.fileMissing || state.kind === "failed") && onFindSource}<button type="button" onclick={() => onFindSource(job)}>Find source</button>{/if}
         {#if canShowFile && state.kind === "done" && onShowFile}<button type="button" onclick={() => onShowFile(job.id)}>Show file</button>{/if}
       </div>
@@ -219,6 +228,7 @@
             <span aria-hidden="true">{open.has(entry.id) ? "▾" : "▸"}</span>
             <span class="download-group-name"><strong>{entry.op.name}</strong><span class="download-row-sub">{groupLabel(entry.op)}</span></span>
           </button>
+          {#if entry.jobs.some(importFailed)}<button type="button" class="download-group-retry" onclick={() => void retryImport({ operationId: entry.id })}>Retry import</button>{/if}
           {#if open.has(entry.id)}<ul class="download-group-rows" aria-label={`${entry.op.name} tracks`}>{#each members.get(entry.id) ?? entry.jobs as job (job.id)}{@render row(job)}{/each}</ul>{/if}
         </li>
       {/if}

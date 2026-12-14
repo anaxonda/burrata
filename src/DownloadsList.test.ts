@@ -70,6 +70,21 @@ describe("DownloadsList", () => {
     expect(target.querySelector('[role="search"] input')).not.toBeNull();
   });
 
+  it("offers Retry import on a finished download whose import failed, and re-runs only that", async () => {
+    const target = render(
+      [job("a", "completed", { import: { status: "failed", message: "Confirmed 0 of 1 files" } }), job("b", "completed", { import: { status: "imported" } })],
+      (tool, args) => (tool === "retry_download_import" ? ((args as { dryRun?: boolean }).dryRun ? { planned: { plan: { rerun: ["a"] } } } : { retried: true, result: { status: "imported" } }) : {}),
+    );
+    await settle();
+    const rows = [...target.querySelectorAll(".download-row")];
+    expect(rows[0]!.querySelector(".download-row-status")?.textContent).toContain("Import failed");
+    const buttons = (row: Element) => [...row.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Retry import");
+    expect(buttons(rows[1]!)).toHaveLength(0);
+    buttons(rows[0]!)[0]!.click();
+    await settle();
+    expect(calls.filter(([tool]) => tool === "retry_download_import").map(([, args]) => args)).toEqual([{ jobId: "a", dryRun: true }, { jobId: "a" }]);
+  });
+
   it("asks the host to filter by status", async () => {
     const target = render([job("a", "failed")]);
     await settle();
