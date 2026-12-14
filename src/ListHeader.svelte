@@ -41,7 +41,7 @@
   .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 40px; box-sizing: border-box; }
   .list-header-tools { position: relative; flex: none; }
   .list-header-options { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
-  .list-header-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--accent); color: var(--bg, #000); font-size: 10px; line-height: 16px; text-align: center; }
+  .list-header-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10px; line-height: 16px; text-align: center; }
   .list-header-popover[hidden] { display: none; }
   .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: grid; gap: 8px; min-width: 16rem; max-width: min(24rem, 90vw); padding: 10px; background: var(--panel, #1b1d20); border: 1px solid var(--border, #383d43); border-radius: 8px; }
 </style>
