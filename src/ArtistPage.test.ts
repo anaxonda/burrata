@@ -1751,6 +1751,41 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".notice")?.textContent ?? "").not.toContain("MusicBrainz unavailable");
   });
 
+  it.each([false, true])("retries failed discography sources from the catalog menu (phone: %s)", async phone => {
+    const layout = vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
+    try {
+      const primary = artist("menu-retry", "Retry Artist");
+      const linked = { provider: "youtube-music", id: "UCabcdefghijklmnopqrstuv" } as const;
+      const initial = release("retry-visible", "Already Visible", "https://musicbrainz.org/release/retry-visible", "Album");
+      const recovered = { ...initial, title: "Recovered Release", release: { provider: "youtube-music" as const, id: "MPREb_recovered" },
+        sourceUrl: "https://music.youtube.com/browse/MPREb_recovered" };
+      const getArtistReleases = vi.fn()
+        .mockRejectedValueOnce(new Error("Catalog unavailable"))
+        .mockResolvedValue({ artist: linked, items: [recovered], nextCursor: null, sourceCoverage: [], warnings: [] });
+      const target = render({
+        initialArtistRef: primary.artist, initialSection: "releases", getArtistReleases,
+        getArtistProfile: async () => ({ ...profile(primary, emptyReleasePage(primary.artist.id, [initial])),
+          links: [{ label: "YouTube Music", url: `https://music.youtube.com/channel/${linked.id}` }] }),
+      });
+      await settle();
+      expect(getArtistReleases).toHaveBeenCalledExactlyOnceWith(linked, null);
+      expect(target.querySelector(".release-pagination")?.textContent).not.toContain("Retry");
+      target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Sort and filter"]')!.click();
+      await settle();
+      target.querySelector<HTMLElement>('[aria-label="Catalog source status"]')!.click();
+      await settle();
+      const menu = target.querySelector(".catalog-provider-details")!;
+      const retries = [...menu.querySelectorAll<HTMLButtonElement>("button")].filter(button => button.textContent === "Retry");
+      expect(retries).toHaveLength(1);
+      retries[0].click();
+      await settle();
+      expect(getArtistReleases.mock.calls).toEqual([[linked, null], [linked, null]]);
+      expect(target.querySelector(".release-list")?.textContent).toContain("Already Visible");
+      expect(target.querySelector(".release-list")?.textContent).toContain("Recovered Release");
+      expect(menu.querySelector("button")).toBeNull();
+    } finally { layout.mockRestore(); }
+  });
+
   it("keeps distinct MusicBrainz release groups with the same title as separate albums", async () => {
     const ref = artist("same-title-groups", "Group Artist");
     const first = release("group-id-one", "Same Title", "https://musicbrainz.org/release-group/group-id-one", "Album");

@@ -1017,6 +1017,22 @@ import { compareTrackText } from "./lib/track-sort";
     }
   }
 
+  const primaryReleaseRetry = $derived(primaryReleaseUnavailable || Boolean(releases?.nextCursor && releases.warnings.length));
+  const linkedReleaseRetries = $derived(supplementalArtists.filter(artist => linkedReleaseErrors[artistCatalogKey(artist)]));
+  let retryingReleases = $state(false);
+
+  async function retryFailedReleases() {
+    if (busy || retryingReleases) return;
+    retryingReleases = true;
+    try {
+      const retries = linkedReleaseRetries.map(artist => loadLinkedReleasePage(artist, linkedReleasePages[artistCatalogKey(artist)]?.nextCursor));
+      if (primaryReleaseRetry) retries.push(retryPrimaryReleases());
+      await Promise.all(retries);
+    } finally {
+      retryingReleases = false;
+    }
+  }
+
   async function retryPrimaryReleases() {
     if (!selectedArtist || busy) return;
     const generation = requestGeneration;
@@ -1988,11 +2004,8 @@ import { compareTrackText } from "./lib/track-sort";
       await fetchReleasePage(artist, releases.nextCursor, generation);
       if (generation !== requestGeneration) return;
       if (!supplementalArtists.length) await completeReleaseOrder(generation);
-    } catch (cause) {
-      if (generation === requestGeneration) {
-        if (artist.provider === "musicbrainz") primaryReleaseUnavailable = true;
-        else error = message(cause);
-      }
+    } catch {
+      if (generation === requestGeneration) primaryReleaseUnavailable = true;
     }
     finally { if (generation === requestGeneration) busy = false; }
   }
@@ -2362,9 +2375,12 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
         <select bind:value={releaseSort} aria-label="Sort releases"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title A–Z</option></select>
         <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
-        {#if releaseCoverage.length}
+        {#if releaseCoverage.length || primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
         <details class="catalog-provider-details">
           <summary class="secondary" aria-label="Catalog source status" title="Catalog source status">⋯</summary>
+          {#if primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
+            <button type="button" disabled={busy || retryingReleases} onclick={() => void retryFailedReleases()}>{retryingReleases ? "Retrying…" : "Retry"}</button>
+          {/if}
           <ul class="source-coverage">
             {#each releaseCoverage as coverage (coverage.provider)}
               <li><strong>{providerLabel(coverage.provider)}</strong><span>{coverageLabel(coverage.status)}</span>{#if coverage.status !== "unavailable" && coverage.status !== "partial"}<small>{coverage.detail}</small>{/if}</li>
@@ -2514,12 +2530,9 @@ import { compareTrackText } from "./lib/track-sort";
         </CompactAlbumCard>
       {/each}</div>
       {#if combinedReleaseItems.length && !releaseGroups.length}<p class="muted">No loaded releases match these filters. <button class="secondary" onclick={() => { releaseQuery = ""; releaseFilter = "All"; }}>Clear filters</button></p>{/if}
-      {#if primaryReleaseUnavailable}
-        <p class="muted">Some releases couldn't load · <button type="button" onclick={() => void retryPrimaryReleases()}>Retry</button></p>
-      {/if}
       <div class="release-pagination" role="group" aria-label="Discography source pages" use:autoPage={automaticReleasePage}>
-        {#if !primaryReleaseUnavailable && releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
-          <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>{releases.warnings.length ? "Retry" : "Load more"}{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
+        {#if !primaryReleaseRetry && releases?.nextCursor && (releaseProvider === "All sources" || releaseProvider === releases.artist.provider || releases.sourceCoverage.some(coverage => coverage.provider === releaseProvider))}
+          <button class="secondary" onclick={() => void moreReleases()} disabled={busy}>Load more{supplementalArtists.length ? ` ${providerLabel(releases.artist.provider)}` : ""} releases</button>
         {/if}
         {#each supplementalArtists as artist (artistCatalogKey(artist))}
           {@const key = artistCatalogKey(artist)}
@@ -2527,10 +2540,8 @@ import { compareTrackText } from "./lib/track-sort";
           {#if releaseProvider === "All sources" || releaseProvider === artist.provider}
             {#if linkedReleaseLoading[key] && !corroborateArtist}
               <span class="muted" role="status">Loading {providerLabel(artist.provider)} releases…</span>
-            {:else if !linkedReleaseLoading[key] && linkedReleaseErrors[key] && artist.provider === "musicbrainz"}
-              <span class="muted">Some releases couldn't load · <button type="button" onclick={() => void loadLinkedReleasePage(artist, cursor)}>Retry</button></span>
-            {:else if !linkedReleaseLoading[key] && (linkedReleaseErrors[key] || cursor)}
-              <button class="secondary" onclick={() => void loadLinkedReleasePage(artist, cursor)}>{linkedReleaseErrors[key] ? "Retry" : "Load more"} {providerLabel(artist.provider)} releases</button>
+            {:else if !linkedReleaseLoading[key] && !linkedReleaseErrors[key] && cursor}
+              <button class="secondary" onclick={() => void loadLinkedReleasePage(artist, cursor)}>Load more {providerLabel(artist.provider)} releases</button>
             {/if}
           {/if}
         {/each}
@@ -2660,11 +2671,7 @@ import { compareTrackText } from "./lib/track-sort";
   .edition-credit-note { color:var(--muted); font-size:.78rem; line-height:1.4; }
   .album-card-meta { color:var(--muted); }
   .catalog-provider-details { position:relative; }
-  .catalog-provider-details .source-coverage {
-    position:absolute; z-index:6; top:100%; right:0;
-    width:min(19rem,78cqi); padding:.6rem; border:1px solid var(--border);
-    border-radius:7px; background:var(--input); box-shadow:0 4px 12px #0008;
-  }
+  .catalog-provider-details > button { margin-top: .35rem; }
   .release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}
   .release-pagination:empty{display:none}
   .catalog-provider-details{font-size:.82rem;color:var(--muted)}.catalog-provider-details summary{cursor:pointer}.edition-select{margin:0}
