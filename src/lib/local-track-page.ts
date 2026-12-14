@@ -1,5 +1,7 @@
 import type { TrackSortAvailability } from "./track-sort-availability";
 export const LOCAL_TRACK_PAGE_SIZE = 200;
+/** A phone row record is about 5 KB of JSON: a smaller page opens a long list sooner and more rows load as it scrolls. */
+export const PHONE_TRACK_PAGE_SIZE = 60;
 
 export interface LocalTrackPage<T> {
   tracks: T[];
@@ -21,8 +23,9 @@ export async function requestLocalTrackPage<T>(
   options: Record<string, unknown>,
   offset: number,
   isCurrent: () => boolean,
+  pageSize = LOCAL_TRACK_PAGE_SIZE,
 ): Promise<LocalTrackPageResult<T>> {
-  const page = await dispatch({ ...options, limit: LOCAL_TRACK_PAGE_SIZE, offset });
+  const page = await dispatch({ ...options, limit: pageSize, offset });
   if (!isCurrent()) return { kind: "stale" };
   if (!page || !Array.isArray(page.tracks)) return { kind: "invalid" };
   if (page.sortPending === true) return { kind: "sortPending", page };
