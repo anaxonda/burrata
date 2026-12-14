@@ -50,6 +50,7 @@
     onClose,
     onPlay,
     onMove,
+    onSelectionAction,
     interactionSignal,
     queueRevision,
     onInteractionMove,
@@ -120,6 +121,8 @@
     interactionSignal?: AbortSignal;
     queueRevision?: number;
     onInteractionMove?: (from:number,to:number)=>Promise<void>;
+    /** Batch actions on the selected rows (phone selection bar). */
+    onSelectionAction?: (action: "playlist" | "download" | "like", tracks: Track[]) => void | Promise<void>;
     onMove: (from: number, to: number, expectedQueueRevision?:number) => void | {queueRevision?:number} | Promise<void|{queueRevision?:number}>;
     onSortUpcoming?: (field: TrackSortField, direction: SortDirection) => void;
     onRemove: (index: number) => void;
@@ -488,6 +491,12 @@
             <span>{selectedRows.length} selected</span>
             <button type="button" onclick={invertQueueRows} disabled={movingRows}>Invert selection</button>
             <button type="button" onclick={() => removeQueueRows(selectedRows)} title="Keeps the currently playing track" disabled={movingRows || !selectedRows.some(index=>index!==currentIndex)}>Remove selected</button>
+            {#if phone}<button type="button" disabled={movingRows || !selectedRows.length || selectedRows.every(index => index === currentIndex)} onclick={() => void moveSelection(selectedRows.filter(index => index !== currentIndex), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length)}>Play next</button>{/if}
+            {#if onSelectionAction}
+              <button type="button" disabled={movingRows || !selectedRows.length} onclick={() => void onSelectionAction("playlist", selectedRows.map(index => tracks[index]!).filter(Boolean))}>Add to playlist</button>
+              <button type="button" disabled={movingRows || !selectedRows.length} onclick={() => void onSelectionAction("like", selectedRows.map(index => tracks[index]!).filter(Boolean))}>Like</button>
+              <button type="button" disabled={movingRows || !selectedRows.length} onclick={() => void onSelectionAction("download", selectedRows.map(index => tracks[index]!).filter(Boolean))}>Download</button>
+            {/if}
             {#if phone}<button disabled={movingRows} onclick={clearSelection}>Done</button>{/if}
           </div>
         {/if}
