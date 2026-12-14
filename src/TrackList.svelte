@@ -24,7 +24,7 @@
   import { trackSource } from "./lib/source-link";
   import { performerNameTrack, trackCreditArtistRef } from "./lib/artist-navigation";
   import { sameTrackIdentity } from "./lib/track-identity";
-  import { playableDuration } from "./lib/track-sort";
+  import { formatPlayCount, playableDuration, trackPlayCount } from "./lib/track-sort";
   import { classicalRowDisplay, classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
   import type { ClassicalTrackListRow, WorkProgramme } from "./lib/classical-works";
   import { trackProviderCount } from "./lib/provider-counts";
@@ -61,7 +61,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -69,6 +69,8 @@
     /** Parent-batched membership; supplying a set suppresses per-list reads. */
     libraryMembership?: ReadonlySet<string>;
     showProviderCounts?: boolean;
+    /** Show the provider-reported play count ("1.2M plays") on rows that have one. */
+    showPlayCounts?: boolean;
     showUpcomingAvailability?: boolean;
     orderedRows?: Array<ClassicalTrackListRow | { kind: "status"; key: string; title: string; detail: string }>;
     /** "work": recognised classical movements outside a work group show the work on line 1 and the movement on line 2. "movement": always lead with the movement (a list of one work's movements). */
@@ -336,6 +338,11 @@
     try { for (const track of tracksInOrder) await callback(track); }
     catch (failure) { queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
   }
+  /** The shared "Share on Soulseek" action: offered when sharing is available and some selected tracks are sharable. */
+  function shareAction(picked: Track[]): (() => void | Promise<void>) | undefined {
+    return soulseekShare.available && picked.some(sharable) ? () => runShare(picked) : undefined;
+  }
+  const shareLabels = (picked: Track[]) => ({ share: soulseekShare.label(picked.filter(sharable)) });
   /** Handlers for the shared selection action list: the bar and the multi-selection menu both use this. */
   const selectionActions = $derived.by(() => {
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
@@ -350,6 +357,7 @@
     actions.selectAll = () => selectAllPlaylistRows();
     actions.invert = () => { if (onInvertSelection) onInvertSelection(selectionScopeKeys, selectionScopeTracks); else selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist); };
     if (onRemoveSelected) actions.remove = () => { const sel = orderedSelectedTracks(); if (sel.length) return onRemoveSelected(sel); };
+    const share = shareAction(orderedSelectedTracks()); if (share) actions.share = () => runShare(orderedSelectedTracks());
     return actions;
   });
   let multiMenu = $state<{ anchor: { x: number; y: number } } | null>(null);
@@ -398,9 +406,9 @@
       const index = Number(row.dataset.trackIndex);
       const track = tracks[index];
       if (!track || !Number.isInteger(index)) return;
-      // Shift/Ctrl/Cmd+click is a mouse gesture at any width: it starts selecting instead of playing.
+      // Shift/Ctrl/Cmd+click is a mouse gesture at any width: it starts selecting (in selectWithModifiers) instead of playing.
       if (phoneRows && !showSelection && onAddSelectedToPlaylist && (event.shiftKey || event.ctrlKey || event.metaKey)) {
-        selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); return;
+        return; // the row's own click handler (selectWithModifiers) starts the selection; do not play or toggle it twice
       }
       if (phoneRows && !showSelection && !(showUpcomingAvailability && isUpcomingYouTubeUpload(track))) { onPlay?.(track, tracks, index); return; }
       onRowSelect?.(track, event, index);
@@ -493,6 +501,40 @@
       endPhoneSel();
     } finally { phoneSelBusy = false; }
   }
+  /** The phone selection bar draws from the same action list as the wide bar. */
+  const phoneActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    if (onPlay) actions.play = () => phoneSelRun("play");
+    if (onNext) actions.next = () => phoneSelRun("next");
+    if (onQueue || onQueueSelected) actions.queue = () => phoneSelRun("queue");
+    if (onSelectionAction || onAddSelectedToPlaylist) actions.playlist = () => phoneSelRun("playlist");
+    if (onFavorite || onSelectionAction) actions.like = () => phoneSelRun("like");
+    if (onSelectionAction) actions.download = () => phoneSelRun("download");
+    if (onSelectionAction && (onSwipeRemove || onRemoveSelected)) actions.remove = () => phoneSelRun("remove");
+    const phonePicked = (phoneSel ?? []).map(row => row.track);
+    if (shareAction(phonePicked)) actions.share = () => runShare((phoneSel ?? []).map(row => row.track));
+    actions.selectAll = () => { phoneSel = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); };
+    actions.invert = () => { const all = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); const chosen = new Set((phoneSel ?? []).map(item => item.key)); const next = all.filter(item => !chosen.has(item.key)); phoneSel = next.length ? next : null; };
+    return actions;
+  });
+  /** Controlled lists (the parent owns the selection): the same bar, acting on the tracks whose ids are selected. */
+  const controlledActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    const picked = () => tracks.filter(track => selectedTrackIds.includes(track.id));
+    if (onPlay) actions.play = () => { const sel = picked(); if (sel.length) return onPlay(sel[0]!, sel, 0); };
+    if (onNext) actions.next = () => eachSelected(onNext, picked().reverse());
+    if (onQueueSelected) actions.queue = () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); };
+    else if (onQueue) actions.queue = () => eachSelected(onQueue, picked());
+    if (onSelectionAction) {
+      actions.playlist = () => onSelectionAction("playlist", picked());
+      actions.like = () => onSelectionAction("like", picked());
+      actions.download = () => onSelectionAction("download", picked());
+      if (onSwipeRemove || onRemoveSelected) actions.remove = () => onRemoveSelected ? onRemoveSelected(picked()) : onSelectionAction("remove", picked());
+    } else if (onFavorite) actions.like = () => eachSelected(onFavorite, picked());
+    if (onInvertSelection) actions.invert = () => onInvertSelection(selectionScopeKeys, selectionScopeTracks);
+    if (shareAction(picked())) actions.share = () => runShare(picked());
+    return actions;
+  });
   $effect(() => { selectionContext; untrack(() => { phoneSel = null; }); });
   // Back (gesture or Android button) leaves selection mode before it leaves the page.
   const phoneSelecting = $derived(phoneSel !== null);
@@ -585,15 +627,13 @@
 {#if onAddSelectedToPlaylist || (onSelect && controlledSelectionMode === undefined) || (onInvertSelection && showSelection)}<div class="playlist-selection-actions" role="group" aria-label="Track selection" bind:this={selectionToolbar}>
   {#if showSelection}
     {#if onAddSelectedToPlaylist}
-      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
+      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} labels={shareLabels(selectedPlaylistTracks)} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
     {:else}
-      <span>{selectedTrackIds.length} tracks selected</span>
-      {#if onInvertSelection}<button type="button" class="invert-selection" disabled={!selectionScopeKeys.length} onclick={() => onInvertSelection(selectionScopeKeys, selectionScopeTracks)}>Invert selection</button>{/if}
-      {#if controlledSelectionMode === undefined}<button type="button" class="cancel-selection" onclick={cancelPlaylistSelection}>Cancel</button>{/if}
+      <SelectionBar count={selectedTrackIds.length} hint={`${tracks.length} visible tracks`} actions={controlledActions} labels={shareLabels(tracks.filter(track => selectedTrackIds.includes(track.id)))} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
     {/if}
     {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
   {:else if !hideSelectStart}
-    <button type="button" class="start-selection" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
+    <button type="button" class="start-selection sr-only" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
   {/if}
 </div>{/if}
 {#if reorderable}<div class="sr-only" aria-live="polite" aria-atomic="true">{reorderAnnouncement}</div>{/if}
@@ -696,6 +736,7 @@
       </div>
       {#if showLibraryStatus && (libraryMembership ?? ownedIds).has(track.id)}<span class="library-saved-status" aria-label="In library" title={`${track.title} is in your library`}>In library</span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
+      {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{/if}{/if}
       {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{/if}
       <div class="row-actions">
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
@@ -713,20 +754,7 @@
   {#if progressive && progressiveEnd < visibleRange.end}<li class="virtual-spacer" aria-hidden="true" style={`height:${(visibleRange.end - progressiveEnd) * rowHeight}px`}></li>{/if}
 </ol>
 {#if phoneSel}
-  <div class="phone-selection-bar" role="toolbar" aria-label="Selected tracks">
-    <button type="button" class="phone-selection-exit" aria-label="Exit selection" onclick={endPhoneSel}>✕</button>
-    <strong>{phoneSel.length} selected</strong>
-    <div class="phone-selection-actions">
-      {#if onPlay}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("play")}>Play</button>{/if}
-      {#if onQueue || onQueueSelected}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("queue")}>Queue</button>{/if}
-      {#if onNext}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("next")}>Play next</button>{/if}
-      {#if onSelectionAction || onAddSelectedToPlaylist}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("playlist")}>Add to playlist</button>{/if}
-      {#if onFavorite || onSelectionAction}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("like")}>Like</button>{/if}
-      {#if onSelectionAction}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("download")}>Download</button>{/if}
-      {#if soulseekShare.available && phoneSelTracks.some(sharable)}<button type="button" disabled={phoneSelBusy || shareBusy} onclick={() => void runShare(phoneSelTracks).then(endPhoneSel)}>{soulseekShare.label(phoneSelTracks.filter(sharable))}</button>{/if}
-      {#if onSelectionAction && onSwipeRemove}<button type="button" class="danger" disabled={phoneSelBusy} onclick={() => void phoneSelRun("remove")}>Remove</button>{/if}
-    </div>
-  </div>
+  <SelectionBar compact count={phoneSel.length} actions={phoneActions} labels={shareLabels(phoneSel.map(row => row.track))} onCancel={endPhoneSel} />
 {/if}
 </div>
 
@@ -807,4 +835,5 @@
   @keyframes eq-bounce{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
   @media (prefers-reduced-motion: reduce){.playback-playing-icon .eq-bar{animation:none}}
   .library-saved-status{flex:none;color:#87ce68;font-size:.75rem;white-space:nowrap}
+  .play-count { flex: none; margin-inline: 6px; color: var(--muted, #a3a8ae); font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 </style>

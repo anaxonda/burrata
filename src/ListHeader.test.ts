@@ -1,0 +1,91 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { mount, tick, unmount, createRawSnippet } from "../node_modules/svelte/src/index-client.js";
+import ListHeader from "./ListHeader.svelte";
+import * as phoneLayout from "./lib/phone.svelte";
+import { TRACK_ACTIONS, PRIMARY_ACTIONS, OVERFLOW_ACTIONS } from "./lib/track-actions";
+import SelectionBar from "./SelectionBar.svelte";
+
+const options = createRawSnippet(() => ({ render: () => `<label>Sort<select aria-label="Sort tracks"><option>Title</option></select></label>` }));
+
+describe("ListHeader", () => {
+  for (const [name, phone] of [["412 px phone", true], ["1280 px wide", false]] as const) {
+    it(`renders Search in <list> and one options button, sheet/popover without the query (${name})`, async () => {
+      vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
+      const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", options } });
+      const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+      expect(input.placeholder).toBe("Search in Tracks");
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!;
+      button.click();
+      await tick();
+      const panel = document.querySelector(phone ? "dialog.phone-sheet" : ".list-header-popover")!;
+      expect(panel.querySelector('select[aria-label="Sort tracks"]')).not.toBeNull();
+      expect(panel.querySelector('input[type="search"]')).toBeNull();
+      void unmount(instance);
+      document.body.innerHTML = "";
+      vi.restoreAllMocks();
+    });
+  }
+});
+
+describe("shared action list", () => {
+  it("offers Soulseek sharing in the overflow menu with the per-selection wording, only when supplied", async () => {
+    const run = vi.fn();
+    const instance = mount(SelectionBar, { target: document.body, props: { count: 2, actions: { play: () => {}, share: run }, labels: { share: "Stop sharing" }, onCancel: () => {} } });
+    document.querySelector<HTMLButtonElement>(".action-more")!.click(); await tick();
+    const item = [...document.querySelectorAll<HTMLButtonElement>('.selection-menu [role="menuitem"]')].find(b => b.textContent?.trim() === "Stop sharing")!;
+    item.click(); expect(run).toHaveBeenCalledTimes(1);
+    void unmount(instance); document.body.innerHTML = "";
+    const bare = mount(SelectionBar, { target: document.body, props: { count: 2, actions: { play: () => {} }, onCancel: () => {} } });
+    expect(document.querySelector(".action-more")).toBeNull();
+    void unmount(bare); document.body.innerHTML = "";
+  });
+  it("bar shows exactly the supplied primary actions in the shared order", () => {
+    const actions = Object.fromEntries(TRACK_ACTIONS.map(a => [a.id, () => {}]));
+    const instance = mount(SelectionBar, { target: document.body, props: { count: 2, actions, onCancel: () => {} } });
+    const labels = [...document.querySelectorAll(".selection-bar button.selection-action")].map(b => b.getAttribute("aria-label") ?? b.textContent?.trim());
+    const expected = [...PRIMARY_ACTIONS.map(id => TRACK_ACTIONS.find(a => a.id === id)!.label), "More selection actions", "Cancel"];
+    expect(labels).toEqual(expected);
+    expect(OVERFLOW_ACTIONS.length).toBeGreaterThan(0);
+    void unmount(instance);
+    document.body.innerHTML = "";
+  });
+});
+
+const sources = import.meta.glob("./*.svelte", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+const source = (name: string): string => sources[`./${name}.svelte`] ?? "";
+describe("every list uses the shared header", () => {
+  it("no list renders the old ListFilter field", () => {
+    for (const [file, text] of Object.entries(sources).filter(([file]) => !file.endsWith("/ListFilter.svelte"))) expect(text, file).not.toContain("<ListFilter");
+  });
+  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks", "SpotifyArtist", "RemotePlaylistDetail", "SubsonicLibrary", "LibraryBookmarks", "LibraryNotes", "DownloadActivity"])("%s renders ListHeader", (name: string) => {
+    expect(source(name)).toContain("<ListHeader");
+  });
+});
+
+describe("no list renders its own filter or sort controls", () => {
+  // ArtistHistory shows a fixed recent-plays list; RemotePlaylists is a catalog search form, not a list filter.
+  const exempt = new Set(["ArtistHistory", "RemotePlaylists", "ListHeader"]);
+  const withTracks = Object.entries(sources).filter(([file, text]) => text.includes("<TrackList") && !exempt.has(file.replace(/^\.\/|\.svelte$/g, "")));
+  it("every file that renders a TrackList uses ListHeader", () => {
+    expect(withTracks.length).toBeGreaterThan(8);
+    for (const [file, text] of withTracks) expect(text, file).toContain("<ListHeader");
+  });
+  it("no filter or search text field is rendered outside ListHeader", () => {
+    for (const [file, text] of withTracks) {
+      expect(text, file).not.toMatch(/<input(?![^>]*type="checkbox")(?![^>]*(destinations|artist name|by year|Search music))[^>]*aria-label=["{`][^>]*(Filter|Search)[^>]*>/);
+      expect(text.replace(/<input[^>]*Search music[^>]*>/, ""), file).not.toMatch(/<input[^>]*type="search"/);
+    }
+  });
+});
+
+describe("every selection surface uses the shared SelectionBar", () => {
+  it.each(["TrackList", "SearchPanel", "PlaybackQueuePanel"])("%s renders SelectionBar", (name: string) => {
+    expect(source(name)).toContain("<SelectionBar");
+  });
+  it("no list keeps a private selection bar", () => {
+    expect(source("TrackList")).not.toContain("phone-selection-bar");
+    expect(source("SearchPanel")).not.toContain("add-search-selected");
+  });
+});

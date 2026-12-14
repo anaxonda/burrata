@@ -650,10 +650,10 @@ mod tests {
                 "set_device_sync_access",
                 "update_paired_device",
                 "set_guest_access",
-                "apply_local_folder_import",
                 "start_device_sync",
                 "remove_unsorted_library_entries",
-                "import_onetagger_discogs"
+                "import_onetagger_discogs",
+                "index_folder"
             ]
         );
         let mock = Mock::default();

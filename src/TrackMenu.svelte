@@ -11,6 +11,7 @@
   import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
+  import { trackActionLabel } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
   let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90, videoDescription }: {
     /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
@@ -44,10 +45,10 @@
 {#if showDescription && description}<VideoDescriptionDialog title={track.title} text={description} {onClose} />{:else}
 <ActionMenu class="track-menu" label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {playerHeight} {onClose}>
   {#snippet badge()}{#if !group && (track.localAvailability === "available" || (!track.localAvailability && track.localPath))}<span class="downloaded"><span aria-hidden="true">✓</span> Downloaded</span>{/if}{/snippet}
-  {#if onPlay}<button class="primary-action" onclick={() => action(onPlay!)}><MenuIcon name="play"/><span>Play</span></button>{/if}
-  {#if onNext}<button onclick={() => action(onNext!)}><MenuIcon name="play"/><span>Play next</span></button>{/if}
-  {#if onQueue}<button onclick={() => action(onQueue!)}><MenuIcon name="queue"/><span>Add to queue</span></button>{/if}
-  {#if onPlaylist}<button class="primary-action" onclick={() => action(onPlaylist!)}><MenuIcon name="plus"/><span>Add to playlist…</span></button>{/if}
+  {#if onPlay}<button class="primary-action" onclick={() => action(onPlay!)}><MenuIcon name="play"/><span>{trackActionLabel("play")}</span></button>{/if}
+  {#if onNext}<button onclick={() => action(onNext!)}><MenuIcon name="play"/><span>{trackActionLabel("next")}</span></button>{/if}
+  {#if onQueue}<button onclick={() => action(onQueue!)}><MenuIcon name="queue"/><span>{trackActionLabel("queue")}</span></button>{/if}
+  {#if onPlaylist}<button class="primary-action" onclick={() => action(onPlaylist!)}><MenuIcon name="plus"/><span>{trackActionLabel("playlist")}</span></button>{/if}
   {#if onFavorite}<button onclick={() => action(onFavorite!)}><HeartIcon filled={favorite} /><span>{favorite ? "Remove from Liked Songs" : "Add to Liked Songs"}</span></button>{/if}
   {#if onRadio}<button class="menu-section" disabled={radioBusy} onclick={() => action(onRadio!)}><MenuIcon name="radio"/><span>{radioBusy ? "Finding radio…" : "Start song radio"}</span></button>{/if}
   {#if onArtist}<button class="menu-section" onclick={() => action(onArtist!)}><MenuIcon name="search"/><span>Open artist</span></button>{/if}

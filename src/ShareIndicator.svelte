@@ -76,17 +76,28 @@
         node.style.transform = "translateY(-50%)";
         footer.style.setProperty("--share-w", `${node.offsetWidth + 6}px`);
       } else {
-        // Now Playing: no cover in the bar. Sit in the controls row, in the free space left of the transport buttons,
-        // never over the lyrics, queue or track info above it.
+        // Now Playing: no cover in the bar. Sit in the free middle of the time row under the seek bar (between the
+        // elapsed and total time), where nothing else is: never over the lyrics, queue, track info or a transport button.
         footer.style.removeProperty("--share-w");
-        const anchor = footer.querySelector<HTMLElement>(".device-chip, .player-transport");
-        if (!anchor || anchor.offsetParent === null) {
+        const scrubber = footer.querySelector<HTMLElement>(".player-scrubber");
+        const time = scrubber?.querySelector<HTMLElement>(".time");
+        const row = scrubber?.getBoundingClientRect();
+        if (!scrubber || !time || !row || row.width === 0) {
           for (const key of ["left", "top", "right", "transform"]) node.style.removeProperty(key);
           return;
         }
-        const box = anchor.getBoundingClientRect();
-        node.style.left = `${Math.max(4, Math.round(box.left - bar.left - node.offsetWidth - 6))}px`;
-        node.style.top = `${Math.round(box.top - bar.top + box.height / 2)}px`;
+        if (row.left < bar.left - 1) {
+          // Landscape: the seek row spans the whole screen under a two-column Now Playing, so the bar's own column has no
+          // time row. Use the empty top-right corner of the controls column, level with the collapse chevron.
+          node.style.left = "auto";
+          node.style.right = "12px";
+          node.style.top = "calc(env(safe-area-inset-top, 0px) + 22px)";
+          node.style.transform = "none";
+          return;
+        }
+        const clock = time.getBoundingClientRect();
+        node.style.left = `${Math.round(row.left - bar.left + row.width / 2 - node.offsetWidth / 2)}px`;
+        node.style.top = `${Math.round(clock.top - bar.top + clock.height / 2)}px`;
         node.style.transform = "translateY(-50%)";
       }
       node.style.right = "auto";

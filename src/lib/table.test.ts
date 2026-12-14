@@ -18,3 +18,14 @@ describe("virtual table navigation", () => {
     expect(rowWindow(0, 120000, 600)).toEqual({ start: 0, end: 0 });
   });
 });
+
+describe("rowWindow with a lower virtualization threshold (the phone)", () => {
+  it("renders only the visible rows plus overscan for 200 rows when the threshold is 100", () => {
+    const window = rowWindow(200, 0, 600, 56, 8, 100);
+    expect(window.start).toBe(0);
+    expect(window.end).toBeLessThan(40);
+  });
+  it("renders every row at or below the threshold", () => {
+    expect(rowWindow(100, 0, 600, 56, 8, 100)).toEqual({ start: 0, end: 100 });
+  });
+});

@@ -30,6 +30,7 @@ pub mod envelope;
 mod error;
 pub mod events;
 pub mod events_http;
+pub mod folder_index;
 mod frontend;
 pub mod handlers;
 mod hosts;

@@ -123,3 +123,20 @@ describe("downloaded status filtering", () => {
     expect(rows).toHaveLength(5);
   });
 });
+
+import { formatPlayCount, trackPlayCount } from "./track-sort";
+describe("play counts", () => {
+  it("formats compactly", () => {
+    expect(formatPlayCount(1_234_567)).toBe("1.2M plays");
+    expect(formatPlayCount(950_000)).toBe("950K plays");
+    expect(formatPlayCount(1_200_000_000)).toBe("1.2B plays");
+    expect(formatPlayCount(1234)).toBe("1,234 plays");
+    expect(formatPlayCount(1)).toBe("1 play");
+  });
+  it("reads the provenance count and shows nothing when absent", () => {
+    expect(trackPlayCount({ provenance: { playCount: 42, playCountSource: "lastfm" } })).toBe(42);
+    expect(trackPlayCount({ provenance: {} })).toBeNull();
+    expect(trackPlayCount({ provenance: { playCount: 0 } })).toBeNull();
+    expect(trackPlayCount({})).toBeNull();
+  });
+});

@@ -12,10 +12,6 @@
       "reason": "",
       "status": "supported"
     },
-    "set_soulseek_share": {
-      "reason": "",
-      "status": "supported"
-    },
     "add_managed_slskd_share": {
       "reason": "",
       "status": "supported"
@@ -49,10 +45,6 @@
       "status": "supported"
     },
     "apply_collection_import": {
-      "reason": "",
-      "status": "supported"
-    },
-    "apply_local_folder_import": {
       "reason": "",
       "status": "supported"
     },
@@ -356,6 +348,10 @@
       "reason": "",
       "status": "supported"
     },
+    "download_server_status": {
+      "reason": "",
+      "status": "supported"
+    },
     "edit_radio_station_url": {
       "reason": "",
       "status": "supported"
@@ -537,6 +533,10 @@
       "status": "supported"
     },
     "get_download_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_folder_index_status": {
       "reason": "",
       "status": "supported"
     },
@@ -737,8 +737,8 @@
       "status": "supported"
     },
     "get_server_link_status": {
-      "reason": "Linking servers is only available in the desktop app",
-      "status": "unsupported"
+      "reason": "",
+      "status": "supported"
     },
     "get_server_visibility": {
       "reason": "",
@@ -756,15 +756,15 @@
       "reason": "",
       "status": "supported"
     },
-    "get_soulseek_share": {
-      "reason": "",
-      "status": "supported"
-    },
     "get_slskd_shares": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
     "get_song_radio": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_soulseek_share": {
       "reason": "",
       "status": "supported"
     },
@@ -841,6 +841,10 @@
       "status": "supported"
     },
     "import_saf_library_folder": {
+      "reason": "",
+      "status": "supported"
+    },
+    "index_folder": {
       "reason": "",
       "status": "supported"
     },
@@ -925,10 +929,6 @@
       "status": "supported"
     },
     "list_directory_roots": {
-      "reason": "",
-      "status": "supported"
-    },
-    "download_server_status": {
       "reason": "",
       "status": "supported"
     },
@@ -1229,10 +1229,6 @@
       "status": "supported"
     },
     "preview_import_tracks": {
-      "reason": "",
-      "status": "supported"
-    },
-    "preview_local_folder_import": {
       "reason": "",
       "status": "supported"
     },
@@ -1761,6 +1757,10 @@
       "status": "unsupported"
     },
     "set_server_visibility": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_soulseek_share": {
       "reason": "",
       "status": "supported"
     },

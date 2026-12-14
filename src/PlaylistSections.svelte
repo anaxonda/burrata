@@ -132,7 +132,7 @@
           <button aria-label={`Create playlist in ${section?.name ?? "Unsorted"}`} onclick={() => onCreatePlaylist(section?.id)}>＋ Playlist</button>
           {#if section}
             <button aria-label={`Rename section ${section.name}`} onclick={() => beginRename(section)}>Rename</button>
-            <button aria-label={`Delete section ${section.name}`} onclick={() => onDeleteSection(section.id)}>Delete</button>
+            <button class="danger" aria-label={`Delete section ${section.name}`} onclick={() => onDeleteSection(section.id)}>Delete</button>
           {/if}
         </div>
         {#if section && renamingSectionId === section.id}

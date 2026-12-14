@@ -110,6 +110,33 @@ object SafLibrary {
     pfd.detachFd().toString()
   } catch (e: Exception) { "ERR: ${e.message}" }
 
+  /**
+   * Open the first document beside `locator` whose display name matches one of `names` (tab-separated, compared
+   * without case). Returns the detached descriptor number, or `NONE`, or `ERR: ...`.
+   */
+  @JvmStatic
+  fun openSiblingFd(context: Context, locator: String, names: String): String = try {
+    val app = context.applicationContext
+    val uri = android.net.Uri.parse(locator)
+    val tree = DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri))
+    val parent = DocumentsContract.getDocumentId(uri).substringBeforeLast('/', "")
+    val wanted = names.split('\t').filter { it.isNotEmpty() }
+    var found: String? = null
+    if (parent.isNotEmpty()) {
+      val byName = HashMap<String, String>()
+      app.contentResolver.query(
+        DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent),
+        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+        null, null, null,
+      )?.use { c -> while (c.moveToNext()) byName[c.getString(1).lowercase()] = c.getString(0) }
+      found = wanted.firstNotNullOfOrNull { byName[it.lowercase()] }
+    }
+    val id = found
+    if (id == null) "NONE"
+    else app.contentResolver.openFileDescriptor(DocumentsContract.buildDocumentUriUsingTree(tree, id), "r")
+      ?.detachFd()?.toString() ?: "NONE"
+  } catch (e: Exception) { "ERR: ${e.message}" }
+
   /** Delete a document that lies under a granted folder. `ERR: ...` when that is not allowed or fails. */
   @JvmStatic
   fun deleteDocument(context: Context, locator: String): String {

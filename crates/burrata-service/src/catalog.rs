@@ -100,8 +100,8 @@ mod tests {
             *counts.entry(spec.scope.as_str()).or_default() += 1;
         }
         assert_eq!(counts["read"], 238);
-        assert_eq!(counts["control"], 128);
-        assert_eq!(counts["manage"], 113);
+        assert_eq!(counts["control"], 129);
+        assert_eq!(counts["manage"], 112);
     }
 
     /// Same golden snapshot the app test uses (generated from the

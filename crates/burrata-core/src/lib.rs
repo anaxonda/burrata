@@ -27,6 +27,7 @@ pub mod matching;
 pub mod metadata_normalization;
 pub mod models;
 pub mod ownership_types;
+pub mod play_count;
 pub mod playback_failure;
 pub mod playback_policy;
 pub mod playback_selection;

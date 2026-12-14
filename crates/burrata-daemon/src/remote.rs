@@ -340,7 +340,7 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "list_backups",
     "list_browser_imports",
     "list_directory_children",
-    "preview_local_folder_import",
+    "get_folder_index_status",
     "list_directory_roots",
     "list_saf_library_folders",
     "scan_saf_library_folder",

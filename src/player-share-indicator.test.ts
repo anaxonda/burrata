@@ -1,3 +1,5 @@
+// @ts-nocheck -- reads a source file from disk; the node types are not part of the app tsconfig
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import css from "./ShareIndicator.svelte?raw";
@@ -11,6 +13,12 @@ describe("sharing indicator in the desktop playback bar", () => {
     expect(css).not.toMatch(/footer\.player\.has-share-indicator\) \{ padding-left/);
     // No rule hides the button when sharing is off on desktop (it is only faint).
     expect(css).not.toMatch(/share-indicator-button[^{]*\{[^}]*display:\s*none/);
+  });
+
+  it("in Now Playing it sits in the free middle of the time row, not beside the device chip or the transport", () => {
+    const indicator = readFileSync(process.cwd() + "/src/ShareIndicator.svelte", "utf8");
+    expect(indicator).toContain('footer.querySelector<HTMLElement>(".player-scrubber")');
+    expect(indicator).not.toContain('".device-chip, .player-transport"');
   });
 
   it("the footer carries the classes that reserve its space", () => {

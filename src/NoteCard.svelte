@@ -4,7 +4,7 @@
   import { openNoteEditor } from "./lib/note-editor";
   import { NOTES_CHANGED_EVENT, noteFor, type Note, type NoteKind } from "./lib/notes";
 
-  let { kind, label, args, heading = "Note", addLabel = "Add note", showWhenEmpty = true }: {
+  let { kind, label, args, heading = "Note", addLabel = "Add note", showWhenEmpty = true, showEdit = true }: {
     kind: NoteKind;
     /** Name of the thing the note is about (shown in the editor). */
     label: string;
@@ -13,6 +13,8 @@
     heading?: string;
     addLabel?: string;
     showWhenEmpty?: boolean;
+    /** False when the page offers Add/Edit elsewhere (a ⋯ menu): the card then only shows the note. */
+    showEdit?: boolean;
   } = $props();
 
   let note = $state<Note | null>(null);
@@ -34,7 +36,7 @@
 
 {#if note}
   <aside class="note-card" aria-label={heading}>
-    <header><strong>{heading}</strong><button type="button" onclick={edit}>Edit</button></header>
+    <header><strong>{heading}</strong>{#if showEdit}<button type="button" onclick={edit}>Edit</button>{/if}</header>
     <NoteBody body={note.body} />
   </aside>
 {:else if showWhenEmpty}
