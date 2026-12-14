@@ -338,6 +338,11 @@
     try { for (const track of tracksInOrder) await callback(track); }
     catch (failure) { queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
   }
+  /** The shared "Share on Soulseek" action: offered when sharing is available and some selected tracks are sharable. */
+  function shareAction(picked: Track[]): (() => void | Promise<void>) | undefined {
+    return soulseekShare.available && picked.some(sharable) ? () => runShare(picked) : undefined;
+  }
+  const shareLabels = (picked: Track[]) => ({ share: soulseekShare.label(picked.filter(sharable)) });
   /** Handlers for the shared selection action list: the bar and the multi-selection menu both use this. */
   const selectionActions = $derived.by(() => {
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
@@ -352,6 +357,7 @@
     actions.selectAll = () => selectAllPlaylistRows();
     actions.invert = () => { if (onInvertSelection) onInvertSelection(selectionScopeKeys, selectionScopeTracks); else selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist); };
     if (onRemoveSelected) actions.remove = () => { const sel = orderedSelectedTracks(); if (sel.length) return onRemoveSelected(sel); };
+    const share = shareAction(orderedSelectedTracks()); if (share) actions.share = () => runShare(orderedSelectedTracks());
     return actions;
   });
   let multiMenu = $state<{ anchor: { x: number; y: number } } | null>(null);
@@ -505,6 +511,8 @@
     if (onFavorite || onSelectionAction) actions.like = () => phoneSelRun("like");
     if (onSelectionAction) actions.download = () => phoneSelRun("download");
     if (onSelectionAction && (onSwipeRemove || onRemoveSelected)) actions.remove = () => phoneSelRun("remove");
+    const phonePicked = (phoneSel ?? []).map(row => row.track);
+    if (shareAction(phonePicked)) actions.share = () => runShare((phoneSel ?? []).map(row => row.track));
     actions.selectAll = () => { phoneSel = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); };
     actions.invert = () => { const all = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); const chosen = new Set((phoneSel ?? []).map(item => item.key)); const next = all.filter(item => !chosen.has(item.key)); phoneSel = next.length ? next : null; };
     return actions;
@@ -524,6 +532,7 @@
       if (onSwipeRemove || onRemoveSelected) actions.remove = () => onRemoveSelected ? onRemoveSelected(picked()) : onSelectionAction("remove", picked());
     } else if (onFavorite) actions.like = () => eachSelected(onFavorite, picked());
     if (onInvertSelection) actions.invert = () => onInvertSelection(selectionScopeKeys, selectionScopeTracks);
+    if (shareAction(picked())) actions.share = () => runShare(picked());
     return actions;
   });
   $effect(() => { selectionContext; untrack(() => { phoneSel = null; }); });
@@ -618,9 +627,9 @@
 {#if onAddSelectedToPlaylist || (onSelect && controlledSelectionMode === undefined) || (onInvertSelection && showSelection)}<div class="playlist-selection-actions" role="group" aria-label="Track selection" bind:this={selectionToolbar}>
   {#if showSelection}
     {#if onAddSelectedToPlaylist}
-      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
+      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} labels={shareLabels(selectedPlaylistTracks)} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
     {:else}
-      <SelectionBar count={selectedTrackIds.length} hint={`${tracks.length} visible tracks`} actions={controlledActions} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
+      <SelectionBar count={selectedTrackIds.length} hint={`${tracks.length} visible tracks`} actions={controlledActions} labels={shareLabels(tracks.filter(track => selectedTrackIds.includes(track.id)))} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
     {/if}
     {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
   {:else if !hideSelectStart}
@@ -745,7 +754,7 @@
   {#if progressive && progressiveEnd < visibleRange.end}<li class="virtual-spacer" aria-hidden="true" style={`height:${(visibleRange.end - progressiveEnd) * rowHeight}px`}></li>{/if}
 </ol>
 {#if phoneSel}
-  <SelectionBar compact count={phoneSel.length} actions={phoneActions} onCancel={endPhoneSel} />
+  <SelectionBar compact count={phoneSel.length} actions={phoneActions} labels={shareLabels(phoneSel.map(row => row.track))} onCancel={endPhoneSel} />
 {/if}
 </div>
 

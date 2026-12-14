@@ -3,7 +3,7 @@
   // (only those the list supports), a ⋯ menu for the rest, and Cancel. Wording and order come from track-actions.ts.
   import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS, type TrackActionId } from "./lib/track-actions";
   import MenuIcon from "./MenuIcon.svelte";
-  let { count, actions, onCancel, compact = false, hint = "", removeLabel = "Remove" }: {
+  let { count, actions, onCancel, compact = false, hint = "", removeLabel = "Remove", labels = {} }: {
     count: number;
     /** Handlers for the actions this list supports; absent = not offered. */
     actions: Partial<Record<TrackActionId, () => void | Promise<void>>>;
@@ -12,6 +12,8 @@
     hint?: string;
     /** Wording for the remove action where it applies ("Remove from playlist", "Remove from queue"). */
     removeLabel?: string;
+    /** Per-selection wording for an action (for example the Soulseek share/stop-sharing label). */
+    labels?: Partial<Record<TrackActionId, string>>;
   } = $props();
   let menuOpen = $state(false);
   const spec = (id: TrackActionId) => TRACK_ACTIONS.find(action => action.id === id)!;
@@ -33,7 +35,7 @@
     <span class="selection-more">
       <button type="button" class="selection-action action-more" aria-haspopup="menu" aria-expanded={menuOpen} aria-label="More selection actions" onclick={() => menuOpen = !menuOpen}>⋯</button>
       {#if menuOpen}<div class="selection-menu" role="menu">
-        {#each overflow as id (id)}<button type="button" role="menuitem" class={LEGACY[id] ?? ""} disabled={!count && needsSelection(id)} onclick={() => run(id)}>{id === "remove" ? removeLabel : spec(id).label}</button>{/each}
+        {#each overflow as id (id)}<button type="button" role="menuitem" class={LEGACY[id] ?? ""} disabled={!count && needsSelection(id)} onclick={() => run(id)}>{id === "remove" ? removeLabel : labels[id] ?? spec(id).label}</button>{/each}
       </div>{/if}
     </span>
   {/if}

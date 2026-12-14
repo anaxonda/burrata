@@ -2,9 +2,9 @@
  * The one list of track actions. The per-track menu (TrackMenu) and the multi-select bar (SelectionBar) both
  * draw their ids, wording and order from here, so a change to a label or to the order shows up in both.
  */
-export type TrackActionId = "play" | "next" | "queue" | "playlist" | "like" | "download" | "selectAll" | "invert" | "remove" | "bookmark" | "note";
+export type TrackActionId = "play" | "next" | "queue" | "playlist" | "like" | "download" | "selectAll" | "invert" | "remove" | "bookmark" | "note" | "share";
 
-export type TrackActionSpec = { id: TrackActionId; label: string; icon: "play" | "queue" | "plus" | "heart" | "download" | "select" | "remove" | "bookmark" | "info"; shortLabel: string };
+export type TrackActionSpec = { id: TrackActionId; label: string; icon: "play" | "queue" | "plus" | "heart" | "download" | "select" | "remove" | "bookmark" | "info" | "external"; shortLabel: string };
 
 /** Order is the display order in both surfaces. */
 export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
@@ -19,11 +19,13 @@ export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
   { id: "remove", label: "Remove", shortLabel: "Remove", icon: "remove" },
   { id: "bookmark", label: "Bookmark", shortLabel: "Bookmark", icon: "bookmark" },
   { id: "note", label: "Add note…", shortLabel: "Note", icon: "info" },
+  /** Soulseek sharing; the wording ("Share on Soulseek" / "Stop sharing") is supplied per selection. */
+  { id: "share", label: "Share on Soulseek", shortLabel: "Share", icon: "external" },
 ];
 
 /** Shown directly on the bar; the rest live under the overflow menu. */
 export const PRIMARY_ACTIONS: readonly TrackActionId[] = ["play", "next", "queue", "playlist", "like", "download"];
-export const OVERFLOW_ACTIONS: readonly TrackActionId[] = ["selectAll", "invert", "remove", "bookmark", "note"];
+export const OVERFLOW_ACTIONS: readonly TrackActionId[] = ["selectAll", "invert", "remove", "bookmark", "note", "share"];
 
 export function trackActionLabel(id: TrackActionId): string {
   return TRACK_ACTIONS.find(action => action.id === id)!.label;

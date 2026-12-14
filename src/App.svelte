@@ -216,7 +216,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
-  import { applyLocalTrackPage, requestLocalTrackPage, PHONE_TRACK_PAGE_SIZE, type LocalTrackPage, dispatchLocalTrackPage } from "./lib/local-track-page";
+  import { applyLocalTrackPage, requestLocalTrackPage, PHONE_TRACK_PAGE_SIZE, type LocalTrackPage } from "./lib/local-track-page";
   import { trackFileGroupsByTrackId } from "./lib/track-file-groups";
   import { historyOccurrenceDateRange } from "./lib/history-occurrence-range";
   import { SOURCE_OPENER, sourcePositionUrl, type SourceOpener } from "./lib/source-opening";
@@ -3617,7 +3617,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     try {
       const result = await requestLocalTrackPage<Track>(
-        args => dispatchLocalTrackPage<Track>(call, args),
+        args => call<LocalTrackPage<Track>>("list_tracks_page", args),
         options,
         offset,
         () => request === localPageRequest,
