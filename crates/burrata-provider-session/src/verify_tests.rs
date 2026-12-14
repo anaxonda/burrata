@@ -128,7 +128,7 @@ const COOKIE: &str = "sp_dc=AQDabcdefghijklmnopqrstuvwxyz0123456789";
 #[test]
 fn spotify_verifies_the_cookie_and_returns_only_the_profile_id() {
     let http = Recorded::new(spotify_routes(
-        r#"{"accessToken":"BQDtoken1234567890","isAnonymous":false}"#,
+        r#"{"accessToken":"BQDfaketoken1234567890","isAnonymous":false}"#,
     ));
     let verified =
         block(verifier(http.clone()).verify(Provider::Spotify, &SecretString(COOKIE.into())))
@@ -160,7 +160,7 @@ fn spotify_verifies_the_cookie_and_returns_only_the_profile_id() {
 #[test]
 fn spotify_anonymous_and_refused_tokens_are_rejections() {
     let http = Recorded::new(spotify_routes(
-        r#"{"accessToken":"BQDtoken1234567890","isAnonymous":true}"#,
+        r#"{"accessToken":"BQDfaketoken1234567890","isAnonymous":true}"#,
     ));
     let result = block(verifier(http).verify(Provider::Spotify, &SecretString(COOKIE.into())));
     assert!(matches!(result, Err(VerifyError::Rejected)));
@@ -190,7 +190,7 @@ fn spotify_outages_are_not_rejections() {
 #[test]
 fn spotify_tries_the_next_query_hash_when_one_is_unknown() {
     let hashes = json!({"operations": {"profileAttributes": {"hash": "a".repeat(64), "previous_hash": "b".repeat(64)}}});
-    let mut routes = spotify_routes(r#"{"accessToken":"BQDtoken1234567890"}"#);
+    let mut routes = spotify_routes(r#"{"accessToken":"BQDfaketoken1234567890"}"#);
     routes[1] = ("spotify-gql-hashes.json", Ok((200, hashes.to_string())));
     // The registry's current hash is unknown to Spotify (412); the previous one works.
     routes.insert(
@@ -376,10 +376,12 @@ fn redirect_targets_are_limited_to_channel_pages_on_youtube_hosts() {
 #[test]
 fn no_error_or_result_text_carries_a_cookie_or_token() {
     let http = Recorded::new(spotify_routes(
-        r#"{"accessToken":"BQDtoken1234567890","isAnonymous":true}"#,
+        r#"{"accessToken":"BQDfaketoken1234567890","isAnonymous":true}"#,
     ));
     let error = block(verifier(http).verify(Provider::Spotify, &SecretString(COOKIE.into())))
         .err()
         .unwrap();
-    assert!(!format!("{error:?}").contains("AQDabc") && !format!("{error:?}").contains("BQDtoken"));
+    assert!(
+        !format!("{error:?}").contains("AQDabc") && !format!("{error:?}").contains("BQDfaketoken")
+    );
 }

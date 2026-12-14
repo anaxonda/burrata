@@ -43,7 +43,7 @@ impl Http for Spotify {
             let status = *self.token_status.lock().unwrap();
             return Ok(HttpResponse {
                 status,
-                body: json!({"accessToken": "BQDtoken1234567890"})
+                body: json!({"accessToken": "BQDfaketoken1234567890"})
                     .to_string()
                     .into_bytes(),
             });

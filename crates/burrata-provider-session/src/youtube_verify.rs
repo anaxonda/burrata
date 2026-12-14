@@ -545,7 +545,7 @@ pub async fn verify(
             .map_or("1", |c| c.1)
             .to_owned(),
         client_version: session.client_version.clone(),
-        api_key: session.api_key.clone(),
+        api_key: String::from(session.api_key.as_str()),
         visitor_data: session.visitor_data.clone(),
         data_sync_id: session.data_sync_id.clone().unwrap_or_default(),
         auth_user: session.auth_user.clone(),
