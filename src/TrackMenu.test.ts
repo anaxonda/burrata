@@ -307,3 +307,30 @@ describe("TrackMenu bookmarks entry", () => {
     expect(entry()).toBeUndefined();
   });
 });
+
+describe("TrackMenu Share on Soulseek", () => {
+  const labels = () => [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].map(button => button.textContent?.trim());
+  function open(props: Record<string, unknown>) {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track, ...props } as never });
+    destroy = () => unmount(instance);
+  }
+
+  it("shows the share action when offered, runs it, and hides it for groups and queue-only menus", async () => {
+    const onShare = vi.fn();
+    open({ onShare, shareLabel: "Stop sharing on Soulseek" });
+    await tick();
+    expect(labels()).toContain("Stop sharing on Soulseek");
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(b => b.textContent?.includes("Stop sharing"))!.click();
+    expect(onShare).toHaveBeenCalledTimes(1);
+    destroy?.(); document.body.innerHTML = "";
+    open({ onShare, queueOnly: true });
+    await tick();
+    expect(labels().join(" ")).not.toContain("Soulseek");
+    destroy?.(); document.body.innerHTML = "";
+    open({});
+    await tick();
+    expect(labels().join(" ")).not.toContain("Soulseek");
+  });
+});

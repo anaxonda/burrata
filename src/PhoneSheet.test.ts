@@ -72,12 +72,10 @@ describe("phone album action sheet", () => {
     row("Select tracks").click(); await flush();
     expect(document.querySelector(".playlist-selection-actions .cancel-selection")).not.toBeNull();
   });
-  it("collapses the toolbar to a count, a search icon and a Sort & filter sheet", async () => {
+  it("shows a count, the shared search field and a Sort & filter sheet", async () => {
     render(); await tick();
     expect(document.querySelector(".phone-list-count")?.textContent).toBe("2 tracks");
-    expect(document.querySelector(".phone-filter-input")).toBeNull();
-    document.querySelector<HTMLButtonElement>('.phone-list-tools [aria-label="Filter tracks"]')!.click(); await tick();
-    expect(document.querySelector(".phone-filter-input")).not.toBeNull();
+    expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Search in this list");
     document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await tick();
     expect(sheet()!.querySelector("h2")?.textContent).toBe("Sort & filter");
     expect(sheet()!.querySelector('[aria-label="Sort tracks"]')).not.toBeNull();

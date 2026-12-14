@@ -495,7 +495,7 @@ describe("SearchPanel", () => {
     expect(rows[0]!.querySelector<HTMLInputElement>('input[aria-label="Select Song for playlist"]')!.checked).toBe(true);
     expect(document.activeElement?.closest("article")).toBe(rows[0]);
     expect(scrollRoot.scrollTop).toBe(120);
-    target.querySelector<HTMLButtonElement>(".add-search-selected")!.click();
+    target.querySelector<HTMLButtonElement>(".add-selected")!.click();
     expect(onPlaylistTracks).toHaveBeenCalledWith([mbTrack]);
   });
 
@@ -1394,10 +1394,10 @@ describe("SearchPanel", () => {
     target.querySelector<HTMLButtonElement>(".start-search-selection")!.click(); await settle();
     target.querySelector<HTMLInputElement>("[aria-label='Select First Source Track for playlist']")!.click();
     target.querySelector<HTMLInputElement>("[aria-label='Select Second Source Track for playlist']")!.click(); await settle();
-    expect(target.querySelector<HTMLButtonElement>(".add-search-queue")?.textContent).toContain("Add to queue");
-    target.querySelector<HTMLButtonElement>(".add-search-queue")!.click(); await settle();
+    expect(target.querySelector<HTMLButtonElement>(".queue-selected")?.textContent).toContain("Add to queue");
+    target.querySelector<HTMLButtonElement>(".queue-selected")!.click(); await settle();
     expect(onQueueTracks).toHaveBeenCalledWith([sourceTracks.monochrome, sourceTracks.youtube], "append");
-    target.querySelector<HTMLButtonElement>(".add-search-selected")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".add-selected")!.click(); await settle();
     expect(onPlaylistTracks).toHaveBeenCalledWith([sourceTracks.monochrome, sourceTracks.youtube]);
   });
 
@@ -1857,11 +1857,11 @@ describe("SearchPanel", () => {
     expect(checks).toHaveLength(2);
     checks[1]!.click(); checks[0]!.click();
     await settle();
-    target.querySelector<HTMLButtonElement>('.add-search-queue')!.click();
+    target.querySelector<HTMLButtonElement>('.queue-selected')!.click();
     expect(onQueueTracks).toHaveBeenCalledOnce();
     expect(onQueueTracks).toHaveBeenCalledWith([first, second], "append");
     expect(onQueue).not.toHaveBeenCalled();
-    target.querySelector<HTMLButtonElement>('.add-search-selected')!.click();
+    target.querySelector<HTMLButtonElement>('.add-selected')!.click();
     expect(onPlaylistTracks).toHaveBeenCalledWith([first, second]);
   });
   it("keeps search-track checkboxes hidden until Select and clears the mode on Cancel or query replacement", async () => {
@@ -1879,7 +1879,7 @@ describe("SearchPanel", () => {
     const checkbox = target.querySelector<HTMLInputElement>('.search-track-select input')!;
     checkbox.click();
     expect(checkbox.checked).toBe(true);
-    target.querySelector<HTMLButtonElement>('.cancel-search-selection')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.cancel-selection')!.click(); await settle();
     expect(target.querySelectorAll<HTMLInputElement>('.search-track-select input')).toHaveLength(0);
     expect(target.querySelector('.start-search-selection')).not.toBeNull();
     target.querySelector<HTMLButtonElement>('.start-search-selection')!.click(); await settle();

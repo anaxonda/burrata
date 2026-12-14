@@ -182,6 +182,14 @@ fn root_view(
     }
 }
 
+const SAF_SORT_JOB: &str = "saf-sort:";
+
+/// The sort-availability job of a granted folder: complete at once, every field available.
+fn saf_sort_availability(root_id: &str, relative: &str) -> Value {
+    json!({"jobId": format!("{SAF_SORT_JOB}{root_id}"), "rootId": root_id, "relativePath": relative,
+        "state": "completed", "completed": 0, "total": null, "fields": vec![true; 10], "error": null})
+}
+
 /// The last two folder names of a root (`Music/Jazz`): enough to tell two roots with the same
 /// name apart, without telling a network client where the host keeps them.
 fn display_path(path: &str) -> String {
@@ -768,6 +776,11 @@ pub(super) fn call<'a>(
                     duration_max: a.get("durationMax").and_then(Value::as_f64),
                     ..Default::default()
                 };
+                // A granted folder is not a registry root: it has no per-file index to probe, so every
+                // sort option stays enabled (the UI treats "all fields available" as the plain state).
+                if crate::saf_library::folder_id_of_root(&root_id).is_some() {
+                    return Ok(saf_sort_availability(&root_id, &relative));
+                }
                 let browser = browser(ctx)?;
                 let job =
                     blocking(move || browser.start_sort_availability(&root_id, &relative, options))
@@ -776,12 +789,18 @@ pub(super) fn call<'a>(
             }
             "get_directory_sort_availability" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                if let Some(root_id) = job_id.strip_prefix(SAF_SORT_JOB) {
+                    return Ok(saf_sort_availability(root_id, ""));
+                }
                 let browser = browser(ctx)?;
                 let job = blocking(move || browser.get_sort_availability(&job_id)).await?;
                 sanitized(ctx, &job)
             }
             "cancel_directory_sort_availability" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                if let Some(root_id) = job_id.strip_prefix(SAF_SORT_JOB) {
+                    return Ok(saf_sort_availability(root_id, ""));
+                }
                 let browser = browser(ctx)?;
                 let job = blocking(move || browser.cancel_sort_availability(&job_id)).await?;
                 sanitized(ctx, &job)

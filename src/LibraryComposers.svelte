@@ -7,7 +7,7 @@ import { compareTrackText } from "./lib/track-sort";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import TrackMenu from "./TrackMenu.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import { NOTES_CHANGED_EVENT, notedTargetKeys } from "./lib/notes";
@@ -326,7 +326,7 @@ import { compareTrackText } from "./lib/track-sort";
       </ArtistBanner>
       <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" />
       <div class="controls">
-        <ListFilter bind:value={recordingFilter} label="Filter recordings" placeholder="Filter recordings…" />
+        <ListHeader bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
@@ -379,7 +379,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <ListFilter bind:value={() => browserState.query, value => change({ query: value })} label="Filter works" placeholder="Filter works…" />
+        <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" />
         <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
           <option value="catalogue">Catalogue number</option>
           <option value="title">Title</option>
@@ -413,7 +413,7 @@ import { compareTrackText } from "./lib/track-sort";
     {/if}
   {:else}
     <div class="controls">
-      <ListFilter bind:value={() => browserState.query, value => change({ query: value })} label="Filter composers" placeholder="Filter composers…" />
+      <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" />
       <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
         <option value="name">Name</option>
         <option value="works">Works</option>

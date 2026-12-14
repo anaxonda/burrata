@@ -1,4 +1,5 @@
 <script lang="ts">
+  import TileIcon from "./TileIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { untrack, onMount } from "svelte";
@@ -476,11 +477,11 @@
       </div>
       <div id="sidebar-personal-playlists" class="playlist-list built-in-playlists" hidden={!personalPlaylistsOpen}>
         {#if matchesPlaylist(playlistNames.history, "History", "Recently played")}<button class="playlist-card" onclick={() => { onPlaylist("history"); closeDrawer(); }} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.("history",event);}}>
-          <span class="playlist-glyph history" aria-hidden="true">◷</span>
+          <span class="playlist-glyph history" aria-hidden="true"><TileIcon glyph="◷" /></span>
           <span class="playlist-copy"><strong>{playlistNames.history??"History"}</strong><small>Recently played</small></span>
         </button>{/if}
         {#if matchesPlaylist(playlistNames[favoritesId], favoritesCollection?.name, playlistNames.favorites, "Liked Songs", "Favorites")}<button class="playlist-card" class:active={activeCollectionId===favoritesId || view === "favorites"} onclick={() => { onPlaylist(favoritesId); closeDrawer(); }} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(favoritesId,event);}}>
-          <span class="playlist-glyph liked" aria-hidden="true">♥</span>
+          <span class="playlist-glyph liked" aria-hidden="true"><TileIcon glyph="♥" /></span>
           <span class="playlist-copy"><strong>{playlistNames[favoritesId]??favoritesCollection?.name??playlistNames.favorites??"Liked Songs"}</strong><small>{favoritesCollection ? `${favoritesCollection.trackCount} tracks` : "Your favorites"}</small></span>
         </button>{/if}
         {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}

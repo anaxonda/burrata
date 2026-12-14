@@ -4,7 +4,6 @@
   let toolsOpen = $state(false);
   /** Phone: one bottom sheet at a time. "download" is the second step of "actions". */
   let sheet = $state<null | "actions" | "download" | "tools">(null);
-  let filterOpen = $state(false);
   let selectRequest = $state(0);
   async function sheetRun(action: () => unknown) { sheet = null; await action(); }
   function toggleTools(event: MouseEvent) {
@@ -30,7 +29,7 @@
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import TrackList from "./TrackList.svelte";
   import NoteCard from "./NoteCard.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
@@ -428,42 +427,19 @@
         <p class="sheet-note">{serverAlbum ? "The server downloads the album into its library." : "You can pick the source for each track in the download chooser."}</p>
       </div>
     </PhoneSheet>
-  {:else if phone && sheet === "tools"}
-    <PhoneSheet label="Sort and filter tracks" title="Sort & filter" onClose={() => sheet = null}>
-      <div class="sheet-group">
+  {/if}
+  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
+  {#snippet trackOptions()}
+    <div class="sheet-group">
         {#if sortOptions.length}<label class="sheet-row"><span>Sort by</span><select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
         <label class="sheet-row"><span>Has note</span><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /></label>
         {#if onDirectionChange}<label class="sheet-row"><span>Direction</span><select aria-label="Sort direction" value={sortDirection} onchange={event => onDirectionChange?.(event.currentTarget.value as "asc" | "desc")}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
         {#if availabilityOptions.length}<label class="sheet-row"><span>Availability</span><select aria-label="Track availability" value={availabilityValue} onchange={event => onAvailabilityChange?.(event.currentTarget.value)}>{#each availabilityOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
       </div>
       {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter inline {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
-    </PhoneSheet>
-  {/if}
-  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
-  {#if phone}
-    <div class="phone-list-tools" role="group" aria-label="Track list tools">
-      <span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>
-      <button type="button" aria-label="Filter tracks" aria-expanded={filterOpen || Boolean(filterValue)} onclick={() => filterOpen = !filterOpen}><MenuIcon name="search" /></button>
-      <button type="button" aria-label="Sort and filter" aria-haspopup="dialog" onclick={() => sheet = "tools"}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
-    </div>
-    {#if filterOpen || filterValue}<input class="phone-filter-input" aria-label="Filter tracks field" placeholder="Filter tracks" value={filterValue} oninput={event => onFilterChange?.(event.currentTarget.value)} />{/if}
-  {:else}
-  <h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>
-  <div class="track-controls sticky-toolbar compact-track-filter-bar">
-    <ListFilter bind:value={() => filterValue, value => onFilterChange?.(value)} label="Filter tracks" placeholder="Filter tracks" />
-    <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
-    {#if sortOptions.length}<select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select>{/if}
-    {#if onDirectionChange || availabilityOptions.length || onDurationChange}
-      <TrackDurationFilter {minDuration} {maxDuration} includeDuration={Boolean(onDurationChange)} onchange={onDurationChange}
-        extraFiltersActive={sortDirection !== "asc" || (availabilityOptions.length > 0 && availabilityValue !== availabilityOptions[0]?.value)}>
-        {#snippet extraFilters()}
-          {#if onDirectionChange}<label>Direction<select aria-label="Sort direction" value={sortDirection} onchange={event => onDirectionChange?.(event.currentTarget.value as "asc" | "desc")}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
-          {#if availabilityOptions.length}<label>Availability<select aria-label="Track availability" value={availabilityValue} onchange={event => onAvailabilityChange?.(event.currentTarget.value)}>{#each availabilityOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
-        {/snippet}
-      </TrackDurationFilter>
-    {/if}
-  </div>
-  {/if}
+  {/snippet}
+  {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
+  <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName="this list" options={trackOptions} />
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
@@ -491,7 +467,7 @@
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 5; }
   .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
   .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
-  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; color: var(--text); }
+  .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--button-radius); color: var(--text); }
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; --sticky-bleed: 0px; padding-block-start: 0; }
   .album-detail.owns-scroll > :global(.album-hero) { margin-block-start: var(--album-top-inset); }

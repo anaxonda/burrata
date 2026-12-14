@@ -523,9 +523,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     ));
     // Downloads on this host land on the server. The tap runs post-download
     // hooks for every finished job, whoever queued it.
-    let downloads = burrata_service::download_ops::DownloadService::new(
-        burrata_service::download_ops::DESTINATION_SERVER,
-    );
+    // On Android the daemon is the phone's own host: its downloads land on the device, not on
+    // a download server, and are recorded that way.
+    let downloads =
+        burrata_service::download_ops::DownloadService::new(if config.own_device_label.is_some() {
+            burrata_service::download_ops::DESTINATION_DEVICE
+        } else {
+            burrata_service::download_ops::DESTINATION_SERVER
+        });
     // Files of folders granted through the Android folder picker are opened through the host.
     if let Some(host) = burrata_service::saf_library::host() {
         burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
@@ -1174,6 +1179,25 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 .save_settings(&settings)
                 .map_err(|e| e.to_string())?;
         }
+    }
+    if config.default_music_directory.is_none() && settings.music_directory.trim().is_empty() {
+        // A headless host has no folder picker: give it a working default under its data
+        // directory instead of refusing every download, and say so.
+        let default_dir = data_dir.join("music");
+        std::fs::create_dir_all(&default_dir)
+            .map_err(|e| format!("cannot create {}: {e}", default_dir.display()))?;
+        let resolved = std::fs::canonicalize(&default_dir)
+            .map_err(|e| format!("cannot resolve {}: {e}", default_dir.display()))?;
+        settings.music_directory = resolved.to_string_lossy().into_owned();
+        service
+            .ctx
+            .store
+            .save_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "burrata-daemon: no music directory was set; downloads go to {} until you choose another (set it in Settings or with the set_settings tool)",
+            resolved.display()
+        );
     }
     burrata_providers::media::recover_download_publications(&service.ctx.store, &settings)?;
     burrata_providers::verification_staging::inventory_interrupted(

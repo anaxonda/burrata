@@ -25,6 +25,10 @@ pub trait ProviderSessionHost: Send + Sync {
     fn confirm_account<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn start_background(&self) -> Result<Value, String>;
     fn stop(&self) -> Result<Value, String>;
+    /// Forget the kept sign-in for `provider`.
+    fn sign_out<'a>(&'a self, _provider: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("This host cannot sign out of a provider".to_string()) })
+    }
     fn return_youtube_login_to_music(&self) -> BoxFuture<'_, Result<Value, String>>;
     fn preview_verification_playlist_intent(&self, provider: &str) -> Result<Value, String>;
     fn apply_verification_playlist_intent<'a>(

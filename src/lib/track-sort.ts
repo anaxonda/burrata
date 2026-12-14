@@ -214,3 +214,20 @@ function keyValue(value: unknown): number | null {
   const mode = match[2] === "minor" || match[2] === "min" || match[2] === "m" ? 1 : 0;
   return pitch * 2 + mode;
 }
+
+/** The play count a provider reported for a top track (stored in provenance), or null when none was reported. */
+export function trackPlayCount(track: { provenance?: unknown }): number | null {
+  const provenance = track.provenance;
+  if (!provenance || typeof provenance !== "object") return null;
+  const count = normalizeSortCount((provenance as Record<string, unknown>).playCount);
+  return count === null || count <= 0 ? null : count;
+}
+
+/** "1.2M plays", "950K plays", "1,234 plays"; compact above ten thousand. */
+export function formatPlayCount(count: number): string {
+  const unit = (value: number, suffix: string) => `${(Math.round(value * 10) / 10).toString().replace(/\.0$/, "")}${suffix} plays`;
+  if (count >= 1_000_000_000) return unit(count / 1_000_000_000, "B");
+  if (count >= 1_000_000) return unit(count / 1_000_000, "M");
+  if (count >= 10_000) return unit(Math.round(count / 1_000), "K");
+  return `${count.toLocaleString("en-US")} ${count === 1 ? "play" : "plays"}`;
+}

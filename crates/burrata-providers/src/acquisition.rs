@@ -3681,6 +3681,66 @@ pub struct CachedTracks {
     entry_count: usize,
 }
 
+/// The yt-dlp command line for one source download into `staging`. With a chapter range only
+/// that part of the source is fetched (`--download-sections "*from-to"`).
+pub async fn ytdlp_download_args(
+    settings: &Settings,
+    provider: &str,
+    format: &str,
+    candidate_url: &str,
+    staging: &Path,
+    chapter_range: Option<(f64, f64)>,
+) -> Result<
+    (
+        Vec<String>,
+        Option<crate::managed_youtube::ProviderInvocation>,
+    ),
+    String,
+> {
+    let mut args = base_args(settings);
+    let (_, provider_invocation) =
+        add_youtube_support_args(&mut args, provider, settings, None).await?;
+    if let Some((from, to)) = chapter_range {
+        args.extend(["--download-sections".into(), format!("*{from:.3}-{to:.3}")]);
+    }
+    args.extend([
+        "--no-playlist".into(),
+        "--no-simulate".into(),
+        "--newline".into(),
+        "--progress".into(),
+        "--progress-delta".into(),
+        "0.5".into(),
+        "--progress-template".into(),
+        "download:BURRATA_PROGRESS %(progress)j".into(),
+        "--print".into(),
+        "after_move:BURRATA_FILE %(filepath)j".into(),
+        "--retries".into(),
+        "3".into(),
+        "--fragment-retries".into(),
+        "3".into(),
+        "--socket-timeout".into(),
+        "20".into(),
+        "-f".into(),
+        format.to_owned(),
+        "-x".into(),
+        "--audio-format".into(),
+        "best".into(),
+        "-o".into(),
+        staging
+            .join("source.%(ext)s")
+            .to_string_lossy()
+            .into_owned(),
+        "--".into(),
+        candidate_url.to_owned(),
+    ]);
+    let ffmpeg = crate::tools::executable(&settings.ffmpeg_path, "ffmpeg");
+    if let Some(location) = ffmpeg_location(&ffmpeg.to_string_lossy()) {
+        let position = args.len() - 2;
+        args.splice(position..position, ["--ffmpeg-location".into(), location]);
+    }
+    Ok((args, provider_invocation))
+}
+
 /// Seconds of audio kept on each side of the chosen chapters so the exact cut never lands on
 /// a keyframe edge of the partial download.
 const CHAPTER_RANGE_PAD: f64 = 2.0;
@@ -12528,54 +12588,15 @@ impl AcquisitionManager {
                             let format = format_id.unwrap_or_else(|| "bestaudio".into());
                             let provider = attempt_job.candidate.provider.clone();
                             let candidate_url = attempt_job.candidate.url.clone();
-                            let mut args = base_args(&settings);
-                            let (_, mut provider_invocation) =
-                                add_youtube_support_args(&mut args, &provider, &settings, None)
-                                    .await?;
-                            if let Some((from, to)) = chapter_range {
-                                args.extend([
-                                    "--download-sections".into(),
-                                    format!("*{from:.3}-{to:.3}"),
-                                ]);
-                            }
-                            args.extend([
-                                "--no-playlist".into(),
-                                "--no-simulate".into(),
-                                "--newline".into(),
-                                "--progress".into(),
-                                "--progress-delta".into(),
-                                "0.5".into(),
-                                "--progress-template".into(),
-                                "download:BURRATA_PROGRESS %(progress)j".into(),
-                                "--print".into(),
-                                "after_move:BURRATA_FILE %(filepath)j".into(),
-                                "--retries".into(),
-                                "3".into(),
-                                "--fragment-retries".into(),
-                                "3".into(),
-                                "--socket-timeout".into(),
-                                "20".into(),
-                                "-f".into(),
-                                format,
-                                "-x".into(),
-                                "--audio-format".into(),
-                                "best".into(),
-                                "-o".into(),
-                                staging
-                                    .join("source.%(ext)s")
-                                    .to_string_lossy()
-                                    .into_owned(),
-                                "--".into(),
-                                candidate_url,
-                            ]);
-                            let ffmpeg = crate::tools::executable(&settings.ffmpeg_path, "ffmpeg");
-                            if let Some(location) = ffmpeg_location(&ffmpeg.to_string_lossy()) {
-                                let position = args.len() - 2;
-                                args.splice(
-                                    position..position,
-                                    ["--ffmpeg-location".into(), location],
-                                );
-                            }
+                            let (args, mut provider_invocation) = ytdlp_download_args(
+                                &settings,
+                                &provider,
+                                &format,
+                                &candidate_url,
+                                &staging,
+                                chapter_range,
+                            )
+                            .await?;
                             let raw = run_tool(
                                 &settings,
                                 args,
@@ -20464,6 +20485,49 @@ Remixer: Bugz in the Attic"
             soulseek: None,
             download_layout: DownloadLayout::Flat,
             playlist_context: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_downloader_receives_download_sections_only_for_a_chapter_range() {
+        let directory = tempfile::tempdir().unwrap();
+        let record = directory.path().join("argv");
+        let (_tool, settings) = fake_tool(&format!(
+            "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'",
+            record.display()
+        ));
+        let staging = directory.path().join("staging");
+        let job = chapter_job(&["b"], "soundcloud");
+        let range = chapter_download_range(&job);
+        for (range, expect_sections) in [(range, true), (None, false)] {
+            let (args, _) = ytdlp_download_args(
+                &settings,
+                "soundcloud",
+                "bestaudio",
+                "https://soundcloud.com/a/b",
+                &staging,
+                range,
+            )
+            .await
+            .unwrap();
+            let (_stop, cancel) = idle_cancel();
+            run_tool(&settings, args, cancel, Duration::from_secs(10), |_| {})
+                .await
+                .unwrap();
+            let argv: Vec<String> = std::fs::read_to_string(&record)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let at = argv.iter().position(|arg| arg == "--download-sections");
+            assert_eq!(at.is_some(), expect_sections, "{argv:?}");
+            if let Some(at) = at {
+                assert_eq!(argv[at + 1], "*298.000-702.000");
+                // The URL still follows `--`, after the section option.
+                assert!(at < argv.iter().position(|arg| arg == "--").unwrap());
+            }
+            assert_eq!(argv.last().unwrap(), "https://soundcloud.com/a/b");
         }
     }
 

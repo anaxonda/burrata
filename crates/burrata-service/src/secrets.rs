@@ -120,6 +120,10 @@ mod tests {
         ];
         fn names(props: &serde_json::Map<String, Value>, out: &mut Vec<(String, bool)>) {
             for (name, prop) in props {
+                // A yes/no switch (such as useConfiguredApiKey) cannot carry a credential.
+                if prop.get("type").and_then(Value::as_str) == Some("boolean") {
+                    continue;
+                }
                 out.push((name.clone(), is_secret(prop)));
                 if let Some(inner) = prop.get("properties").and_then(Value::as_object) {
                     names(inner, out);

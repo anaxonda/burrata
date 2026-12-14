@@ -485,7 +485,10 @@
             {#if row.peer?.hub}<span class="devices-hub" data-testid="device-hub">Hub (keeps everything in step)</span>{/if}
             {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Last synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
             {#if row.blocked}
-              <span class="devices-blocked" data-testid="device-blocked">{row.blocked.reason}. {row.blocked.waiting}.</span>
+              <span class="devices-blocked" data-testid="device-blocked">{#if /^Waiting for /.test(row.blocked.reason)}{row.blocked.waiting}{:else}{row.blocked.reason}. {row.blocked.waiting}{/if}</span>
+              {#if row.peer?.canResume}
+                <button type="button" class="devices-fix" data-testid="device-resume" disabled={busy} onclick={() => void run("start_device_sync", { action: "syncNow", peer: row.peer!.peerId })}>Resume</button>
+              {/if}
               {#if row.blocked.fix === "turnOnSharing"}
                 <button type="button" class="devices-fix" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
               {/if}

@@ -2,7 +2,9 @@
   import { dismissDetails } from "./lib/dismiss";
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import SelectionBar from "./SelectionBar.svelte";
+  import type { TrackActionId } from "./lib/track-actions";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { createOwnershipVisibility, observeOwnershipCard } from "./lib/ownership-visibility.svelte";
@@ -1705,6 +1707,16 @@
   const selectedLoadedSearchRows = $derived(loadedSearchTrackRows.filter(isSearchTrackSelected));
   const selectedSearchTracks = $derived(selectedLoadedSearchRows
     .flatMap(row => row.track ? [row.track] : []));
+  /** The same action list as every other track list: only what Search can do. */
+  const searchSelectionActions = $derived.by(() => {
+    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
+    if (onQueueTracks) actions.queue = () => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append");
+    if (onPlaylistTracks) actions.playlist = () => onPlaylistTracks(selectedSearchTracks);
+    if (onDownloadTracks) actions.download = () => onDownloadTracks(selectedSearchTracks);
+    actions.selectAll = () => { selectedTrackRows = loadedSearchTrackRows; };
+    actions.invert = () => { selectedTrackRows = loadedSearchTrackRows.filter(row => !isSearchTrackSelected(row)); };
+    return actions;
+  });
   function searchPlaybackChapters(track: Track, row: SearchRow, candidate = chapterState(row)): SearchPlaybackChapters | undefined {
     if (row.sourceId !== "youtube" || track.provider !== "youtube" || track.playbackRange) return;
     if (typeof candidate !== "object" || candidate.provider !== "youtube"
@@ -2301,6 +2313,7 @@
     <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   {#if trackControlsApplicable}<div class="track-toolbar">
+    <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
     <fieldset class="track-controls">
       <legend class="sr-only">Loaded track controls</legend>
     <div class="collection-controls" role="group" aria-label="Loaded track ordering">
@@ -2311,7 +2324,6 @@
     </div>
       <details use:dismissDetails class="loaded-track-filters"><summary class="dropdown-trigger" aria-label={`Search filters and playback options${minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" ? ", active duration filters" : uploadActive ? ", active upload filter" : ""}`}>Filters &amp; playback{#if minimumDuration.trim() || maximumDuration.trim() || downloadAvailability !== "all" || uploadActive} <span class="active-filter-indicator">· Active</span>{/if}</summary><div class="loaded-filter-fields dropdown-menu">
     {#if onQueueTracks}<label class="continue-setting"><input type="checkbox" aria-label="Automatically queue newly loaded search results" checked={autoQueueSearchResults} onchange={(event) => setAutoQueueSearchResults(event.currentTarget.checked)} /> Automatically queue newly loaded results</label>{/if}
-    <ListFilter bind:value={resultFilter} compact={phone} label="Filter results" placeholder="Filter results…" />
     {#if !guest}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
     {#if uploadApplicable}<label>Uploaded <select aria-label="Uploaded since" value={uploadedFilter} onchange={(event) => { uploadedFilter = event.currentTarget.value as UploadedFilter; if (submitted) void runSearch(); }}>{#each UPLOADED_FILTERS as option}<option value={option.id}>{option.label}</option>{/each}</select></label>{/if}
     <label>Min duration <input aria-label="Minimum loaded track duration" type="text" inputmode="decimal" placeholder="seconds or mm:ss" value={minimumDuration} oninput={(event) => minimumDuration = event.currentTarget.value} /></label>
@@ -2324,8 +2336,8 @@
       <button type="button" class="queue-search-results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>Queue results</button>
     {/if}
     {#if onPlaylistTracks && loadedSearchTrackRows.length}<div class="search-playlist-selection" role="group" aria-label="Search track selection">
-      {#if searchSelectionMode}<span>{selectedSearchTracks.length ? `${selectedSearchTracks.length} tracks selected` : `${loadedSearchTrackRows.length} tracks loaded`}</span><button type="button" onclick={() => selectedTrackRows = loadedSearchTrackRows}>Select loaded</button>{#if selectedSearchTracks.length}<button type="button" onclick={() => selectedTrackRows = []}>Clear selection</button>{#if onQueueTracks}<button type="button" class="add-search-queue" onclick={() => onQueueTracks(selectedLoadedSearchRows.flatMap(row => row.track ? [queueSearchTrack(row.track, row)] : []), "append")}>Add to queue</button>{/if}<button type="button" class="add-search-selected" onclick={() => void onPlaylistTracks?.(selectedSearchTracks)}>Add selected to playlist</button>{/if}<button type="button" class="cancel-search-selection" onclick={cancelSearchTrackSelection}>Cancel</button>
-      {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
+      {#if searchSelectionMode}<SelectionBar count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
+      {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection sr-only" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
     </div>{/if}
   </div>{/if}
   </div>

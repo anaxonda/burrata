@@ -700,6 +700,68 @@ async fn soulseek_sharing_is_off_by_default_and_shares_only_hard_links() {
         std::fs::metadata(&library_file).unwrap().ino()
     );
 
+    // Single tracks are added and removed without resending the set.
+    let recording = h.store().list_assets().unwrap()[0].recording_id.clone();
+    let removed = h
+        .full(
+            "set_soulseek_share",
+            json!({"removeTrackIds": [recording.clone()]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            removed["linkedFiles"].as_u64(),
+            removed["chosenTracks"].as_u64()
+        ),
+        (Some(0), Some(0))
+    );
+    let added = h
+        .full(
+            "set_soulseek_share",
+            json!({"addTrackIds": [recording.clone()]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(added["linkedFiles"], 1);
+    assert_eq!(added["chosen"], json!([recording]));
+    // Editing single tracks while sharing the whole library is refused, not guessed.
+    h.full("set_soulseek_share", json!({"mode": "library"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full("set_soulseek_share", json!({"addTrackIds": ["x"]}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    h.full("set_soulseek_share", json!({"mode": "chosen"}))
+        .await
+        .unwrap();
+
+    // A retag replaces the library file by rename. The share follows on its own: the
+    // background refresher sees the library write and relinks, with no tool call.
+    let asset = h.store().list_assets().unwrap().remove(0);
+    let replacement = Path::new(&asset.path).with_file_name(".replacement.tmp");
+    std::fs::write(&replacement, b"retagged bytes").unwrap();
+    std::fs::rename(&replacement, &asset.path).unwrap();
+    // The library write that goes with a retag, re-saved unchanged: it fires the same feed.
+    h.store().save_asset(&asset).unwrap();
+    let relinked = async {
+        loop {
+            if linked
+                .first()
+                .is_some_and(|link| std::fs::read(link).is_ok_and(|b| b == b"retagged bytes"))
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(40), relinked)
+        .await
+        .expect("the share followed the library change without a tool call");
+
     // Whole library, then off: the links go, the library file stays.
     let all = h
         .full("set_soulseek_share", json!({"mode": "library"}))
