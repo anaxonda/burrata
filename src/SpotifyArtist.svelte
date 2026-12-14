@@ -631,7 +631,7 @@
       </TrackDurationFilter>
     {/snippet}
     <div class="track-controls sticky-toolbar compact-track-filter-bar">
-      <ListHeader bind:value={trackQuery} ariaLabel="Filter album tracks" listName="this album" options={albumTrackOptions} />
+      <ListHeader bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} options={albumTrackOptions} />
     </div>
     <p class="collection-scope">Sorting and duration filters apply to collected tracks ({tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""}).{#if trackCursor} Load more to include additional tracks.{/if}</p>
     {#if librarySaveStatus?.albumId === albumPage.album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}

@@ -25,7 +25,12 @@ describe("desktop sticky track toolbars", () => {
   it("sizes the shared filter field like the bare input it replaced", () => {
     expect(css).toMatch(/compact-track-filter-bar > \.list-filter/);
     expect(css).toMatch(/\.table-tools\.compact-tools > \.list-filter/);
-    expect(css).toMatch(/playlist-pinned-tools > \.list-filter/);
+  });
+  it("uses the navigation row for playlist search and collapses idle actions", () => {
+    const app = read("./App.svelte");
+    expect(app).toMatch(/else if playlistHeroVisible\}\s*<h1 class="sr-only">.*<\/h1>\s*\{@render listSearch\(\)\}/);
+    expect(css).toMatch(/\.table-tools\.selection-only \{[^}]*height: 0;[^}]*padding: 0;/);
+    expect(app).not.toContain("playlistFiltersHeight");
   });
   it("matches the padding of the album page container", () => {
     expect(read("./AlbumDetailView.svelte")).toMatch(/\.album-detail\{[^}]*padding:1rem/);

@@ -421,26 +421,20 @@
   min-height: 44px;
   padding: 4px 12px;
 }
-.app-shell > main > header .playlist-heading-label {
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 20px;
-  font-weight: 650;
+.app-shell > main > header > .list-header {
+  flex: 1 1 0;
+  position: relative;
+  background: transparent;
+}
+.table-tools.selection-only {
+  min-height: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
 }
 .playlist-hero-name { margin: 0; font-weight: 650; letter-spacing: -0.7px; }
 .playlist-scroll-intro .toolbar { padding-block: 8px; }
 .playlist-scroll-header .playlist-identity { flex-basis: 100%; }
-.table-tools.compact-tools.playlist-pinned-tools {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  background: var(--surface);
-  min-height: 40px;
-  padding-block: 3px;
-}
 .table-tools.compact-tools > .duration-filter-tools .local-filter {
   grid-column: 1 / -1;
   display: grid;
@@ -448,19 +442,6 @@
   font-size: 11px;
 }
 .table-tools.compact-tools > .duration-filter-tools .local-filter select { width: 100%; }
-.table-tools.compact-tools.playlist-pinned-tools:not(:has(> [aria-live], > [role="status"], > input[aria-label="New playlist for selection"])) { flex-wrap: nowrap; }
-@media (max-width: 650px) {
-  .table-tools.compact-tools.playlist-pinned-tools > input[aria-label="Filter tracks"],
-  .table-tools.compact-tools.playlist-pinned-tools > .list-filter {
-    flex: 1 1 80px;
-    min-width: 56px;
-  }
-  .table-tools.compact-tools.playlist-pinned-tools .track-sort { flex: 0 1 88px; min-width: 68px; }
-  .table-tools.compact-tools.playlist-pinned-tools > .sort-direction { min-width: 32px; }
-  .table-tools.compact-tools.playlist-pinned-tools > .sort-direction > span:last-child,
-  .table-tools.compact-tools.playlist-pinned-tools > .track-count { display: none; }
-}
-
 /* Reserve one line for the controls that follow a scrolling album or playlist. */
 section .sticky-toolbar.compact-track-filter-bar {
   display: flex;

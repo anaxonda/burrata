@@ -9,7 +9,8 @@
       "warnings": [],
       "catalogSearchAvailable": false
     },
-    "list_directory_roots": {"items": [{"id": "root-1", "name": "Music"}], "total": 1, "hasMore": false},
+    "list_directory_roots": {"items": [{"id": "root-1", "name": "Music", "displayPath": "Music"}], "total": 1},
+    "add_directory_root": {"root": {"id": "root-1", "name": "Music", "displayPath": "Music", "path": "/example/Music"}, "index": null},
     "browse_directory": {"files": [{"relativePath": "a/b.flac", "name": "b.flac", "size": 10}], "nextCursor": null},
     "move_playlist_entry": {"playlistId": "pl-1", "moved": true},
     "search_audio_sources": {"items": [{"id": "c1", "title": "T"}], "total": 1},

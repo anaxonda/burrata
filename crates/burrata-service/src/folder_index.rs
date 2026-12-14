@@ -156,7 +156,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Found>) {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        if kind.is_symlink() {
+        if kind.is_symlink() || crate::local_import::is_staging_entry(&entry) {
             continue;
         }
         let path = entry.path();
@@ -591,6 +591,21 @@ mod tests {
         out.extend((list.len() as u32).to_le_bytes());
         out.extend(list);
         out
+    }
+
+    #[test]
+    fn index_skips_chapter_cache_without_deleting_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(".burrata-staging/.chapter-source-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let staged = cache.join("hash.opus");
+        std::fs::write(&staged, b"cached").unwrap();
+        std::fs::write(dir.path().join("song.opus"), b"music").unwrap();
+        let mut found = Vec::new();
+        walk(dir.path(), dir.path(), 0, &mut found);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].relative, "song.opus");
+        assert!(staged.exists());
     }
 
     fn have_ffprobe() -> bool {

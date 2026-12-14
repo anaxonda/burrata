@@ -544,7 +544,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-library-heading:focus-within { outline: 2px solid var(--accent); }
 .app-shell.phone > main > header, .app-shell.phone .queue-header { user-select: none; -webkit-touch-callout: none; }
 .app-shell.phone > main > header:has(.phone-library-heading) .header-new-playlist,
-.app-shell.phone > main:has(.playlist-pinned-tools) > header .header-new-playlist { display: none; }
 .app-shell.phone .phone-page-list { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 12px; }
 /* Long playlist and station names wrap inside the row; the count stays visible at the right. */
 .app-shell.phone .phone-page-list > button > span { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }

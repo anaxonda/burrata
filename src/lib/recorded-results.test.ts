@@ -42,7 +42,6 @@ const NOT_YET_RECORDED = [
   "enqueue_download",
   "update_track",
   "get_backup_job",
-  "add_directory_browser_root",
 ];
 
 describe("recorded shared results through the web transport", () => {
@@ -57,7 +56,9 @@ describe("recorded shared results through the web transport", () => {
     expect(out, `${command} produced nothing`).not.toBeUndefined();
     expect(out).not.toBeNull();
     if (command === "list_directory_browser_roots") {
-      expect(out).toEqual([{ id: "root-1", name: "Music", path: "" }]);
+      expect(out).toEqual([{ id: "root-1", name: "Music", displayPath: "Music", path: "" }]);
+    } else if (command === "add_directory_browser_root") {
+      expect(out).toEqual({ id: "root-1", name: "Music", displayPath: "Music", path: "" });
     } else if (command === "browse_directory_browser") {
       expect((out as { files: { path: string }[] }).files[0].path).toBe("a/b.flac");
     } else if (command === "move_playlist_entry") {

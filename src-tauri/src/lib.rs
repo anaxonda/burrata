@@ -1588,10 +1588,34 @@ async fn import_onetagger_discogs(
     .await
 }
 
+// The service returns display metadata and can redact the host path. Keep
+// the strict persisted DirectoryRoot decoder separate from this wire view.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BrowserRootView {
+    id: String,
+    name: String,
+    #[serde(default)]
+    path: String,
+}
+
+#[test]
+fn directory_root_views_accept_local_and_redacted_results() {
+    let recorded: serde_json::Value = serde_json::from_str(include_str!(
+        "../../crates/burrata-service/data/recorded-results.json"
+    ))
+    .unwrap();
+    let results = &recorded["results"];
+    let list: Vec<BrowserRootView> =
+        serde_json::from_value(results["list_directory_roots"]["items"].clone()).unwrap();
+    let added: BrowserRootView =
+        serde_json::from_value(results["add_directory_root"]["root"].clone()).unwrap();
+    assert_eq!(list[0].id, added.id);
+    assert!(list[0].path.is_empty());
+    assert_eq!(added.path, "/example/Music");
+}
+
 #[tauri::command]
-async fn list_directory_browser_roots(
-    state: State<'_, AppState>,
-) -> Result<Vec<directory_browser::DirectoryRoot>> {
+async fn list_directory_browser_roots(state: State<'_, AppState>) -> Result<Vec<BrowserRootView>> {
     service_field(
         &state,
         "list_directory_roots",
@@ -1638,7 +1662,7 @@ async fn choose_directory_browser_root(app: tauri::AppHandle) -> Result<Option<s
 async fn add_directory_browser_root(
     state: State<'_, AppState>,
     path: String,
-) -> Result<directory_browser::DirectoryRoot> {
+) -> Result<BrowserRootView> {
     service_field(
         &state,
         "add_directory_root",

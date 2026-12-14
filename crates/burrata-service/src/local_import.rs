@@ -55,6 +55,13 @@ pub fn file_seal(path: &Path) -> Result<LocalAudioFileSeal> {
     })
 }
 
+/// Scratch audio may have valid tags and extensions but is never library content.
+pub(crate) fn is_staging_entry(entry: &std::fs::DirEntry) -> bool {
+    entry
+        .file_name()
+        .eq_ignore_ascii_case(std::ffi::OsStr::new(".burrata-staging"))
+}
+
 /// Supported audio files under `directory` (symlinks skipped, depth and count bounded).
 pub fn collect_audio_files(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<()> {
     if depth > MAX_DEPTH {
@@ -64,7 +71,7 @@ pub fn collect_audio_files(directory: &Path, depth: usize, files: &mut Vec<PathB
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
         let kind = entry.file_type().map_err(|error| error.to_string())?;
-        if kind.is_symlink() {
+        if kind.is_symlink() || is_staging_entry(&entry) {
             continue;
         }
         if kind.is_dir() {
@@ -198,6 +205,9 @@ mod tests {
     #[test]
     fn collection_skips_symlinks_and_other_files() {
         let dir = Dir::new("t");
+        let cache = dir.path().join(".burrata-staging/.chapter-source-cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join("hash.opus"), b"x").unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/a.flac"), b"x").unwrap();
         std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();

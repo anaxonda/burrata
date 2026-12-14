@@ -38,7 +38,7 @@
 {#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={() => open = false}>{@render options()}</PhoneSheet>{/if}
 
 <style>
-  .list-header { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
+  .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
   .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 40px; box-sizing: border-box; }
   .list-header-tools { position: relative; flex: none; }
   .list-header-options { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }

@@ -374,7 +374,7 @@
     </TrackDurationFilter>
   {/snippet}
   <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar">
-    <ListHeader bind:value={filter} ariaLabel="Filter playlist tracks" listName="this playlist" oninput={cancelRestore} options={detailOptions} />
+    <ListHeader bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} options={detailOptions} />
   </div>
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}
   {#if error}<p class="remote-detail-error" role="alert">{error}</p>{/if}

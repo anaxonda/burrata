@@ -3000,8 +3000,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   let scrollTop = $state(0),
     viewportHeight = $state(600),
-    playlistIntroHeight = $state(0),
-    playlistFiltersHeight = $state(0);
+    playlistIntroHeight = $state(0);
   const phone = $derived(isPhone());
   const rowHeight = $derived(phone ? 56 : 60),
     overscan = 8;
@@ -3735,7 +3734,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowWindow(
       sorted.length,
       Math.max(0, scrollTop - (playlistHeroVisible ? playlistIntroHeight : 0)),
-      Math.max(rowHeight, viewportHeight - (playlistHeroVisible && !phone ? playlistFiltersHeight : 0)),
+      Math.max(rowHeight, viewportHeight),
       rowHeight,
       overscan,
       // The same threshold as `virtualized`: on the phone 101..1000 rows used to be rendered whole.
@@ -5848,11 +5847,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function scrollToTrack(id: string) {
     if (!table) return;
-    const pinnedHeight = playlistHeroVisible && !phone ? playlistFiltersHeight : 0;
     if (!virtualized) {
       const row = table.querySelector<HTMLElement>(".shared-track-list li.selected");
       if (!row) return;
-      const top = table.getBoundingClientRect().top + pinnedHeight;
+      const top = table.getBoundingClientRect().top;
       if (row.getBoundingClientRect().top < top) {
         table.scrollTop += row.getBoundingClientRect().top - top;
       } else {
@@ -5862,8 +5860,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     const index = sorted.findIndex((track) => track.id === id);
     if (index < 0) return;
-    const top = index * rowHeight + (playlistHeroVisible && !phone ? playlistIntroHeight : 0) + pinnedHeight;
-    if (top < table.scrollTop + pinnedHeight) table.scrollTop = top - pinnedHeight;
+    const top = index * rowHeight + (playlistHeroVisible ? playlistIntroHeight : 0);
+    if (top < table.scrollTop) table.scrollTop = top;
     else if (top + rowHeight > table.scrollTop + table.clientHeight)
       table.scrollTop = top + rowHeight - table.clientHeight;
     scrollTop = table.scrollTop;
@@ -10984,6 +10982,62 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
     {#key activeWorkspaceTab}
+    {#snippet listSearch()}
+            {#snippet listOptions()}
+            {#if view === "library"}
+              <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
+                <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />
+                Hide duplicates
+              </label>
+            {/if}
+            {#if view === "library"}
+              <LibrarySourcePicker value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />
+              {#if settings.showLibraryCatalogFilter === true}
+                <label class="library-source-filter">Added from<select aria-label="Added from" bind:value={libraryAddedFrom}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>
+              {/if}
+            {/if}
+            <select class="track-sort" aria-label="Sort tracks" bind:value={sort} onchange={() => (descending = false)}>
+              <option value="rank">Original order</option><option value="title" disabled={!mainSortAvailability.title}>{trackSortOptionLabel(mainSortAvailability, "title", "Title")}</option><option value="artist" disabled={!mainSortAvailability.artist}>{trackSortOptionLabel(mainSortAvailability, "artist", "Artist")}</option><option value="album" disabled={!mainSortAvailability.album}>{trackSortOptionLabel(mainSortAvailability, "album", "Album")}</option><option value="dateAdded" disabled={!mainSortAvailability.dateAdded}>{trackSortOptionLabel(mainSortAvailability, "dateAdded", "Date added")}</option><option value="plays" disabled={!mainSortAvailability.plays}>{trackSortOptionLabel(mainSortAvailability, "plays", "Plays")}</option><option value="views" disabled={!mainSortAvailability.views}>{trackSortOptionLabel(mainSortAvailability, "views", "Views")}</option><option value="bpm" disabled={!mainSortAvailability.bpm}>{trackSortOptionLabel(mainSortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!mainSortAvailability.key}>{trackSortOptionLabel(mainSortAvailability, "key", "Key")}</option><option value="durationSeconds" disabled={!mainSortAvailability.duration}>{trackSortOptionLabel(mainSortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!mainSortAvailability.releaseDate}>{trackSortOptionLabel(mainSortAvailability, "releaseDate", "Release date")}</option>
+            </select>
+            {#if playlistHeroVisible || view === "library"}
+              <button class="sort-direction" aria-label="Toggle sort direction" title={descending ? "Descending" : "Ascending"} onclick={()=>descending=!descending}><span aria-hidden="true">{descending ? "↓" : "↑"}</span><span>{descending?"Desc":"Asc"}</span></button>
+              <details use:dismissDetails class="duration-filter-tools">
+                <summary class="dropdown-trigger" aria-label={activeDurationFilterCount ? `Duration filters, ${activeDurationFilterCount} active` : "Duration filters"}>Filters{#if activeDurationFilterCount}<span class="active-filter-count" aria-hidden="true">{activeDurationFilterCount}</span>{/if}</summary>
+                <div class="duration-filter-fields dropdown-menu">
+            <label class="local-filter">Availability
+              <select aria-label="Filter local recordings" bind:value={localFilter}>
+                <option value="all">All recordings</option>
+                <option value="local">On this device</option>
+                <option value="not-local">Not on this device</option>
+                <option value="missing">Missing files</option>
+              </select>
+            </label>
+
+                  {#if view === "library"}<label class="classical-filter" title="Show recognised classical movements and works among the loaded tracks. Load more tracks to search further."><input type="checkbox" aria-label="Classical works only" bind:checked={classicalOnly} /> Classical works only</label>{/if}
+                  <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
+                  <label>Minimum duration<input aria-label="Minimum duration" placeholder="seconds or mm:ss" bind:value={durationMinimum}/></label>
+                  <label>Maximum duration<input aria-label="Maximum duration" placeholder="seconds or mm:ss" bind:value={durationMaximum}/></label>
+                  {#if activeDurationFilterCount}<button type="button" class="clear-duration-filters" onclick={() => { durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false; }}>Clear filters</button>{/if}
+                </div>
+              </details>
+              <span class="track-count" title={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`} aria-label={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`}>{sorted.length}{localPageTotal>tracks.length?`/${localPageTotal}`:""}<span class="sr-only"> tracks</span></span>
+            {:else}
+            <label class="local-filter">Availability
+              <select aria-label="Filter local recordings" bind:value={localFilter}>
+                <option value="all">All recordings</option>
+                <option value="local">On this device</option>
+                <option value="not-local">Not on this device</option>
+                <option value="missing">Missing files</option>
+              </select>
+            </label>
+              <TrackDurationFilter bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
+              {#if view === "collections"}<label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>{/if}
+              <button aria-label="Toggle sort direction" onclick={()=>descending=!descending}>{descending?"Descending":"Ascending"}</button>
+              <span>{sorted.length}{localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks</span>
+            {/if}
+            {/snippet}
+            <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeDurationFilterCount + (localFilter !== "all" ? 1 : 0) + (sort !== "rank" ? 1 : 0)} options={listOptions} />
+    {/snippet}
     {#snippet collectionTopPlay()}
       {#if collectionPlay.current && !phoneHomeShown && !phone}{@const top = collectionPlay.current}<button type="button" class="header-collection-play" aria-label={`Play ${top.label}`} title={`Play ${top.label}`} disabled={top.disabled} onclick={top.play}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
     {/snippet}
@@ -10991,12 +11045,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
-      {#if phone && phoneRoot}
+      {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
         <div class="phone-library-heading">
           <h1>{phoneHomeShown ? "Library" : sections[phoneRoot]}</h1>
           {#if phoneHomeShown}<button type="button" class="phone-home-settings" aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         </div>
-      {:else if playlistHeroVisible && !phone}<h1 class="playlist-heading-label">{pageHeading}</h1>{@render collectionTopPlay()}
+      {:else if playlistHeroVisible}
+        <h1 class="sr-only">{pageHeading}</h1>
+        {@render listSearch()}
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
@@ -11703,63 +11759,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
 
           {#snippet mainTrackFilters()}
-            {#snippet listOptions()}
-            {#if view === "library"}
-              <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
-                <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />
-                Hide duplicates
-              </label>
-            {/if}
-            {#if view === "library"}
-              <LibrarySourcePicker value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />
-              {#if settings.showLibraryCatalogFilter === true}
-                <label class="library-source-filter">Added from<select aria-label="Added from" bind:value={libraryAddedFrom}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>
-              {/if}
-            {/if}
-            <select class="track-sort" aria-label="Sort tracks" bind:value={sort} onchange={() => (descending = false)}>
-              <option value="rank">Original order</option><option value="title" disabled={!mainSortAvailability.title}>{trackSortOptionLabel(mainSortAvailability, "title", "Title")}</option><option value="artist" disabled={!mainSortAvailability.artist}>{trackSortOptionLabel(mainSortAvailability, "artist", "Artist")}</option><option value="album" disabled={!mainSortAvailability.album}>{trackSortOptionLabel(mainSortAvailability, "album", "Album")}</option><option value="dateAdded" disabled={!mainSortAvailability.dateAdded}>{trackSortOptionLabel(mainSortAvailability, "dateAdded", "Date added")}</option><option value="plays" disabled={!mainSortAvailability.plays}>{trackSortOptionLabel(mainSortAvailability, "plays", "Plays")}</option><option value="views" disabled={!mainSortAvailability.views}>{trackSortOptionLabel(mainSortAvailability, "views", "Views")}</option><option value="bpm" disabled={!mainSortAvailability.bpm}>{trackSortOptionLabel(mainSortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!mainSortAvailability.key}>{trackSortOptionLabel(mainSortAvailability, "key", "Key")}</option><option value="durationSeconds" disabled={!mainSortAvailability.duration}>{trackSortOptionLabel(mainSortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!mainSortAvailability.releaseDate}>{trackSortOptionLabel(mainSortAvailability, "releaseDate", "Release date")}</option>
-            </select>
-            {#if playlistHeroVisible || view === "library"}
-              <button class="sort-direction" aria-label="Toggle sort direction" title={descending ? "Descending" : "Ascending"} onclick={()=>descending=!descending}><span aria-hidden="true">{descending ? "↓" : "↑"}</span><span>{descending?"Desc":"Asc"}</span></button>
-              <details use:dismissDetails class="duration-filter-tools">
-                <summary class="dropdown-trigger" aria-label={activeDurationFilterCount ? `Duration filters, ${activeDurationFilterCount} active` : "Duration filters"}>Filters{#if activeDurationFilterCount}<span class="active-filter-count" aria-hidden="true">{activeDurationFilterCount}</span>{/if}</summary>
-                <div class="duration-filter-fields dropdown-menu">
-            <label class="local-filter">Availability
-              <select aria-label="Filter local recordings" bind:value={localFilter}>
-                <option value="all">All recordings</option>
-                <option value="local">On this device</option>
-                <option value="not-local">Not on this device</option>
-                <option value="missing">Missing files</option>
-              </select>
-            </label>
-
-                  {#if view === "library"}<label class="classical-filter" title="Show recognised classical movements and works among the loaded tracks. Load more tracks to search further."><input type="checkbox" aria-label="Classical works only" bind:checked={classicalOnly} /> Classical works only</label>{/if}
-                  <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
-                  <label>Minimum duration<input aria-label="Minimum duration" placeholder="seconds or mm:ss" bind:value={durationMinimum}/></label>
-                  <label>Maximum duration<input aria-label="Maximum duration" placeholder="seconds or mm:ss" bind:value={durationMaximum}/></label>
-                  {#if activeDurationFilterCount}<button type="button" class="clear-duration-filters" onclick={() => { durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false; }}>Clear filters</button>{/if}
-                </div>
-              </details>
-              <span class="track-count" title={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`} aria-label={`${sorted.length}${localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks`}>{sorted.length}{localPageTotal>tracks.length?`/${localPageTotal}`:""}<span class="sr-only"> tracks</span></span>
-            {:else}
-            <label class="local-filter">Availability
-              <select aria-label="Filter local recordings" bind:value={localFilter}>
-                <option value="all">All recordings</option>
-                <option value="local">On this device</option>
-                <option value="not-local">Not on this device</option>
-                <option value="missing">Missing files</option>
-              </select>
-            </label>
-              <TrackDurationFilter bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
-              {#if view === "collections"}<label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>{/if}
-              <button aria-label="Toggle sort direction" onclick={()=>descending=!descending}>{descending?"Descending":"Ascending"}</button>
-              <span>{sorted.length}{localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks</span>
-            {/if}
-            {/snippet}
-            <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeDurationFilterCount + (localFilter !== "all" ? 1 : 0) + (sort !== "rank" ? 1 : 0)} options={listOptions} />
+          {#if !playlistHeroVisible}{@render listSearch()}{/if}
           {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
           <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
-            class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
+            class:selection-only={!phoneToolsOpen && !localPlaylistSelectionMode && !batchSelectionMode && !checked.length && !localSortPending && !batchRunning}>
             <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
             {#if phone && playlistHeroVisible}
               {@render mainTrackActions()}
@@ -11816,7 +11819,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             >
           </div>
           {/snippet}
-          {#if phone || !playlistHeroVisible}{@render mainTrackFilters()}{/if}
+          {@render mainTrackFilters()}
           <div
             class="track-scroll desktop-track-list"
             bind:this={table}
@@ -11831,7 +11834,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 {@render mainTrackActions()}
                 {@render mainChartActions()}
               </div>
-              {@render mainTrackFilters()}
             {/if}
             <!-- The phone Library home covers this list: leave it unrendered (it was ~4000 hidden nodes re-laid-out on every navigation). -->
             {#if !phoneHomeShown}
