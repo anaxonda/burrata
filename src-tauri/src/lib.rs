@@ -180,6 +180,8 @@ pub use burrata_store::storage;
 mod storage_app_tests;
 pub mod storage_open;
 mod store_hooks;
+#[cfg(test)]
+mod typed_decode_guard_tests;
 pub use burrata_engine::stream_analysis;
 mod media_secrets;
 pub use burrata_providers::subsonic_cache;
