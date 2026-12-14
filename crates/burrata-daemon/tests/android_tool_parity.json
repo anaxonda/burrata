@@ -725,8 +725,8 @@
       "status": "unsupported"
     },
     "get_server_visibility": {
-      "reason": "Android has its own Share on network switch",
-      "status": "unsupported"
+      "reason": "",
+      "status": "supported"
     },
     "get_settings": {
       "reason": "",
@@ -1733,8 +1733,8 @@
       "status": "unsupported"
     },
     "set_server_visibility": {
-      "reason": "Android has its own Share on network switch",
-      "status": "unsupported"
+      "reason": "",
+      "status": "supported"
     },
     "set_subsonic_preferences": {
       "reason": "",

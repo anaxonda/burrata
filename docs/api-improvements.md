@@ -195,3 +195,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 - New read tool `list_tailnet_servers` (online devices of this Tailscale account that answer as Burrata servers) and a `tailnet` argument on `link_server` (CLI: `servers tailnet`, `servers link <kind> --tailnet <name>`). The server decides by `tailscale whois` and refuses other accounts, tagged devices, LAN and plain HTTP; `disableTailnetPairing` turns it off.
 - Gap: the desktop's own Share on network switch and the Android toggle are not yet the same `set_server_visibility` tool; planned next.
+
+## One Visible on for every host (2026-12-13)
+
+`get_server_visibility` / `set_server_visibility` are now answered by the desktop (`NetworkShare`) and Android
+(`ShareManager`) as well as by `burrata-daemon`; they take `acknowledged` for the one-time confirmation. Gap: the port
+and plain-HTTP port of an embedded server still use `set_network_share`.

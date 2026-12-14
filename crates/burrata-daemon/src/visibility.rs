@@ -127,7 +127,19 @@ pub struct Running {
 
 pub fn status(data_dir: &Path, running: &Running) -> Result<Value, String> {
     let file = crate::FileConfig::load(data_dir)?;
-    let saved = file.visible_on.unwrap_or(VisibleOn {
+    Ok(render(file.visible_on, file.guest_http, running, supervised()))
+}
+
+/// The status answer for a saved choice (`None`: infer it from what runs). Every host renders
+/// the same shape: a headless server from `daemon.json`, the desktop and phone from their
+/// own saved sharing choice.
+pub fn render(
+    saved: Option<VisibleOn>,
+    guest: Option<GuestHttp>,
+    running: &Running,
+    can_restart: bool,
+) -> Value {
+    let saved = saved.unwrap_or(VisibleOn {
         tailscale: running
             .https
             .iter()
@@ -137,12 +149,12 @@ pub fn status(data_dir: &Path, running: &Running) -> Result<Value, String> {
             .iter()
             .any(|a| running.lan_ip.is_some_and(|ip| a.ip() == ip) || a.ip().is_unspecified()),
     });
-    let guest = file.guest_http.unwrap_or(GuestHttp {
+    let guest = guest.unwrap_or(GuestHttp {
         enabled: running.guest.is_some(),
         port: running.guest.map(|a| a.port()),
     });
     let now = |wanted: &dyn Fn(&SocketAddr) -> bool| running.https.iter().any(wanted);
-    Ok(json!({
+    json!({
         "visibleOn": {"tailscale": saved.tailscale, "localNetwork": saved.local_network},
         "guestHttp": {"enabled": guest.enabled, "port": guest.port.unwrap_or(DEFAULT_GUEST_PORT)},
         "running": {
@@ -156,23 +168,29 @@ pub fn status(data_dir: &Path, running: &Running) -> Result<Value, String> {
             "localNetwork": running.lan_ip.map(|ip| ip.to_string()),
         },
         "port": running.port,
-        "canRestart": supervised(),
+        "canRestart": can_restart,
         "note": "Guests open the plain-HTTP page on the local network only; owner devices and sign-ins always use HTTPS. Guest browsers keep their sign-in per address, so give the machine a fixed address (a router reservation) before sharing the guest link.",
-    }))
+    })
 }
 
-/// `set_server_visibility`: validate, save, and say whether the server restarts itself. The
-/// caller has already been checked as an owner-tier device (or the machine itself).
-pub fn set(
-    data_dir: &Path,
+/// A validated change.
+pub struct Plan {
+    pub visible: VisibleOn,
+    pub guest: GuestHttp,
+    pub warnings: Vec<String>,
+    pub wants: Binds,
+}
+
+/// Check a `set_server_visibility` request against the current status; no side effects.
+pub fn plan(
+    current: &Value,
     running: &Running,
     args: &Value,
     caller_tier: Option<Tier>,
-) -> Result<(Value, bool), String> {
+) -> Result<Plan, String> {
     if caller_tier.is_some_and(|tier| tier < Tier::Manage) {
         return Err("only an owner device can change where this server is visible".into());
     }
-    let current = status(data_dir, running)?;
     let flag = |key: &str, now: &Value| match args.get(key) {
         None | Some(Value::Null) => Ok(now.as_bool().unwrap_or(false)),
         Some(Value::Bool(b)) => Ok(*b),
@@ -197,23 +215,22 @@ pub fn set(
             "the guest page is served on the local network: turn on Local network too".into(),
         );
     }
-    if !visible.tailscale && !visible.local_network {
+    if !visible.tailscale && !visible.local_network && caller_tier.is_some() {
         // Cutting every address would lock the owner out of the very page that asked.
-        if caller_tier.is_some() {
-            return Err("turn at least one of Tailscale and Local network on; this server would otherwise be unreachable from other devices, including this page".into());
-        }
+        return Err("turn at least one of Tailscale and Local network on; this server would otherwise be unreachable from other devices, including this page".into());
     }
     if let Some(p) = port {
         if p == running.port && guest_enabled {
             return Err("the guest port must differ from the HTTPS port".into());
         }
     }
+    let guest = GuestHttp {
+        enabled: guest_enabled,
+        port,
+    };
     let wants = resolve(
         visible,
-        Some(GuestHttp {
-            enabled: guest_enabled,
-            port,
-        }),
+        Some(guest),
         running.port,
         running.tailscale_ip,
         running.lan_ip,
@@ -228,14 +245,30 @@ pub fn set(
     if visible.local_network && running.lan_ip.is_none() {
         warnings.push("no local network address was found".to_owned());
     }
-    save(
-        data_dir,
+    Ok(Plan {
         visible,
-        GuestHttp {
-            enabled: guest_enabled,
-            port,
-        },
-    )?;
+        guest,
+        warnings,
+        wants,
+    })
+}
+
+/// `set_server_visibility`: validate, save, and say whether the server restarts itself. The
+/// caller has already been checked as an owner-tier device (or the machine itself).
+pub fn set(
+    data_dir: &Path,
+    running: &Running,
+    args: &Value,
+    caller_tier: Option<Tier>,
+) -> Result<(Value, bool), String> {
+    let current = status(data_dir, running)?;
+    let Plan {
+        visible,
+        guest,
+        warnings,
+        wants,
+    } = plan(&current, running, args, caller_tier)?;
+    save(data_dir, visible, guest)?;
     let unchanged = wants.https == running.https && wants.guest == running.guest;
     let restart = !unchanged && supervised();
     let mut result = status(data_dir, running)?;

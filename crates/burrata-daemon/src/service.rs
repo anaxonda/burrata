@@ -253,13 +253,15 @@ impl Handler for DaemonService {
                 "set_network_share" if self.share_manager.get().is_some() => {
                     self.share_manager.get().unwrap().set(&arguments).await
                 }
-                "get_server_visibility" | "set_server_visibility"
-                    if self.share_manager.get().is_some() =>
-                {
-                    Err(CommandError::new(
-                        ErrorCode::Unsupported,
-                        "This device has its own Share on network switch; use that".to_owned(),
-                    ))
+                "get_server_visibility" if self.share_manager.get().is_some() => {
+                    Ok(self.share_manager.get().unwrap().visibility().await)
+                }
+                "set_server_visibility" if self.share_manager.get().is_some() => {
+                    self.share_manager
+                        .get()
+                        .unwrap()
+                        .set_visibility(&arguments)
+                        .await
                 }
                 "get_server_visibility" => {
                     let running = self.visibility.get().cloned().unwrap_or_default();

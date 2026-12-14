@@ -372,7 +372,7 @@
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices and Sharing</h2>
-  <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} />
+  <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
   {#if !visibilityTools}<div class="setting-row">
     <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />

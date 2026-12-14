@@ -62,3 +62,14 @@ After a device is added, "Add another device" shows a fresh code (codes stay sin
 - **Grouping.** The device list shows "Syncing together", "Paired only" and "Servers".
 - **No LAN announcing.** Burrata sends no mDNS or other announcement. It answers pairing probes on the local network only
   while a code is open.
+
+### One "Visible on" on every host (2026-12-13)
+
+The desktop app and the Android app answer `get_server_visibility` / `set_server_visibility` with the headless
+server's own listener code (`burrata_daemon::visibility` for the rules and the answer, `embedded::listening` for the
+addresses): one HTTPS listener per chosen address (the Tailscale address when present, the local network address), the
+guest page on the local network address only, and a certificate that names each chosen address. A change applies at
+once by restarting the app's own listeners (a headless server restarts under its service manager). Turning anything
+on the first time needs the one-time confirmation (`acknowledged: true`, the same as `set_network_share`); the page
+asks and retries. `set_network_share` stays as the on/off, port and plain-HTTP tool. The Tailscale switch is disabled
+where the machine has no tailnet address.

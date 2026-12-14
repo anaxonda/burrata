@@ -51,7 +51,7 @@ describe("Visible on", () => {
     expect(target.textContent).toContain("Everyone on this network");
     [...target.querySelectorAll("button")].find((b) => b.textContent === "Turn on")!.click();
     await settle();
-    expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ localNetwork: true });
+    expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ localNetwork: true, acknowledged: true });
     expect(target.textContent).toContain("restarting");
   });
 });
