@@ -132,9 +132,9 @@ pub fn set_favorites_playlist(
     }
     let mut preferences = load(store)?;
     preferences.favorites_playlist_id = collection_id.to_owned();
-    let result = save(store, &preferences)?;
+    store.sync_select_favorites(&serde_json::to_value(&preferences).map_err(|e| e.to_string())?)?;
     resync_favorite_flags(store)?;
-    Ok(result)
+    Ok(preferences)
 }
 
 pub fn set_shortcut_binding(

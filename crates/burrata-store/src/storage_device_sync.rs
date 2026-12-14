@@ -22,6 +22,10 @@ pub const KIND_RADIO: &str = "radio_station";
 pub const KIND_SIDEBAR: &str = "sidebar_layout";
 const SIDEBAR_KEY: &str = "layout";
 const SIDEBAR_PREFERENCE: &str = "sidebarLayout.v1";
+pub const KIND_PLAYLIST_ORGANIZATION: &str = "playlist_organization";
+const HIERARCHY_PREFERENCE: &str = "playlistHierarchy.v1";
+const FAVORITES_PREFERENCE: &str = "playlistPreferences.v1";
+const FAVORITES_KEY: &str = "favoritesPlaylistId";
 /// Play history events (a domain registered by the engine layer).
 pub const KIND_HISTORY: &str = "play_history";
 /// A saved (library) track from a provider; local files are not synced.
@@ -57,7 +61,8 @@ pub const ALL_CATEGORIES: [&str; 5] = [
 ];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
-pub const LIBRARY_KINDS: [&str; 9] = [
+pub const LIBRARY_KINDS: [&str; 10] = [
+    KIND_PLAYLIST_ORGANIZATION,
     KIND_SIDEBAR,
     KIND_SETTING,
     KIND_BOOKMARK,
@@ -485,6 +490,17 @@ impl Store {
             {
                 continue;
             }
+            if k.0 == KIND_SETTING
+                && k.1 == FAVORITES_KEY
+                && self
+                    .sync_meta("unmat:setting|favoritesPlaylistId")?
+                    .is_some()
+            {
+                continue;
+            }
+            if k.0 == KIND_SETTING && k.1 == FAVORITES_KEY && existing.contains_key(k) {
+                continue;
+            }
             if existing
                 .get(k)
                 .is_some_and(|(old, dead)| !dead && *old == fp)
@@ -497,6 +513,7 @@ impl Store {
             .iter()
             .filter(|(k, (_, dead))| {
                 !*dead
+                    && !(k.0 == KIND_SETTING && k.1 == FAVORITES_KEY)
                     && snapshot.kinds.contains(k.0.as_str())
                     && !snapshot.records.contains_key(*k)
             })
@@ -517,6 +534,9 @@ impl Store {
                     )
                     .optional()
                     .map_err(err)?;
+                if k.0 == KIND_SETTING && k.1 == FAVORITES_KEY && current.is_some() {
+                    continue;
+                }
                 if current.is_some_and(|(old, dead)| !dead && old == *fp) {
                     continue;
                 }
@@ -579,6 +599,9 @@ impl Store {
             drop(conn);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
+        // An older build can already hold the group selection while still using
+        // its independent local list. Capture any local edits before adopting.
+        let _ = self.sync_reconcile_favorites();
         Ok(changed)
     }
 
@@ -1527,8 +1550,18 @@ impl Store {
         }
         // The favorites playlist is one identity for the group. It is offered once it holds
         // something, so a device's empty default never out-votes the group's real one.
-        if let Some(id) = self.favorites_playlist_with_tracks()? {
-            snap.put(KIND_SETTING, "favoritesPlaylistId".to_owned(), json!(id));
+        let favorites = self
+            .get_json_preference(FAVORITES_PREFERENCE)?
+            .unwrap_or(Value::Null);
+        if let Some((_, recorded)) = self.sync_record(KIND_SETTING, FAVORITES_KEY)? {
+            snap.put(KIND_SETTING, FAVORITES_KEY.to_owned(), recorded);
+        } else if let Some(id) = favorites[FAVORITES_KEY]
+            .as_str()
+            .filter(|id| !id.is_empty())
+        {
+            if self.favorites_playlist_with_tracks()?.is_some() {
+                snap.put(KIND_SETTING, FAVORITES_KEY.to_owned(), json!(id));
+            }
         }
         // bookmarks
         snap.kinds.insert(KIND_BOOKMARK);
@@ -1573,6 +1606,7 @@ impl Store {
         if let Some(layout @ Value::Object(_)) = self.get_json_preference(SIDEBAR_PREFERENCE)? {
             snap.put(KIND_SIDEBAR, SIDEBAR_KEY.to_owned(), layout);
         }
+        self.snapshot_playlist_organization(&mut snap)?;
         // saved albums and artists
         snap.kinds.insert(KIND_SAVED_ENTITY);
         {
@@ -1636,6 +1670,97 @@ impl Store {
         self.snapshot_playlists(&mut snap)?;
         self.snapshot_notes(&mut snap)?;
         Ok(snap)
+    }
+
+    fn snapshot_playlist_organization(&self, snap: &mut Snapshot) -> Result<()> {
+        use burrata_core::playlist_hierarchy::PlaylistHierarchy;
+        let Some(value) = self.get_json_preference(HIERARCHY_PREFERENCE)? else {
+            return Ok(());
+        };
+        let mut hierarchy: PlaylistHierarchy = serde_json::from_value(value).map_err(err)?;
+        hierarchy
+            .playlists
+            .retain(|placement| placement.folder_id.is_some() || !placement.sections.is_empty());
+        for placement in &mut hierarchy.playlists {
+            placement.occurrences.clear();
+        }
+        if !hierarchy.folders.is_empty()
+            || !hierarchy.playlists.is_empty()
+            || self
+                .sync_record(KIND_PLAYLIST_ORGANIZATION, SIDEBAR_KEY)?
+                .is_some()
+        {
+            snap.put(
+                KIND_PLAYLIST_ORGANIZATION,
+                SIDEBAR_KEY.to_owned(),
+                serde_json::to_value(hierarchy).map_err(err)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn apply_playlist_organization(&self, dead: bool, payload: &Value) -> Result<()> {
+        use burrata_core::playlist_hierarchy::{validate, PlaylistHierarchy, PlaylistPlacement};
+        if dead {
+            return Ok(());
+        }
+        let mut incoming: PlaylistHierarchy =
+            serde_json::from_value(payload.clone()).map_err(err)?;
+        validate(&incoming)?;
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [HIERARCHY_PREFERENCE],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let local: PlaylistHierarchy = raw
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(err)?
+            .unwrap_or_default();
+        for placement in &mut incoming.playlists {
+            placement.occurrences.clear();
+        }
+        for placement in local.playlists {
+            if let Some(target) = incoming
+                .playlists
+                .iter_mut()
+                .find(|remote| remote.collection_id == placement.collection_id)
+            {
+                target.occurrences = placement.occurrences;
+                for occurrence in &mut target.occurrences {
+                    if occurrence
+                        .section_id
+                        .as_ref()
+                        .is_some_and(|id| !target.sections.iter().any(|section| &section.id == id))
+                    {
+                        occurrence.section_id = None;
+                    }
+                }
+            } else if !placement.occurrences.is_empty() {
+                incoming.playlists.push(PlaylistPlacement {
+                    collection_id: placement.collection_id,
+                    position: placement.position,
+                    occurrences: placement
+                        .occurrences
+                        .into_iter()
+                        .map(|mut occurrence| {
+                            occurrence.section_id = None;
+                            occurrence
+                        })
+                        .collect(),
+                    ..PlaylistPlacement::default()
+                });
+            }
+        }
+        validate(&incoming)?;
+        let encoded = serde_json::to_string(&incoming).map_err(err)?;
+        tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", params![HIERARCHY_PREFERENCE, encoded]).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
     fn snapshot_playlists(&self, snap: &mut Snapshot) -> Result<()> {
@@ -1815,6 +1940,9 @@ impl Store {
             };
         };
         for (_, key, dead, payload) in of(KIND_SETTING) {
+            if key == FAVORITES_KEY {
+                continue;
+            }
             note(
                 KIND_SETTING,
                 key,
@@ -1889,6 +2017,35 @@ impl Store {
         for pid in &playlists {
             note("entries", pid, self.rebuild_playlist_entries(pid).is_ok());
         }
+        for (_, key, dead, payload) in of(KIND_PLAYLIST_ORGANIZATION) {
+            note(
+                KIND_PLAYLIST_ORGANIZATION,
+                key,
+                self.apply_playlist_organization(*dead, payload).is_ok(),
+            );
+        }
+        if !playlists.is_empty() {
+            let favorites = self
+                .get_json_preference(FAVORITES_PREFERENCE)?
+                .unwrap_or(Value::Null);
+            if favorites[FAVORITES_KEY]
+                .as_str()
+                .is_some_and(|id| playlists.contains(id))
+            {
+                self.sync_set_meta("favorites-adopted", "1")?;
+            }
+        }
+        if of(KIND_SETTING)
+            .iter()
+            .any(|(_, key, _, _)| key == FAVORITES_KEY)
+            || !of(KIND_PLAYLIST).is_empty()
+        {
+            note(
+                KIND_SETTING,
+                FAVORITES_KEY,
+                self.sync_reconcile_favorites().is_ok(),
+            );
+        }
         let mut note_keys: BTreeSet<String> = of(KIND_NOTE).iter().map(|r| r.1.clone()).collect();
         // A rewritten playlist gets new occurrence ids: re-apply its entry notes.
         if !playlists.is_empty() {
@@ -1957,87 +2114,221 @@ impl Store {
         Ok((tracks > 0).then(|| id.to_owned()))
     }
 
-    /// Run the favorites adoption from the group's record already held here. A member that joined
-    /// before the identity was synced (or whose record arrived before its playlist) has the
-    /// record but never re-applies it, so every exchange calls this.
-    pub fn sync_reconcile_favorites(&self) -> Result<()> {
-        let row: Option<(i64, String)> = {
-            let conn = self.lock_read_connection()?;
-            conn.query_row(
-                "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key='favoritesPlaylistId'",
-                [KIND_SETTING],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(err)?
-        };
-        let Some((0, payload)) = row else {
-            return Ok(());
-        };
-        let value: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-        match value.as_str() {
-            Some(id) => self.adopt_favorites_playlist(id).or(Ok(())),
-            None => Ok(()),
-        }
+    /// Save a user's explicit selection with its group record in one transaction.
+    pub fn sync_select_favorites(&self, prefs: &Value) -> Result<()> {
+        let id = prefs[FAVORITES_KEY]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or("Choose a favorites playlist")?;
+        let choice = json!({"id": id, "explicit": true});
+        let mut conn = self.lock_connection()?;
+        let device = sync_device_id_in(&conn)?;
+        let tx = conn.transaction().map_err(err)?;
+        let hlc = Self::next_hlc(&tx, &device)?;
+        write_record(
+            &tx,
+            KIND_SETTING,
+            FAVORITES_KEY,
+            &hlc,
+            &device,
+            false,
+            &fingerprint(KIND_SETTING, &choice),
+            &choice,
+        )?;
+        tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", params![FAVORITES_PREFERENCE, prefs.to_string()]).map_err(err)?;
+        tx.commit().map_err(err)
     }
 
-    /// Adopt the group's Liked Songs playlist when this device's own is empty (a fresh default);
-    /// an empty duplicate is set aside (soft-deleted, restorable). A device whose own favorites
-    /// holds tracks keeps it.
-    fn adopt_favorites_playlist(&self, id: &str) -> Result<()> {
-        let exists: bool = {
-            let conn = self.lock_read_connection()?;
-            conn.query_row(
-                "SELECT COUNT(*) FROM collections WHERE id=?1 AND deleted_at IS NULL",
-                [id],
-                |r| r.get::<_, i64>(0),
+    /// The last-writer-wins preference chooses the group target. Before adopting
+    /// it, copy live likes from the independent local target once. The source
+    /// playlist stays intact, including its order and occurrence metadata.
+    pub fn sync_reconcile_favorites(&self) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=0",
+                params![KIND_SETTING, FAVORITES_KEY],
+                |r| r.get(0),
             )
-            .map_err(err)?
-                > 0
-        };
-        if !exists {
-            return Err("the group's Liked Songs playlist has not arrived yet".into());
-        }
-        let mut prefs = self
-            .get_json_preference("playlistPreferences.v1")?
-            .unwrap_or_else(|| json!({}));
-        let current = prefs["favoritesPlaylistId"]
+            .optional()
+            .map_err(err)?;
+        let Some(raw) = raw else { return Ok(()) };
+        let choice: Value = serde_json::from_str(&raw).map_err(err)?;
+        let Some(id) = choice
             .as_str()
-            .unwrap_or_default()
-            .to_owned();
+            .or_else(|| choice["id"].as_str())
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(());
+        };
+        let explicit = choice["explicit"].as_bool() == Some(true);
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [FAVORITES_PREFERENCE],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let prefs: Value = raw
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(err)?
+            .unwrap_or(Value::Null);
+        let current = prefs[FAVORITES_KEY].as_str().unwrap_or_default();
         if current == id {
             return Ok(());
         }
-        if !current.is_empty() && self.favorites_playlist_with_tracks()?.is_some() {
-            return Ok(()); // this device already likes things in another playlist: keep it
+        let active: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !active || meta_get(&tx, &format!("unmat:entries|{id}"))?.is_some() {
+            return Err("the group's Liked Songs playlist has not arrived yet".into());
         }
-        prefs["favoritesPlaylistId"] = json!(id);
-        self.set_json_preference("playlistPreferences.v1", &prefs)?;
-        if !current.is_empty() {
-            let empty: bool = {
-                let conn = self.lock_read_connection()?;
-                conn.query_row(
-                    "SELECT NOT EXISTS(SELECT 1 FROM collection_members WHERE collection_id=?1) AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE collection_id=?1)",
-                    [&current],
+        if !explicit && !current.is_empty() {
+            Self::merge_favorite_entries(&tx, current, id)?;
+            // Only the old empty default is set aside. Nonempty lists, including
+            // their metadata and order, remain available as ordinary playlists.
+            tx.execute("UPDATE collections SET deleted_at=?2 WHERE id=?1 AND deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM collection_members WHERE collection_id=?1) AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE collection_id=?1)", params![current, chrono::Utc::now().to_rfc3339()]).map_err(err)?;
+        }
+        tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=json_set(settings.value,'$.favoritesPlaylistId',?3)", params![FAVORITES_PREFERENCE, json!({"favoritesPlaylistId": id}).to_string(), id]).map_err(err)?;
+        meta_set(&tx, "favorites-adopted", "1")?;
+        tx.commit().map_err(err)
+    }
+
+    fn merge_favorite_entries(tx: &Transaction<'_>, source: &str, target: &str) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let source_rows = ordered_occurrence_rows(tx, source)?;
+        if source_rows.is_empty() {
+            let legacy_members: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM collection_members WHERE collection_id=?1)",
+                    [source],
                     |r| r.get(0),
                 )
-                .map_err(err)?
+                .map_err(err)?;
+            return if legacy_members {
+                Err("local favorites have not been collected yet".into())
+            } else {
+                Ok(())
             };
-            if empty {
-                let _ = self.delete_collection(&current);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT deleted, payload FROM sync_records WHERE kind=?1 AND substr(key,1,length(?2))=?2",
+        ).map_err(err)?;
+        let source_prefix = format!("{source}/");
+        let rows = stmt
+            .query_map(params![KIND_ENTRY, source_prefix], |r| {
+                Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        let mut source_records = BTreeMap::new();
+        for row in rows {
+            let (deleted, body) = row.map_err(err)?;
+            let payload: Value = serde_json::from_str(&body).map_err(err)?;
+            if !deleted {
+                if let Some(id) = payload["trackId"].as_str() {
+                    source_records.insert(id.to_owned(), payload);
+                }
             }
         }
-        self.sync_set_meta("favorites-adopted", "1")?;
+        // Use the live source order and wait for a subsequent collect if a
+        // concurrent edit introduced a song we do not have a record for yet.
+        if source_rows
+            .iter()
+            .any(|row| !source_records.contains_key(&row.listing_id))
+        {
+            return Err("local favorites have not been collected yet".into());
+        }
+        let mut seen: BTreeSet<String> = ordered_occurrence_rows(tx, target)?
+            .into_iter()
+            .map(|row| row.listing_id)
+            .collect();
+        let target_prefix = format!("{target}/");
+        let rows = stmt
+            .query_map(params![KIND_ENTRY, target_prefix], |r| {
+                Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        let mut pos: Option<String> = None;
+        let mut received_entries = false;
+        for row in rows {
+            received_entries = true;
+            let (deleted, body) = row.map_err(err)?;
+            let payload: Value = serde_json::from_str(&body).map_err(err)?;
+            // Existing entries and tombstones both take precedence over migration.
+            if let Some(id) = payload["trackId"].as_str() {
+                seen.insert(id.to_owned());
+            }
+            if !deleted {
+                if let Some(next) = payload["pos"]
+                    .as_str()
+                    .filter(|next| pos.as_deref().is_none_or(|last| *next > last))
+                {
+                    pos = Some(next.to_owned());
+                }
+            }
+        }
+        // A legacy selection was originally advertised only after it had a
+        // track. Wait for an entry or tombstone before appending into it.
+        if !received_entries {
+            return Err("the group's Liked Songs entries have not arrived yet".into());
+        }
+        let mut added = false;
+        let device = sync_device_id_in(tx)?;
+        for row in source_rows {
+            if !seen.insert(row.listing_id.clone()) {
+                continue;
+            }
+            let entry_id = format!("favorite-{:x}", Sha256::digest(row.listing_id.as_bytes()));
+            let inserted = tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,(SELECT COALESCE(MAX(position),0)+1 FROM collection_members WHERE collection_id=?1) FROM catalog_listings WHERE id=?2", params![target, row.listing_id]).map_err(err)?;
+            if inserted == 0 {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
+                [target],
+            )
+            .map_err(err)?;
+            let occurrence_id = uuid::Uuid::new_v4().to_string();
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,(SELECT COALESCE(MAX(position),-1)+1 FROM playlist_ordered_entries WHERE collection_id=?1),?2,?3)", params![target, row.listing_id, occurrence_id]).map_err(err)?;
+            tx.execute(
+                "INSERT INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?3)",
+                params![target, occurrence_id, entry_id],
+            )
+            .map_err(err)?;
+            let mut payload = source_records
+                .remove(&row.listing_id)
+                .expect("live source was checked");
+            let next = position_between(pos.as_deref(), None);
+            payload["pos"] = json!(next);
+            pos = Some(next);
+            let hlc = Self::next_hlc(tx, &device)?;
+            let fp = fingerprint(KIND_ENTRY, &payload);
+            write_record(
+                tx,
+                KIND_ENTRY,
+                &format!("{target}/{entry_id}"),
+                &hlc,
+                &device,
+                false,
+                &fp,
+                &payload,
+            )?;
+            added = true;
+        }
+        if added {
+            sync_hierarchy_occurrences(tx, target, &ordered_occurrence_rows(tx, target)?)?;
+        }
         Ok(())
     }
 
     fn apply_setting(&self, key: &str, dead: bool, payload: &Value) -> Result<()> {
-        if key == "favoritesPlaylistId" {
-            return match (dead, payload.as_str()) {
-                (false, Some(id)) => self.adopt_favorites_playlist(id),
-                _ => Ok(()),
-            };
-        }
         if dead || !SYNCED_SETTING_KEYS.contains(&key) {
             return Ok(());
         }
@@ -2747,6 +3038,170 @@ mod tests {
         let tracks: Vec<Track> = ids.iter().map(|i| track(i)).collect();
         store.replace_playlist_entries(&pid, &tracks).unwrap();
         pid
+    }
+
+    #[test]
+    fn a_device_that_already_holds_the_group_favorites_merges_its_old_list_on_upgrade() {
+        let (_dd, desktop) = open();
+        let (_dp, phone) = open();
+        let desktop_id = playlist_with(&desktop, &["1", "unliked", "2"]);
+        desktop
+            .set_json_preference(
+                FAVORITES_PREFERENCE,
+                &json!({"favoritesPlaylistId": desktop_id}),
+            )
+            .unwrap();
+        desktop.sync_collect().unwrap();
+        desktop
+            .remove_from_collection(&desktop_id, &[track("unliked").id])
+            .unwrap();
+        desktop.sync_collect().unwrap();
+        let phone_id = playlist_with(&phone, &["unliked", "2", "4", "3"]);
+        phone
+            .set_json_preference(
+                FAVORITES_PREFERENCE,
+                &json!({"favoritesPlaylistId": phone_id}),
+            )
+            .unwrap();
+        phone.sync_collect().unwrap();
+        // Simulate a phone that already received the newer group selection
+        // on a previous build, which refused to adopt it while it had likes.
+        let mut ops = desktop
+            .sync_ops_for(&BTreeMap::new(), &all(), 1000)
+            .unwrap()
+            .0;
+        let winner = ops
+            .iter_mut()
+            .find(|op| op.kind == KIND_SETTING && op.key == FAVORITES_KEY)
+            .unwrap();
+        winner.hlc = format_hlc(
+            chrono::Utc::now().timestamp_millis() + 1000,
+            0,
+            &winner.origin,
+        );
+        let winner = winner.clone();
+        phone
+            .sync_apply_with(
+                &ops.into_iter()
+                    .filter(|op| op.key != FAVORITES_KEY)
+                    .collect::<Vec<_>>(),
+                &all(),
+                false,
+            )
+            .unwrap();
+        {
+            let conn = phone.lock_connection().unwrap();
+            write_record(
+                &conn,
+                KIND_SETTING,
+                FAVORITES_KEY,
+                &winner.hlc,
+                &winner.origin,
+                false,
+                &fingerprint(KIND_SETTING, &winner.payload),
+                &winner.payload,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            phone
+                .get_json_preference(FAVORITES_PREFERENCE)
+                .unwrap()
+                .unwrap()[FAVORITES_KEY],
+            phone_id
+        );
+        settle(&phone, &desktop);
+        for store in [&desktop, &phone] {
+            assert_eq!(
+                store
+                    .get_json_preference(FAVORITES_PREFERENCE)
+                    .unwrap()
+                    .unwrap()[FAVORITES_KEY],
+                desktop_id
+            );
+            assert_eq!(
+                entry_titles(store, &desktop_id),
+                ["fixture:1", "fixture:2", "fixture:4", "fixture:3"]
+            );
+            assert_eq!(
+                entry_titles(store, &phone_id),
+                ["fixture:unliked", "fixture:2", "fixture:4", "fixture:3"]
+            );
+        }
+        phone
+            .remove_from_collection(&desktop_id, &[track("4").id])
+            .unwrap();
+        settle(&phone, &desktop);
+        assert_eq!(
+            entry_titles(&desktop, &desktop_id),
+            ["fixture:1", "fixture:2", "fixture:3"]
+        );
+        assert_eq!(
+            entry_titles(&phone, &desktop_id),
+            entry_titles(&desktop, &desktop_id)
+        );
+    }
+
+    #[test]
+    fn an_explicit_favorites_choice_does_not_import_previous_likes() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let old = playlist_with(&a, &["original"]);
+        let new = playlist_with(&a, &[]);
+        a.set_json_preference(FAVORITES_PREFERENCE, &json!({"favoritesPlaylistId": old}))
+            .unwrap();
+        settle(&a, &b);
+        a.sync_select_favorites(&json!({"favoritesPlaylistId": new}))
+            .unwrap();
+        settle(&a, &b);
+        assert_eq!(
+            b.get_json_preference(FAVORITES_PREFERENCE)
+                .unwrap()
+                .unwrap()[FAVORITES_KEY],
+            new
+        );
+        assert_eq!(entry_titles(&b, &old), ["fixture:original"]);
+        assert!(entry_titles(&b, &new).is_empty());
+    }
+
+    #[test]
+    fn playlist_folder_and_section_organization_syncs_with_positions() {
+        let (_dd, desktop) = open();
+        let (_dp, phone) = open();
+        let pid = playlist_with(&desktop, &["1"]);
+        let root = uuid::Uuid::new_v4().to_string();
+        let child = uuid::Uuid::new_v4().to_string();
+        let section = uuid::Uuid::new_v4().to_string();
+        let mut hierarchy = desktop
+            .get_json_preference(HIERARCHY_PREFERENCE)
+            .unwrap()
+            .unwrap();
+        hierarchy["folders"] = json!([
+            {"id":root,"name":"Root","position":2},
+            {"id":child,"name":"Child","parentId":root,"position":1},
+        ]);
+        let placement = &mut hierarchy["playlists"][0];
+        placement["folderId"] = json!(child);
+        placement["position"] = json!(7);
+        placement["sections"] = json!([{"id":section,"name":"Intro","position":3}]);
+        desktop
+            .set_json_preference(HIERARCHY_PREFERENCE, &hierarchy)
+            .unwrap();
+        settle(&desktop, &phone);
+        let received = phone
+            .get_json_preference(HIERARCHY_PREFERENCE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(received["folders"][1]["parentId"], root);
+        assert_eq!(received["playlists"][0]["collectionId"], pid);
+        assert_eq!(received["playlists"][0]["folderId"], child);
+        assert_eq!(received["playlists"][0]["position"], 7);
+        assert_eq!(received["playlists"][0]["sections"][0]["id"], section);
+        assert!(received["playlists"][0]["occurrences"][0]["id"].is_string());
+        assert_eq!(
+            phone.sync_collect().unwrap() + desktop.sync_collect().unwrap(),
+            0
+        );
     }
 
     #[test]
