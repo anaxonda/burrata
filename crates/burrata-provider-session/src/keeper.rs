@@ -14,14 +14,30 @@ use std::sync::{Arc, Mutex};
 
 /// Asks the provider who a credential belongs to. Spotify: the cookie header (exchanged for a
 /// web-player token, then the profile id). YouTube: the session JSON (one authorised account
-/// call returning the channel id). The result is an account id only, never a credential.
+/// call returning the channel id). The result carries an account id, never a printed credential.
 #[async_trait::async_trait]
 pub trait Verifier: Send + Sync {
     async fn verify(
         &self,
         provider: Provider,
         credential: &SecretString,
-    ) -> Result<String, VerifyError>;
+    ) -> Result<Verified, VerifyError>;
+}
+
+/// The account a credential belongs to and, for YouTube, the credential with the client context
+/// the provider's page supplied (that is what is kept).
+pub struct Verified {
+    pub account_id: String,
+    pub credential: Option<SecretString>,
+}
+
+impl Verified {
+    pub fn account(account_id: impl Into<String>) -> Self {
+        Self {
+            account_id: account_id.into(),
+            credential: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,7 +163,9 @@ impl SessionKeeper {
         credential: SecretString,
     ) -> Result<KeptAccount, KeeperError> {
         check_shape(provider, &credential)?;
-        let account_id = self.verifier.verify(provider, &credential).await?;
+        let verified = self.verifier.verify(provider, &credential).await?;
+        let account_id = verified.account_id;
+        let credential = verified.credential.unwrap_or(credential);
         if !account_id_valid(provider, &account_id) {
             return Err(KeeperError::Rejected);
         }
@@ -428,12 +446,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Verifier for FakeVerifier {
-        async fn verify(&self, _: Provider, _: &SecretString) -> Result<String, VerifyError> {
+        async fn verify(&self, _: Provider, _: &SecretString) -> Result<Verified, VerifyError> {
             self.outcome
                 .lock()
                 .unwrap()
                 .clone()
-                .map(|_| self.account.clone())
+                .map(|_| Verified::account(self.account.clone()))
         }
     }
 

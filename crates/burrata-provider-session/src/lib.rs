@@ -2,9 +2,15 @@
 //! Batch 1: validation, secrets and the persisted session shape. See
 //! `docs/specs/provider-sessions.md`.
 pub mod errors;
+pub mod http;
 pub mod keeper;
+pub mod spotify_verify;
 pub mod traits;
 pub mod validate;
+pub mod verifier;
+#[cfg(test)]
+mod verify_tests;
+pub mod youtube_verify;
 pub use validate::*;
 
 #[cfg(test)]
