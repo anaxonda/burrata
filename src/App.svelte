@@ -319,7 +319,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
-  import ListFilter from "./ListFilter.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   let phoneRadioFilter = $state("");
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
@@ -11128,7 +11127,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
-        <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        <header class="phone-playlists-header"><ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
         {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
         {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
@@ -11153,7 +11152,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if phone && phoneRoot === "radio"}
       <section class="phone-page-list" aria-label="Radio stations">
-        <ListFilter bind:value={phoneRadioFilter} label="Filter stations" placeholder="Filter stations…" />
+        <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
@@ -11488,7 +11487,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <section class="history-page" aria-label="Listening history">
         <div class="history-export-action"><button onclick={()=>showPortableHistory=true}>Export history</button></div>
         <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
-          <label class="history-search">Search history<ListFilter bind:value={historyQuery} label="Search playback history" placeholder="Track, artist, album or station" /></label>
+          <label class="history-search">Search history<ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" /></label>
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
           <details use:dismissDetails class="history-advanced-filters">
             <summary class="dropdown-trigger" aria-label="Show history filters">Filters{#if historyProvider || historyStationId || historyFrom || historyTo || historyOrder !== "newest" || historySortField !== "sourceOrder" || historyMinDuration || historyMaxDuration}<span> · active</span>{/if}</summary>
@@ -11807,12 +11806,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
                 <button onclick={() => { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }}>Cancel selection</button>
               {:else}
-                <button aria-label="Select playlist tracks" onclick={() => localPlaylistSelectionMode = true}>Select</button>
+                <button class="sr-only" aria-label="Select playlist tracks" onclick={() => localPlaylistSelectionMode = true}>Select</button>
               {/if}
             {:else if batchSelectionMode}
               <button onclick={() => { checked = []; batchSelectionMode = false; mergeConfirmed = false; }}>Cancel selection</button>
             {:else}
-              <button aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
+              <button class="sr-only" aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
             {/if}
             {#if localSortPending}<span aria-live="polite">{tracks.length ? "Preparing results… Showing the previous view." : "Preparing results…"}</span>{/if}
             {#if checked.length}<input aria-label="New playlist for selection" bind:value={newCollection} placeholder="New playlist name" />

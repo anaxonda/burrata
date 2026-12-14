@@ -5,7 +5,7 @@
   import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
   import HeartIcon from "./HeartIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import { searchFold } from "./lib/search-fold";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   $effect(()=>{downloadAvailability;selectedRows=[];selectionAnchor=-1;});
@@ -480,8 +480,8 @@
       <button type="button" class="queue-undo-dismiss" aria-label="Dismiss notice" onclick={() => onDismissUndoNotice?.()}>×</button>
     </div>
   {/if}
-  {#if !phone}<TrackDownloadFilter bind:value={downloadAvailability} />{/if}
-  <ListFilter bind:value={queueFilter} compact={phone} label="Filter queue" placeholder="Filter queue…" />
+  {#snippet queueOptions()}<TrackDownloadFilter bind:value={downloadAvailability} />{/snippet}
+  <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" options={queueOptions} />
   <div class="queue-content">
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">

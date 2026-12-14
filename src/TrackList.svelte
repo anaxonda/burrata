@@ -581,7 +581,7 @@
     {/if}
     {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
   {:else if !hideSelectStart}
-    <button type="button" class="start-selection" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
+    <button type="button" class="start-selection sr-only" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
   {/if}
 </div>{/if}
 {#if reorderable}<div class="sr-only" aria-live="polite" aria-atomic="true">{reorderAnnouncement}</div>{/if}

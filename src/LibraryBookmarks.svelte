@@ -2,7 +2,7 @@
 import { compareTrackText } from "./lib/track-sort";
   import { onMount } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
@@ -139,7 +139,7 @@ import { compareTrackText } from "./lib/track-sort";
 
 <section class="library-bookmarks" aria-label="Bookmarks">
   <div class="controls">
-    <ListFilter bind:value={() => query, onQuery} label="Filter bookmarks" placeholder="Filter by name, note, title or artist…" />
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" />
     {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
     {#if sources.length > 1 || source}
       <select aria-label="Added from" bind:value={source}>

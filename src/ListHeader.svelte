@@ -5,7 +5,7 @@
   import type { Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
-  let { value = $bindable(""), listName, options, activeCount = 0, ariaLabel }: {
+  let { value = $bindable(""), listName, options, activeCount = 0, ariaLabel, oninput }: {
     value?: string;
     /** Name of the list, used in "Search in <name>". */
     listName: string;
@@ -15,6 +15,7 @@
     activeCount?: number;
     /** Accessible name when it should differ from the placeholder. */
     ariaLabel?: string;
+    oninput?: () => void;
   } = $props();
   const phone = $derived(isPhone());
   let open = $state(false);
@@ -22,7 +23,7 @@
 </script>
 
 <div class="list-header" role="search" data-testid="list-header">
-  <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={ariaLabel ?? label} autocomplete="off"
+  <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={ariaLabel ?? label} autocomplete="off" oninput={() => oninput?.()}
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
   {#if options}
     <span class="list-header-tools">
