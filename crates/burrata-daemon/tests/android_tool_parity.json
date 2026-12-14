@@ -1895,6 +1895,10 @@
     "give_guest_lasting_access": {
       "reason": "",
       "status": "supported"
+    },
+    "import_provider_session": {
+      "reason": "",
+      "status": "supported"
     }
   }
 }

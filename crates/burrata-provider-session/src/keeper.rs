@@ -139,7 +139,16 @@ impl SessionKeeper {
             .await
             .map_err(KeeperError::Login);
         surface.close(provider).await;
-        let captured = captured?;
+        self.keep_captured(provider, captured?).await
+    }
+
+    /// A login captured by something other than a window (a browser extension, the headless
+    /// import tool): shape-checked, verified and kept exactly like a signed-in window's.
+    pub async fn keep_captured(
+        &self,
+        provider: Provider,
+        captured: crate::traits::CapturedLogin,
+    ) -> Result<KeptAccount, KeeperError> {
         if captured.provider != provider {
             return Err(KeeperError::Malformed);
         }

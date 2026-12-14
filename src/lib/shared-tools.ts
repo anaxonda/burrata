@@ -74,6 +74,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "get_youtube_support_status",
   "get_youtube_transcript",
   "give_guest_lasting_access",
+  "import_provider_session",
   "import_saf_library_folder",
   "inspect_audio_source",
   "inspect_native_output",
