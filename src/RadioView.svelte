@@ -631,7 +631,7 @@
     {#each stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)) as station (station.id)}
       {#if isPhone()}
       <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
-        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} />{/snippet}
+        {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} />{/snippet}
       </PhoneListRow>
       {:else}
       <button class="station-card" class:active={selectedStationId === station.id} aria-pressed={selectedStationId === station.id} onclick={() => void chooseStation(station)}>

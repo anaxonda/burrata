@@ -46,3 +46,48 @@ describe("phone track rows are a single play target", () => {
     expect(onPlay).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("phone multi-select", () => {
+  function longPress(row: HTMLElement) {
+    const down = new Event("pointerdown", { bubbles: true }) as Event & Record<string, unknown>;
+    Object.assign(down, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    row.dispatchEvent(down);
+    vi.advanceTimersByTime(700);
+    const up = new Event("pointerup", { bubbles: true }) as Event & Record<string, unknown>;
+    Object.assign(up, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    row.dispatchEvent(up);
+    vi.advanceTimersByTime(500); // the click that follows a long press is swallowed for a moment
+  }
+  it("long press selects the row, taps toggle others, the bar runs queue and play, and the X exits", async () => {
+    vi.useFakeTimers();
+    try {
+      const onPlay = vi.fn(), onQueue = vi.fn(), onSelectionAction = vi.fn();
+      const target = render({ onPlay, onQueue, onNext: vi.fn(), onSelectionAction });
+      await tick();
+      expect(target.querySelector(".phone-selection-bar")).toBeNull();
+      longPress(target.querySelector<HTMLElement>("li[data-track-index='0']")!);
+      await tick();
+      expect(target.querySelector(".phone-selection-bar")?.textContent).toContain("1 selected");
+      // A tap on the other row toggles it instead of playing it.
+      target.querySelector<HTMLElement>("li[data-track-index='1'] .track-subtitle")!.click();
+      await tick();
+      expect(target.querySelector(".phone-selection-bar")?.textContent).toContain("2 selected");
+      expect(onPlay).not.toHaveBeenCalled();
+      const button = (label: string) => [...target.querySelectorAll<HTMLButtonElement>(".phone-selection-actions button")].find(item => item.textContent === label)!;
+      button("Queue").click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onQueue).toHaveBeenCalledTimes(2);
+      expect(target.querySelector(".phone-selection-bar")).toBeNull();
+      longPress(target.querySelector<HTMLElement>("li[data-track-index='1']")!);
+      await tick();
+      button("Add to playlist").click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onSelectionAction).toHaveBeenCalledWith("playlist", [tracks[1]]);
+      longPress(target.querySelector<HTMLElement>("li[data-track-index='0']")!);
+      await tick();
+      target.querySelector<HTMLButtonElement>(".phone-selection-exit")!.click();
+      await tick();
+      expect(target.querySelector(".phone-selection-bar")).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+});
