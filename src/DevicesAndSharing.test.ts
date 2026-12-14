@@ -205,7 +205,7 @@ describe("Devices and Sharing", () => {
     click(question.querySelector("button"));
     await settle();
     expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "9", allowed: true });
-    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", access: { permissions: { playback: "queue" } } });
+    expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", access: { permissions: { playback: "none" } } });
   });
 
   it("after pairing, Add another device shows a fresh code", async () => {
@@ -377,6 +377,37 @@ describe("Devices and Sharing", () => {
     summary,
     permissions: { library: { mode: "all" }, editPlaylists: { mode: "none" }, playback: "full", ...extra },
     available: { library: true, playback: true, downloads: true, syncLibrary: deviceType !== "browser", syncConnections: deviceType !== "browser", settings: true, connections: true, delete: true },
+  });
+
+  it("shows editable device levels and preserves a legacy value until the owner changes it", async () => {
+    const client = {
+      id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true,
+      access: access("app", "Library", {
+        library: { mode: "selected", playlists: ["pl1"] }, playback: "queue",
+      }),
+    };
+    standard({ get_network_share: () => ({ ...base, clients: [client] }) });
+    const target = render();
+    await settle();
+    const row = rowOf(target, "Pixel");
+    click(row.querySelector("[aria-haspopup=true]"));
+    await settle();
+    const [browse, edit, playback] = row.querySelectorAll<HTMLSelectElement>("[data-testid=device-access] select");
+    expect([...browse.options].map(({ value, disabled }) => [value, disabled])).toEqual([
+      ["selected", true], ["none", false], ["all", false],
+    ]);
+    expect(browse.value).toBe("selected");
+    expect(edit.value).toBe("none");
+    expect(playback.value).toBe("queue");
+    expect(playback.selectedOptions[0].disabled).toBe(true);
+    expect(row.querySelector("[data-testid=device-access]")?.textContent).not.toMatch(/Share playlists|Download to this device/);
+    expect(calls.some((c) => c.command === "update_paired_device")).toBe(false);
+    browse.value = "none";
+    browse.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(calls.filter((c) => c.command === "update_paired_device").slice(-1)[0].args).toEqual({
+      deviceId: "7", access: { permissions: { library: { mode: "none", playlists: [] } } },
+    });
   });
 
   it("a device shows its switches summary, not a level, and the menu has grouped switches only for what its kind can hold", async () => {

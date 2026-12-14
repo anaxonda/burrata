@@ -249,7 +249,7 @@
   /** Change some of a device's switches (or give it Full access / nothing). */
   const setAccess = (row: DeviceRow, permissions: Record<string, unknown>, preset?: "full" | "none") =>
     row.client && run("update_paired_device", { deviceId: row.client.id, access: { ...(preset ? { preset } : {}), ...(Object.keys(permissions).length ? { permissions } : {}) } }, "Could not change what this device can do.");
-  const setControl = (row: DeviceRow, on: boolean) => setAccess(row, { playback: on ? "full" : "queue" });
+  const setControl = (row: DeviceRow, on: boolean) => setAccess(row, { playback: on ? "full" : "none" });
 
   /** This device's own name (what linked devices and party guests see), editable in place. */
   let ownName = $state<{ name: string; default: string; custom: boolean } | null>(null);

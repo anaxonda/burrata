@@ -5,29 +5,20 @@
   let { name, access, busy = false, onchange }: { name: string; access: DeviceAccess; busy?: boolean; onchange: (change: Record<string, unknown>, preset?: "full" | "none") => void } = $props();
 
   const p = $derived(access.permissions);
-  const on = (mode?: string) => mode === "all" || mode === "full";
+  const playlistAccess = [{ value: "none", label: "None" }, { value: "all", label: "All playlists" }];
+  const playbackAccess = [{ value: "none", label: "None" }, { value: "full", label: "Full control" }];
   const kindLabel = $derived(access.deviceType === "browser" ? "a web browser" : access.deviceType === "server" ? "a server" : "an app");
   const groups = $derived([
-    { title: "Library", show: access.available.library, rows: [
-      { label: "Browse the library", checked: on(p.library?.mode), set: (v: boolean) => ({ library: { mode: v ? "all" : "none", playlists: [] } }) },
-      { label: "Edit playlists", checked: on(p.editPlaylists?.mode), set: (v: boolean) => ({ editPlaylists: { mode: v ? "all" : "none", playlists: [] } }) },
-      { label: "Share playlists", checked: Boolean(p.exportPlaylists), set: (v: boolean) => ({ exportPlaylists: v }) },
-    ] },
-    { title: "Playback", show: access.available.playback, rows: [
-      { label: "Add to the queue", checked: p.playback === "queue" || p.playback === "full", set: (v: boolean) => ({ playback: v ? (p.playback === "full" ? "full" : "queue") : "none" }) },
-      { label: "Control playback here", checked: p.playback === "full", set: (v: boolean) => ({ playback: v ? "full" : "queue" }) },
-    ] },
-    { title: "Sync", show: access.available.syncLibrary, rows: [
-      { label: "Sync my library", checked: Boolean(p.syncLibrary), set: (v: boolean) => ({ syncLibrary: v }) },
-      { label: "Sync connections", checked: Boolean(p.syncConnections), set: (v: boolean) => ({ syncConnections: v }) },
+    { title: "Sync", show: access.available.syncLibrary || access.available.syncConnections, rows: [
+      { show: access.available.syncLibrary, label: "Sync my library", checked: Boolean(p.syncLibrary), set: (v: boolean) => ({ syncLibrary: v }) },
+      { show: access.available.syncConnections, label: "Sync connections", checked: Boolean(p.syncConnections), set: (v: boolean) => ({ syncConnections: v }) },
     ] },
     { title: "Downloads", show: access.available.downloads, rows: [
-      { label: "Download to this device", checked: Boolean(p.saveToDevice), set: (v: boolean) => ({ saveToDevice: v }) },
       { label: "Download on the server", checked: Boolean(p.downloadOnServer), set: (v: boolean) => ({ downloadOnServer: v }) },
     ] },
-    { title: "Settings and connections", show: access.available.settings, rows: [
-      { label: "Change settings", checked: Boolean(p.settings), set: (v: boolean) => ({ settings: v }) },
-      { label: "Manage sign-ins and sources", checked: Boolean(p.connections), set: (v: boolean) => ({ connections: v }) },
+    { title: "Settings and connections", show: access.available.settings || access.available.connections, rows: [
+      { show: access.available.settings, label: "Change settings", checked: Boolean(p.settings), set: (v: boolean) => ({ settings: v }) },
+      { show: access.available.connections, label: "Manage sign-ins and sources", checked: Boolean(p.connections), set: (v: boolean) => ({ connections: v }) },
     ] },
     { title: "Deleting", show: access.available.delete, rows: [
       { label: "Delete things", checked: Boolean(p.delete), set: (v: boolean) => ({ delete: v }) },
@@ -35,21 +26,47 @@
   ]);
 </script>
 
+{#snippet level(label: string, value: string | undefined, options: { value: string; label: string }[], legacy: string, choose: (value: string) => void)}
+  <label>{label}
+    <select disabled={busy} value={value ?? "none"} onchange={(event) => choose(event.currentTarget.value)}>
+      {#if value && !options.some((option) => option.value === value)}
+        <option value={value} disabled>{legacy}</option>
+      {/if}
+      {#each options as option (option.value)}
+        <option value={option.value}>{option.label}</option>
+      {/each}
+    </select>
+  </label>
+{/snippet}
+
 <div class="device-access" role="group" aria-label={`What ${name} may do`} data-testid="device-access">
   <div class="device-access-head">
     <strong>What {name} may do</strong>
     <button type="button" disabled={busy} data-testid="access-full" onclick={() => onchange({}, "full")}>Full access</button>
     <button type="button" disabled={busy} onclick={() => onchange({}, "none")}>Nothing</button>
   </div>
+  {#if access.available.library}
+    <fieldset data-testid="access-library">
+      <legend>Library</legend>
+      {@render level("Browse the library", p.library?.mode, [{ value: "none", label: "None" }, { value: "all", label: "Entire library" }], "Legacy selected playlists", (mode) => onchange({ library: { mode, playlists: [] } }))}
+      {@render level("Edit playlists", p.editPlaylists?.mode, playlistAccess, "Legacy selected playlists", (mode) => onchange({ editPlaylists: { mode, playlists: [] } }))}
+    </fieldset>
+  {/if}
+  {#if access.available.playback}
+    <fieldset data-testid="access-playback">
+      <legend>Playback</legend>
+      {@render level("Control playback here", p.playback, playbackAccess, "Legacy queue only", (playback) => onchange({ playback }))}
+    </fieldset>
+  {/if}
   {#each groups.filter((g) => g.show) as group (group.title)}
     <fieldset data-testid={`access-${group.title.split(" ")[0].toLowerCase()}`}>
       <legend>{group.title}</legend>
-      {#each group.rows as row (row.label)}
+      {#each group.rows.filter((row) => !("show" in row) || row.show) as row (row.label)}
         <label><input type="checkbox" checked={row.checked} disabled={busy} onchange={(event) => onchange(row.set(event.currentTarget.checked))} /> {row.label}</label>
       {/each}
     </fieldset>
   {/each}
-  {#if !access.available.syncLibrary}<p class="settings-group-hint" data-testid="access-no-sync">Sync is not available for {kindLabel}.</p>{/if}
+  {#if !access.available.syncLibrary && !access.available.syncConnections}<p class="settings-group-hint" data-testid="access-no-sync">Sync is not available for {kindLabel}.</p>{/if}
 </div>
 
 <style>
