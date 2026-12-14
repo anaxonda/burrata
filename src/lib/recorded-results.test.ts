@@ -10,12 +10,9 @@ const mapped = Object.entries(COMMAND_TOOLS).filter(([, mapping]) => mapping.res
 const NOT_YET_RECORDED = [
   "search_tracks",
   "prepare_search_result_sources",
-  "get_autotag_jobs",
-  "get_analysis_status",
   "review_autotag_candidate",
   "request_browser_import",
   "delete_track_bookmark",
-  "list_track_bookmarks",
   "add_custom_radio_station",
   "add_radio_station",
   "edit_radio_station_url",
@@ -24,14 +21,9 @@ const NOT_YET_RECORDED = [
   "get_chart_memberships",
   "resolve_portable_playback_candidate",
   "start_slskd_search",
-  "list_download_watches",
   "queue_download_watch",
-  "public_spotify_duration_repair_running",
   "cancel_public_spotify_duration_repair",
   "remove_missing_downloads",
-  "get_active_backup_job",
-  "list_deleted_collections",
-  "list_remote_playlist_bindings",
   "render_portable_playlist_export",
   "render_history_playlist_export",
   "start_loudness_analysis",
@@ -41,12 +33,20 @@ const NOT_YET_RECORDED = [
   "get_subsonic_track_artwork",
   "enqueue_download",
   "update_track",
-  "get_backup_job",
 ];
 
 // Expected client values for the checked-in recordings, including empty lists and
 // projections that must not expose a native path or retain the server wrapper.
 const expected: Record<string, unknown> = {
+  get_autotag_jobs: [],
+  get_analysis_status: [],
+  list_track_bookmarks: [],
+  list_download_watches: [],
+  public_spotify_duration_repair_running: false,
+  get_active_backup_job: null,
+  list_deleted_collections: [],
+  list_remote_playlist_bindings: [],
+  get_backup_job: null,
   list_directory_browser_roots: [{ id: "root-1", name: "Music", displayPath: "Music", path: "" }],
   add_directory_browser_root: { id: "root-1", name: "Music", displayPath: "Music", path: "" },
   browse_directory_browser: {

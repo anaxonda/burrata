@@ -1,6 +1,14 @@
 {
   "about": "Recorded shapes of shared-tool results that a client reshapes or reads strictly. The desktop guard (src-tauri/src/typed_decode_guard_tests.rs) decodes the typed ones into the desktop structs; src/lib/recorded-results.test.ts runs the rest through the web transport's result mappers.",
   "results": {
+    "analysis_status": {"hasMore": false, "items": [], "limit": 10, "offset": 0, "total": 0},
+    "get_autotag_status": {"hasMore": false, "items": [], "limit": 10, "offset": 0, "total": 0},
+    "get_backup_job": {"job": null},
+    "list_deleted_collections": {"items": [], "total": 0},
+    "list_download_watches": {"items": [], "total": 0},
+    "list_remote_playlist_bindings": {"bindings": []},
+    "list_track_bookmarks": {"hasMore": false, "items": [], "limit": 25, "offset": 0, "total": 0},
+    "public_spotify_duration_repair_running": {"running": false},
     "get_artist_tracks": {
       "artist": {"provider": "musicbrainz", "id": "5b11f4ce-a62d-471e-81fc-a69a8278c7da", "name": "Nirvana"},
       "items": [],
