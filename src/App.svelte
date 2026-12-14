@@ -9610,7 +9610,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           error = `Could not submit the backup state checkpoint: ${String(failure)}`;
         });
     });
-    void listen<{ payload?: { status?: string; done?: number } | null }>("sort-availability-updated", event => {
+    void listen<{ status?: string; done?: number } | null>("sort-availability-updated", event => {
       const progress = event?.payload;
       if (typeof progress?.done === "number") sortPreparedRows = progress.done;
       if (progress?.status === "working") return;
