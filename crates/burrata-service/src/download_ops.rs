@@ -1378,9 +1378,11 @@ impl DownloadService {
         } else {
             DownloadKind::Track
         };
-        let outcome = connector
-            .on_download_finished(Self::event_for(&rerun, kind))
-            .await;
+        // An explicit retry is the user's request: import the recognized tracks even when the
+        // album is only partly here (a single downloaded track).
+        let mut event = Self::event_for(&rerun, kind);
+        event.manual_import = true;
+        let outcome = connector.on_download_finished(event).await;
         Ok(json!({"plan": plan, "retried": true, "result": outcome}))
     }
 
