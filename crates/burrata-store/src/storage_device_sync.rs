@@ -3556,16 +3556,18 @@ mod tests {
         )
         .unwrap();
         settle(&a, &b);
-        assert_eq!(
-            a.get_note(
+        let body = a
+            .get_note(
                 "playlist_entry",
-                &notes::entry_note_key(&pid, &occ[0].occurrence_id)
+                &notes::entry_note_key(&pid, &occ[0].occurrence_id),
             )
             .unwrap()
             .unwrap()
-            .body,
-            "edited on b"
-        );
+            .body;
+        // The newer text returns to the original occurrence and the existing
+        // cross-device conflict policy keeps the previous text once.
+        assert!(body.starts_with("edited on b\n\nNote (from "), "{body:?}");
+        assert_eq!(body.matches("first!").count(), 1, "{body:?}");
     }
 
     #[test]
