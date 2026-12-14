@@ -2497,3 +2497,114 @@ async fn the_device_name_can_be_chosen_and_reset() {
     assert!(svc.set_device_name(&"x".repeat(65)).is_err());
     assert_eq!(svc.set_device_name("").unwrap()["name"], "host-default");
 }
+
+/// The group has one Liked Songs playlist: a device that only has its own empty default adopts
+/// the group's (and sets its own empty duplicate aside); a device whose own favorites holds
+/// tracks keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_favorites_playlist_is_one_identity_for_the_group() {
+    use burrata_providers::playlist_preferences::load;
+    let (desktop, junco) = (node("Desktop", false).await, node("Junco", false).await);
+    desktop.pair_to(&junco, Tier::Manage);
+    // Each side creates its own default "Liked Songs".
+    let theirs = load(&junco.store()).unwrap().favorites_playlist_id;
+    let mine = load(&desktop.store()).unwrap().favorites_playlist_id;
+    assert_ne!(mine, theirs);
+    let track = desktop.track("liked one");
+    desktop.store().save_track(&track).unwrap();
+    desktop
+        .store()
+        .add_to_collection(&mine, std::slice::from_ref(&track))
+        .unwrap();
+    join(&desktop, &junco, all()).await;
+    sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    assert_eq!(load(&junco.store()).unwrap().favorites_playlist_id, mine);
+    assert_eq!(
+        junco
+            .store()
+            .list_tracks("collection", Some(&mine))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        !junco
+            .store()
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == theirs),
+        "the empty duplicate is set aside"
+    );
+}
+
+/// Both devices end with the same playlists and the same occurrences (duplicate tracks, a
+/// playlist deleted on one side, edits made on both sides while linked), whatever the order of
+/// the exchanges and however often they repeat.
+#[tokio::test(flavor = "multi_thread")]
+async fn playlist_placements_converge_after_edits_deletes_and_repeated_exchanges() {
+    let (desktop, junco) = (node("Desktop", false).await, node("Junco", false).await);
+    desktop.pair_to(&junco, Tier::Manage);
+    join(&desktop, &junco, all()).await;
+    let tracks: Vec<_> = (0..6).map(|n| desktop.track(&format!("pl{n}"))).collect();
+    for t in &tracks {
+        desktop.store().save_track(t).unwrap();
+    }
+    let a = desktop.store().create_collection("Mix A").unwrap();
+    let b = desktop.store().create_collection("Mix B").unwrap();
+    let gone = desktop.store().create_collection("Gone").unwrap();
+    // Duplicate occurrences of the same track are real placements.
+    let with_dupes: Vec<_> = tracks.iter().chain(tracks[..3].iter()).cloned().collect();
+    desktop
+        .store()
+        .add_to_collection(&a.id, &with_dupes)
+        .unwrap();
+    desktop
+        .store()
+        .add_to_collection(&b.id, &tracks[2..])
+        .unwrap();
+    desktop
+        .store()
+        .add_to_collection(&gone.id, &tracks[..2])
+        .unwrap();
+    sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    // Edits on both sides, one deletion, then many exchanges.
+    desktop.store().delete_collection(&gone.id).unwrap();
+    junco
+        .store()
+        .add_to_collection(&b.id, &tracks[..2])
+        .unwrap();
+    desktop
+        .store()
+        .add_to_collection(&a.id, &tracks[4..])
+        .unwrap();
+    for _ in 0..3 {
+        sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    }
+    let shape = |n: &Node| -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = n
+            .store()
+            .list_collections()
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                let occ = n
+                    .store()
+                    .list_playlist_occurrences(&c.id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|o| o.listing_id)
+                    .collect();
+                (c.id, occ)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(shape(&desktop), shape(&junco));
+    let total: usize = shape(&desktop).iter().map(|(_, o)| o.len()).sum();
+    assert_eq!(
+        total,
+        shape(&junco).iter().map(|(_, o)| o.len()).sum::<usize>()
+    );
+}

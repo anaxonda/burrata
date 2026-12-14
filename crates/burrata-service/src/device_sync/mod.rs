@@ -2431,6 +2431,20 @@ impl DeviceSyncService {
             let _ = self.publish_device();
         });
         self.send_stop_notices().await;
+        // The group's Liked Songs playlist was adopted: bring the hearts in line with it.
+        if self
+            .store
+            .sync_meta("favorites-adopted")
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            let _ = on_store(&self.store, |s| {
+                burrata_providers::playlist_preferences::resync_favorite_flags(s)
+            })
+            .await;
+            let _ = self.store.sync_delete_meta("favorites-adopted");
+        }
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
         let _ = on_store(&self.store, |s| {

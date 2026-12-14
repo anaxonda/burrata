@@ -83,8 +83,10 @@ const EXTENSION_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Read tolerantly: a status from another host (a server, an older build) may lack a field, and
+/// a missing field must not turn into "Could not check managed session".
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ManagedProviderSessionStatus {
     pub enabled: bool,
     pub native_login_available: bool,
@@ -3505,6 +3507,22 @@ impl Drop for ManagedProviderSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_status_from_any_host_reads_even_when_fields_are_missing() {
+        // What the shared keeper host returns, and what an older or minimal host might.
+        let full = serde_json::json!({
+            "enabled": true, "nativeLoginAvailable": false, "running": false, "mode": "stopped",
+            "spotifyAccountId": null, "youtubeAccountId": null, "accountRevisions": {},
+            "connectionSeen": false, "message": "", "transport": "rust-http",
+            "credentialStorage": "keyring", "youtubeReconnectRequired": false,
+        });
+        let status: ManagedProviderSessionStatus = serde_json::from_value(full).unwrap();
+        assert!(!status.native_login_available);
+        let minimal: ManagedProviderSessionStatus =
+            serde_json::from_value(serde_json::json!({"enabled": true, "running": false})).unwrap();
+        assert!(!minimal.native_login_available && minimal.enabled);
+    }
+
     use super::*;
 
     #[cfg(unix)]
