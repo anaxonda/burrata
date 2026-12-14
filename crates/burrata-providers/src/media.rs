@@ -1699,6 +1699,14 @@ fn publish_release_cover(stage: &Path, audio_path: &Path, cover: &[u8]) -> std::
     }
 }
 
+pub fn direct_library_publication_stem(track: &Track) -> String {
+    if track.track_number.is_some_and(|number| number > 0) {
+        numbered_publication_stem(track)
+    } else {
+        safe_component(&publication_title(track))
+    }
+}
+
 fn numbered_publication_stem(track: &Track) -> String {
     let number = track.track_number.filter(|number| *number > 0).unwrap_or(1);
     let disc = if track.disc_total.is_some_and(|total| total > 1)
@@ -4664,15 +4672,39 @@ pub fn journaled_publish_with_layout(
     let library = fs::canonicalize(&settings.music_directory).map_err(|e| e.to_string())?;
     let requested_directory = publication_directory(&library, &asset.track, layout, playlist);
     let directory = create_confined_directory(&library, &requested_directory)?;
+    let direct = asset.track.provenance["directLibraryPublication"] == true;
+    // Serialize direct filename checks across source formats inside this host.
+    static DIRECT_PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _direct_lock = direct
+        .then(|| {
+            DIRECT_PUBLICATION
+                .lock()
+                .map_err(|_| "Direct publication is unavailable")
+        })
+        .transpose()?;
     let compatible_stem;
-    let stem = if layout == DownloadLayout::LidarrJellyfin {
+    let stem = if direct {
+        compatible_stem = direct_library_publication_stem(&asset.track);
+        compatible_stem.as_str()
+    } else if layout == DownloadLayout::LidarrJellyfin {
         compatible_stem = numbered_publication_stem(&asset.track);
         compatible_stem.as_str()
     } else {
         stem
     };
     flush_staged_audio(path).map_err(|e| format!("Cannot flush staged audio: {e}"))?;
-    for index in 0..1000 {
+    if direct {
+        for entry in fs::read_dir(&directory).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path
+                .file_stem()
+                .is_some_and(|name| name == std::ffi::OsStr::new(stem))
+            {
+                return Err("This track already has a filename in the music library".into());
+            }
+        }
+    }
+    for index in 0..if direct { 1 } else { 1000 } {
         let suffix = if index == 0 {
             String::new()
         } else if layout == DownloadLayout::LidarrJellyfin {

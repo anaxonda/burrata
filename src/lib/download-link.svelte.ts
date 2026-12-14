@@ -68,11 +68,13 @@ export function locateRecording(recording: Recording, tracks: Track[]) {
 export function linkedPhase(op: LinkedOperation, located: number): ServerPhase {
   if (op.tracks.some(t => t.importStatus === "failed")) return "failed";
   if (op.state !== "completed") return operationPhase(op, []);
-  return located > 0 && located === op.counts.requested ? "available" : "importing";
+  const verified = op.tracks.length === op.counts.requested
+    && op.tracks.every(t => t.importDone && t.jellyfin === "verified");
+  return op.counts.requested > 0 && (verified || located === op.counts.requested) ? "available" : "importing";
 }
 
 export type StepState = "done" | "current" | "todo" | "failed";
-const STEP_LABELS = ["Searching", "Downloading", "Importing to Lidarr", "In Jellyfin"] as const;
+const STEP_LABELS = ["Searching", "Downloading", "Adding to library", "In Jellyfin"] as const;
 /** The four steps of a server download and where this one is. */
 export function linkedSteps(phase: ServerPhase): { label: string; state: StepState }[] {
   const index = ({ matching: 0, queued: 1, downloading: 1, downloaded: 2, importing: 2, partial: 1, available: 4, failed: -1, cancelled: -1 } as Record<ServerPhase, number>)[phase];

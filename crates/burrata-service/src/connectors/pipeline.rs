@@ -182,6 +182,7 @@ impl LibraryConnector {
     /// the last group is forgotten so the next handoff starts from the file.
     pub fn plan_retry(&self, jobs: &[String], apply: bool) -> Result<RetryPlan, String> {
         let mut plan = RetryPlan::default();
+        let mut resume = std::collections::BTreeSet::new();
         for job in jobs {
             let Some(row) = self.store.download_import(job)? else {
                 return Err("This download was never queued for a library import".into());
@@ -202,12 +203,17 @@ impl LibraryConnector {
                     plan.running.push(job.clone());
                     continue;
                 }
+                if manifest.settings.direct_library() {
+                    resume.insert(job.clone());
+                }
             }
             plan.rerun.push(job.clone());
         }
         if apply && plan.running.is_empty() && !self.busy() {
             for job in &plan.rerun {
-                self.store.reset_download_import(job)?;
+                if !resume.contains(job) {
+                    self.store.reset_download_import(job)?;
+                }
             }
         }
         Ok(plan)
@@ -247,7 +253,7 @@ impl LibraryConnector {
             }
             if !row.is_null()
                 && row["current"] != true
-                && settings.lidarr.import_mode == ImportMode::Move
+                && (settings.direct_library() || settings.retires_source())
             {
                 return self.fail(
                     id,
@@ -260,7 +266,7 @@ impl LibraryConnector {
             }
             let input = Input::new(job, path, &row);
             if input.queued
-                && settings.lidarr.import_mode == ImportMode::Move
+                && (settings.direct_library() || settings.retires_source())
                 && (input.binding.is_none() || safe_copy::seal(&input.source).ok() != input.binding)
             {
                 return self.fail(
@@ -318,18 +324,17 @@ impl LibraryConnector {
 
     async fn process(&self, m: &mut Manifest) -> PostDownloadOutcome {
         let id = m.event.job_id.clone();
-        let lidarr = m.settings.lidarr.enabled && m.event.kind == DownloadKind::Album;
-        let extras = !m.settings.extras_folder.is_empty() && m.event.kind == DownloadKind::Track;
-        if (lidarr || extras)
-            && m.settings.lidarr.import_mode == ImportMode::Move
-            && !cfg!(target_os = "linux")
-        {
+        let direct = m.settings.direct_library();
+        let lidarr = !direct && m.settings.lidarr.enabled && m.event.kind == DownloadKind::Album;
+        let extras =
+            !direct && !m.settings.extras_folder.is_empty() && m.event.kind == DownloadKind::Track;
+        if (lidarr || extras) && m.settings.retires_source() && !cfg!(target_os = "linux") {
             return self.fail(
                 &id,
                 "Verified Move requires exclusive file retirement support.".into(),
             );
         }
-        if !lidarr && !extras && !m.settings.jellyfin.enabled {
+        if !direct && !lidarr && !extras && !m.settings.jellyfin.enabled {
             if m.save(&self.store, true).is_err() {
                 return self.fail(&id, "Could not acknowledge the download".into());
             }
@@ -379,6 +384,10 @@ impl LibraryConnector {
             .await;
             match checked {
                 Ok(Ok(file)) => m.files[i] = file,
+                Ok(Err(error)) if direct => {
+                    notes.push(error);
+                    m.files[i].unresolved = true;
+                }
                 _ => m.files[i].unresolved = true,
             }
             if let Err(error) = m.save(&self.store, false) {
@@ -433,14 +442,27 @@ impl LibraryConnector {
         if !m.interrupted_staging.is_empty() {
             notes.push("Interrupted staging directories retained for review.".into());
         }
-        let status = if !notes.is_empty() {
+        let mut status = if !notes.is_empty() {
             ImportStatus::Failed
         } else {
             ImportStatus::Available
         };
-        // No verified Jellyfin mount mapping exists. Never send a path from
-        // the host or Lidarr namespace to another server.
-        let jellyfin = if m.notified {
+        let jellyfin = if direct {
+            if status != ImportStatus::Available {
+                "pending"
+            } else if m.notified {
+                "verified"
+            } else {
+                match self.verify_direct_visibility(m).await {
+                    Ok(()) => "verified",
+                    Err(error) => {
+                        notes.push(error);
+                        status = ImportStatus::Failed;
+                        "failed"
+                    }
+                }
+            }
+        } else if m.notified {
             "notifiedFullRefresh"
         } else if m.settings.jellyfin.enabled && m.phase == Phase::Completed {
             match self.notify_jellyfin(&m.settings, &[]).await {
@@ -454,10 +476,10 @@ impl LibraryConnector {
         } else {
             "disabled"
         };
-        m.notified = matches!(jellyfin, "notified" | "notifiedFullRefresh");
+        m.notified = matches!(jellyfin, "notified" | "notifiedFullRefresh" | "verified");
         let done = m.phase == Phase::Completed && notes.is_empty();
         let mut message = (!notes.is_empty()).then(|| notes.join(" "));
-        if message.is_none() && m.event.manual_import {
+        if !direct && message.is_none() && m.event.manual_import {
             message = Some(format!(
                 "Imported {} track(s) of an incomplete album at your request.",
                 m.files.len()
@@ -616,6 +638,58 @@ impl LibraryConnector {
         let path = m.settings.lidarr.to_lidarr_path(dir);
         let items = client.manual_import_items(&path).await.ok()?;
         super::lidarr::only_missing_tracks(&items)
+    }
+
+    async fn verify_direct_visibility(&self, m: &Manifest) -> Result<(), String> {
+        let key = self.secret(JELLYFIN_CREDENTIAL).await?;
+        let client = JellyfinClient::new(&m.settings.jellyfin.url, &key)?;
+        let root = Path::new(&m.settings.direct_library_folder);
+        let mapped = !m.settings.jellyfin_library_folder.is_empty();
+        let jellyfin_root = if mapped {
+            Path::new(&m.settings.jellyfin_library_folder)
+        } else {
+            root
+        };
+        let mut pending = Vec::new();
+        for file in &m.files {
+            let path = file
+                .confirmed
+                .as_deref()
+                .ok_or("Missing confirmed library path")?;
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| "Invalid Jellyfin library path")?;
+            let asset = self
+                .store
+                .get_asset_by_id(file.asset.as_deref().ok_or("Missing downloaded asset")?)?
+                .ok_or("Download is no longer registered")?;
+            pending.push((asset.track.title, jellyfin_root.join(relative)));
+        }
+        let paths: Vec<_> = pending.iter().map(|(_, path)| path.clone()).collect();
+        client.notify(if mapped { &paths } else { &[] }).await?;
+        let deadline = tokio::time::Instant::now() + self.poll.timeout.min(Duration::from_secs(45));
+        loop {
+            let mut missing = Vec::new();
+            for (title, path) in pending {
+                if self.stopping.load(Ordering::SeqCst) {
+                    return Err("Jellyfin verification was interrupted".into());
+                }
+                if !tokio::time::timeout_at(deadline, client.contains_audio(&title, &path))
+                    .await
+                    .map_err(|_| "Timed out waiting for Jellyfin to index the download")??
+                {
+                    missing.push((title, path));
+                }
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+            pending = missing;
+            tokio::time::sleep_until(
+                (tokio::time::Instant::now() + self.poll.interval).min(deadline),
+            )
+            .await;
+        }
     }
 
     async fn notify_jellyfin(
@@ -1138,6 +1212,17 @@ fn extra_target(m: &Manifest, file: &Input) -> Result<PathBuf, String> {
     Err("No free extras name".into())
 }
 
+fn direct_target(store: &Store, m: &Manifest, file: &Input) -> Result<PathBuf, String> {
+    let root = Path::new(&m.settings.direct_library_folder);
+    if !file.source.starts_with(root) || temporary_path(&file.source) {
+        return Err("The download was not published in the configured music library".into());
+    }
+    if !file.queued || file.binding.is_none() || !registered(store, file, &file.source)? {
+        return Err("The download is no longer owned by this import".into());
+    }
+    Ok(file.source.clone())
+}
+
 fn verified_pair(file: &Input, target: &Path) -> bool {
     file.original.is_some()
         && file.target_id.is_some()
@@ -1179,7 +1264,7 @@ fn reconcile_file(
             && safe_copy::digest(path)? == file.hash
         {
             file.kept = !matches!(safe_copy::regular(&file.source), Ok(None));
-            if path != &file.source && m.settings.lidarr.import_mode == ImportMode::Move {
+            if path != &file.source && m.settings.retires_source() {
                 file.cleanup_failed = true;
                 if let (Some(ticket), Some(seal)) = (&file.retire, &file.survivor) {
                     if ticket.retire(path, &file.hash, seal).is_ok() {
@@ -1195,7 +1280,9 @@ fn reconcile_file(
     file.confirmed = None;
     file.target_id = None;
     file.verify_source()?;
-    let target = if extras {
+    let target = if m.settings.direct_library() {
+        direct_target(store, m, &file)?
+    } else if extras {
         extra_target(m, &file)?
     } else if lidarr {
         let size = fs::metadata(&file.source)
@@ -1221,10 +1308,7 @@ fn reconcile_file(
     file.confirmed = Some(target.clone());
     file.target_id = identity(&target);
     file.unresolved = false;
-    if target == file.source
-        || m.settings.lidarr.import_mode == ImportMode::Copy
-        || m.phase != Phase::Completed
-    {
+    if target == file.source || !m.settings.retires_source() || m.phase != Phase::Completed {
         return Ok(file);
     }
     file.unresolved = true;

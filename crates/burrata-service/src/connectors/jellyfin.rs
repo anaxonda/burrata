@@ -53,6 +53,44 @@ impl JellyfinClient {
         }
     }
 
+    /// Require the indexed audio item's exact path. A same-title recording
+    /// elsewhere in the catalog is insufficient to verify a publication.
+    pub async fn contains_audio(
+        &self,
+        title: &str,
+        expected: &std::path::Path,
+    ) -> Result<bool, String> {
+        let response = self
+            .http
+            .get(format!("{}/Items", self.base))
+            .header("X-Emby-Token", &self.key)
+            .query(&[
+                ("Recursive", "true"),
+                ("IncludeItemTypes", "Audio"),
+                ("Fields", "Path"),
+                ("SearchTerm", title),
+                ("Limit", "200"),
+            ])
+            .send()
+            .await
+            .map_err(|e| describe_error(SERVICE, &e))?;
+        if !response.status().is_success() {
+            return Err(describe_status(SERVICE, response.status()));
+        }
+        let result: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| "Jellyfin returned an invalid audio list")?;
+        let items = result["Items"]
+            .as_array()
+            .ok_or("Jellyfin returned an invalid audio list")?;
+        Ok(items.iter().any(|item| {
+            item["Path"]
+                .as_str()
+                .is_some_and(|path| std::path::Path::new(path) == expected)
+        }))
+    }
+
     /// Tell Jellyfin the given paths changed; falls back to a full refresh.
     pub async fn notify(&self, paths: &[PathBuf]) -> Result<NotifyMode, String> {
         if !paths.is_empty() {

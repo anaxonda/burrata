@@ -265,3 +265,8 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
   `offering` provider list (names only) to `get_device_sync_status`.
 - A removal marker is permanent by design, so the via-hub supersede does not apply to a removed
   device; "Link again" (`forgetRemoval` then pairing) is the recovery.
+
+
+## Direct server music publication
+
+Set the download daemon's music directory to the existing music library before enabling `directLibraryFolder` through `save_library_connectors`. Enable the Jellyfin connector and supply its write-only API key. When Jellyfin mounts the root at a different path, set `jellyfinLibraryFolder` to the equivalent Jellyfin path. Clear `directLibraryFolder` to return to the configured Lidarr/extras handoff. New linked tracks, albums and playlists publish in the standard artist/album layout in source format. The existing publication journal can recover completed audio after a restart. Jellyfin visibility requires an indexed audio item at the final file's exact mapped path. The connector's retry can recheck indexing without downloading again. Earlier downloads outside the music root stay in place and require a separate migration decision.
