@@ -27,7 +27,7 @@ fn token_commands_work_with_the_daemon_stopped() {
     assert!(token.starts_with("brt_"));
     let listed = run_token_command(dir.path(), &args(&["list"])).unwrap();
     assert!(
-        listed.contains("phone") && listed.contains("control") && listed.contains("never used")
+        listed.contains("phone") && listed.contains("Playback") && listed.contains("never used")
     );
     assert!(!listed.contains(&token));
     // Bad input.
@@ -120,7 +120,7 @@ async fn a_running_daemon_is_the_only_writer() {
         ("tablet", Tier::Manage)
     );
     let listed = run(args(&["list"])).await.unwrap().unwrap();
-    assert!(listed.contains("tablet") && listed.contains("manage"));
+    assert!(listed.contains("tablet") && listed.contains("Full access"));
     // Revoke through the daemon takes effect at once.
     run(args(&["revoke", &device.id])).await.unwrap().unwrap();
     assert!(daemon.devices.authenticate(&token).is_none());
