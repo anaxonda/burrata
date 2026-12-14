@@ -859,6 +859,8 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         enable_manage_permission(&ctx.store)?;
     }
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    // Music folders index themselves into the library and stay current (a watcher per registered root).
+    burrata_service::folder_index::start_all(&service.ctx);
     slice_host.bind(&service);
     let tokens = discovery::load_or_create_tokens(&data_dir);
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);

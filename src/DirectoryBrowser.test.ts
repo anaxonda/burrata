@@ -47,26 +47,39 @@ function renderWithSnapshots(call: (command: string, args?: Record<string, unkno
 
 describe("DirectoryBrowser", () => {
 
-  it("previews and imports the audio of the selected folder with its seals", async () => {
-    const seal = { relativePath: "Track.flac", sizeBytes: "10", modifiedNs: "1", fileIdentity: "1:2:3:4" };
+  it("indexes the opened folder into the library on its own and shows only a status line", async () => {
+    let polls = 0;
     const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
       if (command === "list_directory_browser_roots") return [root];
       if (command === "browse_directory_browser") return browse();
-      if (command === "preview_local_folder_import") return { rootId: root.id, seals: [seal], tracks: [track] };
-      if (command === "apply_local_folder_import") return { tracks: [track] };
+      if (command === "index_folder") return { rootId: root.id, started: true };
+      if (command === "get_folder_index_status") {
+        polls++;
+        return { items: [polls === 1 ? { rootId: root.id, state: "indexing", total: 340, done: 120, added: 120, failed: 0, missing: 0 } : { rootId: root.id, state: "done", total: 340, done: 340, added: 340, failed: 0, missing: 0 }] };
+      }
       throw Error(command + JSON.stringify(args));
     });
     const { target } = render(call);
     await settle();
-    const open = [...target.querySelectorAll("button")].find(b => b.textContent?.includes("Import to library"))!;
-    open.click();
+    expect(call).toHaveBeenCalledWith("index_folder", { rootId: root.id });
+    expect(target.textContent).toContain("Indexing 120 of 340…");
+    const labels = [...target.querySelectorAll("button")].map(b => b.textContent ?? "");
+    expect(labels.some(l => l.includes("Import to library") || l.includes("Rescan"))).toBe(false);
+    expect(call).not.toHaveBeenCalledWith("preview_local_folder_import", expect.anything());
+  });
+
+  it("says how many files could not be read once indexing ends", async () => {
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_directory_browser_roots") return [root];
+      if (command === "browse_directory_browser") return browse();
+      if (command === "index_folder") return { started: true };
+      if (command === "get_folder_index_status") return { items: [{ rootId: root.id, state: "done", total: 5, done: 5, added: 3, failed: 2, missing: 0 }] };
+      throw Error(command);
+    });
+    const { target } = render(call);
     await settle();
-    expect(call).toHaveBeenCalledWith("preview_local_folder_import", { rootId: root.id, relativePath: "" });
-    expect(target.textContent).toContain("1 audio file ready to import");
-    [...target.querySelectorAll("button")].find(b => b.textContent === "Import")!.click();
-    await settle();
-    expect(call).toHaveBeenCalledWith("apply_local_folder_import", { rootId: root.id, seals: [seal] });
-    expect(target.textContent).toContain("Imported 1 track into the library.");
+    expect(target.textContent).toContain("2 files in this folder could not be read.");
+    expect(target.textContent).not.toContain("Indexing");
   });
 
   it("never shows raw call error text when the sort availability check fails", async () => {

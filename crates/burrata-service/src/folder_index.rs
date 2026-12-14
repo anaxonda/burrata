@@ -1,0 +1,785 @@
+//! Music folders index themselves into the library, on every host.
+//!
+//! A folder added to Burrata (a registered root, or an Android granted folder) is scanned in the
+//! background: the tags of each audio file are read and a library track is added that points at the file
+//! where it lies (never copied or moved). The index stays current without a button:
+//! - a registered root is watched (debounced) and also diffed once at start;
+//! - a granted Android folder has no watcher, so a host calls [`index_folder`] on start, on resume and when
+//!   the folder opens; only files that are new are read.
+//! A file that vanishes keeps its track (the library already shows a track whose file is gone as
+//! unavailable); records are never deleted here. A file whose size or modification time changed is read
+//! again and its track's tags are updated.
+use crate::saf_library::{SafFolder, SafLibraryHost};
+use burrata_store::storage::Store;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+const MAX_DEPTH: usize = 16;
+/// Quiet time after the last file event before a watched root is diffed.
+const DEBOUNCE: Duration = Duration::from_millis(1500);
+const SAVE_EVERY: usize = 200;
+
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderIndexStatus {
+    pub root_id: String,
+    /// `idle` (nothing indexed yet), `indexing`, `done` or `failed`.
+    pub state: String,
+    /// Files this pass has to read (new or changed), and how many it has finished.
+    pub total: usize,
+    pub done: usize,
+    pub added: usize,
+    pub updated: usize,
+    /// Files the folder had before and no longer has; their tracks are kept and show as unavailable.
+    pub missing: usize,
+    pub failed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<i64>,
+}
+
+fn statuses() -> &'static Mutex<BTreeMap<String, FolderIndexStatus>> {
+    static STATUS: OnceLock<Mutex<BTreeMap<String, FolderIndexStatus>>> = OnceLock::new();
+    STATUS.get_or_init(Default::default)
+}
+
+fn update(root_id: &str, change: impl FnOnce(&mut FolderIndexStatus)) {
+    if let Ok(mut all) = statuses().lock() {
+        let status = all
+            .entry(root_id.to_owned())
+            .or_insert_with(|| FolderIndexStatus {
+                root_id: root_id.to_owned(),
+                state: "idle".into(),
+                ..Default::default()
+            });
+        change(status);
+    }
+}
+
+/// Status of one folder, or of every folder that has been indexed this run.
+pub fn status(root_id: Option<&str>) -> Vec<FolderIndexStatus> {
+    let all = statuses().lock().map(|a| a.clone()).unwrap_or_default();
+    match root_id {
+        Some(id) => vec![all.get(id).cloned().unwrap_or(FolderIndexStatus {
+            root_id: id.to_owned(),
+            state: "idle".into(),
+            ..Default::default()
+        })],
+        None => all.into_values().collect(),
+    }
+}
+
+/// Folders being indexed now, and folders that asked for another pass while one ran.
+fn running() -> &'static Mutex<(HashSet<String>, HashSet<String>)> {
+    static RUNNING: OnceLock<Mutex<(HashSet<String>, HashSet<String>)>> = OnceLock::new();
+    RUNNING.get_or_init(Default::default)
+}
+
+/// Claim the folder; false when a pass is already running (it will run once more when it ends).
+fn claim(root_id: &str) -> bool {
+    let mut guard = running().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.0.contains(root_id) {
+        guard.1.insert(root_id.to_owned());
+        false
+    } else {
+        guard.0.insert(root_id.to_owned());
+        true
+    }
+}
+
+/// Release the folder; true when another pass was asked for meanwhile.
+fn release(root_id: &str) -> bool {
+    let mut guard = running().lock().unwrap_or_else(|e| e.into_inner());
+    guard.0.remove(root_id);
+    guard.1.remove(root_id)
+}
+
+// ---- registered roots (a path on this device) ----
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    size: u64,
+    mtime_ns: u64,
+    /// The library track made from the file; empty when the file could not be read (tried again only if it changes).
+    track_id: String,
+}
+
+type Fingerprints = BTreeMap<String, Entry>;
+
+fn state_key(root_id: &str) -> String {
+    format!("folderIndex.v1.{root_id}")
+}
+
+fn load(store: &Store, root_id: &str) -> Fingerprints {
+    store
+        .get_json_preference(&state_key(root_id))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+fn save(store: &Store, root_id: &str, files: &Fingerprints) {
+    if let Ok(value) = serde_json::to_value(files) {
+        let _ = store.set_json_preference(&state_key(root_id), &value);
+    }
+}
+
+struct Found {
+    relative: String,
+    path: PathBuf,
+    entry: Entry,
+}
+
+fn mtime_ns(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// Every supported audio file below `root` (symlinks and unreadable folders skipped).
+fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Found>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if kind.is_dir() {
+            walk(root, &path, depth + 1, out);
+        } else if kind.is_file() && burrata_core::file_identity::is_supported_import_audio(&path) {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(Found {
+                relative,
+                path,
+                entry: Entry {
+                    size: meta.len(),
+                    mtime_ns: mtime_ns(&meta),
+                    track_id: String::new(),
+                },
+            });
+        }
+    }
+}
+
+/// Copy the tags a re-read file gives onto its existing track (identity, favourites and history stay).
+fn retag(old: &mut burrata_core::models::Track, read: &burrata_core::models::Track) {
+    old.title = read.title.clone();
+    old.artist = read.artist.clone();
+    old.album = read.album.clone();
+    old.album_artist = read.album_artist.clone();
+    old.version = read.version.clone();
+    old.recording_date = read.recording_date.clone();
+    old.release_date = read.release_date.clone();
+    old.track_number = read.track_number;
+    old.track_total = read.track_total;
+    old.disc_number = read.disc_number;
+    old.disc_total = read.disc_total;
+    old.genre = read.genre.clone();
+    old.label = read.label.clone();
+    old.bpm = read.bpm;
+    old.key = read.key.clone();
+    old.isrc = read.isrc.clone();
+    old.catalog_number = read.catalog_number.clone();
+    old.duration_seconds = read.duration_seconds;
+}
+
+/// One diff pass over a registered root: read new and changed files, note vanished ones.
+pub async fn index_root_path(
+    store: Arc<Store>,
+    mutations: Arc<tokio::sync::Mutex<()>>,
+    root_id: &str,
+    root: &Path,
+    on_change: impl Fn(),
+) {
+    update(root_id, |s| {
+        *s = FolderIndexStatus {
+            root_id: root_id.to_owned(),
+            state: "indexing".into(),
+            ..Default::default()
+        };
+    });
+    let walk_root = root.to_path_buf();
+    let found = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        walk(&walk_root, &walk_root, 0, &mut out);
+        out
+    })
+    .await
+    .unwrap_or_default();
+    let mut known = load(&store, root_id);
+    let present: HashSet<&str> = found.iter().map(|f| f.relative.as_str()).collect();
+    let missing = known
+        .keys()
+        .filter(|k| !present.contains(k.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    let todo: Vec<&Found> = found
+        .iter()
+        .filter(|f| {
+            known
+                .get(&f.relative)
+                .map(|k| k.size != f.entry.size || k.mtime_ns != f.entry.mtime_ns)
+                .unwrap_or(true)
+        })
+        .collect();
+    update(root_id, |s| {
+        s.total = todo.len();
+        s.missing = missing.len();
+    });
+    for (done, file) in todo.iter().enumerate() {
+        let previous = known.get(&file.relative).cloned();
+        let outcome = {
+            let _guard = mutations.lock().await;
+            read_one(&store, file, previous.as_ref()).await
+        };
+        match outcome {
+            Ok((track_id, was_update)) => {
+                known.insert(
+                    file.relative.clone(),
+                    Entry {
+                        track_id,
+                        ..file.entry.clone()
+                    },
+                );
+                update(root_id, |s| {
+                    if was_update {
+                        s.updated += 1
+                    } else {
+                        s.added += 1
+                    }
+                });
+            }
+            Err(error) => {
+                known.insert(file.relative.clone(), file.entry.clone());
+                update(root_id, |s| {
+                    s.failed += 1;
+                    s.first_error
+                        .get_or_insert(error.chars().take(300).collect());
+                });
+            }
+        }
+        update(root_id, |s| s.done = done + 1);
+        if (done + 1) % SAVE_EVERY == 0 {
+            save(&store, root_id, &known);
+            on_change();
+        }
+    }
+    for gone in &missing {
+        known.remove(gone);
+    }
+    save(&store, root_id, &known);
+    update(root_id, |s| {
+        s.state = "done".into();
+        s.finished_at_ms = Some(chrono::Utc::now().timestamp_millis());
+    });
+    on_change();
+}
+
+/// Read one file: a new track, or the new tags of a changed file's track. Returns the track id and whether it was an update.
+async fn read_one(
+    store: &Store,
+    file: &Found,
+    previous: Option<&Entry>,
+) -> Result<(String, bool), String> {
+    if let Some(prev) = previous.filter(|p| !p.track_id.is_empty()) {
+        if let Some(mut track) = store.get_track(&prev.track_id)? {
+            let read = crate::local_import::inspect(&file.path, store).await?;
+            retag(&mut track, &read);
+            store.update_track(&track)?;
+            return Ok((track.id, true));
+        }
+    }
+    let path = file.path.to_string_lossy().into_owned();
+    let track = crate::local_import::import_file(store, &path, None).await?;
+    Ok((track.id, false))
+}
+
+// ---- watching ----
+
+fn watchers() -> &'static Mutex<HashMap<String, notify::RecommendedWatcher>> {
+    static WATCHERS: OnceLock<Mutex<HashMap<String, notify::RecommendedWatcher>>> = OnceLock::new();
+    WATCHERS.get_or_init(Default::default)
+}
+
+/// Stop watching a root that was removed.
+pub fn unwatch(root_id: &str) {
+    if let Ok(mut all) = watchers().lock() {
+        all.remove(root_id);
+    }
+    if let Ok(mut all) = statuses().lock() {
+        all.remove(root_id);
+    }
+}
+
+/// Index a registered root now and keep it current: a diff pass, then one more after every burst of file changes.
+/// Must be called inside the host's tokio runtime.
+pub fn start_root(ctx: &crate::ServiceCtx, root_id: &str, root: &Path) {
+    use notify::{RecursiveMode, Watcher};
+    let (store, mutations) = (ctx.store.clone(), ctx.mutations.clone());
+    let notifier = ctx.clone();
+    let (id, path) = (root_id.to_owned(), root.to_path_buf());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|e| !e.kind.is_access()) {
+            let _ = tx.send(());
+        }
+    });
+    if let Ok(mut watcher) = watcher {
+        if watcher.watch(root, RecursiveMode::Recursive).is_ok() {
+            if let Ok(mut all) = watchers().lock() {
+                all.insert(root_id.to_owned(), watcher);
+            }
+        }
+    }
+    tokio::spawn(async move {
+        loop {
+            if claim(&id) {
+                loop {
+                    index_root_path(store.clone(), mutations.clone(), &id, &path, || {
+                        notifier.notify_library()
+                    })
+                    .await;
+                    if !release(&id) {
+                        break;
+                    }
+                    claim(&id);
+                }
+            }
+            // Sleep until something changes, then until the folder has been quiet for a moment.
+            if rx.recv().await.is_none() {
+                return;
+            }
+            while tokio::time::timeout(DEBOUNCE, rx.recv())
+                .await
+                .is_ok_and(|m| m.is_some())
+            {}
+            let still_watched = watchers()
+                .lock()
+                .map(|w| w.contains_key(&id))
+                .unwrap_or(false);
+            if !still_watched {
+                return;
+            }
+        }
+    });
+}
+
+// ---- granted Android folders (no watcher; no path) ----
+
+/// One diff pass over a granted folder: documents that are new are read (tags, duration) in batches, documents
+/// that are gone are noted through the host's availability check. Nothing already imported is read again.
+pub async fn index_saf(
+    store: Arc<Store>,
+    mutations: Arc<tokio::sync::Mutex<()>>,
+    host: Arc<dyn SafLibraryHost>,
+    folder: SafFolder,
+    on_change: impl Fn(),
+) {
+    let root_id = format!("{}{}", crate::saf_library::ROOT_PREFIX, folder.id);
+    update(&root_id, |s| {
+        *s = FolderIndexStatus {
+            root_id: root_id.clone(),
+            state: "indexing".into(),
+            ..Default::default()
+        };
+    });
+    let mut total_new = None;
+    loop {
+        let batch = {
+            let _guard = mutations.lock().await;
+            crate::saf_library::import_folder(&store, host.clone(), &folder, 50).await
+        };
+        match batch {
+            Ok(batch) => {
+                let total =
+                    *total_new.get_or_insert(batch.imported + batch.failed + batch.remaining);
+                update(&root_id, |s| {
+                    s.added += batch.imported;
+                    s.failed = batch.failed;
+                    s.total = total;
+                    s.done = s.added + s.failed;
+                    if let Some(error) = &batch.first_error {
+                        s.first_error.get_or_insert(error.clone());
+                    }
+                });
+                if batch.imported > 0 {
+                    on_change();
+                }
+                if batch.imported == 0 || batch.remaining == 0 {
+                    break;
+                }
+            }
+            Err(error) => {
+                update(&root_id, |s| {
+                    s.state = "failed".into();
+                    s.first_error = Some(error);
+                });
+                return;
+            }
+        }
+    }
+    let checked = store.clone();
+    let missing =
+        tokio::task::spawn_blocking(move || crate::saf_library::refresh_availability(&checked))
+            .await
+            .unwrap_or(0);
+    update(&root_id, |s| {
+        s.missing = missing;
+        s.state = "done".into();
+        s.finished_at_ms = Some(chrono::Utc::now().timestamp_millis());
+    });
+    on_change();
+}
+
+/// Index one folder in the background by its root id (`saf:<id>` for a granted folder, else a registered root).
+/// Starts nothing and returns false when a pass for it is already running (that pass runs once more when done).
+pub fn index_folder(ctx: &crate::ServiceCtx, root_id: &str) -> Result<bool, String> {
+    if let Some(folder_id) = crate::saf_library::folder_id_of_root(root_id) {
+        let host = crate::saf_library::host().ok_or("This device has no granted folders")?;
+        let folder = host
+            .folders()?
+            .into_iter()
+            .find(|f| f.id == folder_id)
+            .ok_or("That folder is not granted")?;
+        if !claim(root_id) {
+            return Ok(false);
+        }
+        let (store, mutations, notifier, id) = (
+            ctx.store.clone(),
+            ctx.mutations.clone(),
+            ctx.clone(),
+            root_id.to_owned(),
+        );
+        tokio::spawn(async move {
+            loop {
+                index_saf(
+                    store.clone(),
+                    mutations.clone(),
+                    host.clone(),
+                    folder.clone(),
+                    || notifier.notify_library(),
+                )
+                .await;
+                if !release(&id) {
+                    break;
+                }
+                claim(&id);
+            }
+        });
+        return Ok(true);
+    }
+    let browser = ctx
+        .directory_browser
+        .clone()
+        .ok_or("Folder browsing is not available on this host")?;
+    let root = browser
+        .roots()?
+        .into_iter()
+        .find(|r| r.id == root_id)
+        .ok_or("Directory root not found")?;
+    let known = watchers()
+        .lock()
+        .map(|w| w.contains_key(root_id))
+        .unwrap_or(false);
+    if known {
+        // Watched: the pass runs now through the same loop a file event would use.
+        if !claim(root_id) {
+            return Ok(false);
+        }
+        let (store, mutations, notifier, id, path) = (
+            ctx.store.clone(),
+            ctx.mutations.clone(),
+            ctx.clone(),
+            root_id.to_owned(),
+            PathBuf::from(&root.path),
+        );
+        tokio::spawn(async move {
+            loop {
+                index_root_path(store.clone(), mutations.clone(), &id, &path, || {
+                    notifier.notify_library()
+                })
+                .await;
+                if !release(&id) {
+                    break;
+                }
+                claim(&id);
+            }
+        });
+        return Ok(true);
+    }
+    start_root(ctx, root_id, Path::new(&root.path));
+    Ok(true)
+}
+
+/// Index every folder this host has, once at start: registered roots (and watch them) and granted folders.
+/// Must be called inside the host's tokio runtime.
+pub fn start_all(ctx: &crate::ServiceCtx) {
+    if let Some(browser) = &ctx.directory_browser {
+        for root in browser.roots().unwrap_or_default() {
+            let _ = index_folder(ctx, &root.id);
+        }
+    }
+    if let Some(host) = crate::saf_library::host() {
+        for folder in host.folders().unwrap_or_default() {
+            let _ = index_folder(
+                ctx,
+                &format!("{}{}", crate::saf_library::ROOT_PREFIX, folder.id),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::saf_library::SafAudio;
+
+    /// One second of 8 kHz mono silence as a WAV with an INFO title (and artist) tag.
+    fn wav(title: &str) -> Vec<u8> {
+        let data = vec![0u8; 16000];
+        let info = |id: &[u8; 4], text: &str| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.push(0);
+            if bytes.len() % 2 == 1 {
+                bytes.push(0);
+            }
+            let mut chunk = id.to_vec();
+            chunk.extend((bytes.len() as u32).to_le_bytes());
+            chunk.extend(bytes);
+            chunk
+        };
+        let mut list = b"INFO".to_vec();
+        list.extend(info(b"INAM", title));
+        list.extend(info(b"IART", "Tester"));
+        let mut out = b"RIFF".to_vec();
+        out.extend((4 + 24 + 8 + data.len() as u32 + 8 + list.len() as u32).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(8000u32.to_le_bytes());
+        out.extend(16000u32.to_le_bytes());
+        out.extend(2u16.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend((data.len() as u32).to_le_bytes());
+        out.extend(data);
+        out.extend(b"LIST");
+        out.extend((list.len() as u32).to_le_bytes());
+        out.extend(list);
+        out
+    }
+
+    fn have_ffprobe() -> bool {
+        let ok = std::process::Command::new("ffprobe")
+            .arg("-version")
+            .output()
+            .is_ok();
+        if !ok {
+            eprintln!("ffprobe not installed: skipping");
+        }
+        ok
+    }
+
+    fn open_store(dir: &Path) -> Arc<Store> {
+        Arc::new(
+            Store::open(
+                &dir.join("library.db"),
+                Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn titles(store: &Store) -> Vec<String> {
+        let mut titles: Vec<String> = store
+            .list_assets()
+            .unwrap()
+            .into_iter()
+            .map(|a| store.get_track(&a.recording_id).unwrap().unwrap().title)
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    #[tokio::test]
+    async fn a_folder_indexes_itself_and_follows_added_retagged_and_vanished_files() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let music = dir.path().join("music");
+        std::fs::create_dir_all(music.join("Artist")).unwrap();
+        std::fs::write(music.join("Artist/a.wav"), wav("One")).unwrap();
+        std::fs::write(music.join("b.wav"), wav("Two")).unwrap();
+        std::fs::write(music.join("notes.txt"), b"not audio").unwrap();
+        let store = open_store(dir.path());
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let pass = || async {
+            index_root_path(store.clone(), mutations.clone(), "r1", &music, || {}).await;
+            status(Some("r1")).remove(0)
+        };
+
+        // Adding the folder: its files become tracks, read in place (the library points at the file, nothing is copied).
+        let first = pass().await;
+        assert_eq!(
+            (first.state.as_str(), first.total, first.added, first.failed),
+            ("done", 2, 2, 0),
+            "{:?}",
+            first.first_error
+        );
+        assert_eq!(titles(&store), ["One", "Two"]);
+        let canonical = std::fs::canonicalize(&music).unwrap();
+        for asset in store.list_assets().unwrap() {
+            assert!(
+                Path::new(&asset.path).starts_with(&canonical),
+                "{}",
+                asset.path
+            );
+        }
+
+        // Nothing changed: a pass reads nothing.
+        let again = pass().await;
+        assert_eq!((again.total, again.added, again.updated), (0, 0, 0));
+
+        // A new file appears.
+        std::fs::write(music.join("Artist/c.wav"), wav("Three")).unwrap();
+        let added = pass().await;
+        assert_eq!((added.total, added.added), (1, 1));
+        assert_eq!(titles(&store), ["One", "Three", "Two"]);
+
+        // A file is retagged: its track gets the new tags, no second track appears.
+        std::fs::write(music.join("Artist/a.wav"), wav("Uno (remastered)")).unwrap();
+        let retagged = pass().await;
+        assert_eq!(
+            (retagged.total, retagged.updated, retagged.added),
+            (1, 1, 0)
+        );
+        assert_eq!(titles(&store), ["Three", "Two", "Uno (remastered)"]);
+
+        // A file vanishes: it is reported, and its track is kept (shown unavailable), never deleted.
+        std::fs::remove_file(music.join("b.wav")).unwrap();
+        let gone = pass().await;
+        assert_eq!((gone.total, gone.missing), (0, 1));
+        assert_eq!(titles(&store).len(), 3);
+        // It was dropped from the index, so the next pass does not count it again.
+        assert_eq!(pass().await.missing, 0);
+    }
+
+    struct FakeDocuments {
+        dir: PathBuf,
+        names: Mutex<Vec<String>>,
+    }
+    impl SafLibraryHost for FakeDocuments {
+        fn folders(&self) -> Result<Vec<SafFolder>, String> {
+            Ok(vec![SafFolder {
+                id: "f1".into(),
+                label: "Music".into(),
+            }])
+        }
+        fn scan(&self, _: &str) -> Result<Vec<SafAudio>, String> {
+            Ok(self
+                .names
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|name| SafAudio {
+                    locator: format!("doc:{name}"),
+                    relative_path: format!("Album/{name}"),
+                    size: std::fs::metadata(self.dir.join(name))
+                        .map(|m| m.len())
+                        .unwrap_or(0),
+                    modified_ms: 1,
+                    mime: "audio/wav".into(),
+                })
+                .collect())
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Err("not allowed".into())
+        }
+        fn open(&self, locator: &str) -> Result<std::fs::File, String> {
+            let name = locator.strip_prefix("doc:").unwrap_or(locator);
+            std::fs::File::open(self.dir.join(name)).map_err(|e| e.to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_granted_folder_reads_only_the_documents_it_has_not_seen() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one.wav"), wav("One")).unwrap();
+        std::fs::write(dir.path().join("two.wav"), wav("Two")).unwrap();
+        let store = open_store(dir.path());
+        let host = Arc::new(FakeDocuments {
+            dir: dir.path().to_path_buf(),
+            names: Mutex::new(vec!["one.wav".into(), "two.wav".into()]),
+        });
+        let mutations = Arc::new(tokio::sync::Mutex::new(()));
+        let folder = SafFolder {
+            id: "f1".into(),
+            label: "Music".into(),
+        };
+        let pass = || async {
+            index_saf(
+                store.clone(),
+                mutations.clone(),
+                host.clone(),
+                folder.clone(),
+                || {},
+            )
+            .await;
+            status(Some("saf:f1")).remove(0)
+        };
+        let first = pass().await;
+        assert_eq!(
+            (first.state.as_str(), first.added, first.failed),
+            ("done", 2, 0),
+            "{:?}",
+            first.first_error
+        );
+        assert_eq!(titles(&store), ["One", "Two"]);
+        // Resuming the app with nothing new reads nothing.
+        let resume = pass().await;
+        assert_eq!((resume.added, resume.failed), (0, 0));
+        // A document added to the folder while the app was closed is the only one read.
+        std::fs::write(dir.path().join("three.wav"), wav("Three")).unwrap();
+        host.names.lock().unwrap().push("three.wav".into());
+        let later = pass().await;
+        assert_eq!((later.added, later.total), (1, 1));
+        assert_eq!(titles(&store), ["One", "Three", "Two"]);
+    }
+
+    #[tokio::test]
+    async fn the_status_of_an_unknown_folder_is_idle() {
+        let status = status(Some("nowhere"));
+        assert_eq!(status[0].state, "idle");
+    }
+}
