@@ -2,6 +2,7 @@
 //! Batch 1: validation, secrets and the persisted session shape. See
 //! `docs/specs/provider-sessions.md`.
 pub mod errors;
+pub mod keeper;
 pub mod traits;
 pub mod validate;
 pub use validate::*;
