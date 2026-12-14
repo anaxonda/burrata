@@ -1,6 +1,6 @@
 //! Shared Unicode text behavior for the UI-facing SQL and native queue comparators.
 use icu_collator::{
-    options::{CollatorOptions, Strength},
+    options::{AlternateHandling, CollatorOptions, Strength},
     preferences::CollationNumericOrdering,
     CollatorBorrowed, CollatorPreferences,
 };
@@ -218,6 +218,9 @@ pub fn collator() -> std::result::Result<&'static CollatorBorrowed<'static>, Str
         preferences.numeric_ordering = Some(CollationNumericOrdering::True);
         let mut options = CollatorOptions::default();
         options.strength = Some(Strength::Primary);
+        // Leading quotes, brackets and other punctuation do not decide where a name sorts:
+        // "Heroes" files under H and (What's the Story) under W. Numbers still sort before letters.
+        options.alternate_handling = Some(AlternateHandling::Shifted);
         CollatorBorrowed::try_new(preferences, options).map_err(|error| error.to_string())
     }) {
         Ok(value) => Ok(value),

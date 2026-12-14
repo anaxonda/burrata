@@ -19,6 +19,8 @@ const TRACK_TEXT_COLLATOR = new Intl.Collator(TRACK_SORT_LOCALE, {
   usage: "sort",
   sensitivity: "base",
   numeric: true,
+  // The same rule as the Rust collator (alternate shifted): punctuation never decides the order.
+  ignorePunctuation: true,
 });
 
 export function compareTrackText(left: string, right: string): number {
