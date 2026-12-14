@@ -385,3 +385,13 @@ fn no_error_or_result_text_carries_a_cookie_or_token() {
         !format!("{error:?}").contains("AQDabc") && !format!("{error:?}").contains("BQDfaketoken")
     );
 }
+
+#[test]
+fn a_refusing_registry_is_an_outage_not_a_rejected_session() {
+    let mut routes = spotify_routes("{}");
+    routes[0] = ("api.github.com/gists", Ok((403, "{}".into())));
+    let result = block(
+        verifier(Recorded::new(routes)).verify(Provider::Spotify, &SecretString(COOKIE.into())),
+    );
+    assert!(matches!(result, Err(VerifyError::Unavailable(_))));
+}

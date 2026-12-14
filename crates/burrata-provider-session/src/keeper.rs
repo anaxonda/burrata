@@ -32,6 +32,33 @@ pub struct Verified {
 }
 
 impl Verified {
+    /// The identity both desktop and daemon report: `accountId`, `displayName` and, for YouTube,
+    /// the client context the page supplied. Never the cookie header.
+    pub fn identity_json(&self) -> serde_json::Value {
+        let Some(session) = &self.credential else {
+            return serde_json::json!({"accountId": self.account_id, "displayName": self.account_id});
+        };
+        let full: serde_json::Value = serde_json::from_str(&session.0).unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        for key in [
+            "accountId",
+            "displayName",
+            "clientName",
+            "clientVersion",
+            "apiKey",
+            "visitorData",
+            "dataSyncId",
+            "authUser",
+            "hl",
+            "gl",
+        ] {
+            if let Some(value) = full.get(key) {
+                out.insert(key.to_owned(), value.clone());
+            }
+        }
+        serde_json::Value::Object(out)
+    }
+
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: account_id.into(),

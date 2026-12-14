@@ -727,7 +727,26 @@ pub async fn verify(
     }
     let account_id = verified.ok_or_else(|| changed("channel identity"))?;
 
+    let name = text(item.get("accountName").unwrap_or(&Value::Null))
+        .trim()
+        .to_owned();
+    let looks_like_email = {
+        let parts: Vec<&str> = name.split('@').collect();
+        parts.len() == 2 && !parts[0].is_empty() && parts[1].contains('.') && !name.contains(' ')
+    };
+    let display_name = if !name.is_empty()
+        && !looks_like_email
+        && name.len() <= 256
+        && !name.chars().any(char::is_control)
+    {
+        name
+    } else if !handle.is_empty() {
+        format!("@{handle}")
+    } else {
+        "YouTube account".to_owned()
+    };
     let mut out = session.clone();
+    out.display_name = display_name;
     out.account_id = account_id.clone();
     out.client_name = ctx.client_name.clone();
     out.client_version = ctx.client_version.clone();

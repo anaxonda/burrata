@@ -113,6 +113,8 @@ pub fn totp(secret: &str, server_time_seconds: u64) -> Result<String, String> {
 pub struct SpotifyVerifier {
     cached_secret: Mutex<Option<(TotpSecret, u64)>>,
     cached_hashes: Mutex<Option<(Vec<String>, u64)>>,
+    step: Mutex<&'static str>,
+    detail: Mutex<String>,
 }
 
 impl Default for SpotifyVerifier {
@@ -120,6 +122,8 @@ impl Default for SpotifyVerifier {
         Self {
             cached_secret: Mutex::new(None),
             cached_hashes: Mutex::new(None),
+            step: Mutex::new("start"),
+            detail: Mutex::new(String::new()),
         }
     }
 }
@@ -160,12 +164,19 @@ impl SpotifyVerifier {
             let response = http
                 .send(get(
                     TOTP_REGISTRY_URL,
-                    vec![("Accept".into(), "application/vnd.github+json".into())],
+                    vec![
+                        ("Accept".into(), "application/vnd.github+json".into()),
+                        ("User-Agent".into(), "Burrata".into()),
+                    ],
                 ))
                 .await
                 .map_err(transport)?;
             if !response.ok() {
-                return Err(status_verdict(response.status, "the TOTP registry"));
+                // The registry refusing us says nothing about the session being checked.
+                return Err(VerifyError::Unavailable(format!(
+                    "the TOTP registry answered {}",
+                    response.status
+                )));
             }
             let payload = response.json().ok_or_else(|| {
                 VerifyError::Unavailable("the TOTP registry was unreadable".into())
@@ -230,8 +241,50 @@ impl SpotifyVerifier {
         cookie_header: &str,
         now_ms: u64,
     ) -> Result<String, VerifyError> {
+        self.verify_traced(http, cookie_header, now_ms)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// As `verify`; a failure also names the step it came from (a fixed label, never a value).
+    pub async fn verify_traced(
+        &self,
+        http: &dyn Http,
+        cookie_header: &str,
+        now_ms: u64,
+    ) -> Result<String, (VerifyError, &'static str)> {
+        self.verify_steps(http, cookie_header, now_ms)
+            .await
+            .map_err(|error| (error, self.step.lock().map_or("unknown", |s| *s)))
+    }
+
+    fn note(&self, text: String) {
+        if let Ok(mut slot) = self.detail.lock() {
+            *slot = text;
+        }
+    }
+
+    /// Non-secret detail of the last answer (statuses and field names only).
+    pub fn last_detail(&self) -> String {
+        self.detail.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
+    fn at(&self, step: &'static str) {
+        if let Ok(mut slot) = self.step.lock() {
+            *slot = step;
+        }
+    }
+
+    async fn verify_steps(
+        &self,
+        http: &dyn Http,
+        cookie_header: &str,
+        now_ms: u64,
+    ) -> Result<String, VerifyError> {
+        self.at("registry");
         let cookie = vec![("Cookie".to_owned(), cookie_header.to_owned())];
         let secret = self.secret(http, now_ms).await?;
+        self.at("clock");
         let mut headers = cookie.clone();
         headers.push(("Accept".into(), "application/json".into()));
         let time = http
@@ -249,6 +302,7 @@ impl SpotifyVerifier {
             .and_then(|v| v.get("serverTime").and_then(Value::as_u64))
             .ok_or_else(|| VerifyError::Unavailable("Spotify's clock was unreadable".into()))?;
         let code = totp(&secret.secret, server_time).map_err(VerifyError::Unavailable)?;
+        self.at("token");
         let url = format!(
             "https://open.spotify.com/api/token?reason=transport&productType=web-player&totp={code}&totpServer={code}&totpVer={}",
             secret.version
@@ -260,6 +314,7 @@ impl SpotifyVerifier {
         let body = token.json().ok_or_else(|| {
             VerifyError::Unavailable("Spotify's token answer was unreadable".into())
         })?;
+        self.at("token-answer");
         if body.get("isAnonymous").and_then(Value::as_bool) == Some(true) {
             return Err(VerifyError::Rejected);
         }
@@ -269,6 +324,7 @@ impl SpotifyVerifier {
             .filter(|t| (8..=4096).contains(&t.len()) && t.bytes().all(token_byte))
             .ok_or(VerifyError::Rejected)?
             .to_owned();
+        self.at("profile");
         for hash in self.query_hashes(http, now_ms).await {
             let payload = serde_json::json!({
                 "operationName": "profileAttributes",
@@ -290,6 +346,31 @@ impl SpotifyVerifier {
                 .await
                 .map_err(transport)?;
             let body = response.json().unwrap_or(Value::Null);
+            self.note(format!(
+                "http {}; top-level keys {:?}; data keys {:?}; me keys {:?}; profile keys {:?}",
+                response.status,
+                keys(&body),
+                keys(&body["data"]),
+                keys(&body["data"]["me"]),
+                keys(&body["data"]["me"]["profile"]),
+            ));
+            if let Some(error) = body.get("error") {
+                // Spotify's own error status and message (no credential is ever in it).
+                self.note(format!(
+                    "http {}; error status {}; message {}",
+                    response.status,
+                    error
+                        .get("status")
+                        .map_or("-".to_owned(), |v| v.to_string()),
+                    error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("-")
+                        .chars()
+                        .take(120)
+                        .collect::<String>()
+                ));
+            }
             if response.status == 412 || body.to_string().contains("PersistedQueryNotFound") {
                 continue;
             }
@@ -316,4 +397,12 @@ fn is_hash(value: &str) -> bool {
 
 fn token_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'-')
+}
+
+/// Field names of a JSON object (never values), for diagnostics.
+fn keys(value: &Value) -> Vec<String> {
+    value
+        .as_object()
+        .map(|map| map.keys().take(12).cloned().collect())
+        .unwrap_or_default()
 }

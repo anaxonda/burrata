@@ -11,6 +11,7 @@ use crate::{
     browser_bridge::{BrowserBridge, ProviderTransport},
     tools,
 };
+use burrata_provider_session::verifier::HttpVerifier;
 use burrata_provider_session::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -228,6 +229,8 @@ pub struct ManagedProviderSession {
     native_cancellations: Mutex<Vec<Weak<AtomicBool>>>,
     native_cookie_header: Mutex<Option<SecretString>>,
     spotify_auth_cache: SpotifyAuthCache,
+    /// The shared Rust verifier (the same one the daemon and Android use); no Node for identity.
+    verifier: Option<Arc<HttpVerifier>>,
     spotify_auth_salt: [u8; 32],
     native_spotify_pending: Mutex<Option<(u64, SecretString)>>,
     native_youtube_session: Mutex<Option<SecretString>>,
@@ -854,6 +857,44 @@ impl ManagedProviderSession {
         })
     }
 
+    /// Ask the provider who a stored or captured session belongs to, through the shared Rust
+    /// verifier. Returns the shape the Node worker's `status` / `bootstrap` returned
+    /// (`accountId`, `displayName`, and for YouTube the client context), so callers are unchanged.
+    async fn verify_identity(
+        &self,
+        provider: &str,
+        credential: &SecretString,
+        cancel: Option<Arc<AtomicBool>>,
+        generation: u64,
+    ) -> Result<Value, String> {
+        use burrata_provider_session::keeper::{Verifier, VerifyError};
+        let verifier = self
+            .verifier
+            .clone()
+            .ok_or("Provider verification is unavailable")?;
+        let which = burrata_provider_session::traits::Provider::parse(provider)
+            .ok_or("Choose Spotify or YouTube")?;
+        let verified = tokio::select! {
+            result = verifier.verify(which, credential) => result,
+            _ = wait_cancel(cancel) => return Err("Provider request was cancelled".into()),
+            _ = wait_generation(&self.native_generation, generation) => return Err("Provider request was cancelled".into()),
+        };
+        let name = if provider == "youtube" {
+            "YouTube"
+        } else {
+            "Spotify"
+        };
+        let verified = verified.map_err(|error| match error {
+            VerifyError::Rejected => {
+                format!("{name} did not accept this session. Sign in to {name} again.")
+            }
+            VerifyError::Unavailable(_) => {
+                format!("Could not reach {name} to check the session. Try again shortly.")
+            }
+        })?;
+        Ok(verified.identity_json())
+    }
+
     async fn run_native_job(
         &self,
         provider: &str,
@@ -894,6 +935,16 @@ impl ManagedProviderSession {
         }
         if !native_operation_allowed(provider, operation) {
             return Err("This native provider operation is not available".into());
+        }
+        // Identity checks ("who is this session?") are the shared Rust verifier's, not Node's.
+        if creation_request_id.is_none()
+            && matches!(operation, "status" | "bootstrap")
+            && args.as_object().is_some_and(|map| map.is_empty())
+        {
+            return self
+                .verify_identity(provider, &credential, cancel, generation)
+                .await
+                .map_err(NativeJobFailure::from);
         }
         let permit = tokio::select! {
             permit = self.native_jobs.clone().acquire_owned() => permit.map_err(|_| "Provider worker is unavailable")?,
@@ -1135,6 +1186,9 @@ impl ManagedProviderSession {
             native_requested,
             active_jobs: AtomicUsize::new(0),
             native_jobs: Arc::new(Semaphore::new(2)),
+            verifier: burrata_service::session_http::ReqwestHttp::new()
+                .ok()
+                .map(|http| Arc::new(HttpVerifier::with_system_clock(Arc::new(http)))),
             native_credential_reads: Arc::new(Semaphore::new(1)),
             native_credential_load: tokio::sync::Mutex::new(()),
             native_generation: AtomicU64::new(0),

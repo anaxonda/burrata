@@ -195,6 +195,8 @@ pub(crate) mod subsonic {
         keyring::Entry::new(service, user)
     }
 }
+#[cfg(test)]
+mod live_session_check;
 pub mod system_media;
 pub use burrata_providers::tools;
 

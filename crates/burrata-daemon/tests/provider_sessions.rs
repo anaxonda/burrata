@@ -150,3 +150,111 @@ async fn a_captured_spotify_session_is_verified_kept_and_a_refused_one_changes_n
     assert!(error.contains("spotify or youtube"), "{error}");
     daemon.shutdown().await;
 }
+
+const YT_COOKIE: &str =
+    "SAPISID=abcdefghijklmnop; __Secure-3PAPISID=abcdefghijklmnop; SID=abcdefghijklmnop";
+const CHANNEL: &str = "UCabcdefghijklmnopqrstuv";
+const PAGE_CONTEXT: &str =
+    r#"{"visitorData":"CgtvisitorDATA","dataSyncId":null,"authUser":"0","loggedIn":true}"#;
+
+/// YouTube answers: the Music page, the account switcher, and the handle resolution.
+struct Youtube;
+
+#[async_trait::async_trait]
+impl Http for Youtube {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let ok = |body: String| {
+            Ok(HttpResponse {
+                status: 200,
+                body: body.into_bytes(),
+            })
+        };
+        if request.url == "https://music.youtube.com/" {
+            let config = json!({
+                "INNERTUBE_CLIENT_NAME": "WEB_REMIX", "INNERTUBE_CLIENT_VERSION": "1.20260701.01.00",
+                "INNERTUBE_API_KEY": "AIzaSyEXAMPLEexampleEXAMPLE", "VISITOR_DATA": "CgtvisitorDATA",
+                "SESSION_INDEX": 0, "HL": "en", "GL": "US", "LOGGED_IN": true
+            });
+            return ok(format!(
+                "<html><script>ytcfg.set({config});</script></html>"
+            ));
+        }
+        if request.url.contains("account/accounts_list") {
+            let item = json!({"accountItem": {"isSelected": true, "accountName": {"simpleText": "Name"}, "channelHandle": {"runs": [{"text": "@somebody"}]}}});
+            return ok(
+                json!({"a": {"accountItemSectionRenderer": {"contents": [item]}}}).to_string(),
+            );
+        }
+        if request.url.contains("navigation/resolve_url") {
+            return ok(json!({"endpoint": {"browseEndpoint": {"browseId": CHANNEL}}}).to_string());
+        }
+        Err(format!("unexpected request {}", request.url))
+    }
+}
+
+/// The desktop verifies with `HttpVerifier` directly and reports `identity_json`; the daemon
+/// reaches the same verifier through the `import_provider_session` tool. Over the same recorded
+/// answers both must name the same accounts.
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_and_daemon_paths_agree_on_the_same_recorded_answers() {
+    use burrata_provider_session::keeper::Verifier;
+    use burrata_provider_session::traits::Provider;
+    use burrata_provider_session::verifier::HttpVerifier;
+    use burrata_provider_session::SecretString;
+
+    let spotify: Arc<dyn Http> = Arc::new(Spotify {
+        token_status: Mutex::new(200),
+        calls: Mutex::new(Vec::new()),
+    });
+    let youtube: Arc<dyn Http> = Arc::new(Youtube);
+
+    // Desktop path.
+    let desktop_spotify = HttpVerifier::new(spotify.clone(), Arc::new(|| 1_800_000_000_000))
+        .verify(Provider::Spotify, &SecretString(COOKIE.into()))
+        .await
+        .unwrap()
+        .identity_json();
+    let session = json!({
+        "origin": "https://music.youtube.com", "cookieHeader": YT_COOKIE, "accountId": "@pending",
+        "displayName": "YouTube account", "clientName": "WEB", "clientVersion": "0.0", "apiKey": "",
+        "visitorData": "CgtvisitorDATA", "authUser": "0", "pageContextCaptured": true, "hl": "en", "gl": "US"
+    });
+    let desktop_youtube = HttpVerifier::new(youtube.clone(), Arc::new(|| 1_800_000_000_000))
+        .verify(Provider::Youtube, &SecretString(session.to_string()))
+        .await
+        .unwrap()
+        .identity_json();
+    assert!(
+        !desktop_youtube.to_string().contains("SAPISID"),
+        "the identity never carries the cookie"
+    );
+
+    // Daemon path, same answers.
+    for (http, provider, cookie, context) in [
+        (spotify, "spotify", COOKIE, None),
+        (youtube, "youtube", YT_COOKIE, Some(PAGE_CONTEXT)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path().to_path_buf());
+        config.use_memory_credentials();
+        config.start_playback = false;
+        config.remote_manage = true;
+        config.provider_http = Some(http);
+        let daemon = start(config).await.unwrap();
+        let mut args = json!({"provider": provider, "cookieHeader": cookie});
+        if let Some(context) = context {
+            args["pageContext"] = json!(context);
+        }
+        let status = call(&daemon, "import_provider_session", args)
+            .await
+            .unwrap();
+        let (key, desktop) = if provider == "spotify" {
+            ("spotifyAccountId", &desktop_spotify)
+        } else {
+            ("youtubeAccountId", &desktop_youtube)
+        };
+        assert_eq!(status[key], desktop["accountId"], "{provider}");
+        daemon.shutdown().await;
+    }
+    assert_eq!(desktop_youtube["clientName"], "WEB_REMIX");
+}
