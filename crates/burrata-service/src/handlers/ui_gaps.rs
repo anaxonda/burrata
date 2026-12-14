@@ -67,6 +67,8 @@ pub(super) const NAMES: &[&str] = &[
 ];
 
 const MAX_ROWS: usize = 200;
+/// The rows a view's loaded prefix can hold (the library list asks for as many rows as it has loaded).
+const MAX_PREFIX_ROWS: usize = 50_000;
 
 fn failed(error: impl std::fmt::Display) -> CommandError {
     CommandError::failed(error.to_string())
@@ -537,7 +539,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let store = ctx.store.clone();
             let view = str_arg(&a, "view", 40)?;
             let collection = optional_str_arg(&a, "collectionId", 200)?;
-            let limit = usize_arg(&a, "limit", 50)?.unwrap_or(50).min(MAX_ROWS);
+            let limit = usize_arg(&a, "limit", MAX_PREFIX_ROWS)?.unwrap_or(50);
             let text = |k: &str| optional_str_arg(&a, k, 200);
             let (query, sort, direction, availability, provider, added) = (
                 text("query")?,

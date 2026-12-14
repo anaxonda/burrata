@@ -21,7 +21,13 @@ async fn organize_tool(
 pub(crate) async fn preview_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<serde_json::Value, String> {
-    organize_tool(&state, "preview_organize_downloads", serde_json::json!({})).await
+    burrata_service::handlers::call(
+        &state.automation.service_ctx_local(),
+        "preview_organize_downloads",
+        serde_json::json!({}),
+    )
+    .await
+    .map_err(|error| error.message)
 }
 
 /// Starts a reviewed preview (or the undo of the last run). The moved files live
@@ -79,7 +85,13 @@ pub(crate) async fn start_organize_downloads(
 pub(crate) async fn get_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<serde_json::Value, String> {
-    organize_tool(&state, "get_organize_downloads", serde_json::json!({})).await
+    burrata_service::handlers::call(
+        &state.automation.service_ctx_local(),
+        "get_organize_downloads",
+        serde_json::json!({}),
+    )
+    .await
+    .map_err(|error| error.message)
 }
 
 #[tauri::command]
@@ -87,12 +99,13 @@ pub(crate) async fn cancel_organize_downloads(
     state: tauri::State<'_, crate::AppState>,
     id: String,
 ) -> Result<(), String> {
-    organize_tool(
-        &state,
+    burrata_service::handlers::call(
+        &state.automation.service_ctx_local(),
         "cancel_organize_downloads",
         serde_json::json!({"id": id}),
     )
-    .await?;
+    .await
+    .map_err(|error| error.message)?;
     Ok(())
 }
 

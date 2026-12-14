@@ -13,6 +13,7 @@ pub(super) const NAMES: &[&str] = &[
     "search_playback_history",
     "list_playback_history",
     "get_playback_history_entry",
+    "record_playback",
 ];
 
 pub(super) fn call<'a>(
@@ -29,6 +30,39 @@ pub(super) fn call<'a>(
                     .search(&ctx.store, options)
                     .map_err(CommandError::failed)?;
                 safe_playback_history_page_for(ctx.caller, page)
+            }
+            "record_playback" => {
+                let object = a
+                    .as_object()
+                    .ok_or_else(|| CommandError::invalid_argument("arguments must be an object"))?;
+                if let Some(key) = object.keys().find(|key| {
+                    !matches!(key.as_str(), "sessionId" | "provider" | "track" | "chapter")
+                }) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "unknown argument {key:?}"
+                    )));
+                }
+                let session_id = str_arg(&a, "sessionId", 128)?;
+                let provider = str_arg(&a, "provider", 120)?;
+                let track: Track =
+                    serde_json::from_value(a.get("track").cloned().unwrap_or(Value::Null))
+                        .map_err(|_| CommandError::invalid_argument("track must be a track"))?;
+                let chapter = a.get("chapter").filter(|value| !value.is_null()).cloned();
+                if ctx
+                    .store
+                    .get_track(&track.id)
+                    .map_err(CommandError::failed)?
+                    .is_none()
+                {
+                    ctx.store
+                        .cache_track(&track)
+                        .map_err(CommandError::failed)?;
+                }
+                let recorded = ctx
+                    .history
+                    .record_enriched(&ctx.store, &session_id, &provider, &track, chapter)
+                    .map_err(CommandError::failed)?;
+                json!({"recorded": recorded})
             }
             "get_playback_history_entry" => {
                 let session_id = playback_history_session_id(&a)?;
@@ -220,19 +254,25 @@ pub fn playback_history_search_options(
             "minDurationSeconds must not exceed maxDurationSeconds",
         ));
     }
-    let limit = usize_arg(arguments, "limit", 200)?.unwrap_or(25);
+    let limit = usize_arg(arguments, "limit", 1000)?.unwrap_or(25);
     if limit == 0 {
         return Err(CommandError::invalid_argument("limit must be at least 1"));
     }
     let limit = limit as u32;
     let offset = usize_arg(arguments, "offset", 1_000_000)?.unwrap_or(0) as u32;
-    let availability = optional_str_arg(arguments, "availability", 24)?;
+    // The library views call these `local` and `not-local` (or `missing`); history keeps its own words.
+    let availability =
+        optional_str_arg(arguments, "availability", 24)?.map(|value| match value.as_str() {
+            "local" => "downloaded".to_owned(),
+            "not-local" | "missing" => "not-downloaded".to_owned(),
+            _ => value,
+        });
     if availability
         .as_deref()
         .is_some_and(|value| !matches!(value, "all" | "downloaded" | "not-downloaded"))
     {
         return Err(CommandError::invalid_argument(
-            "availability must be all, downloaded, or not-downloaded",
+            "availability must be all, downloaded, not-downloaded, local, not-local or missing",
         ));
     }
     Ok(PlaybackHistorySearchOptions {
@@ -322,7 +362,7 @@ mod tests {
             playback_history_search_options(&json!({"from":"2026-03-03","to":"2026-03-02"}))
                 .is_err()
         );
-        assert!(playback_history_search_options(&json!({"limit":201})).is_err());
+        assert!(playback_history_search_options(&json!({"limit":1001})).is_err());
         assert_eq!(
             playback_history_search_options(&json!({"availability":"downloaded","limit":200}))
                 .unwrap()

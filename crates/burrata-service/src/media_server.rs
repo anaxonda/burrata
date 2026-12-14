@@ -204,6 +204,10 @@ impl ServerClient {
 struct Configuration {
     endpoint: String,
     username: String,
+    /// Signed in with the server's own Jellyfin API key (kept in the credential store, never
+    /// shown or synced to another device) instead of a password.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    api_key: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authenticated_account: Option<String>,
     visible: bool,
@@ -267,6 +271,8 @@ pub struct Status {
     refresh_after_login: bool,
     snapshot_stale: bool,
     warning: Option<String>,
+    /// Browsing with the server's Jellyfin API key rather than a password.
+    uses_server_key: bool,
 }
 
 #[derive(Serialize)]
@@ -491,14 +497,26 @@ impl Service {
         })
         .await
         .map_err(|_| format!("Could not read the {} password", protocol.label()))??;
-        let client = ServerClient::connect(
-            protocol,
-            &expected.endpoint,
-            &expected.username,
-            password,
-            &self.profile,
-        )
-        .await?;
+        let client = if expected.api_key {
+            let (jellyfin, _) = jellyfin_client::Client::connect_with_api_key(
+                &expected.endpoint,
+                &password,
+                Some(&expected.username),
+                &self.profile,
+                env!("CARGO_PKG_VERSION"),
+            )
+            .await?;
+            ServerClient::Jellyfin(jellyfin)
+        } else {
+            ServerClient::connect(
+                protocol,
+                &expected.endpoint,
+                &expected.username,
+                password,
+                &self.profile,
+            )
+            .await?
+        };
         if let ServerClient::Jellyfin(jellyfin) = &client {
             if expected.authenticated_account.as_deref() != Some(jellyfin.account_identity()) {
                 return Err("The Jellyfin account changed. Reconnect it in Settings.".into());
@@ -590,6 +608,7 @@ impl Service {
             return Err(format!("Enter a valid {} password", self.protocol.label()));
         }
         let mut config = Configuration {
+            api_key: false,
             endpoint: canonical_endpoint(endpoint)?,
             username: canonical_username(username)?,
             authenticated_account: None,
@@ -608,6 +627,51 @@ impl Service {
         if let ServerClient::Jellyfin(jellyfin) = &client {
             config.authenticated_account = Some(jellyfin.account_identity().to_owned());
         }
+        self.finish_connect(config, client, password).await
+    }
+
+    /// Browse a Jellyfin server with the API key the server already holds (the Lidarr/Jellyfin
+    /// connector's key). The key goes from the connector's credential to this connection's own
+    /// credential entry on this machine; it is never returned, logged or sent to a client.
+    /// `user` names the Jellyfin user whose library is browsed; the first administrator otherwise.
+    pub async fn connect_with_key(
+        self: &Arc<Self>,
+        endpoint: &str,
+        user: Option<&str>,
+        api_key: String,
+    ) -> Result<Status, String> {
+        if self.protocol != Protocol::Jellyfin {
+            return Err("Only a Jellyfin server can be used with an API key".into());
+        }
+        let _update = self.updates.lock().await;
+        let endpoint = canonical_endpoint(endpoint)?;
+        let (jellyfin, name) = jellyfin_client::Client::connect_with_api_key(
+            &endpoint,
+            &api_key,
+            user,
+            &self.profile,
+            env!("CARGO_PKG_VERSION"),
+        )
+        .await?;
+        let config = Configuration {
+            api_key: true,
+            endpoint,
+            username: name,
+            authenticated_account: Some(jellyfin.account_identity().to_owned()),
+            visible: true,
+            allow_fallback: false,
+        };
+        self.finish_connect(config, ServerClient::Jellyfin(jellyfin), api_key)
+            .await
+    }
+
+    async fn finish_connect(
+        self: &Arc<Self>,
+        mut config: Configuration,
+        client: ServerClient,
+        password: String,
+    ) -> Result<Status, String> {
+        let protocol = self.protocol;
         let account = config.account();
         let previous = self.configuration()?;
         if let Some(previous) = &previous {
@@ -667,6 +731,10 @@ impl Service {
     /// the system keyring. The password is never logged or shown.
     pub fn sync_export(&self) -> Option<crate::device_sync::connections::ConnItem> {
         let config = self.configuration().ok()??;
+        // The server's own API key never travels to another device.
+        if config.api_key {
+            return None;
+        }
         let password = self
             .secrets
             .get(
@@ -826,6 +894,7 @@ impl Service {
             refresh_after_login: false,
             snapshot_stale: false,
             warning: None,
+            uses_server_key: config.api_key,
         })
     }
 
@@ -1921,6 +1990,7 @@ mod tests {
             .await
             .unwrap();
             let config = Configuration {
+                api_key: false,
                 endpoint,
                 username: "listener".into(),
                 visible: true,
@@ -2067,6 +2137,7 @@ mod tests {
                 .unwrap(),
         );
         let config = Configuration {
+            api_key: false,
             endpoint: endpoint.clone(),
             username: "listener".into(),
             authenticated_account: None,
@@ -2464,6 +2535,23 @@ impl crate::ServerLibraryHost for MediaServers {
             let status = self
                 .service(provider)
                 .connect(endpoint, username, password)
+                .await?;
+            serde_json::to_value(status).map_err(|e| e.to_string())
+        })
+    }
+
+    fn connect_with_key<'a>(
+        &'a self,
+        provider: &'a str,
+        endpoint: &'a str,
+        user: Option<&'a str>,
+        api_key: String,
+    ) -> crate::BoxFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            let _write = self.store.try_library_write().map_err(|e| e.to_string())?;
+            let status = self
+                .service(provider)
+                .connect_with_key(endpoint, user, api_key)
                 .await?;
             serde_json::to_value(status).map_err(|e| e.to_string())
         })

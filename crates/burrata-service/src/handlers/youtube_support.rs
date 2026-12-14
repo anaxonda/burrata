@@ -52,7 +52,9 @@ pub(super) fn call<'a>(
                     .diagnose(url.as_deref())
                     .await
                     .map_err(CommandError::failed)?;
-                strip_host_paths(&mut value);
+                if !ctx.caller.shows_host_paths() {
+                    strip_host_paths(&mut value);
+                }
                 Ok(value)
             }
             "rollback_youtube_support" => {
@@ -63,7 +65,9 @@ pub(super) fn call<'a>(
                 }
                 let _guard = ctx.mutations.lock().await;
                 let mut status = host.rollback().await.map_err(CommandError::failed)?;
-                strip_host_paths(&mut status);
+                if !ctx.caller.shows_host_paths() {
+                    strip_host_paths(&mut status);
+                }
                 let _ = ctx.emit_event("youtube-support-changed", ());
                 Ok(status)
             }
@@ -83,7 +87,9 @@ pub(super) fn call<'a>(
                     .set_auto_update(enabled)
                     .await
                     .map_err(CommandError::failed)?;
-                strip_host_paths(&mut status);
+                if !ctx.caller.shows_host_paths() {
+                    strip_host_paths(&mut status);
+                }
                 let _ = ctx.emit_event("youtube-support-changed", ());
                 Ok(status)
             }

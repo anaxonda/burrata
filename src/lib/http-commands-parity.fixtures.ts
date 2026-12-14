@@ -278,6 +278,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   get_playback_waveform: { generation: 3, startSeconds: 0, durationSeconds: 30, binCount: 1200 },
   apply_selected_asset_analysis: { jobId: "j1", assetId: "a1", selection: { fields: ["bpm"], policies: { bpm: "fillMissing" } } },
   apply_selected_stream_analysis: { jobId: "j1", trackId: "youtube:x", selection: { fields: ["key"], policies: { key: "replace" } } },
+  record_playback: { sessionId: "web:1", provider: "youtube", track: { id: "t1", title: "T", artist: "A", provider: "youtube" } },
   record_radio_song_playback: { trackId: "radio_song:x", failed: true },
   resolve_radio_song: { track },
   youtube_support_update: { channel: "stable", operationId: "00000000-0000-0000-0000-000000000000" },

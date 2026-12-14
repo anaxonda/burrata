@@ -1,0 +1,67 @@
+//! Facts every `get_app_status` answer carries, on every host: which build is
+//! running and whether stopping it now would interrupt something.
+use burrata_store::storage::Store;
+use serde_json::{json, Value};
+
+/// Counts of downloads and analyses that are still queued or running.
+pub fn active_jobs(store: &Store) -> Result<(u64, u64), String> {
+    store.with_backup_connection(|connection| {
+        let downloads = connection
+            .query_row(
+                "SELECT COUNT(*) FROM download_jobs WHERE state NOT IN ('completed','failed','interrupted','cancelled')",
+                [],
+                |row| row.get::<_, u64>(0),
+            )
+            .map_err(|error| error.to_string())?;
+        let analyses = connection
+            .query_row(
+                "SELECT COUNT(DISTINCT asset_id) FROM asset_analyses WHERE status IN ('queued','running')",
+                [],
+                |row| row.get::<_, u64>(0),
+            )
+            .map_err(|error| error.to_string())?;
+        Ok((downloads, analyses))
+    })
+}
+
+/// True while something is playing or loading, or a download or analysis is still running.
+pub fn is_busy(playback_status: &str, downloads: u64, analyses: u64) -> bool {
+    matches!(playback_status, "playing" | "resolving" | "buffering")
+        || downloads > 0
+        || analyses > 0
+}
+
+/// Adds `version`, `commit` (the build id; `unknown` when the build had none) and `busy`.
+pub fn add_build_and_busy(status: &mut Value, version: &str, commit: &str, busy: bool) {
+    if let Some(object) = status.as_object_mut() {
+        object.insert("version".into(), json!(version));
+        object.insert("commit".into(), json!(commit));
+        object.insert("busy".into(), json!(busy));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playing_and_loading_and_running_jobs_make_the_app_busy() {
+        assert!(is_busy("playing", 0, 0));
+        assert!(is_busy("buffering", 0, 0));
+        assert!(is_busy("resolving", 0, 0));
+        assert!(is_busy("idle", 1, 0));
+        assert!(is_busy("paused", 0, 2));
+        assert!(!is_busy("idle", 0, 0));
+        assert!(!is_busy("paused", 0, 0));
+        assert!(!is_busy("failed", 0, 0));
+    }
+
+    #[test]
+    fn status_carries_version_commit_and_busy() {
+        let mut status = json!({"running": true});
+        add_build_and_busy(&mut status, "0.1.67", "abc123def456", false);
+        assert_eq!(status["version"], "0.1.67");
+        assert_eq!(status["commit"], "abc123def456");
+        assert_eq!(status["busy"], false);
+    }
+}

@@ -521,4 +521,154 @@ mod relay {
         daemon.shutdown().await;
         mock.abort();
     }
+
+    const SERVER_KEY: &str = "0123456789abcdef0123456789abcdef";
+
+    /// A Jellyfin that only answers a request carrying its API key, with two users.
+    fn keyed_jellyfin() -> Router {
+        fn keyed(headers: &HeaderMap) -> bool {
+            headers
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains(&format!("Token=\"{SERVER_KEY}\"")))
+        }
+        Router::new()
+            .route(
+                "/Users",
+                get(|headers: HeaderMap| async move {
+                    if !keyed(&headers) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    Json(json!([
+                        {"Id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Name": "kid", "Policy": {"IsAdministrator": false}},
+                        {"Id": USER_ID, "Name": "boss", "Policy": {"IsAdministrator": true}},
+                    ]))
+                    .into_response()
+                }),
+            )
+            .route(
+                "/System/Info/Public",
+                get(|| async { Json(json!({"Id": SERVER_ID})) }),
+            )
+            .route(
+                "/Items",
+                get(
+                    |headers: HeaderMap, Query(query): Query<HashMap<String, String>>| async move {
+                        if !keyed(&headers) {
+                            return StatusCode::UNAUTHORIZED.into_response();
+                        }
+                        // The library of the user the connection chose.
+                        let items = if query["startIndex"] == "0" && query["userId"] == USER_ID {
+                            vec![song()]
+                        } else {
+                            vec![]
+                        };
+                        Json(json!({"Items": items, "TotalRecordCount": items.len()}))
+                            .into_response()
+                    },
+                ),
+            )
+    }
+
+    /// The server holds a Jellyfin API key: connect_jellyfin with useConfiguredApiKey reads the
+    /// library as the first administrator, names that user, never exposes the key, and the status
+    /// says a key is available before it is used.
+    #[tokio::test]
+    async fn a_jellyfin_library_connects_with_the_servers_own_api_key() {
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", upstream.local_addr().unwrap());
+        let mock = tokio::spawn(async move { axum::serve(upstream, keyed_jellyfin()).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = DaemonConfig::new(dir.path().join("data"));
+        config.use_memory_credentials();
+        config.start_playback = false;
+        let daemon = start(config).await.unwrap();
+        daemon
+            .service
+            .ctx
+            .store
+            .set_json_preference(
+                PERMISSIONS_KEY,
+                &json!({"read":true,"control":true,"manage":true}),
+            )
+            .unwrap();
+        let base = format!("http://{}", daemon.addr);
+        let client = reqwest::Client::new();
+        let call = |name: &str, arguments: Value| {
+            let (client, base, token) = (client.clone(), base.clone(), daemon.tokens.full.clone());
+            let name = name.to_owned();
+            async move {
+                client
+                    .post(format!("{base}/v1/call"))
+                    .bearer_auth(token)
+                    .json(&json!({"name": name, "arguments": arguments}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // No key saved yet: the status says so, and the key path is refused.
+        let body = call("get_jellyfin_status", json!({})).await;
+        assert_eq!(body["structuredContent"]["result"]["serverKeyAvailable"], false, "{body}");
+        let refused = call(
+            "connect_jellyfin",
+            json!({"endpoint": endpoint, "useConfiguredApiKey": true}),
+        )
+        .await;
+        assert_eq!(refused["isError"], true, "{refused}");
+
+        // Save the connector's key, as `--secrets-file` or the Connections page does.
+        daemon
+            .service
+            .ctx
+            .connections
+            .set_credential("jellyfin_notify", SERVER_KEY, true)
+            .unwrap();
+        let body = call("get_jellyfin_status", json!({})).await;
+        assert_eq!(body["structuredContent"]["result"]["serverKeyAvailable"], true, "{body}");
+        assert!(!body.to_string().contains(SERVER_KEY));
+
+        // A password sent together with the key flag is refused.
+        let mixed = call(
+            "connect_jellyfin",
+            json!({"endpoint": endpoint, "useConfiguredApiKey": true, "username": "me", "password": PASSWORD}),
+        )
+        .await;
+        assert_eq!(mixed["isError"], true, "{mixed}");
+
+        let connected = call(
+            "connect_jellyfin",
+            json!({"endpoint": endpoint, "useConfiguredApiKey": true}),
+        )
+        .await;
+        assert_ne!(connected["isError"], json!(true), "{connected}");
+        let status = &connected["structuredContent"]["result"];
+        assert_eq!(status["username"], "boss", "the first administrator is the default: {status}");
+        assert_eq!(status["usesServerKey"], true);
+        assert_eq!(status["endpoint"], endpoint);
+        let refreshed = call("refresh_jellyfin", json!({})).await;
+        assert_eq!(refreshed["structuredContent"]["result"]["trackCount"], 1, "{refreshed}");
+        assert!(!refreshed.to_string().contains(SERVER_KEY));
+
+        // The named user is honoured: "kid" has no library on the fake server.
+        let kid = call(
+            "connect_jellyfin",
+            json!({"endpoint": endpoint, "useConfiguredApiKey": true, "user": "kid"}),
+        )
+        .await;
+        assert_eq!(kid["structuredContent"]["result"]["username"], "kid", "{kid}");
+        let missing = call(
+            "connect_jellyfin",
+            json!({"endpoint": endpoint, "useConfiguredApiKey": true, "user": "nobody"}),
+        )
+        .await;
+        assert_eq!(missing["isError"], true, "{missing}");
+        assert!(!missing.to_string().contains(SERVER_KEY));
+        daemon.shutdown().await;
+        mock.abort();
+    }
 }

@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DOC = ROOT / "docs/one-path.md"
 BEGIN, END = "<!-- one-path-summary:begin -->", "<!-- one-path-summary:end -->"
-SHARED_CALLS = ("service_tool(", "service_typed(", "service_field(", "service_all_items(", "shared_tool(", "shared_stations(", "shared_tool::<", "burrata_service::", "run_service_tool(", ".party(", "service_ctx()", "service_ctx_local()")
+SHARED_CALLS = ("service_tool(", "service_typed(", "service_field(", "service_all_items(", "shared_tool(", "shared_stations(", "shared_tool::<", "burrata_service::", "run_service_tool(", ".party(", "app_side_tool(", "service_ctx()", "service_ctx_local()")
 
 
 def rows(text):

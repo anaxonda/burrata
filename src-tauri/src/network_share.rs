@@ -661,10 +661,15 @@ pub(crate) async fn tool(
 }
 
 #[tauri::command]
-pub async fn get_network_share(
-    share: tauri::State<'_, Arc<NetworkShare>>,
-) -> Result<Value, String> {
-    Ok(share.status().await)
+pub async fn get_network_share() -> Result<Value, String> {
+    app_side_tool("get_network_share", serde_json::json!({})).await
+}
+
+/// The registry tool as the desktop runs it (the share server is app-owned state).
+async fn app_side_tool(name: &str, arguments: Value) -> Result<Value, String> {
+    tool(name, arguments)
+        .await
+        .map_err(|error| burrata_service::CommandError::from(error).message)
 }
 
 #[tauri::command]
@@ -682,12 +687,15 @@ pub async fn set_network_share(
 
 #[tauri::command]
 pub async fn create_share_invite(
-    share: tauri::State<'_, Arc<NetworkShare>>,
     role: String,
     ttl_seconds: Option<u64>,
     network_wide: Option<bool>,
 ) -> Result<Value, String> {
-    share.invite(&role, ttl_seconds, network_wide).await
+    app_side_tool(
+        "create_share_invite",
+        serde_json::json!({"role": role, "ttlSeconds": ttl_seconds, "networkWide": network_wide}),
+    )
+    .await
 }
 
 #[tauri::command]

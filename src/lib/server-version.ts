@@ -28,7 +28,11 @@ export type VersionCheck =
   | { level: "warning"; message: string }
   | { level: "error"; message: string };
 
-export const WEB_CLIENT: ClientInfo = { appVersion: pkg.version, buildId: "unknown", contractVersion: CONTRACT_VERSION };
+/** Injected by vite.config.ts (the daemon's own build id); "unknown" where the build did not define it. */
+declare const __BURRATA_BUILD_ID__: string | undefined;
+const BUILD_ID = typeof __BURRATA_BUILD_ID__ === "string" && __BURRATA_BUILD_ID__ ? __BURRATA_BUILD_ID__ : "unknown";
+
+export const WEB_CLIENT: ClientInfo = { appVersion: pkg.version, buildId: BUILD_ID, contractVersion: CONTRACT_VERSION };
 
 export function clientHeaderValue(client: ClientInfo = WEB_CLIENT): string {
   return `app=${client.appVersion}; build=${client.buildId}; contract=${client.contractVersion}`;

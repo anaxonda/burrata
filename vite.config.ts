@@ -1,9 +1,22 @@
+import { execFileSync } from "node:child_process";
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 const runtimeEnv = (globalThis as typeof globalThis & {
   process?: { env?: Record<string, string | undefined> };
 }).process?.env;
+// The same build id the daemon reports (BURRATA_BUILD_ID, GITHUB_SHA or the git commit, 12 characters),
+// so a web client and the server it talks to can tell whether they are the same build.
+const buildId = (() => {
+  const fromEnv = [runtimeEnv?.BURRATA_BUILD_ID, runtimeEnv?.GITHUB_SHA].find((value) => value && value.trim());
+  if (fromEnv) return fromEnv.trim().slice(0, 12);
+  try {
+    return execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || "unknown";
+  } catch {
+    return "unknown";
+  }
+})();
 export default defineConfig({
+  define: { __BURRATA_BUILD_ID__: JSON.stringify(buildId) },
   plugins: [svelte()],
   test: { include: ["src/**/*.test.ts"] },
   cacheDir: runtimeEnv?.BURRATA_VITE_CACHE_DIR ?? ".cache/vite",
