@@ -143,6 +143,10 @@ export const PARITY_EXACT_TOOLS = [
   "get_library_track_membership",
   "get_loudness_analysis_status",
   "get_managed_provider_session_status",
+  "start_managed_provider_login",
+  "confirm_managed_provider_account",
+  "start_managed_provider_background",
+  "stop_managed_provider_session",
   "get_managed_slskd_download_settings",
   "get_playback_diagnostics_status",
   "get_playlist_enrichment_status",
@@ -435,10 +439,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported": [
     "get_browser_status", "playlist_watcher_running",
-  ],
-  "opens a provider sign-in window on the machine running Burrata": [
-    "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
-    "stop_managed_provider_session",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

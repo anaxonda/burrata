@@ -48,7 +48,19 @@
     for (const provider of ["spotify", "youtube"] as const) void refresh(provider);
     void refreshManaged();
   });
-  onDestroy(() => { if (handoffTimer) clearTimeout(handoffTimer); });
+  onDestroy(() => { if (handoffTimer) clearTimeout(handoffTimer); stopWatching(); });
+  // A host-owned sign-in window (Android) finishes on its own: check the account until it does.
+  let watchTimer: ReturnType<typeof setInterval> | null = null;
+  function stopWatching() { if (watchTimer) clearInterval(watchTimer); watchTimer = null; }
+  function watchSignIn(provider: Provider) {
+    stopWatching();
+    const until = Date.now() + 5 * 60_000;
+    watchTimer = setInterval(async () => {
+      await refresh(provider);
+      await refreshManaged();
+      if (accounts[provider]?.connected || Date.now() > until) stopWatching();
+    }, 3000);
+  }
 
   async function refreshManaged() {
     try { setManaged(await call<ManagedSession>("get_managed_provider_session_status")); }
@@ -69,6 +81,7 @@
     try {
       const session = await call<ManagedSession>(command, provider ? { provider } : {});
       setManaged(session);
+      if (command === "start_managed_provider_login" && provider && session.transport === "rust-http") watchSignIn(provider);
       if (command === "stop_managed_provider_session") onChanged?.();
       if (command === "start_managed_provider_background" && session.transport === "native-webview-http") {
         await Promise.all([refresh("spotify"), refresh("youtube")]);
@@ -104,6 +117,7 @@
       const account = await call<Account>("connect_remote_playlist_provider", { provider });
       setAccount(account);
       if (!account.connected) message[provider] = connectionMessage(provider, account.error || "");
+      if (!account.connected && account.error === "Signing in…") watchSignIn(provider);
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       if (detail === companionDisconnected) {
