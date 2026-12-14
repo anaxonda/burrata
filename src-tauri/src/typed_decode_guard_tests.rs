@@ -124,7 +124,11 @@ fn cases() -> Vec<Case> {
         ),
         case!("list_favorite_track_ids", json!({}), Vec<String>),
         case!("detect_playing_track_segment" => DetectionResourceView),
-        case!("list_collections", json!({}), Vec<Collection>),
+        case!(
+            "list_collections",
+            json!({}),
+            Vec<crate::storage::device_sync::PlaylistCollectionView>
+        ),
         case!(
             "delete_collection",
             json!({"collectionId":"c1"}),
