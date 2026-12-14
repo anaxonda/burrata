@@ -207,6 +207,22 @@ export class HttpTransport implements Transport {
       case "cache_artwork":
         // There is no artwork folder in a page: the URL itself is the key `assetUrl` loads.
         return { handled: true, value: String(args.url ?? "") };
+      case "cache_asset_artwork": {
+        // A page has no artwork folder: the daemon serves a local file's embedded art (or a folder image beside a granted-folder
+        // file) under the key `asset:<id>:<hash>`. Probe it once so a track without art answers null, not a broken image.
+        const assetId = String(args.assetId ?? "");
+        if (!assetId) return { handled: true, value: null };
+        const asset = await this.call<{ id?: string; hash?: string } | null>("get_asset_by_id", { assetId });
+        if (!asset?.hash) return { handled: true, value: null };
+        const key = `asset:${assetId}:${asset.hash}`;
+        try {
+          const response = await this.fetchImpl(this.assetUrl(key), { credentials: "same-origin" });
+          await response.body?.cancel?.().catch(() => undefined);
+          return { handled: true, value: response.ok ? key : null };
+        } catch {
+          return { handled: true, value: null };
+        }
+      }
       case "export_current_track_lyrics_text": {
         const text = String(args.text ?? "");
         if (!text.trim() || text.length > 131072 || text.includes("\0")) throw new WebCallError("Lyrics text is empty or too large", "INVALID_ARGUMENT");

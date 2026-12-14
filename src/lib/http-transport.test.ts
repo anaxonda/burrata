@@ -315,6 +315,16 @@ describe("HttpTransport web parity commands", () => {
     ]);
   });
 
+  it("answers cache_asset_artwork with the daemon artwork key only when the route has art", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/v1/call")) return reply(envelope({ id: "a1", hash: "h9" }));
+      return new Response("img", { status: String(url).includes("asset%3Aa1") ? 200 : 404 });
+    });
+    const http = new HttpTransport({ fetch: fetchMock as never });
+    expect(await http.call("cache_asset_artwork", { assetId: "a1" })).toBe("asset:a1:h9");
+    expect(await http.call("cache_asset_artwork", { assetId: "a2" })).toBeNull();
+  });
+
   it("answers cache_artwork with the URL itself and no request", async () => {
     const fetchMock = vi.fn();
     const http = new HttpTransport({ fetch: fetchMock });
