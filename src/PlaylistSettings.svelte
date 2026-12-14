@@ -110,7 +110,7 @@
   </div>
   <form onsubmit={event => { event.preventDefault(); void createAndAssign(); }}>
     <input bind:value={newName} maxlength="120" placeholder="New playlist name" aria-label="New playlist name" disabled={saving} />
-    <button type="submit" disabled={saving || !newName.trim()}>Create playlist</button>
+    <button type="submit" class="primary" disabled={saving || !newName.trim()}>Create playlist</button>
   </form>
     {/if}
   </details>

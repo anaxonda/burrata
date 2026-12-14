@@ -59,7 +59,7 @@
   {#if canTypePath}
     <form onsubmit={(event) => { event.preventDefault(); void addTyped(); }}>
       <input aria-label="Music folder path" placeholder="/path/to/music" bind:value={typedPath} />
-      <button type="submit" disabled={busy || !typedPath.trim()}>Add</button>
+      <button type="submit" class="primary" disabled={busy || !typedPath.trim()}>Add</button>
     </form>
   {/if}
   {#if error}<p role="alert" class="music-folders-error">{error}</p>{/if}

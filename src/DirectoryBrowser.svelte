@@ -36,7 +36,7 @@
     onInfo?: (track: Track) => void | Promise<void>; onContext?: (track: Track, event: MouseEvent) => void;
     onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
     /** Phone folder menu: play every audio file in the open folder, optionally shuffled. */
-    onPlayAll?: (tracks: Track[], shuffle: boolean) => void;
+    onPlayAll?: (tracks: Track[], shuffle: boolean, view?: PlayFolderView) => void;
     onQueueAll?: (tracks: Track[]) => void;
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean;
   } = $props();
@@ -466,6 +466,16 @@
     return `Scanning files: ${done}${total} checked · ${job.indexed.toLocaleString()} indexed · ${job.failed.toLocaleString()} failed`;
   }
 
+  type PlayFolderView = { view: "folder"; startTrackId: string; [key: string]: unknown };
+  /** The folder as the host lists it (same arguments as the page request), so Play all queues every file, not just the loaded pages. */
+  function folderPlayView(): PlayFolderView {
+    return {
+      view: "folder", startTrackId: "", rootId: selectedRootId, relativePath: selectedRelativePath,
+      query: boundedQueryText(), sortField, sortDirection,
+      ...(durationValue(durationMinimum) === undefined ? {} : { durationMin: durationValue(durationMinimum) }),
+      ...(durationValue(durationMaximum) === undefined ? {} : { durationMax: durationValue(durationMaximum) }),
+    };
+  }
   function playOccurrence(track: Track, _list: Track[], index: number) {
     const occurrence = indexedOccurrences[index];
     if (occurrence) onPlayFile(occurrence.file, occurrence.track);
@@ -531,8 +541,8 @@
         {#if folderMenuOpen}
           <PhoneSheet label="Folder actions" title="Folder actions" onClose={() => folderMenuOpen = false}>
             <div class="sheet-group">
-            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false))}>Play all</button>
-            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true))}>Shuffle</button>
+            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, false, folderPlayView()))}>Play all</button>
+            <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onPlayAll?.(folderTracks, true, folderPlayView()))}>Shuffle</button>
             <button type="button" class="sheet-row" disabled={!folderTracks.length || rootsLevel} onclick={() => menuAction(() => onQueueAll?.(folderTracks))}>Add to queue</button>
             {#if supports("start_directory_browser_scan")}<button type="button" class="sheet-row" disabled={rootsLevel || scan?.state === "running" || loadingPage} onclick={() => menuAction(() => void startScan())}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>{/if}
             <button type="button" class="sheet-row" disabled={rootsLevel} onclick={() => menuAction(() => { phoneToolsOpen = !phoneToolsOpen; })}>{phoneToolsOpen ? "Hide filter and sort" : "Filter and sort…"}</button>
@@ -583,7 +593,7 @@
   {#if phone}{@render phoneBar()}{/if}
   {#if phone && pathFormOpen && canAddByPath}<form class="directory-add-path phone-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot().then(() => { if (!error) pathFormOpen = false; }); }}>
     <input aria-label="Folder path on this device" placeholder="/storage/emulated/0/Music" bind:value={typedPath} />
-    <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+    <button type="submit" class="primary" disabled={rootBusy || !typedPath.trim()}>Add</button>
   </form>{/if}
   {#if selectedRoot && !phone}<div class="directory-toolbar">
     {#if isPhone() && roots.length > 1}
@@ -604,7 +614,7 @@
     {#if canPickFolder}<button type="button" disabled={rootBusy} onclick={() => void chooseRoot()}>Add folder…</button>{/if}
     {#if canAddByPath}<details class="directory-add-path-details"><summary>Add by path</summary><form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
       <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
-      <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add</button>
+      <button type="submit" class="primary" disabled={rootBusy || !typedPath.trim()}>Add</button>
     </form></details>{/if}
     {#if supports("start_directory_browser_scan")}
       <button type="button" disabled={scan?.state === "running" || loadingPage} onclick={() => void startScan()}>{scan?.state === "running" ? "Scanning…" : "Scan folder"}</button>
@@ -642,7 +652,7 @@
     {#if canAddByPath}
       <form class="directory-add-path" onsubmit={(event) => { event.preventDefault(); void addTypedRoot(); }}>
         <input aria-label="Folder path on this device" placeholder="/path/to/music" bind:value={typedPath} />
-        <button type="submit" disabled={rootBusy || !typedPath.trim()}>Add folder</button>
+        <button type="submit" class="primary" disabled={rootBusy || !typedPath.trim()}>Add folder</button>
       </form>
     {/if}
     {#if !canPickFolder && !canAddByPath}

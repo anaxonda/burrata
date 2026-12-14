@@ -76,7 +76,7 @@
       <button type="button" disabled={Boolean(busy)} onclick={() => {
         endpoint = status!.endpoint ?? ""; username = status!.username ?? ""; editing = true;
       }}>Edit connection</button>
-      <button type="button" disabled={Boolean(busy)} onclick={() => void run("Disconnecting…", `disconnect_${provider}`)}>Disconnect</button>
+      <button type="button" class="danger" disabled={Boolean(busy)} onclick={() => void run("Disconnecting…", `disconnect_${provider}`)}>Disconnect</button>
     </div>
     {#if status.trackCount > 0}<p>{status.trackCount.toLocaleString()} tracks in the {providerName} catalog</p>{/if}
   {:else}

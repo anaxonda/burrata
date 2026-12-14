@@ -540,7 +540,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         // Which granted-folder files are gone is checked off the database lock, in the background.
         let check = store.clone();
         std::thread::spawn(move || {
-            burrata_service::saf_library::refresh_availability(&check);
+            // The host can still be coming up right after launch (a folder opened too early reads as missing), so a
+            // file reported missing is checked again a few times before it is left flagged.
+            for wait in [0u64, 3, 10, 30] {
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+                if burrata_service::saf_library::refresh_availability(&check) == 0 {
+                    break;
+                }
+            }
         });
     }
     if let Some(exporter) = &config.storage_exporter {
@@ -814,6 +821,16 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             )),
         ),
     ));
+    // The sort-order projection is built from the library in batches. The app has its own worker; the
+    // daemon runs this one (once shortly after start, then whenever a listing finds a sort pending).
+    let sort_backfill = burrata_service::StoreSortBackfill::new(store.clone(), events.clone());
+    {
+        let backfill = sort_backfill.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            burrata_service::LibraryBackfillHost::request_sort_availability(backfill.as_ref());
+        });
+    }
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -856,7 +873,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         playback_frontend,
         local_guard: None,
         server_library,
-        library_backfill: None,
+        library_backfill: Some(sort_backfill.clone()),
         source_slices: Some(match config.source_slice_host.clone() {
             Some(host) => host,
             None => slice_host.clone(),

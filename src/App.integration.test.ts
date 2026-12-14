@@ -3151,6 +3151,32 @@ describe("saved recording navigation", () => {
     expect(plays.disabled).toBe(false);
   });
 
+  it.each([false, true])("starts a library row by sending the view for the host to expand, never the rows (phone = %s)", async phone => {
+    mocks.webPhone = phone;
+    const rows: Track[] = [
+      { ...savedTrack, id: "view-a", title: "View song A" },
+      { ...savedTrack, id: "view-b", title: "View song B" },
+      { ...savedTrack, id: "view-c", title: "View song C" },
+    ];
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_tracks_page" && args?.view === "library") {
+        return { tracks: rows, total: 2500, offset: Number(args.offset ?? 0), limit: Number(args.limit ?? 200), sortAvailabilityPending: false, sortAvailability: null };
+      }
+      return original(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Play View song B"]')!.click();
+    await settle();
+    const play = mocks.call.mock.calls.find(([command, args]) => command === "playback_command" && (args as { command?: { action?: string } })?.command?.action === "play");
+    const command = (play?.[1] as { command: { tracks: Track[]; fromView?: Record<string, unknown> } }).command;
+    expect(command.fromView).toMatchObject({ view: "library", startTrackId: "view-b" });
+    expect(command.tracks).toHaveLength(1);
+    mocks.webPhone = false;
+  });
+
   it("holds the prior App rows while BPM sort is pending, then refetches and replaces them after readiness", async () => {
     const priorRows: Track[] = [
       { ...savedTrack, id: "prior-a", title: "Needle prior A" },
@@ -9555,7 +9581,7 @@ describe("native playback frontend", () => {
     document.querySelector<HTMLButtonElement>(`[aria-label="Play ${track.title}"]`)!.click(); await settle();
     expect(mocks.call).not.toHaveBeenCalledWith("resolve_portable_playback_candidate", expect.anything());
     const playCall = mocks.call.mock.calls.find(([command, args]) => command === "playback_command" && (args as { command?: { action?: string } })?.command?.action === "play");
-    expect(playCall?.[1]).toMatchObject({ command: { tracks: [track, secondTrack], candidate: undefined } });
+    expect(playCall?.[1]).toMatchObject({ command: { tracks: [track], fromView: { view: "library", startTrackId: track.id }, candidate: undefined } });
   });
 
   it("does not select a native queue occurrence with an outdated portable binding", async () => {
@@ -9566,7 +9592,7 @@ describe("native playback frontend", () => {
     mountNative(makeNativeSnapshot({ queue: [stale, secondTrack], queueEntryIds: ["first", "second"], currentIndex: 0 }));
     await settle();
     document.querySelector<HTMLButtonElement>(`[aria-label="Play ${track.title}"]`)!.click(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action: "play", tracks: [track, secondTrack], candidate: undefined }) });
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action: "play", tracks: [track], fromView: expect.objectContaining({ view: "library", startTrackId: track.id }), candidate: undefined }) });
     expect(mocks.call).not.toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({ action: "select" }) });
   });
 
@@ -12014,7 +12040,7 @@ describe("native playback frontend", () => {
     [...document.querySelectorAll(".shared-track-list > li")].find(row=>row.textContent?.includes(changedTrack.title))!
       .dispatchEvent(new MouseEvent("click",{bubbles:true}));
     await settle();
-    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:expect.objectContaining({action:"play",tracks:[savedTrack,changedTrack],index:1,candidate:undefined,position:0})});
+    expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:expect.objectContaining({action:"play",tracks:[changedTrack],index:0,fromView:expect.objectContaining({view:"library",startTrackId:changedTrack.id}),candidate:undefined,position:0})});
   });
 
   it.each(["<Untitled Chapter 1>", "Opening song", "Introduction and tribute"])("handles a native source chapter titled %s", async (title) => {

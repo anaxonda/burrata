@@ -58,7 +58,7 @@
         <div class="file-actions">
           {#if onLocate}<button type="button" onclick={() => onLocate?.(asset.id)}>Locate</button>{/if}
           {#if onRedownload}<button type="button" onclick={onRedownload}>Re-download</button>{/if}
-          {#if onRemoveRecord}<button type="button" onclick={() => onRemoveRecord?.(asset.id)}>Remove record</button>{/if}
+          {#if onRemoveRecord}<button type="button" class="danger" onclick={() => onRemoveRecord?.(asset.id)}>Remove record</button>{/if}
         </div>
       </article>
     {/each}

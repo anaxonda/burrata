@@ -257,3 +257,6 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
 ## retry_download_import (manage, dryRun)
 
 `retry_download_import {jobId|operationId, dryRun?}` re-runs the library handoff (Lidarr add-album and scan, then Jellyfin refresh) for a finished download whose import failed or never ran, without downloading again. Idempotent (an imported download is reported, not repeated), refused while a handoff runs. CLI: `burrata downloads retry-import ID [--dry-run]`. `download_jobs` rows now carry `import` (`imported`, `failed` with message, `running`, `pending`); the Downloads list shows "Retry import" on a failed row or group. Gap: the handoff result is still only an event; the retry call returns it.
+
+- `playback_command` play accepts `fromView` (list-page arguments plus `startTrackId`) instead of `tracks`: the host expands the full queue from its own store (desktop, daemon HTTP and phone share `burrata_service::play_view`). Not yet a standalone MCP/CLI tool (`play_from_view`); agents and the CLI still send `tracks`. Sorts whose availability is still pending fail with a retryable message.
+- `cache_asset_artwork` is answered in the browser adapter by probing the daemon asset route; the automation endpoint still has no click/scroll tools for UI checks.

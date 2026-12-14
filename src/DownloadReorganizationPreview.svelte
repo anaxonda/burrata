@@ -136,7 +136,7 @@
       <button type="button" onclick={() => { confirmUndo = true; page = 0; }} disabled={busy || running}>Undo last organize ({plan.undoRows.length})</button>
     {/if}
     {#if confirmUndo}
-      <button type="button" onclick={() => void apply(true)} disabled={busy || running}>Confirm undo</button>
+      <button type="button" class="primary" onclick={() => void apply(true)} disabled={busy || running}>Confirm undo</button>
       <button type="button" onclick={() => { confirmUndo = false; page = 0; }}>Keep organized files</button>
     {/if}
   </div>

@@ -65,7 +65,7 @@
     {#if adding}<p>Pick a playlist for this song, or make a new one.</p>{/if}
     <form onsubmit={(e) => { e.preventDefault(); void create(); }}>
       <input placeholder="New playlist name" bind:value={name} aria-label="New playlist name" />
-      <button type="submit" data-testid="guest-playlist-create">Create</button>
+      <button type="submit" class="primary" data-testid="guest-playlist-create">Create</button>
     </form>
     <ul>
       {#each lists as list (list.id)}

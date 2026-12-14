@@ -116,6 +116,14 @@ describe("NativePlaybackBridge", () => {
     expect(invoke).toHaveBeenLastCalledWith("playback_command",{command:{action:"seek",position:5}});
   });
 
+  it("desktop sends a long list as its view, never the rows (shared with the daemon path)", async () => {
+    const invoke = vi.fn(async <T>() => undefined as T);
+    const bridge = new NativePlaybackBridge(invoke as unknown as ConstructorParameters<typeof NativePlaybackBridge>[0],vi.fn() as unknown as ConstructorParameters<typeof NativePlaybackBridge>[1]);
+    const fromView = {view:"library",sortField:"title",direction:"asc",query:"",startTrackId:"t9"};
+    await bridge.command({action:"play",tracks:[{id:"t9"} as never],index:0,fromView});
+    expect(invoke).toHaveBeenLastCalledWith("playback_command",{command:{action:"play",tracks:[{id:"t9"}],index:0,fromView}});
+  });
+
   it("subscribes before fetching and keeps a newer event over the initial response", async () => {
     const handlers = new Map<string,(event:{payload:unknown})=>void>();
     const invoke = vi.fn(async <T>(command:string) => {

@@ -401,3 +401,177 @@ pub trait SourceSliceHost: Send + Sync {
         output: &'a std::path::Path,
     ) -> BoxFuture<'a, Result<f64, String>>;
 }
+
+/// The sort-availability backfill for a host without the app's own worker (the embedded phone daemon,
+/// headless servers): runs batches on the store until none is left, and tells listeners how far it is.
+pub struct StoreSortBackfill {
+    inner: std::sync::Arc<SortBackfillInner>,
+}
+
+struct SortBackfillInner {
+    store: std::sync::Arc<burrata_store::storage::Store>,
+    events: std::sync::Arc<dyn burrata_core::event_sink::EventSink>,
+    running: std::sync::atomic::AtomicBool,
+    requested: std::sync::atomic::AtomicBool,
+}
+
+impl SortBackfillInner {
+    async fn run_to_completion(&self) -> Result<usize, String> {
+        use std::sync::atomic::Ordering;
+        let mut done = 0usize;
+        let mut last_event = std::time::Instant::now();
+        loop {
+            self.requested.store(false, Ordering::SeqCst);
+            let store = self.store.clone();
+            let updated =
+                tokio::task::spawn_blocking(move || store.backfill_sort_availability_batch(250))
+                    .await
+                    .map_err(|error| error.to_string())??;
+            done += updated;
+            if updated == 0 && !self.requested.load(Ordering::SeqCst) {
+                break;
+            }
+            if last_event.elapsed() >= std::time::Duration::from_secs(2) {
+                last_event = std::time::Instant::now();
+                burrata_core::event_sink::emit(
+                    self.events.as_ref(),
+                    "sort-availability-updated",
+                    &serde_json::json!({"status": "working", "done": done}),
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        burrata_core::event_sink::emit(
+            self.events.as_ref(),
+            "sort-availability-updated",
+            &serde_json::json!({"status": "ready", "done": done}),
+        );
+        Ok(done)
+    }
+}
+
+impl StoreSortBackfill {
+    pub fn new(
+        store: std::sync::Arc<burrata_store::storage::Store>,
+        events: std::sync::Arc<dyn burrata_core::event_sink::EventSink>,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            inner: std::sync::Arc::new(SortBackfillInner {
+                store,
+                events,
+                running: std::sync::atomic::AtomicBool::new(false),
+                requested: std::sync::atomic::AtomicBool::new(false),
+            }),
+        })
+    }
+
+    /// Runs the backfill to the end on the caller's task (also what the tests drive); returns the
+    /// number of rows it prepared.
+    pub async fn run_to_completion(&self) -> Result<usize, String> {
+        self.inner.run_to_completion().await
+    }
+}
+
+impl LibraryBackfillHost for StoreSortBackfill {
+    fn request_sort_availability(&self) {
+        use std::sync::atomic::Ordering;
+        self.inner.requested.store(true, Ordering::SeqCst);
+        if self.inner.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            if let Err(error) = inner.run_to_completion().await {
+                eprintln!("sort availability backfill failed: {error}");
+            }
+            inner.running.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+#[cfg(test)]
+mod sort_backfill_tests {
+    use super::*;
+    use burrata_core::models::{LocalAsset, Track};
+
+    #[tokio::test]
+    async fn a_stale_projection_is_prepared_by_the_host_backfill_and_the_title_sort_becomes_ready()
+    {
+        let dir = std::env::temp_dir().join(format!("burrata-backfill-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = std::sync::Arc::new(
+            burrata_store::storage::Store::open(
+                &dir.join("library.sqlite"),
+                std::sync::Arc::new(burrata_store::hooks::NoopStoreHooks),
+            )
+            .unwrap(),
+        );
+        for n in 0..30 {
+            let track = Track {
+                id: format!("local:t{n:02}"),
+                provider: "local".into(),
+                provider_id: format!("t{n:02}"),
+                artist: "Artist".into(),
+                title: format!("Song {n:02}"),
+                ..Track::default()
+            };
+            let saved = store.save_track(&track).unwrap();
+            let path = dir.join(format!("t{n:02}.flac"));
+            std::fs::write(&path, b"x").unwrap();
+            store
+                .save_asset(&LocalAsset {
+                    id: format!("asset-{n:02}"),
+                    recording_id: saved.id.clone(),
+                    path: path.to_string_lossy().into_owned(),
+                    hash: format!("hash-{n:02}"),
+                    source_codec: "flac".into(),
+                    final_codec: "flac".into(),
+                    source_bitrate: None,
+                    final_bitrate: None,
+                    sample_rate: Some(48_000),
+                    channels: Some(2),
+                    bit_depth: Some(16),
+                    duration_seconds: Some(180.0),
+                    size_bytes: Some(1),
+                    bitrate_origin: None,
+                    processing: "managed copy".into(),
+                    track: saved,
+                })
+                .unwrap();
+        }
+        let page = |store: &burrata_store::storage::Store| {
+            store
+                .list_tracks_page_filtered(
+                    "library",
+                    None,
+                    10,
+                    0,
+                    None,
+                    Some("title"),
+                    Some("asc"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap()
+        };
+        let events: std::sync::Arc<dyn burrata_core::event_sink::EventSink> =
+            crate::events::EventBus::new(None);
+        let backfill = StoreSortBackfill::new(store.clone(), events);
+        // A fresh library may already be prepared by the writes; force the projection stale.
+        let (_, _, _, pending_before) = page(&store);
+        assert!(
+            pending_before,
+            "fresh single-asset rows start with a stale projection"
+        );
+        let prepared = backfill.run_to_completion().await.unwrap();
+        let (rows, total, _, pending_after) = page(&store);
+        assert!(!pending_after, "title sort is ready after the backfill (was pending: {pending_before}, prepared {prepared})");
+        assert_eq!(total, 30);
+        assert_eq!(rows.len(), 10);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

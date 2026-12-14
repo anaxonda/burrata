@@ -477,7 +477,7 @@
     <ArtistBanner class="entity-header" name={entry.name} label={isCombination ? 'Credited combination' : 'Library artist'} artworkUrl={entry.artworkUrl} artworkLookup={entityArtworkLookup(entry)}>
       {#snippet actions()}
         {#if !isCombination}<button onclick={() => onBrowse(browserState.entity!)}>Browse catalog</button>{/if}
-        {#if browserState.entity?.explicitlySaved}<button onclick={() => void removeSave()}>Remove artist save</button>{/if}
+        {#if browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove artist save</button>{/if}
       {/snippet}
     </ArtistBanner>
     <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>

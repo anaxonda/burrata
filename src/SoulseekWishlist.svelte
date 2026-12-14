@@ -31,7 +31,7 @@
       <label><input type="checkbox" checked={entry.enabled} onchange={(event)=>act(()=>manager!.enable(entry.id,event.currentTarget.checked))} />{entry.query}</label>
       <small>{entry.outcome==="unchecked" ? "Not checked yet" : entry.outcome==="unavailable" ? "Search unavailable; will retry" : `${entry.resultCount ?? 0} candidates at last check`}{!entry.enabled ? " · Paused" : ""}</small>
       <button onclick={()=>onReview(entry.query)}>Search now</button>
-      <button aria-label={`Remove wishlist search ${entry.query}`} onclick={()=>act(()=>manager!.remove(entry.id))}>Remove</button>
+      <button class="danger" aria-label={`Remove wishlist search ${entry.query}`} onclick={()=>act(()=>manager!.remove(entry.id))}>Remove</button>
     </div>
   {/each}
 </dialog>

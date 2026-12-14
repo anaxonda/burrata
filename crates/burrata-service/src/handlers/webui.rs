@@ -468,11 +468,23 @@ fn track_info_file(mut asset: Value) -> Value {
     let presence = asset
         .get("path")
         .and_then(Value::as_str)
-        .map(|path| match std::fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() => "present",
-            Ok(_) => "missing",
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
-            Err(_) => "unverified",
+        .map(|path| {
+            // A granted-folder file has no filesystem path: use the host check's last outcome, never `metadata`.
+            if burrata_core::local_source::is_saf(std::path::Path::new(path)) {
+                return if burrata_core::local_source::is_file_without_host(std::path::Path::new(
+                    path,
+                )) {
+                    "present"
+                } else {
+                    "missing"
+                };
+            }
+            match std::fs::metadata(path) {
+                Ok(metadata) if metadata.is_file() => "present",
+                Ok(_) => "missing",
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
+                Err(_) => "unverified",
+            }
         })
         .unwrap_or("unverified");
     asset["presence"] = json!(presence);
@@ -1099,6 +1111,7 @@ pub(super) fn call<'a>(
                     .cloned()
                     .filter(Value::is_object)
                     .ok_or_else(|| CommandError::invalid_argument("command must be an object"))?;
+                crate::play_view::expand_for_play(ctx, &mut command).await?;
                 resolve_queue_sources(&ctx.store, &mut command);
                 let result = native(ctx)?.execute(command).await.map_err(failed)?;
                 let mut result = result;
@@ -1212,5 +1225,22 @@ mod discovery_shape_tests {
             discovery_page_json(crate::tracks::CallerScope::Remote, page()).unwrap(),
             typed
         );
+    }
+}
+
+#[cfg(test)]
+mod track_info_presence_tests {
+    use super::track_info_file;
+    use serde_json::json;
+
+    #[test]
+    fn a_granted_folder_file_is_not_reported_missing_because_it_has_no_filesystem_path() {
+        let path = "saf://presence-test-folder/Audio/song.m4a";
+        let present = track_info_file(json!({ "path": path }));
+        assert_eq!(present["presence"], "present");
+        burrata_core::local_source::set_saf_missing(path, true);
+        let missing = track_info_file(json!({ "path": path }));
+        assert_eq!(missing["presence"], "missing");
+        burrata_core::local_source::set_saf_missing(path, false);
     }
 }

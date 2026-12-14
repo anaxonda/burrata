@@ -142,6 +142,10 @@ describe("HttpTransport browser playback", () => {
     expect(await http.call("get_playback_snapshot")).toEqual({ status: "idle" });
     await http.call("playback_command", { command: { action: "pause" } });
     expect(backend.command).toHaveBeenCalledWith({ action: "pause" });
+    // A long list is sent as its view and expanded by the host: web and phone carry the same small body as desktop.
+    const fromView = { view: "library", sortField: "title", direction: "asc", startTrackId: "t9" };
+    await http.call("playback_command", { command: { action: "play", tracks: [{ id: "t9" }], index: 0, fromView } });
+    expect(backend.command).toHaveBeenLastCalledWith({ action: "play", tracks: [{ id: "t9" }], index: 0, fromView });
     expect(await http.call("get_live_playback_estimates")).toBeNull();
     const seen: unknown[] = [];
     const stop = await http.listen("native-playback-state", (event) => seen.push(event));
