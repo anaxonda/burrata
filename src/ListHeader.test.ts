@@ -59,7 +59,7 @@ describe("every list uses the shared header", () => {
   it("no list renders the old ListFilter field", () => {
     for (const [file, text] of Object.entries(sources).filter(([file]) => !file.endsWith("/ListFilter.svelte"))) expect(text, file).not.toContain("<ListFilter");
   });
-  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks", "SpotifyArtist", "RemotePlaylistDetail", "SubsonicLibrary", "LibraryBookmarks", "LibraryNotes", "DownloadActivity"])("%s renders ListHeader", (name: string) => {
+  it.each(["LibraryBrowser", "AlbumDetailView", "ArtistPage", "SearchPanel", "PlaybackQueuePanel", "DirectoryBrowser", "RadioView", "App", "LibraryComposers", "ClassicalWorks", "SpotifyArtist", "RemotePlaylistDetail", "SubsonicLibrary", "LibraryBookmarks", "LibraryNotes", "DownloadsList"])("%s renders ListHeader", (name: string) => {
     expect(source(name)).toContain("<ListHeader");
   });
 });
