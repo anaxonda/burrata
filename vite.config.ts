@@ -1,3 +1,4 @@
+// @ts-expect-error The app's TypeScript config carries no Node types; this runs in Node.
 import { execFileSync } from "node:child_process";
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
