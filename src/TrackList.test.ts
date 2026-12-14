@@ -1103,6 +1103,43 @@ describe("TrackList", () => {
     expect(target.querySelector(".playlist-reorder-handle")).toBeNull();
     expect(target.querySelector('[aria-label^="Move "]')).toBeNull();
   });
+
+  it("windows against an outer scroll owner without taking over its scrolling", async () => {
+    const largeTracks: Track[] = Array.from({ length: 300 }, (_, index) => ({
+      ...tracks[0]!, id: `outer-${index}`, providerId: `outer-${index}`, title: `Outer ${index}`,
+    }));
+    const scroller = document.createElement("div");
+    scroller.className = "main-scroller";
+    let scrollerScrollTop = 0;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 560 });
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, get: () => scrollerScrollTop, set: value => { scrollerScrollTop = value; } });
+    const target = document.createElement("div");
+    scroller.append(target);
+    document.body.append(scroller);
+    const listOffset = 180;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === scroller) return { top: 0 } as DOMRect;
+      if (this.classList.contains("track-list-viewport")) return { top: listOffset - scrollerScrollTop } as DOMRect;
+      return originalRect.call(this);
+    });
+    const onScroll = vi.fn();
+    const instance = mount(TrackList, { target, props: {
+      tracks: largeTracks, presentation: "playlist", scrollContainer: scroller, initialScroll: listOffset + 6000, onScroll,
+    } as never });
+    cleanup = () => { void unmount(instance); scroller.remove(); };
+    await tick();
+    expect(scroller.scrollTop).toBe(listOffset + 6000);
+    const firstIndex = () => Number(target.querySelector<HTMLLIElement>(".shared-track-list li[data-track-index]")?.dataset.trackIndex);
+    expect(firstIndex()).toBe(94);
+
+    scrollerScrollTop = 12000;
+    scroller.dispatchEvent(new Event("scroll"));
+    await tick();
+    expect(onScroll).toHaveBeenLastCalledWith(12000);
+    expect(firstIndex()).toBe(191);
+    expect(target.querySelectorAll(".shared-track-list li:not(.virtual-spacer)").length).toBeLessThan(30);
+  });
 });
 
 it("uses compact numbered playlist rows without putting listening dates on a third text line", async () => {

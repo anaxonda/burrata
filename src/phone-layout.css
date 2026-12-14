@@ -526,6 +526,10 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Virtual rows need a viewport. Let swipes at its ends continue up the page. */
 .app-shell.phone .track-list-viewport.virtualized { overscroll-behavior-y: auto; }
+/* History has one scroll owner on phones: main. The header and page scroll together; the filters stick and the virtualized list stays in flow. */
+.app-shell.phone > main:has(> .history-page) { overflow-y: auto; overflow-x: hidden; overflow-anchor: none; }
+.app-shell.phone .history-page { flex: 0 0 auto; overflow: visible; }
+.app-shell.phone .history-page .history-filters { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); }
 
 .app-shell.phone :is(.note-dialog, .note-popover, .info-search, .share-panel, .download-sheet,
   .release-menu-content, .player-overflow-menu, .source-picker-options, .search-history-menu, .artist-search-suggestions) {

@@ -13786,6 +13786,26 @@ describe("narrow phone navigation", () => {
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
   });
+  it("scrolls phone History from main and restores the main scroll position on route return", async () => {
+    historyEntries = Array.from({ length: 3 }, (_, index) => {
+      const track = { ...savedTrack, id: `phone-history-${index}`, title: `Phone history ${index}` };
+      return { id: `phone-history-${index}`, track, provider: "youtube", sessionId: `phone-history-session-${index}`, playedAt: new Date(Date.UTC(2026, 0, 2, 0, index)).toISOString() };
+    });
+    await mountPhone();
+    await openHome("History");
+    const main = document.querySelector<HTMLElement>("main#main-content")!;
+    main.scrollTop = 420;
+    main.dispatchEvent(new Event("scroll"));
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("library");
+    expect(main.scrollTop).toBe(0);
+    document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
+    await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("history");
+    expect(main.scrollTop).toBe(420);
+  });
 
   it("shows playlist artwork on the phone Playlists page like the desktop sidebar", async () => {
     const original = mocks.call.getMockImplementation()!;

@@ -62,7 +62,7 @@
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
     tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
-    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
+    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -147,6 +147,8 @@
     fixedRowHeight?: number;
     initialScroll?: number;
     onScroll?: (scrollTop: number) => void;
+    /** Optional outer scroll owner. When set, the list stays in flow and virtualizes against that container instead of scrolling itself. */
+    scrollContainer?: HTMLElement | null;
   } = $props();
   const ownership = createOwnershipCache(call);
   let ownedIds = $state(new Set<string>());
@@ -383,14 +385,27 @@
     queueSelectedError = "";
     queueSelectedRequest++;
   }
+  function listContentTop(container: HTMLElement) {
+    if (!scrollElement) return 0;
+    const listRect = scrollElement.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    return listRect.top - containerRect.top + container.scrollTop;
+  }
   function updateViewport(event: Event) {
-    const viewport = event.currentTarget as HTMLDivElement;
     updateViewportDimensions();
+    if (scrollContainer) return;
+    const viewport = event.currentTarget as HTMLDivElement;
     onScroll?.(viewport.scrollTop);
   }
   function updateViewportDimensions() {
     if (!scrollElement) return;
     const toolbarHeight = selectionToolbar?.offsetHeight ?? 0;
+    if (scrollContainer) {
+      const listScrollTop = Math.max(0, scrollContainer.scrollTop - listContentTop(scrollContainer));
+      scrollTop = Math.max(0, listScrollTop - toolbarHeight);
+      viewportHeight = Math.max(1, (scrollContainer.clientHeight || 560) - toolbarHeight);
+      return;
+    }
     scrollTop = Math.max(0, scrollElement.scrollTop - toolbarHeight);
     viewportHeight = Math.max(1, (scrollElement.clientHeight || 560) - toolbarHeight);
   }
@@ -429,17 +444,36 @@
     return { destroy: () => { node.removeEventListener("click", onCapture, true); node.removeEventListener("click", onClick); } };
   }
   $effect(() => {
+    const container = scrollContainer;
+    if (!container) return;
+    const onExternalScroll = () => {
+      updateViewportDimensions();
+      onScroll?.(container.scrollTop);
+    };
+    container.addEventListener("scroll", onExternalScroll, { passive: true });
+    updateViewportDimensions();
+    return () => container.removeEventListener("scroll", onExternalScroll);
+  });
+  $effect(() => {
     if (!scrollElement) return;
     updateViewportDimensions();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => updateViewportDimensions());
     observer.observe(scrollElement);
     if (selectionToolbar) observer.observe(selectionToolbar);
+    if (scrollContainer) observer.observe(scrollContainer);
     return () => observer.disconnect();
   });
   $effect(() => {
     if (initialScroll === undefined) return;
     const target = initialScroll;
+    if (scrollContainer) {
+      if (scrollContainer.scrollTop !== target) {
+        scrollContainer.scrollTop = target;
+        updateViewportDimensions();
+      }
+      return;
+    }
     if (scrollElement && scrollElement.scrollTop !== target) {
       scrollElement.scrollTop = target;
       updateViewportDimensions();
@@ -452,12 +486,16 @@
     if (index < 0) return;
     if (virtualized) {
       const target = Math.max(0, (selectionToolbar?.offsetHeight ?? 0) + index * rowHeight - rowHeight * 2);
-      if (scrollElement.scrollTop !== target) scrollElement.scrollTop = target;
+      if (scrollContainer) {
+        const next = listContentTop(scrollContainer) + target;
+        if (scrollContainer.scrollTop !== next) scrollContainer.scrollTop = next;
+      } else if (scrollElement.scrollTop !== target) scrollElement.scrollTop = target;
       updateViewportDimensions();
     }
     requestAnimationFrame(() => {
       const row = [...scrollElement.querySelectorAll<HTMLLIElement>("li[data-row-key]")]
         .find(item => item.dataset.rowKey === key);
+      if (scrollContainer && !virtualized) row?.scrollIntoView({ block: "center" });
       row?.querySelector<HTMLButtonElement>("button.track-title")?.focus({ preventScroll: true });
     });
   });
@@ -622,7 +660,7 @@
 
 </script>
 
-<div class:virtualized class:fixed-rows={fixedRowHeight !== undefined} class:playlist={presentation === "playlist"} style:--track-row-height={`${rowHeight}px`} class="track-list-viewport" bind:this={scrollElement} onscroll={updateViewport}>
+<div class:virtualized class:fixed-rows={fixedRowHeight !== undefined} class:playlist={presentation === "playlist"} class:external-scroll={Boolean(scrollContainer)} style:--track-row-height={`${rowHeight}px`} class="track-list-viewport" bind:this={scrollElement} onscroll={updateViewport}>
 {#if sourceOpenFailure}<p role="alert">{sourceOpenFailure}</p>{/if}
 {#if onAddSelectedToPlaylist || (onSelect && controlledSelectionMode === undefined) || (onInvertSelection && showSelection)}<div class="playlist-selection-actions" role="group" aria-label="Track selection" bind:this={selectionToolbar}>
   {#if showSelection}
@@ -790,7 +828,7 @@
   .title-line { display:flex; align-items:center; min-width:0; max-width:100%; }
   .needs-source { margin-left:.5em; padding:0 .4em; border:1px solid currentColor; border-radius:.6em; font-size:.7em; opacity:.7; white-space:nowrap; }
   .title-line .track-title { flex:0 1 auto; min-width:0; }
-  .track-list-viewport{min-width:0}.track-list-viewport.virtualized{max-height:70vh;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable}.track-list-viewport:is(.virtualized,.fixed-rows) .shared-track-list li:not(.virtual-spacer){box-sizing:border-box;height:var(--track-row-height,88px);max-height:var(--track-row-height,88px);overflow:hidden}.track-list-viewport.virtualized .track-subtitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow:hidden;text-overflow:ellipsis}.track-list-viewport.virtualized .track-time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.track-list-viewport .virtual-spacer{display:block;padding:0!important;border:0!important;pointer-events:none}
+  .track-list-viewport{min-width:0}.track-list-viewport.virtualized{max-height:70vh;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable}.track-list-viewport.virtualized.external-scroll{max-height:none;overflow:visible;overflow-anchor:auto;overscroll-behavior:auto;scrollbar-gutter:auto}.track-list-viewport:is(.virtualized,.fixed-rows) .shared-track-list li:not(.virtual-spacer){box-sizing:border-box;height:var(--track-row-height,88px);max-height:var(--track-row-height,88px);overflow:hidden}.track-list-viewport.virtualized .track-subtitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow:hidden;text-overflow:ellipsis}.track-list-viewport.virtualized .track-time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.track-list-viewport .virtual-spacer{display:block;padding:0!important;border:0!important;pointer-events:none}
   .shared-track-list{list-style:none;margin:0;padding:0;min-width:0;container-type:inline-size}.shared-track-list li{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 4px;border-bottom:1px solid var(--line);transition:background 120ms ease}.shared-track-list li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}.shared-track-list li.current{background:color-mix(in srgb,var(--accent) 12%,transparent)}.shared-track-list li.focused-history-occurrence{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 16%,var(--surface))}.track-position{flex:0 0 24px;text-align:right;color:var(--muted);font-size:12px}.playback-state{display:grid;place-items:center;flex:0 0 22px;color:var(--accent);font-size:15px;font-weight:700}.playback-state.status-buffering-has-play{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.artwork{flex:0 0 42px;width:42px;height:42px;object-fit:cover;border-radius:5px;background:var(--raised)}.placeholder{display:grid;place-items:center;color:var(--muted)}.track-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0}.classical-heading{display:flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}.classical-heading .track-title{flex:0 1 auto}.classical-heading>.track-composer,.classical-heading>.artist-link{flex:0 1 auto;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.track-title{display:block;max-width:100%;min-width:0;padding:0;border:0;background:transparent;color:var(--text);text-align:left}.track-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}.track-title small{color:var(--muted);font-weight:400}.track-subtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.artist-link,.album-link{padding:0;border:0;background:transparent;color:inherit;text-decoration:none;text-underline-offset:2px;font:inherit;cursor:pointer}@media(hover:hover){.artist-link:hover,.album-link:hover{text-decoration:underline}}.artist-link:focus-visible,.album-link:focus-visible{text-decoration:underline}.track-time{color:var(--muted);font-size:10px}.duration{flex:0 0 38px;text-align:right;color:var(--muted);font-size:11px}.row-actions{display:flex;flex:0 0 auto;align-items:center;gap:4px}.icon-action,.more-trigger{display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--muted);font-size:18px;cursor:pointer;touch-action:manipulation}.icon-action:hover,.more-trigger:hover{color:var(--accent);border-color:var(--accent)}.icon-action.play{color:var(--accent)}.icon-action.favorite.active{color:#f1768d}.icon-action.play.buffering{position:relative;color:transparent}.icon-action.play.buffering::before{content:"";position:absolute;width:17px;height:17px;box-sizing:border-box;border:2px solid color-mix(in srgb,var(--accent) 38%,transparent);border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;animation:track-row-buffering 850ms linear infinite;pointer-events:none}.row-play.buffering{display:grid;place-items:center;box-sizing:border-box;opacity:1}
   @keyframes track-row-buffering{to{transform:rotate(360deg)}}
   @media(prefers-reduced-motion:reduce){.icon-action.play.buffering::before{animation:none;border-style:dashed;border-color:color-mix(in srgb,var(--accent) 42%,transparent);border-top-color:transparent;border-right-color:var(--accent)}}
