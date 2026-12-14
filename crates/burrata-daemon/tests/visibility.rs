@@ -14,6 +14,8 @@ async fn one_server_listens_on_each_chosen_address_and_serves_the_guest_page_on_
     config.use_memory_credentials();
     config.start_playback = false;
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     // Two addresses of this machine stand in for Tailscale and the local network.
     config.listen = SocketAddr::new(lan, 0);
     config.extra_listen = vec!["127.0.0.1:0".parse().unwrap()];
