@@ -4,7 +4,6 @@
 //! normalized provider results.
 #[path = "native_credential_read.rs"]
 mod native_credential_read;
-use burrata_providers::{spotify_auth_cache, spotify_auth_refresh_process};
 #[path = "verification_creation_intent.rs"]
 mod verification_creation_intent;
 use crate::{
@@ -13,11 +12,9 @@ use crate::{
 };
 use burrata_provider_session::verifier::HttpVerifier;
 use burrata_provider_session::*;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use spotify_auth_cache::{AuthEntry, AuthScope, SpotifyAuthCache};
-use spotify_auth_refresh_process::run_private_auth_refresh;
 use std::{
     collections::BTreeMap,
     fs,
@@ -30,11 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command as TokioCommand,
-    sync::Semaphore,
-};
+use tokio::sync::Semaphore;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const MANAGED_SESSION_ENABLED: &str = "BURRATA_EXPERIMENTAL_MANAGED_PROVIDER_SESSION";
@@ -48,28 +41,6 @@ const NATIVE_YOUTUBE_LOGIN_URL: &str =
 const NATIVE_MODE_CONFIRMED: &str = "native-confirmed";
 const NATIVE_MODE_READY: &str = "native-ready";
 const NATIVE_KEYRING_SERVICE: &str = "org.burrata.discovery.provider-session";
-const NATIVE_WORKER_FILES: &[(&str, &str)] = &[
-    (
-        "scripts/provider-session-worker.mjs",
-        include_str!("../../scripts/provider-session-worker.mjs"),
-    ),
-    (
-        "scripts/youtube-session-worker.mjs",
-        include_str!("../../scripts/youtube-session-worker.mjs"),
-    ),
-    (
-        "extension/spotify-auth.js",
-        include_str!("../../extension/spotify-auth.js"),
-    ),
-    (
-        "extension/provider-operations.js",
-        include_str!("../../extension/provider-operations.js"),
-    ),
-    (
-        "extension/youtube-session-provider.js",
-        include_str!("../../extension/youtube-session-provider.js"),
-    ),
-];
 const EXTENSION_ICONS: &[(&str, &[u8])] = &[
     (
         "icons/burrata-16.png",
@@ -139,45 +110,6 @@ struct ActiveJobGuard<'a> {
     session: &'a ManagedProviderSession,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeWorkerRequest<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    prototype_enabled: Option<bool>,
-    provider: &'a str,
-    operation: &'a str,
-    args: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cookie_header: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    session: Option<Value>,
-    deadline_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    internal_auth_refresh: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cached_auth: Option<CachedSpotifyAuth<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    creation_request_id: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CachedSpotifyAuth<'a> {
-    access_token: &'a str,
-    expires_at: u64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SpotifyAuthRefreshRequest<'a> {
-    provider: &'static str,
-    operation: &'static str,
-    args: Value,
-    cookie_header: &'a str,
-    deadline_ms: u64,
-    internal_auth_refresh: bool,
-}
-
 #[derive(Clone)]
 struct YoutubeHandoffPairing {
     port: u16,
@@ -228,10 +160,8 @@ pub struct ManagedProviderSession {
     verification_intent_accounts: verification_creation_intent::AccountFences,
     native_cancellations: Mutex<Vec<Weak<AtomicBool>>>,
     native_cookie_header: Mutex<Option<SecretString>>,
-    spotify_auth_cache: SpotifyAuthCache,
     /// The shared Rust verifier (the same one the daemon and Android use); no Node for identity.
     verifier: Option<Arc<HttpVerifier>>,
-    spotify_auth_salt: [u8; 32],
     native_spotify_pending: Mutex<Option<(u64, SecretString)>>,
     native_youtube_session: Mutex<Option<SecretString>>,
     native_youtube_pending: Mutex<Option<(SecretString, String, String)>>,
@@ -297,7 +227,6 @@ impl ManagedProviderSession {
             return Ok(self.status());
         }
         signal_native_stop(&self.native_generation, &self.native_cancellations);
-        self.spotify_auth_cache.invalidate_now();
         if provider == "spotify" {
             if let Ok(mut pending) = self.native_spotify_pending.lock() {
                 *pending = None;
@@ -308,10 +237,6 @@ impl ManagedProviderSession {
                 *pending = None;
             }
         }
-        stage_native_worker_snapshot(
-            &self.data_dir.join("managed-provider-session/native-worker"),
-            NATIVE_WORKER_FILES,
-        )?;
         let data_directory = self
             .data_dir
             .join(format!("managed-provider-session/{profile}"));
@@ -536,7 +461,6 @@ impl ManagedProviderSession {
             || entry.set_password(cookie),
             || entry.get_password(),
         )?;
-        self.spotify_auth_cache.invalidate_now();
         *self
             .native_cookie_header
             .lock()
@@ -982,207 +906,10 @@ impl ManagedProviderSession {
                 }
             }
         }
-        let permit = tokio::select! {
-            permit = self.native_jobs.clone().acquire_owned() => permit.map_err(|_| "Provider worker is unavailable")?,
-            _ = wait_cancel(cancel.clone()) => return Err("Provider request was cancelled".into()),
-            _ = wait_generation(&self.native_generation, generation) => return Err("Provider request was cancelled".into()),
-        };
-        if !native_runtime_open(&self.native_shutdown) {
-            return Err("Managed provider session is shutting down".into());
-        }
-        let stop_cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut active = self
-                .native_cancellations
-                .lock()
-                .map_err(|_| "Provider worker is unavailable")?;
-            active.retain(|job| job.strong_count() > 0);
-            active.push(Arc::downgrade(&stop_cancel));
-        }
-        if !native_runtime_open(&self.native_shutdown)
-            || self.native_generation.load(Ordering::SeqCst) != generation
-        {
-            stop_cancel.store(true, Ordering::SeqCst);
-        }
-        // Content-addressed snapshots are immutable: a running job keeps using the exact
-        // worker tree it started with even when a newer app build stages refreshed code.
-        let worker_root = stage_native_worker_snapshot(
-            &self.data_dir.join("managed-provider-session/native-worker"),
-            NATIVE_WORKER_FILES,
-        )?;
-        let worker_script = worker_root.join(match provider {
-            "youtube" => "scripts/youtube-session-worker.mjs",
-            _ => "scripts/provider-session-worker.mjs",
-        });
-        if !worker_script.is_file() {
-            drop(permit);
-            return Err(
-                "Provider worker assets are unavailable; reconnect the provider session".into(),
-            );
-        }
-        let node = tools::bundled_executable("node")
-            .unwrap_or_else(|| tools::executable("system:node", "node"));
-        let (cookie_header, session) = if provider == "youtube" {
-            let session: Value = serde_json::from_str(&credential.0)
-                .map_err(|_| "Stored YouTube session is invalid".to_owned())?;
-            (None, Some(session))
-        } else {
-            (Some(credential.0.as_str()), None)
-        };
-        let auth_entry = if provider == "spotify" {
-            if let Some(account_id) = confirmed_account.as_deref() {
-                let fingerprint = spotify_credential_fingerprint(
-                    &self.spotify_auth_salt,
-                    credential.0.as_bytes(),
-                );
-                let scope = AuthScope {
-                    generation,
-                    account_id: account_id.to_owned(),
-                    credential_fingerprint: fingerprint,
-                };
-                let refresh_node = node.clone();
-                let refresh_script = worker_script.clone();
-                let refresh_cookie = credential.clone();
-                let refresh_stop = stop_cancel.clone();
-                let refresh = self
-                    .spotify_auth_cache
-                    .get_or_refresh(
-                        scope,
-                        cancel.clone(),
-                        stop_cancel.clone(),
-                        move || async move {
-                            let request = serde_json::to_vec(&SpotifyAuthRefreshRequest {
-                                provider: "spotify",
-                                operation: "status",
-                                args: serde_json::json!({}),
-                                cookie_header: refresh_cookie.0.as_str(),
-                                deadline_ms: 20_000,
-                                internal_auth_refresh: true,
-                            })
-                            .map_err(|_| "Could not prepare Spotify auth request".to_owned())?;
-                            run_private_auth_refresh(
-                                refresh_node,
-                                refresh_script,
-                                request,
-                                refresh_stop,
-                                Duration::from_secs(20),
-                            )
-                            .await
-                        },
-                    )
-                    .await?;
-                Some(refresh)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let cached_auth = if let Some(refresh) = auth_entry.as_ref() {
-            let access_token = refresh
-                .access_token
-                .expose()
-                .map_err(|_| "Spotify access token was invalid".to_owned())?;
-            Some(CachedSpotifyAuth {
-                access_token,
-                expires_at: refresh.expires_at_unix_ms,
-            })
-        } else {
-            None
-        };
-        if creation_request_id.is_some()
-            && cancel
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::SeqCst))
-        {
-            return Err("Verification intent account changed before worker dispatch".into());
-        }
-        let request = serde_json::to_vec(&NativeWorkerRequest {
-            creation_request_id,
-            prototype_enabled: (provider == "youtube").then_some(true),
-            provider,
-            operation,
-            args,
-            cookie_header,
-            session,
-            deadline_ms: 20_000,
-            internal_auth_refresh: None,
-            cached_auth,
-        })
-        .map_err(|_| "Could not prepare the provider request".to_owned())?;
-        let (result, auth_rejected) = if auth_entry.is_some() || creation_request_id.is_some() {
-            let typed_result = run_worker_process_typed(
-                node,
-                worker_script,
-                SecretBytes(request),
-                cancel,
-                stop_cancel,
-                Duration::from_secs(21),
-            )
-            .await;
-            let rejected = typed_result
-                .as_ref()
-                .err()
-                .is_some_and(NativeWorkerFailure::invalidates_token);
-            (typed_result.map_err(NativeJobFailure::Worker), rejected)
-        } else {
-            (
-                run_worker_process(
-                    node,
-                    worker_script,
-                    SecretBytes(request),
-                    cancel,
-                    stop_cancel,
-                    Duration::from_secs(21),
-                )
-                .await
-                .map_err(NativeJobFailure::Legacy),
-                false,
-            )
-        };
-        if let Some(used_auth) = auth_entry.as_ref() {
-            let wrong_account = result.as_ref().ok().is_some_and(|value| {
-                confirmed_account.as_deref().is_some_and(|expected| {
-                    value.get("accountId").and_then(Value::as_str) != Some(expected)
-                })
-            });
-            if auth_rejected || wrong_account {
-                self.spotify_auth_cache.invalidate_if_current(used_auth);
-            }
-        }
-        drop(permit);
-        if creation_request_id.is_none()
-            && (operation == "createVerificationPlaylist"
-                || (provider == "spotify" && operation == "applySyncPreview"))
-            && result.as_ref().err().is_some_and(|error| {
-                let error = error.to_string();
-                [
-                    "cancelled",
-                    "deadline",
-                    "exceeded its size limit",
-                    "invalid data",
-                    "worker could not finish",
-                    "worker failed",
-                    "Could not read Spotify worker response",
-                    "Could not read YouTube worker response",
-                    "timed out",
-                    "timeout",
-                ]
-                .iter()
-                .any(|marker| {
-                    error
-                        .to_ascii_lowercase()
-                        .contains(&marker.to_ascii_lowercase())
-                })
-            })
-        {
-            return Err(if operation == "createVerificationPlaylist" {
-                "The verification playlist may have been created. Inspect the provider; DO NOT RETRY creation.".into()
-            } else {
-                "Spotify may have received playlist changes. Refresh the playlist before trying again".into()
-            });
-        }
-        result
+        Err(format!(
+            "UNSUPPORTED: {provider} {operation} is not available with the managed provider session."
+        )
+        .into())
     }
 
     pub fn new(app: AppHandle, bridge: Arc<BrowserBridge>, data_dir: PathBuf) -> Arc<Self> {
@@ -1209,9 +936,6 @@ impl ManagedProviderSession {
         let background_opt_in = persisted.background_opt_in;
         let has_confirmed_account = persisted_has_confirmed_provider(&persisted.accounts);
         let native_stopped = persisted.native_stopped;
-        let mut spotify_auth_salt = [0_u8; 32];
-        spotify_auth_salt[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        spotify_auth_salt[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         let session = Arc::new(Self {
             app,
             bridge,
@@ -1233,8 +957,6 @@ impl ManagedProviderSession {
             verification_intent_accounts: Default::default(),
             native_cancellations: Mutex::new(Vec::new()),
             native_cookie_header: Mutex::new(None),
-            spotify_auth_cache: SpotifyAuthCache::default(),
-            spotify_auth_salt,
             native_spotify_pending: Mutex::new(None),
             native_youtube_session: Mutex::new(None),
             native_youtube_pending: Mutex::new(None),
@@ -1525,7 +1247,6 @@ impl ManagedProviderSession {
                 return Err("Managed provider session is shutting down".into());
             }
             signal_native_stop(&self.native_generation, &self.native_cancellations);
-            self.spotify_auth_cache.invalidate_now();
             if let Ok(mut cookie) = self.native_cookie_header.lock() {
                 *cookie = None;
             }
@@ -2193,124 +1914,9 @@ fn bound_creation_receipt(value: &Value, expected_request_id: &str) -> Option<Va
     })
 }
 
-fn parse_legacy_worker_response(output: &[u8]) -> Result<Value, String> {
-    let response: Value = serde_json::from_slice(output)
-        .map_err(|_| "Spotify worker returned invalid data".to_owned())?;
-    if response.get("ok").and_then(Value::as_bool) == Some(true) {
-        response
-            .get("result")
-            .cloned()
-            .ok_or_else(|| "Spotify worker returned no result".into())
-    } else {
-        let code = response
-            .pointer("/error/code")
-            .and_then(Value::as_str)
-            .filter(|code| {
-                code.len() <= 64
-                    && code
-                        .bytes()
-                        .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
-            });
-        let message = response
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("Spotify request failed");
-        Err(code
-            .map(|code| format!("{code}: {message}"))
-            .unwrap_or_else(|| message.to_owned()))
-    }
-}
-
-async fn run_worker_process(
-    node: PathBuf,
-    worker: PathBuf,
-    request: SecretBytes,
-    caller_cancel: Option<Arc<AtomicBool>>,
-    stop_cancel: Arc<AtomicBool>,
-    timeout: Duration,
-) -> Result<Value, String> {
-    let mut command = TokioCommand::new(node);
-    tools::configure_no_console_tokio(&mut command);
-    let mut child = command
-        .arg(worker)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| {
-            "Could not start the isolated Spotify worker; install Node.js or package the runtime"
-                .to_owned()
-        })?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or("Provider worker input is unavailable")?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or("Provider worker output is unavailable")?;
-    let result = {
-        let operation = async {
-            stdin
-                .write_all(&request.0)
-                .await
-                .map_err(|_| "Could not send request to Spotify worker".to_owned())?;
-            stdin
-                .shutdown()
-                .await
-                .map_err(|_| "Could not close Spotify worker input".to_owned())?;
-            // Explicitly close the pipe so workers waiting for stdin EOF can proceed.
-            drop(stdin);
-            let mut output = Vec::new();
-            stdout
-                .take(2 * 1024 * 1024 + 1)
-                .read_to_end(&mut output)
-                .await
-                .map_err(|_| "Could not read Spotify worker response".to_owned())?;
-            if output.len() > 2 * 1024 * 1024 {
-                return Err("Spotify worker response exceeded its size limit".into());
-            }
-            let status = child
-                .wait()
-                .await
-                .map_err(|_| "Spotify worker could not finish".to_owned())?;
-            if !status.success() {
-                return Err("Spotify worker failed".into());
-            }
-            parse_legacy_worker_response(&output)
-        };
-        tokio::pin!(operation);
-        tokio::select! {
-            result = tokio::time::timeout(timeout, &mut operation) => match result {
-                Ok(result) => result,
-                Err(_) => Err("Spotify request exceeded its deadline".to_owned()),
-            },
-            _ = wait_cancel_any(caller_cancel, stop_cancel) => Err("Spotify request was cancelled".into()),
-        }
-    };
-    result
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NativeWorkerFailureKind {
-    SignInRequired,
-    VerificationRequired,
-    RateLimited,
-    RequestTimeout,
-    ApiDenied,
-    NotFound,
-    ProviderChanged,
-    CursorResetRequired,
-    OutcomeUnknown,
-    Cancelled,
-    Deadline,
-    Other,
-}
 #[derive(Debug)]
 enum NativeJobFailure {
     Legacy(String),
-    Worker(NativeWorkerFailure),
 }
 impl From<String> for NativeJobFailure {
     fn from(message: String) -> Self {
@@ -2326,357 +1932,8 @@ impl std::fmt::Display for NativeJobFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Legacy(message) => f.write_str(message),
-            Self::Worker(error) => std::fmt::Display::fmt(error, f),
         }
     }
-}
-
-#[derive(Debug, Clone)]
-struct NativeWorkerFailure {
-    kind: NativeWorkerFailureKind,
-    retry_after_seconds: Option<u64>,
-    phase: Option<&'static str>,
-    operation_name: Option<&'static str>,
-    http_status: Option<u16>,
-    transport_reason: Option<NativeTransportFailure>,
-    creation_receipt: Option<Value>,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NativeTransportFailure {
-    Start,
-    Input,
-    Output,
-    Write,
-    Close,
-    Read,
-    Oversize,
-    Wait,
-    Exit,
-    InvalidData,
-    MissingResult,
-}
-impl NativeWorkerFailure {
-    fn invalidates_token(&self) -> bool {
-        self.kind == NativeWorkerFailureKind::SignInRequired
-    }
-    fn from_worker(
-        code: Option<&str>,
-        phase: Option<&str>,
-        operation_name: Option<&str>,
-        status: Option<u64>,
-        retry_after_seconds: Option<u64>,
-    ) -> Self {
-        let kind = match code {
-            Some("SIGN_IN_REQUIRED") => NativeWorkerFailureKind::SignInRequired,
-            Some("VERIFICATION_REQUIRED") => NativeWorkerFailureKind::VerificationRequired,
-            Some("RATE_LIMITED") => NativeWorkerFailureKind::RateLimited,
-            Some("REQUEST_TIMEOUT") => NativeWorkerFailureKind::RequestTimeout,
-            Some("API_DENIED") => NativeWorkerFailureKind::ApiDenied,
-            Some("TRACK_NOT_FOUND" | "ARTIST_NOT_FOUND" | "ALBUM_NOT_FOUND") => {
-                NativeWorkerFailureKind::NotFound
-            }
-            Some("PROVIDER_CHANGED") => NativeWorkerFailureKind::ProviderChanged,
-            Some("CURSOR_RESET_REQUIRED") => NativeWorkerFailureKind::CursorResetRequired,
-            Some("OUTCOME_UNKNOWN") => NativeWorkerFailureKind::OutcomeUnknown,
-            _ => NativeWorkerFailureKind::Other,
-        };
-        Self {
-            kind,
-            retry_after_seconds: if kind == NativeWorkerFailureKind::RateLimited {
-                retry_after_seconds.filter(|s| (1..=3600).contains(s))
-            } else {
-                None
-            },
-            phase: Self::safe_phase(phase),
-            operation_name: Self::safe_graphql_operation(phase, operation_name),
-            http_status: status
-                .and_then(|s| u16::try_from(s).ok())
-                .filter(|s| (100..=599).contains(s)),
-            transport_reason: None,
-            creation_receipt: None,
-        }
-    }
-    fn safe_phase(phase: Option<&str>) -> Option<&'static str> {
-        match phase {
-            Some("worker_start") => Some("worker_start"),
-            Some("token_exchange") => Some("token_exchange"),
-            Some("spotify_clock") => Some("spotify_clock"),
-            Some("totp_registry") => Some("totp_registry"),
-            Some("hash_registry") => Some("hash_registry"),
-            Some("account_profile") => Some("account_profile"),
-            Some("owner_profile") => Some("owner_profile"),
-            Some("playlist_create") => Some("playlist_create"),
-            Some("catalog_rest") => Some("catalog_rest"),
-            Some("catalog_graphql") => Some("catalog_graphql"),
-            Some("provider_request") => Some("provider_request"),
-            _ => None,
-        }
-    }
-    fn safe_graphql_operation(
-        phase: Option<&str>,
-        operation_name: Option<&str>,
-    ) -> Option<&'static str> {
-        if phase != Some("catalog_graphql") {
-            return None;
-        }
-        match operation_name {
-            Some("queryArtistMinimal") => Some("queryArtistMinimal"),
-            Some("queryArtistDiscographyAll") => Some("queryArtistDiscographyAll"),
-            Some("getAlbum") => Some("getAlbum"),
-            Some("queryAlbumTracks") => Some("queryAlbumTracks"),
-            _ => None,
-        }
-    }
-    fn cancelled() -> Self {
-        Self {
-            kind: NativeWorkerFailureKind::Cancelled,
-            retry_after_seconds: None,
-            phase: None,
-            operation_name: None,
-            http_status: None,
-            transport_reason: None,
-            creation_receipt: None,
-        }
-    }
-    fn deadline() -> Self {
-        Self {
-            kind: NativeWorkerFailureKind::Deadline,
-            retry_after_seconds: None,
-            phase: None,
-            operation_name: None,
-            http_status: None,
-            transport_reason: None,
-            creation_receipt: None,
-        }
-    }
-    fn transport(reason: NativeTransportFailure) -> Self {
-        Self {
-            kind: NativeWorkerFailureKind::Other,
-            retry_after_seconds: None,
-            phase: None,
-            operation_name: None,
-            http_status: None,
-            transport_reason: Some(reason),
-            creation_receipt: None,
-        }
-    }
-}
-impl std::fmt::Display for NativeWorkerFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (code, message) = match self.kind {
-            NativeWorkerFailureKind::SignInRequired => (
-                "SIGN_IN_REQUIRED",
-                "Spotify authentication is unavailable. Sign in again and retry.",
-            ),
-            NativeWorkerFailureKind::VerificationRequired => (
-                "VERIFICATION_REQUIRED",
-                "Spotify requires verification. Complete it in the browser and retry.",
-            ),
-            NativeWorkerFailureKind::RateLimited => (
-                "RATE_LIMITED",
-                "Spotify is rate limiting requests. Try again shortly.",
-            ),
-            NativeWorkerFailureKind::RequestTimeout => (
-                "REQUEST_TIMEOUT",
-                "Spotify request timed out. Try again shortly.",
-            ),
-            NativeWorkerFailureKind::Deadline => (
-                "REQUEST_TIMEOUT",
-                "Spotify request deadline expired. Try again shortly.",
-            ),
-            NativeWorkerFailureKind::ApiDenied => ("API_DENIED", "Spotify denied this request."),
-            NativeWorkerFailureKind::NotFound => (
-                "TRACK_NOT_FOUND",
-                "Spotify does not expose this catalog item through the current API.",
-            ),
-            NativeWorkerFailureKind::ProviderChanged => (
-                "PROVIDER_CHANGED",
-                "Spotify returned a response that did not match the request.",
-            ),
-            NativeWorkerFailureKind::CursorResetRequired => (
-                "CURSOR_RESET_REQUIRED",
-                "Spotify playlist listing changed. Refresh the profile and retry.",
-            ),
-            NativeWorkerFailureKind::OutcomeUnknown => (
-                "OUTCOME_UNKNOWN",
-                "Spotify playlist creation or changes may have succeeded. Do not retry the operation; inspect the provider.",
-            ),
-            NativeWorkerFailureKind::Cancelled => {
-                return f.write_str("Provider request was cancelled");
-            }
-            NativeWorkerFailureKind::Other => {
-                return f.write_str(match self.transport_reason {
-                    Some(NativeTransportFailure::Start) => "Could not start the isolated Spotify worker; install Node.js or package the runtime",
-                    Some(NativeTransportFailure::Input) => "Provider worker input is unavailable",
-                    Some(NativeTransportFailure::Output) => "Provider worker output is unavailable",
-                    Some(NativeTransportFailure::Write) => "Could not send request to Spotify worker",
-                    Some(NativeTransportFailure::Close) => "Could not close Spotify worker input",
-                    Some(NativeTransportFailure::Read) => "Could not read Spotify worker response",
-                    Some(NativeTransportFailure::Oversize) => "Spotify worker response exceeded its size limit",
-                    Some(NativeTransportFailure::Wait) => "Spotify worker could not finish",
-                    Some(NativeTransportFailure::Exit) => "Spotify worker failed",
-                    Some(NativeTransportFailure::InvalidData) => "Spotify worker returned invalid data",
-                    Some(NativeTransportFailure::MissingResult) => "Spotify worker returned no result",
-                    None => "Spotify worker failed",
-                });
-            }
-        };
-        if self.kind == NativeWorkerFailureKind::RateLimited {
-            if let Some(seconds) = self.retry_after_seconds {
-                write!(
-                    f,
-                    "{code}: Spotify is rate limiting requests. Try again in {seconds} seconds."
-                )?;
-            } else {
-                write!(f, "{code}: {message}")?;
-            }
-        } else {
-            write!(f, "{code}: {message}")?;
-        }
-        if let Some(phase) = self.phase {
-            write!(f, " (phase={phase}")?;
-            if let Some(operation_name) = self.operation_name {
-                write!(f, ", operation={operation_name}")?;
-            }
-            if let Some(status) = self.http_status {
-                write!(f, ", HTTP {status}")?;
-            }
-            f.write_str(")")?;
-        } else if let Some(status) = self.http_status {
-            write!(f, " (HTTP {status})")?;
-        }
-        Ok(())
-    }
-}
-
-async fn run_worker_process_typed(
-    node: PathBuf,
-    worker: PathBuf,
-    request: SecretBytes,
-    caller_cancel: Option<Arc<AtomicBool>>,
-    stop_cancel: Arc<AtomicBool>,
-    timeout: Duration,
-) -> Result<Value, NativeWorkerFailure> {
-    let creation_request_id = serde_json::from_slice::<Value>(&request.0)
-        .ok()
-        .filter(|job| {
-            job.get("operation").and_then(Value::as_str) == Some("createVerificationPlaylist")
-        })
-        .and_then(|job| {
-            job.get("creationRequestId")
-                .and_then(Value::as_str)
-                .filter(|id| {
-                    id.len() == 32
-                        && id
-                            .bytes()
-                            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-                })
-                .map(str::to_owned)
-        });
-    if creation_request_id.is_some()
-        && caller_cancel
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::SeqCst))
-    {
-        return Err(NativeWorkerFailure::cancelled());
-    }
-    let mut command = TokioCommand::new(node);
-    tools::configure_no_console_tokio(&mut command);
-    let mut child = command
-        .arg(worker)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|_| NativeWorkerFailure::transport(NativeTransportFailure::Start))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| NativeWorkerFailure::transport(NativeTransportFailure::Input))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| NativeWorkerFailure::transport(NativeTransportFailure::Output))?;
-    let handoff_cancel = caller_cancel.clone();
-    let result = {
-        let operation = async {
-            if creation_request_id.is_some()
-                && handoff_cancel
-                    .as_ref()
-                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
-            {
-                return Err(NativeWorkerFailure::cancelled());
-            }
-            stdin
-                .write_all(&request.0)
-                .await
-                .map_err(|_| NativeWorkerFailure::transport(NativeTransportFailure::Write))?;
-            stdin
-                .shutdown()
-                .await
-                .map_err(|_| NativeWorkerFailure::transport(NativeTransportFailure::Close))?;
-            // Explicitly close the pipe so workers waiting for stdin EOF can proceed.
-            drop(stdin);
-            let mut output = Vec::new();
-            stdout
-                .take(2 * 1024 * 1024 + 1)
-                .read_to_end(&mut output)
-                .await
-                .map_err(|_| NativeWorkerFailure::transport(NativeTransportFailure::Read))?;
-            if output.len() > 2 * 1024 * 1024 {
-                return Err(NativeWorkerFailure::transport(
-                    NativeTransportFailure::Oversize,
-                ));
-            }
-            let status = child
-                .wait()
-                .await
-                .map_err(|_| NativeWorkerFailure::transport(NativeTransportFailure::Wait))?;
-            if !status.success() {
-                return Err(NativeWorkerFailure::transport(NativeTransportFailure::Exit));
-            }
-            let response: Value = serde_json::from_slice(&output)
-                .map_err(|_| NativeWorkerFailure::transport(NativeTransportFailure::InvalidData))?;
-            if response.get("ok").and_then(Value::as_bool) == Some(true) {
-                response.get("result").cloned().ok_or_else(|| {
-                    NativeWorkerFailure::transport(NativeTransportFailure::MissingResult)
-                })
-            } else {
-                let code = response.pointer("/error/code").and_then(Value::as_str);
-                let phase = response.pointer("/error/phase").and_then(Value::as_str);
-                let operation_name = response
-                    .pointer("/error/operationName")
-                    .and_then(Value::as_str);
-                let status = response
-                    .pointer("/error/httpStatus")
-                    .and_then(Value::as_u64);
-                let retry = response
-                    .pointer("/error/retryAfterSeconds")
-                    .and_then(Value::as_u64);
-                let mut failure =
-                    NativeWorkerFailure::from_worker(code, phase, operation_name, status, retry);
-                failure.creation_receipt =
-                    response
-                        .pointer("/error/creationReceipt")
-                        .and_then(|receipt| {
-                            creation_request_id
-                                .as_deref()
-                                .and_then(|expected| bound_creation_receipt(receipt, expected))
-                        });
-                Err(failure)
-            }
-        };
-        tokio::pin!(operation);
-        tokio::select! {
-            result = tokio::time::timeout(timeout, &mut operation) => match result {
-                Ok(result) => result,
-                Err(_) => Err(NativeWorkerFailure::deadline()),
-            },
-            _ = wait_cancel_any(caller_cancel, stop_cancel) => Err(NativeWorkerFailure::cancelled()),
-        }
-    };
-    result
 }
 
 fn spawn_browser(
@@ -2742,13 +1999,6 @@ async fn wait_generation(generation: &AtomicU64, expected: u64) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
-    }
-}
-
-async fn wait_cancel_any(caller: Option<Arc<AtomicBool>>, stop: Arc<AtomicBool>) {
-    tokio::select! {
-        _ = wait_cancel(caller) => {},
-        _ = wait_cancel(Some(stop)) => {},
     }
 }
 
@@ -3121,77 +2371,6 @@ fn native_operation_allowed(provider: &str, operation: &str) -> bool {
     }
 }
 
-fn stage_native_worker_snapshot(root: &Path, embedded: &[(&str, &str)]) -> Result<PathBuf, String> {
-    secure_create_dir(root)?;
-    let mut assets = Vec::with_capacity(embedded.len());
-    let mut digest = Sha256::new();
-    // Use the worker assets compiled with this native protocol. Copies beside
-    // a development executable or in a bundle may belong to an older build.
-    for (relative, source) in embedded {
-        let path = Path::new(relative);
-        if path.is_absolute()
-            || path
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
-            return Err("Provider worker asset path is invalid".into());
-        }
-        let bytes = source.as_bytes();
-        digest.update(relative.as_bytes());
-        digest.update((bytes.len() as u64).to_be_bytes());
-        digest.update(bytes);
-        assets.push((path.to_path_buf(), bytes));
-    }
-    let digest = digest.finalize();
-    let version = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let target = root.join(format!("sha256-{version}"));
-    let matches_snapshot = |directory: &Path| -> bool {
-        assets.iter().all(|(relative, bytes)| {
-            fs::read(directory.join(relative)).is_ok_and(|existing| existing.as_slice() == *bytes)
-        })
-    };
-    if target.is_dir() {
-        if matches_snapshot(&target) {
-            return Ok(target);
-        }
-        return Err(
-            "Provider worker snapshot is inconsistent; restart Burrata to refresh it".into(),
-        );
-    }
-
-    let staging = root.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    secure_create_dir(&staging)?;
-    let staged = (|| {
-        for (relative, bytes) in &assets {
-            let file = staging.join(relative);
-            if let Some(parent) = file.parent() {
-                secure_create_dir(parent)?;
-            }
-            fs::write(&file, bytes)
-                .map_err(|_| "Could not prepare the isolated provider worker".to_owned())?;
-            secure_file(&file)?;
-        }
-        match fs::rename(&staging, &target) {
-            Ok(()) => {}
-            Err(_) if target.is_dir() && matches_snapshot(&target) => {
-                fs::remove_dir_all(&staging).map_err(|_| {
-                    "Could not clean up the isolated provider worker staging directory".to_owned()
-                })?;
-            }
-            Err(_) => return Err("Could not activate the isolated provider worker snapshot".into()),
-        }
-        Ok::<(), String>(())
-    })();
-    if staged.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-    }
-    staged?;
-    Ok(target)
-}
-
 fn managed_host_executable(
     resource_dir: &Path,
     session_root: &Path,
@@ -3334,24 +2513,41 @@ impl ManagedProviderSession {
         .map_err(|_| "Cannot persist verification playlist attempt")?;
         file.sync_all()
             .map_err(|_| "Cannot persist verification playlist attempt")?;
-        let created = self.run_native_job_with_creation_receipt(provider, "createVerificationPlaylist", serde_json::json!({"accountId":expected}), credential, None, generation, Some(expected.clone()), Some(&attempt_id)).await
-            .map_err(|error| {
-                // Only typed worker metadata can establish non-dispatch. Missing output is UNKNOWN.
-                let worker = match &error { NativeJobFailure::Worker(worker) => Some(worker), NativeJobFailure::Legacy(_) => None };
-                let worker_receipt = worker.and_then(|failure| failure.creation_receipt.clone());
-                let not_dispatched = worker_receipt.as_ref().is_some_and(|receipt| receipt.get("mutationDispatched").and_then(Value::as_bool) == Some(false));
-                let diagnostic = serde_json::json!({"kind":worker.map(|failure| format!("{:?}", failure.kind)),"httpStatus":worker.and_then(|failure| failure.http_status),"phase":worker.and_then(|failure| failure.phase),"creationReceipt":worker_receipt});
-                let failed = serde_json::json!({"status":if not_dispatched {"NOT_DISPATCHED"} else {"UNKNOWN_OUTCOME"},"provider":provider,"requestId":attempt_id,"diagnostic":diagnostic});
-                use std::io::{Seek, SeekFrom};
-                if let Ok(bytes) = serde_json::to_vec(&failed) {
-                    let _ = file.set_len(0).and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ())).and_then(|_| file.write_all(&bytes)).and_then(|_| file.sync_all());
-                }
-                if not_dispatched {
-                    format!("The worker confirmed no playlist mutation was dispatched. The one-shot attempt remains blocked for review; DO NOT RETRY automatically. Diagnostic: {diagnostic}")
-                } else {
+        // The shared Rust clients create the playlist; the one-shot marker above is the only
+        // creation receipt. Any failure after the marker was taken is an unknown outcome.
+        let (Some(verifier), Some(which)) = (
+            self.verifier.clone(),
+            burrata_provider_session::traits::Provider::parse(provider),
+        ) else {
+            return Err("The shared provider verifier is unavailable".into());
+        };
+        let mut created = {
+            let _permit = self
+                .native_jobs
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| "Provider worker is unavailable")?;
+            verifier
+                .create_verification_playlist(which, &credential, &expected, None)
+                .await
+                .map_err(|error| {
+                    let diagnostic = serde_json::json!({"code":error.code,"phase":"playlist_create","creationReceipt":null});
+                    let failed = serde_json::json!({"status":"UNKNOWN_OUTCOME","provider":provider,"requestId":attempt_id,"diagnostic":diagnostic});
+                    use std::io::{Seek, SeekFrom};
+                    if let Ok(bytes) = serde_json::to_vec(&failed) {
+                        let _ = file.set_len(0).and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ())).and_then(|_| file.write_all(&bytes)).and_then(|_| file.sync_all());
+                    }
                     format!("The verification playlist may have been created. Inspect the provider and saved attempt marker; DO NOT RETRY creation. Diagnostic: {diagnostic}")
-                }
-            })?;
+                })?
+        };
+        if let Some(id) = created
+            .get("playlistId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            created["creationReceipt"] = serde_json::json!({"version":1,"requestId":attempt_id,"mutationDispatched":true,"phase":"playlist_create","playlistId":id});
+        }
         let id = created
             .get("playlistId")
             .and_then(Value::as_str)
@@ -3567,24 +2763,45 @@ impl ManagedProviderSession {
         .map_err(|_| "Cannot persist verification playlist attempt")?;
         file.sync_all()
             .map_err(|_| "Cannot persist verification playlist attempt")?;
-        let created = self.run_native_job_with_creation_receipt(provider, "createVerificationPlaylist", serde_json::json!({"accountId":expected,"verificationIntentId":intent_id}), credential, Some(account_fence.cancel_flag()), generation, Some(expected.clone()), Some(&attempt_id)).await
-            .map_err(|error| {
-                // Only typed worker metadata can establish non-dispatch. Missing output is UNKNOWN.
-                let worker = match &error { NativeJobFailure::Worker(worker) => Some(worker), NativeJobFailure::Legacy(_) => None };
-                let worker_receipt = worker.and_then(|failure| failure.creation_receipt.clone());
-                let not_dispatched = worker_receipt.as_ref().is_some_and(|receipt| receipt.get("mutationDispatched").and_then(Value::as_bool) == Some(false));
-                let diagnostic = serde_json::json!({"kind":worker.map(|failure| format!("{:?}", failure.kind)),"httpStatus":worker.and_then(|failure| failure.http_status),"phase":worker.and_then(|failure| failure.phase),"creationReceipt":worker_receipt});
-                let failed = serde_json::json!({"status":if not_dispatched {"NOT_DISPATCHED"} else {"UNKNOWN_OUTCOME"},"intentId":intent_id,"contractHash":contract_hash,"provider":provider,"requestId":attempt_id,"diagnostic":diagnostic});
-                use std::io::{Seek, SeekFrom};
-                if let Ok(bytes) = serde_json::to_vec(&failed) {
-                    let _ = file.set_len(0).and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ())).and_then(|_| file.write_all(&bytes)).and_then(|_| file.sync_all());
-                }
-                if not_dispatched {
-                    format!("The worker confirmed no playlist mutation was dispatched. The one-shot attempt remains blocked for review; DO NOT RETRY automatically. Diagnostic: {diagnostic}")
-                } else {
+        // The shared Rust clients create the playlist. The one-shot marker above is the only
+        // creation receipt; any failure after it was taken is an unknown outcome.
+        let (Some(verifier), Some(which)) = (
+            self.verifier.clone(),
+            burrata_provider_session::traits::Provider::parse(provider),
+        ) else {
+            return Err("The shared provider verifier is unavailable".into());
+        };
+        let cancel = account_fence.cancel_flag();
+        let mut created = {
+            let _permit = self
+                .native_jobs
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| "Provider worker is unavailable")?;
+            if cancel.load(Ordering::SeqCst) {
+                return Err("Verification intent account changed before creation".into());
+            }
+            verifier
+                .create_verification_playlist(which, &credential, &expected, Some(intent_id))
+                .await
+                .map_err(|error| {
+                    let diagnostic = serde_json::json!({"code":error.code,"phase":"playlist_create","creationReceipt":null});
+                    let failed = serde_json::json!({"status":"UNKNOWN_OUTCOME","intentId":intent_id,"contractHash":contract_hash,"provider":provider,"requestId":attempt_id,"diagnostic":diagnostic});
+                    use std::io::{Seek, SeekFrom};
+                    if let Ok(bytes) = serde_json::to_vec(&failed) {
+                        let _ = file.set_len(0).and_then(|_| file.seek(SeekFrom::Start(0)).map(|_| ())).and_then(|_| file.write_all(&bytes)).and_then(|_| file.sync_all());
+                    }
                     format!("The verification playlist may have been created. Inspect the provider and saved attempt marker; DO NOT RETRY creation. Diagnostic: {diagnostic}")
-                }
-            })?;
+                })?
+        };
+        if let Some(id) = created
+            .get("playlistId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            created["creationReceipt"] = serde_json::json!({"version":1,"requestId":attempt_id,"mutationDispatched":true,"phase":"playlist_create","playlistId":id});
+        }
         let id = created
             .get("playlistId")
             .and_then(Value::as_str)
@@ -3978,9 +3195,7 @@ impl ManagedProviderSession {
         let changed = current.map(|value| value.account_id.as_str()) != Some(account_id);
         let persisted = if changed {
             self.verification_intent_accounts.invalidate(provider)?;
-            if provider == "spotify" {
-                self.spotify_auth_cache.invalidate_now();
-            }
+            if provider == "spotify" {}
             let revision = current.map_or(1, |value| value.revision.saturating_add(1));
             state.persisted.accounts.insert(
                 provider.to_owned(),
@@ -4026,25 +3241,6 @@ fn verify_persisted_provider_credential<E>(
         return Err(storage_error.into());
     }
     Ok(saved)
-}
-
-fn spotify_credential_fingerprint(key: &[u8; 32], credential: &[u8]) -> [u8; 32] {
-    let mut inner_pad = [0x36_u8; 64];
-    let mut outer_pad = [0x5c_u8; 64];
-    for index in 0..key.len() {
-        inner_pad[index] ^= key[index];
-        outer_pad[index] ^= key[index];
-    }
-    let mut inner = Sha256::new();
-    inner.update(inner_pad);
-    inner.update(credential);
-    let inner_digest = inner.finalize();
-    let mut outer = Sha256::new();
-    outer.update(outer_pad);
-    outer.update(inner_digest);
-    inner_pad.fill(0);
-    outer_pad.fill(0);
-    outer.finalize().into()
 }
 
 pub(crate) fn reset_profile_credentials(old_profile: &Path) -> Option<String> {
@@ -4210,7 +3406,6 @@ impl ManagedProviderSession {
             &self.native_shutdown,
             &self.native_generation,
             &self.native_cancellations,
-            &self.spotify_auth_cache,
         );
         if let Ok(mut cookie) = self.native_cookie_header.lock() {
             *cookie = None;
@@ -4241,11 +3436,9 @@ fn stop_native_runtime(
     shutdown: &AtomicBool,
     generation: &AtomicU64,
     jobs: &Mutex<Vec<Weak<AtomicBool>>>,
-    auth_cache: &SpotifyAuthCache,
 ) {
     shutdown.store(true, Ordering::SeqCst);
     signal_native_stop(generation, jobs);
-    auth_cache.invalidate_now();
 }
 
 impl Drop for ManagedProviderSession {
@@ -4544,56 +3737,6 @@ mod tests {
         assert!(!loaded.native_transport_opt_in);
     }
 
-    #[tokio::test]
-    async fn shutdown_cancels_refresh_and_preserves_persisted_resume_state() {
-        let cache = SpotifyAuthCache::default();
-        let shutdown = AtomicBool::new(false);
-        let generation = AtomicU64::new(0);
-        let jobs = Mutex::new(Vec::<Weak<AtomicBool>>::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        jobs.lock().unwrap().push(Arc::downgrade(&stop));
-        let persisted = PersistedSession {
-            session_id: "fixture-session".into(),
-            accounts: BTreeMap::new(),
-            background_opt_in: true,
-            native_transport_opt_in: false,
-            native_stopped: false,
-            youtube_reconnect_required: true,
-        };
-        let before = persisted.clone();
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let refresh_cache = cache.clone();
-        let refresh_stop = stop.clone();
-        let waiter = tokio::spawn(async move {
-            refresh_cache
-                .get_or_refresh(
-                    AuthScope {
-                        generation: 0,
-                        account_id: "fixture-account".into(),
-                        credential_fingerprint: [7; 32],
-                    },
-                    None,
-                    refresh_stop,
-                    move || async move {
-                        let _ = started_tx.send(());
-                        std::future::pending::<Result<_, String>>().await
-                    },
-                )
-                .await
-        });
-        started_rx.await.unwrap();
-
-        stop_native_runtime(&shutdown, &generation, &jobs, &cache);
-
-        assert!(!native_runtime_open(&shutdown));
-        assert_eq!(generation.load(Ordering::SeqCst), 1);
-        assert!(stop.load(Ordering::SeqCst));
-        assert!(waiter.await.unwrap().is_err());
-        assert_eq!(persisted.background_opt_in, before.background_opt_in);
-        assert_eq!(persisted.native_stopped, before.native_stopped);
-        assert_eq!(persisted.accounts.len(), before.accounts.len());
-    }
-
     #[test]
     fn spotify_login_capture_blanks_only_owned_spotify_origin_or_retry_blank() {
         assert!(valid_native_spotify_capture_url(
@@ -4865,40 +4008,6 @@ mod tests {
     }
 
     #[test]
-    fn native_worker_refresh_uses_embedded_assets_and_preserves_prior_snapshots() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker_root = temp.path().join("native-worker");
-        let v1 = [("scripts/provider.mjs", "fixture-worker-v1")];
-        let first = stage_native_worker_snapshot(&worker_root, &v1).unwrap();
-        let repeated = stage_native_worker_snapshot(&worker_root, &v1).unwrap();
-        assert_eq!(first, repeated);
-        assert_eq!(
-            fs::read_to_string(first.join("scripts/provider.mjs")).unwrap(),
-            "fixture-worker-v1"
-        );
-
-        let packaged = temp.path().join("resources/native-provider-session");
-        secure_create_dir(&packaged).unwrap();
-        secure_create_dir(&packaged.join("scripts")).unwrap();
-        fs::write(packaged.join("scripts/provider.mjs"), "fixture-worker-v1").unwrap();
-        let v2 = [("scripts/provider.mjs", "fixture-worker-v2")];
-        let second = stage_native_worker_snapshot(&worker_root, &v2).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(
-            fs::read_to_string(first.join("scripts/provider.mjs")).unwrap(),
-            "fixture-worker-v1"
-        );
-        assert_eq!(
-            fs::read_to_string(second.join("scripts/provider.mjs")).unwrap(),
-            "fixture-worker-v2"
-        );
-        assert_eq!(
-            fs::read_to_string(packaged.join("scripts/provider.mjs")).unwrap(),
-            "fixture-worker-v1"
-        );
-    }
-
-    #[test]
     fn native_provider_readiness_checks_the_requested_account_and_reconnect_state() {
         let mut session = PersistedSession {
             session_id: "fixture-session".into(),
@@ -5066,65 +4175,6 @@ mod tests {
         assert!(signal.load(Ordering::SeqCst));
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn native_worker_fake_process_is_bounded_and_cancellable() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().unwrap();
-        let success = temp.path().join("fake-node-success");
-        fs::write(
-            &success,
-            "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"accountId\":\"fixture-user\"}}\\n'\n",
-        )
-        .unwrap();
-        fs::set_permissions(&success, fs::Permissions::from_mode(0o700)).unwrap();
-        let result = run_worker_process(
-            success,
-            temp.path().join("worker.mjs"),
-            SecretBytes(b"fixture request".to_vec()),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(2),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result["accountId"], "fixture-user");
-
-        let sleeper = temp.path().join("fake-node-sleep");
-        fs::write(&sleeper, "#!/bin/sh\ncat >/dev/null\nexec sleep 30\n").unwrap();
-        fs::set_permissions(&sleeper, fs::Permissions::from_mode(0o700)).unwrap();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let cancel_signal = cancelled.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            cancel_signal.store(true, Ordering::SeqCst);
-        });
-        let error = run_worker_process(
-            sleeper.clone(),
-            temp.path().join("worker.mjs"),
-            SecretBytes(Vec::new()),
-            None,
-            cancelled,
-            Duration::from_secs(2),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.contains("cancelled"));
-
-        let error = run_worker_process(
-            sleeper,
-            temp.path().join("worker.mjs"),
-            SecretBytes(Vec::new()),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_millis(40),
-        )
-        .await
-        .unwrap_err();
-        assert!(error.contains("deadline"));
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn debug_managed_host_uses_current_binary_wrapper_and_isolated_manifest_path() {
@@ -5253,216 +4303,6 @@ mod tests {
     }
 
     #[test]
-    fn spotify_credential_fingerprint_matches_hmac_sha256_and_changes_with_process_key() {
-        assert_eq!(
-            spotify_credential_fingerprint(&[0x0b; 32], b"Hi There"),
-            [
-                25, 138, 96, 126, 180, 75, 251, 198, 153, 3, 160, 241, 207, 43, 189, 197, 186, 10,
-                163, 243, 217, 174, 60, 28, 122, 59, 22, 150, 160, 182, 140, 247
-            ]
-        );
-        assert_ne!(
-            spotify_credential_fingerprint(&[1; 32], b"fixture-cookie"),
-            spotify_credential_fingerprint(&[2; 32], b"fixture-cookie")
-        );
-    }
-
-    #[test]
-    fn cursor_reset_failure_is_finite_sanitized_and_does_not_invalidate_auth() {
-        let failure = NativeWorkerFailure::from_worker(
-            Some("CURSOR_RESET_REQUIRED"),
-            Some("https://private.example/profile?token=secret"),
-            Some("private-operation"),
-            Some(9999),
-            Some(300),
-        );
-        assert_eq!(failure.kind, NativeWorkerFailureKind::CursorResetRequired);
-        assert!(!failure.invalidates_token());
-        assert_eq!(failure.retry_after_seconds, None);
-        assert_eq!(
-            failure.to_string(),
-            "CURSOR_RESET_REQUIRED: Spotify playlist listing changed. Refresh the profile and retry."
-        );
-        assert!(!failure.to_string().contains("private"));
-        assert!(!failure.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn rate_limit_diagnostic_keeps_retry_phase_and_http_status() {
-        let error = NativeWorkerFailure::from_worker(
-            Some("RATE_LIMITED"),
-            Some("owner_profile"),
-            None,
-            Some(429),
-            Some(30),
-        );
-        assert_eq!(
-            error.to_string(),
-            "RATE_LIMITED: Spotify is rate limiting requests. Try again in 30 seconds. (phase=owner_profile, HTTP 429)"
-        );
-    }
-
-    #[test]
-    fn cached_auth_failure_invalidation_is_scoped_to_auth_rejection() {
-        assert!(NativeWorkerFailure::from_worker(
-            Some("SIGN_IN_REQUIRED"),
-            Some("account_profile"),
-            None,
-            Some(401),
-            None
-        )
-        .invalidates_token());
-        for code in [
-            "RATE_LIMITED",
-            "REQUEST_TIMEOUT",
-            "API_DENIED",
-            "VERIFICATION_REQUIRED",
-        ] {
-            assert!(!NativeWorkerFailure::from_worker(
-                Some(code),
-                Some("catalog_graphql"),
-                None,
-                Some(429),
-                Some(30)
-            )
-            .invalidates_token());
-        }
-        assert_eq!(
-            NativeWorkerFailure::from_worker(Some("RATE_LIMITED"), None, None, None, Some(3601))
-                .retry_after_seconds,
-            None
-        );
-        assert_eq!(
-            NativeWorkerFailure::from_worker(Some("RATE_LIMITED"), None, None, None, Some(30))
-                .retry_after_seconds,
-            Some(30)
-        );
-        let diagnostic = NativeWorkerFailure::from_worker(
-            Some("SIGN_IN_REQUIRED"),
-            Some("account_profile"),
-            None,
-            Some(401),
-            None,
-        )
-        .to_string();
-        assert!(diagnostic.contains("phase=account_profile, HTTP 401"));
-        let malicious = NativeWorkerFailure::from_worker(
-            Some("SIGN_IN_REQUIRED"),
-            Some("token=private"),
-            Some("https://attacker.example/private"),
-            Some(999),
-            None,
-        )
-        .to_string();
-        assert!(!malicious.contains("token=private"));
-        assert!(!malicious.contains("HTTP 999"));
-        let artist = NativeWorkerFailure::from_worker(
-            Some("PROVIDER_CHANGED"),
-            Some("catalog_graphql"),
-            Some("queryArtistDiscographyAll"),
-            Some(200),
-            None,
-        )
-        .to_string();
-        assert!(artist.contains("operation=queryArtistDiscographyAll"));
-        for operation in ["getAlbum", "queryAlbumTracks"] {
-            let album = NativeWorkerFailure::from_worker(
-                Some("PROVIDER_CHANGED"),
-                Some("catalog_graphql"),
-                Some(operation),
-                Some(200),
-                None,
-            )
-            .to_string();
-            assert!(album.contains(&format!("operation={operation}")));
-            assert!(album.contains("phase=catalog_graphql"));
-            assert!(album.contains("HTTP 200"));
-            let wrong_phase = NativeWorkerFailure::from_worker(
-                Some("PROVIDER_CHANGED"),
-                Some("account_profile"),
-                Some(operation),
-                Some(200),
-                None,
-            )
-            .to_string();
-            assert!(!wrong_phase.contains("operation="));
-        }
-
-        let untrusted_operation = NativeWorkerFailure::from_worker(
-            Some("PROVIDER_CHANGED"),
-            Some("catalog_graphql"),
-            Some("https://attacker.example/private"),
-            Some(200),
-            None,
-        )
-        .to_string();
-        assert!(!untrusted_operation.contains("attacker.example"));
-    }
-
-    #[tokio::test]
-    async fn typed_worker_preserves_spotify_diagnostics_and_transport_classes() {
-        let temp = tempfile::tempdir().unwrap();
-        let worker = temp.path().join("spotify-error.mjs");
-        fs::write(&worker, "process.stdout.write(JSON.stringify({ok:false,error:{code:'SIGN_IN_REQUIRED',message:'private details must not escape',phase:'account_profile',httpStatus:401}}));").unwrap();
-        let error = run_worker_process_typed(
-            "node".into(),
-            worker.clone(),
-            SecretBytes(b"{}".to_vec()),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(60),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind, NativeWorkerFailureKind::SignInRequired);
-        assert!(error.invalidates_token());
-        let safe = error.to_string();
-        assert!(safe.contains("phase=account_profile, HTTP 401"));
-        assert!(!safe.contains("private details"));
-
-        fs::write(&worker, "process.stdout.write('x'.repeat(2*1024*1024+1));").unwrap();
-        let error = run_worker_process_typed(
-            "node".into(),
-            worker.clone(),
-            SecretBytes(b"{}".to_vec()),
-            None,
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_secs(60),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(
-            error.transport_reason,
-            Some(NativeTransportFailure::Oversize)
-        );
-        assert!(error.to_string().contains("size limit"));
-
-        fs::write(&worker, "setInterval(()=>{},1000);").unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_task = tokio::spawn(run_worker_process_typed(
-            "node".into(),
-            worker,
-            SecretBytes(b"{}".to_vec()),
-            None,
-            stop.clone(),
-            Duration::from_secs(60),
-        ));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        stop.store(true, Ordering::SeqCst);
-        let error = worker_task.await.unwrap().unwrap_err();
-        assert_eq!(error.kind, NativeWorkerFailureKind::Cancelled);
-    }
-
-    #[test]
-    fn legacy_youtube_worker_keeps_its_provider_message_and_phase() {
-        let response = br#"{"ok":false,"error":{"code":"RATE_LIMITED","message":"YouTube temporarily limited this request. Try again shortly. (phase=innertube, HTTP 429)","phase":"innertube","httpStatus":429}}"#;
-        let error = parse_legacy_worker_response(response).unwrap_err();
-        assert_eq!(
-            error,
-            "RATE_LIMITED: YouTube temporarily limited this request. Try again shortly. (phase=innertube, HTTP 429)"
-        );
-    }
-    #[test]
     fn spotify_keyring_store_failure_does_not_read_or_confirm() {
         let result = verify_persisted_spotify_cookie(
             "fixture-cookie",
@@ -5555,28 +4395,6 @@ mod tests {
         assert_eq!(stage.get(), 2);
         assert_eq!(saved.0, "youtube-fixture");
     }
-    #[test]
-    fn creation_unknown_preserves_finite_http_diagnostics_without_retry_advice() {
-        // Captured from the real JS executeJob fixture with a 403 create response.
-        let reply: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/spotify-create-http403.json"
-        ))
-        .unwrap();
-        let error = &reply["error"];
-        let failure = NativeWorkerFailure::from_worker(
-            error["code"].as_str(),
-            error["phase"].as_str(),
-            error["operationName"].as_str(),
-            error["httpStatus"].as_u64(),
-            None,
-        );
-        let message = failure.to_string();
-        assert!(message.contains("OUTCOME_UNKNOWN"));
-        assert!(message.contains("HTTP 403"));
-        assert!(message.contains("phase=playlist_create"));
-        assert!(message.contains("Do not retry"));
-        assert!(!message.contains("Try again"));
-    }
 }
 
 #[cfg(test)]
@@ -5608,46 +4426,6 @@ mod verification_creation_receipt_tests {
         ))
         .is_none());
     }
-    #[tokio::test]
-    async fn typed_worker_receipt_preserves_dispatch_without_string_framing_and_rejects_wrong_attempt(
-    ) {
-        let temp = tempfile::tempdir().unwrap();
-        let worker = temp.path().join("creation-receipt.mjs");
-        for (dispatched, matched) in [(false, true), (true, true), (false, false)] {
-            let receipt = receipt(serde_json::json!(dispatched), Value::Null);
-            let response = serde_json::json!({"ok":false,"error":{"code":"OUTCOME_UNKNOWN","message":"private raw provider detail","phase":"playlist_create","httpStatus":403,"creationReceipt":receipt}});
-            fs::write(
-                &worker,
-                format!(
-                    "process.stdout.write({});",
-                    serde_json::to_string(&response.to_string()).unwrap()
-                ),
-            )
-            .unwrap();
-            let request = serde_json::json!({"operation":"createVerificationPlaylist","creationRequestId":if matched {"0123456789abcdef0123456789abcdef"} else {"abcdef0123456789abcdef0123456789"}});
-            let failure = run_worker_process_typed(
-                "node".into(),
-                worker.clone(),
-                SecretBytes(serde_json::to_vec(&request).unwrap()),
-                None,
-                Arc::new(AtomicBool::new(false)),
-                Duration::from_secs(60),
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(failure.creation_receipt.is_some(), matched);
-            if matched {
-                assert_eq!(
-                    failure.creation_receipt.as_ref().unwrap()["mutationDispatched"],
-                    dispatched
-                );
-            }
-            let public = failure.to_string();
-            assert!(!public.contains("private raw"));
-            assert!(!public.contains("0123456789abcdef"));
-            assert!(!public.contains("CREATION_RECEIPT="));
-        }
-    }
     #[test]
     fn receipt_rejects_secret_fields_and_unbounded_or_malformed_values() {
         let valid = receipt(
@@ -5670,34 +4448,6 @@ mod verification_creation_receipt_tests {
         extra["cookie"] = serde_json::json!("not allowed");
         assert!(bounded_creation_receipt(&extra).is_none());
         assert!(bounded_creation_receipt(&Value::Null).is_none());
-    }
-}
-
-#[cfg(test)]
-mod verification_intent_account_fence_tests {
-    use super::*;
-    #[tokio::test]
-    async fn changed_account_cancels_actual_creation_worker_before_spawn() {
-        let fences = verification_creation_intent::AccountFences::default();
-        let guard = fences
-            .register("spotify", "account", 1, "account", 1)
-            .unwrap();
-        // Simulate completion of an auth prerequisite, then record_account's identity transition.
-        fences.invalidate("spotify").unwrap();
-        let request=SecretBytes(serde_json::to_vec(&serde_json::json!({"operation":"createVerificationPlaylist","creationRequestId":"0123456789abcdef0123456789abcdef"})).unwrap());
-        let error = run_worker_process_typed(
-            PathBuf::from("nonexistent-node-never-spawn"),
-            PathBuf::from("unused-worker"),
-            request,
-            Some(guard.cancel_flag()),
-            Arc::new(AtomicBool::new(false)),
-            Duration::from_millis(100),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind, NativeWorkerFailureKind::Cancelled);
-        assert!(error.transport_reason.is_none());
-        assert!(error.creation_receipt.is_none());
     }
 }
 

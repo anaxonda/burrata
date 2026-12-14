@@ -209,7 +209,11 @@ async fn live_youtube_read() {
                     owned_count += 1;
                     if let Ok(dir) = std::env::var("BURRATA_OWNED_OUT") {
                         use std::io::Write;
-                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir) {
+                        if let Ok(mut f) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(dir)
+                        {
                             let _ = writeln!(f, "{id} {}", page["playlist"]["canEdit"]);
                         }
                     }
