@@ -217,9 +217,11 @@
   // Movements under a work heading row already have their work shown.
   const groupedTrackIndexes = $derived(new Set(displayRows.flatMap(row => row.kind === "work"
     ? row.programme.tracks.map((_, offset) => row.programme.startIndex + offset) : [])));
-  const virtualized = $derived(displayRows.length > virtualizationThreshold);
+  // A phone renders a long fixed-height list in a window: 200 full rows took about half a second to draw on return to the page.
+  const effectiveThreshold = $derived(isPhone() && presentation === "playlist" && virtualizationThreshold < 100000 ? Math.min(virtualizationThreshold, 80) : virtualizationThreshold);
+  const virtualized = $derived(displayRows.length > effectiveThreshold);
   const visibleRange = $derived(virtualized
-    ? rowWindow(displayRows.length, scrollTop, viewportHeight, rowHeight, 6, virtualizationThreshold)
+    ? rowWindow(displayRows.length, scrollTop, viewportHeight, rowHeight, 6, effectiveThreshold)
     : { start: 0, end: displayRows.length });
   const visibleRows = $derived(displayRows.slice(visibleRange.start, visibleRange.end));
   const loadedLogicalRows = $derived(Math.min(10_000, Math.max(
