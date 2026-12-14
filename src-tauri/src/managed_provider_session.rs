@@ -4,6 +4,8 @@
 //! normalized provider results.
 #[path = "native_credential_read.rs"]
 mod native_credential_read;
+#[path = "provider_key_migration.rs"]
+mod provider_key_migration;
 #[path = "verification_creation_intent.rs"]
 mod verification_creation_intent;
 use crate::{
@@ -393,6 +395,10 @@ impl ManagedProviderSession {
             binding
         };
         let username = format!("{provider}:{}", binding.session_id);
+        // Mirror the Spotify cookie under the keeper's per-account name (additive: the entry
+        // read here is never changed or removed).
+        let mirror = (provider == "spotify")
+            .then(|| (binding.session_id.clone(), expected_account.to_owned()));
         let loaded = native_credential_read::read(
             self.native_credential_reads.clone(),
             async {
@@ -404,10 +410,18 @@ impl ManagedProviderSession {
             move || {
                 let entry = crate::subsonic::os_keyring_entry(NATIVE_KEYRING_SERVICE, &username)
                     .map_err(|_| entry_error.to_owned())?;
-                entry
+                let secret = entry
                     .get_password()
                     .map(SecretString)
-                    .map_err(|_| read_error.to_owned())
+                    .map_err(|_| read_error.to_owned())?;
+                if let Some((session_id, account_id)) = mirror {
+                    let _ = provider_key_migration::migrate_spotify_key(
+                        &provider_key_migration::OsKeyStore(NATIVE_KEYRING_SERVICE),
+                        &session_id,
+                        &account_id,
+                    );
+                }
+                Ok(secret)
             },
         )
         .await?;
