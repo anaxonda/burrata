@@ -53,3 +53,16 @@ describe("a stopped link's reason", () => {
     expect(rows[0].syncing).toBe(false);
   });
 });
+
+describe("sync progress and hub membership lines", () => {
+  it("shows how much is left during a first sync", async () => {
+    const { peerLine } = await import("./device-sync");
+    const peer = { peerId: "p", name: "Junco", state: "active", categories: [], syncing: { received: 1200, sent: 300, rounds: 4, toSend: 8100, active: true } };
+    expect(peerLine(peer)).toBe("Syncing: 1,200 received, 300 sent · 8,100 still to send");
+  });
+  it("shows a device reachable through the hub instead of a dead link", async () => {
+    const { peerLine } = await import("./device-sync");
+    const peer = { peerId: "p", name: "Desktop", state: "via-hub", categories: [], viaHubs: ["Home server"] };
+    expect(peerLine(peer)).toContain("Syncs through Home server");
+  });
+});

@@ -23,6 +23,7 @@
   import { modalDialog } from "./lib/modal-dialog";
   import { browserCompanionStatus } from "./lib/browser-companion-status";
   import HeartIcon from "./HeartIcon.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import { createArtistSuggestionSearch, type ArtistSuggestionSource, type FederatedArtistSuggestion } from "./lib/federated-artist-suggestions";
@@ -213,7 +214,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { previousRadioDetections } from "./lib/radio-queue";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { PendingSortAvailabilityRefresh, sortAvailabilityIsPending } from "./lib/pending-sort-availability";
-  import { applyLocalTrackPage, requestLocalTrackPage, type LocalTrackPage } from "./lib/local-track-page";
+  import { applyLocalTrackPage, requestLocalTrackPage, PHONE_TRACK_PAGE_SIZE, type LocalTrackPage } from "./lib/local-track-page";
   import { trackFileGroupsByTrackId } from "./lib/track-file-groups";
   import { historyOccurrenceDateRange } from "./lib/history-occurrence-range";
   import { SOURCE_OPENER, sourcePositionUrl, type SourceOpener } from "./lib/source-opening";
@@ -273,7 +274,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import SettingRow from "./SettingRow.svelte";
   import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
-  import ServerDownloads from "./ServerDownloads.svelte";
+  import DownloadsList from "./DownloadsList.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
   import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
   import { isActivePhase } from "./lib/server-download-phase";
@@ -318,7 +319,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ActionMenu from "./ActionMenu.svelte";
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
-  import ListFilter from "./ListFilter.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   let phoneRadioFilter = $state("");
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
@@ -454,7 +454,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import TrackInfoSearch from "./TrackInfoSearch.svelte";
   import PhonePlayerTabs from "./PhonePlayerTabs.svelte";
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
-  import DownloadActivity from "./DownloadActivity.svelte";
   import DownloadReorganizationPreview, { type OrganizeProgress } from "./DownloadReorganizationPreview.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import { PLAYBACK_DISPLAY_KEY, defaultPlaybackDisplay, displayPlaybackText, readPlaybackDisplay, type PlaybackDisplayPreference } from "./lib/playback-display";
@@ -3615,6 +3614,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         options,
         offset,
         () => request === localPageRequest,
+        phone ? PHONE_TRACK_PAGE_SIZE : undefined,
       );
       if (result.kind === "stale" || result.kind === "invalid") return;
       if (result.kind === "sortPending") {
@@ -3736,6 +3736,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       Math.max(rowHeight, viewportHeight - (playlistHeroVisible && !phone ? playlistFiltersHeight : 0)),
       rowHeight,
       overscan,
+      // The same threshold as `virtualized`: on the phone 101..1000 rows used to be rendered whole.
+      phone ? 100 : 1000,
     ),
   );
   const startRow = $derived(windowRows.start);
@@ -6075,9 +6077,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await run(async () => { const result = await call<{permissions: {control: boolean; manage: boolean; uiControl?: boolean}}>("set_automation_permissions", { ...automationPermissions }); automationPermissions = { ...automationPermissions, ...result.permissions }; });
   }
   function openPlayerPanel(panel: "info" | "queue" | "downloads" | null, track?: Track) {
-    if (panel === "downloads") showFullNowPlaying = false;
+    // Downloads is a page of its own now, not a popup over the player.
+    if (panel === "downloads") { showFullNowPlaying = false; infoTrack = null; showPlayingInfo = false; showQueue = false; showDownloads = false; void navigate("downloads"); return; }
     infoTrack = panel === "info" ? track ?? null : null;
-    showPlayingInfo = panel === "info"; showQueue = panel === "queue"; showDownloads = panel === "downloads";
+    showPlayingInfo = panel === "info"; showQueue = panel === "queue"; showDownloads = false;
   }
   /** A live station track has no song identity of its own; scope its Plays to the song now airing. */
   const visibleSummarySongKey = $derived.by(() => {
@@ -8308,19 +8311,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       else setNotice("This playlist has no saved tracks to queue.");
     } catch (failure) { error = String(failure); }
   }
-  let downloadSortField = $state<TrackSortField>("sourceOrder"),downloadSortDirection = $state<SortDirection>("asc"),downloadMinDuration=$state(""),downloadMaxDuration=$state("");
-  const sortedDownloadJobs=$derived.by(()=>{
-    const byId=new Map(jobs.map(job=>[job.id,job]));
-    const rows=filterTracks(jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId).map(job=>({...job.track,id:job.id})),{minDurationSeconds:parseDurationBound(downloadMinDuration)??undefined,maxDurationSeconds:parseDurationBound(downloadMaxDuration)??undefined});
-    return sortTracks(rows,downloadSortField,downloadSortDirection).map(track=>byId.get(track.id)!);
-  });
   // A paged first page cannot establish that a field is globally absent from the
   // active history query. Keep all choices available until every matching play
   // has been loaded; then derive availability from the complete loaded result.
   const historySortAvailability = $derived(historyHasMore
     ? allTrackSortFieldsAvailable()
     : trackSortAvailability(historyItems.map(item => item.track)));
-  const downloadSortAvailability = $derived(trackSortAvailability(sortedDownloadJobs.map(job => job.track)));
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));
@@ -11012,10 +11008,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </div>
       {/if}
-      {#if phone && trackTools && !showQueue && !phoneHomeShown}
-        <button type="button" class="phone-search-open" aria-label="Filter tracks" title="Filter tracks" onclick={() => { phoneToolsOpen = true; setTimeout(() => trackTools?.querySelector<HTMLInputElement>("input[type=search]")?.focus(), 60); }}><MenuIcon name="search" /></button>
-        <button type="button" class="phone-tools-open" aria-label="Sort and filter" aria-expanded={phoneToolsOpen} onclick={() => phoneToolsOpen = !phoneToolsOpen}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
-      {/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>
       {/if}
@@ -11131,7 +11123,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
-        <header class="phone-playlists-header"><ListFilter compact bind:value={phonePlaylistFilter} label="Filter playlists" placeholder="Filter playlists…" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
+        <header class="phone-playlists-header"><ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" /><button type="button" class="new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button></header>
         {#if shows(sidebarLayout.names?.favorites ?? "Liked Songs")}{@render playlistRow("favorites", sidebarLayout.names?.favorites ?? "Liked Songs", null, "♥ ")}{/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
         {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
@@ -11156,7 +11148,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if phone && phoneRoot === "radio"}
       <section class="phone-page-list" aria-label="Radio stations">
-        <ListFilter bind:value={phoneRadioFilter} label="Filter stations" placeholder="Filter stations…" />
+        <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
         <button onclick={() => showAddRadio = true}>＋ Add station</button>
         {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
@@ -11491,7 +11483,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <section class="history-page" aria-label="Listening history">
         <div class="history-export-action"><button onclick={()=>showPortableHistory=true}>Export history</button></div>
         <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
-          <label class="history-search">Search history<ListFilter bind:value={historyQuery} label="Search playback history" placeholder="Track, artist, album or station" /></label>
+          <label class="history-search">Search history<ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" /></label>
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
           <details use:dismissDetails class="history-advanced-filters">
             <summary class="dropdown-trigger" aria-label="Show history filters">Filters{#if historyProvider || historyStationId || historyFrom || historyTo || historyOrder !== "newest" || historySortField !== "sourceOrder" || historyMinDuration || historyMaxDuration}<span> · active</span>{/if}</summary>
@@ -11514,58 +11506,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
       </section>
     {:else if view === "downloads"}
-      <div class="toolbar">
-        <span>{sortedDownloadJobs.length} jobs</span>
-        <label>Sort downloads<select aria-label="Sort download jobs" bind:value={downloadSortField}><option value="sourceOrder">Original order</option><option value="title" disabled={!downloadSortAvailability.title}>{trackSortOptionLabel(downloadSortAvailability, "title", "Title")}</option><option value="artist" disabled={!downloadSortAvailability.artist}>{trackSortOptionLabel(downloadSortAvailability, "artist", "Artist")}</option><option value="album" disabled={!downloadSortAvailability.album}>{trackSortOptionLabel(downloadSortAvailability, "album", "Album")}</option><option value="duration" disabled={!downloadSortAvailability.duration}>{trackSortOptionLabel(downloadSortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!downloadSortAvailability.releaseDate}>{trackSortOptionLabel(downloadSortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!downloadSortAvailability.dateAdded}>{trackSortOptionLabel(downloadSortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!downloadSortAvailability.bpm}>{trackSortOptionLabel(downloadSortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!downloadSortAvailability.key}>{trackSortOptionLabel(downloadSortAvailability, "key", "Key")}</option><option value="plays" disabled={!downloadSortAvailability.plays}>{trackSortOptionLabel(downloadSortAvailability, "plays", "Plays")}</option><option value="views" disabled={!downloadSortAvailability.views}>{trackSortOptionLabel(downloadSortAvailability, "views", "Views")}</option></select></label><label>Direction<select aria-label="Download sort direction" bind:value={downloadSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label><TrackDurationFilter bind:minDuration={downloadMinDuration} bind:maxDuration={downloadMaxDuration} minLabel="Download minimum duration" maxLabel="Download maximum duration" />
-        <button onclick={() => void refreshJobs()}>Refresh queue</button>
-        {#if soulseekConfigured}<button onclick={() => showSavedSoulseekSearches = true}>Saved Soulseek searches…</button>{/if}
-      </div>
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
-      <ServerDownloads heading="Downloads" limit={100} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
-      <section class="queue">
-        <VirtualResults items={sortedDownloadJobs} itemKey={(job) => job.id} estimateHeight={() => 112} scrollKey={`downloads:${downloadSortField}:${downloadSortDirection}:${downloadMinDuration}:${downloadMaxDuration}`} regionKey="download-jobs" scrollRootSelector=".queue" ariaLabel="Download job rows">
-          {#snippet children(job)}
-            {@const statusId = `download-job-status-${encodeURIComponent(job.id)}`}
-            <article class="job">
-            <div>
-              <strong>{downloadTitle(job)}</strong>
-              {#if (job.track.provenance as Record<string,unknown>)?.soulseekDownloadWatchKind === "upgrade"}<small>Lossless upgrade · your saved copy stays available until ready</small>{/if}
-              <p>{job.track.artist || "Artist not identified"}{#if job.track.version} · {job.track.version}{/if}</p>
-              <p>{downloadSourceLabel(job)}{#if downloadPeer(job)} · {downloadPeer(job)}{/if}</p>
-              {#if downloadTransferDetail(job)}<p>{downloadTransferDetail(job)}</p>{/if}
-              <small id={statusId}>{downloadStateLabel(job.state)}{#if job.state === "downloading"} · {Math.round(job.progress)}%{/if}</small>
-              {#if job.state === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`} aria-describedby={statusId}></progress>{/if}
-              {#if job.error}<p class="error-text">{job.error}</p>{/if}
-            </div>
-            <div>
-              {#if ["failed", "cancelled", "interrupted"].includes(job.state)}<button
-                  onclick={() =>
-                    void run(async () => {
-                      await call("retry_download", { jobId: job.id });
-                      await refreshJobs();
-                    })}>Retry</button
-                >{:else if job.state !== "completed"}<button
-                  onclick={() =>
-                    void run(async () => {
-                      await call("cancel_download", { jobId: job.id });
-                      await refreshJobs();
-                    })}>Cancel</button
-                >{/if}{#if job.outputPath && supports("open_in_file_manager")}<button
-                  onclick={() =>
-                    void run(() =>
-                      call("open_in_file_manager", { path: job.outputPath }),
-                    )}>Show file</button
-                >{/if}
-            </div>
-          </article>{/snippet}
-        </VirtualResults>
-        {#if !sortedDownloadJobs.length && !activeDownloadWatchCount}<div class="empty">
-          <span>↓</span>
-          <h2>Your queue is clear</h2>
-          <p>Choose a recording, compare its sources, then start a download.</p>
-        </div>{/if}
-      </section>
+      <DownloadsList refreshKey={jobs} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
       {@const serverStatus = mediaServerStatus(server)}
@@ -11638,7 +11581,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {/if}
           {#if legacyChapterPlaylist && desktop()}
             <button disabled={Boolean(busy)} onclick={() => void redownloadLegacyChapters()}>Re-download missing chapters</button>
-            <button disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
+            <button class="danger" disabled={Boolean(busy)} onclick={() => void deletePlaylist()}>Remove playlist</button>
           {/if}
           {@const savedCount = currentCollection?.trackCount ?? 0}
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
@@ -11740,30 +11683,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
 
           {#snippet mainTrackFilters()}
-          {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
-          <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
-            class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
-            <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
-            {#if phone && playlistHeroVisible}
-              {@render mainTrackActions()}
-              {@render mainChartActions()}
-              {@render playlistCreator()}
-              {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
-            {/if}
-            {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
-            {#if view === "collections"}
-              {#if localPlaylistSelectionMode}
-                <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
-                <button onclick={() => { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }}>Cancel selection</button>
-              {:else}
-                <button aria-label="Select playlist tracks" onclick={() => localPlaylistSelectionMode = true}>Select</button>
-              {/if}
-            {:else if batchSelectionMode}
-              <button onclick={() => { checked = []; batchSelectionMode = false; mergeConfirmed = false; }}>Cancel selection</button>
-            {:else}
-              <button aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
-            {/if}
-            <ListFilter bind:value={filter} label="Filter tracks" placeholder="Filter this view…" />
+            {#snippet listOptions()}
             {#if view === "library"}
               <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)">
                 <input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} />
@@ -11814,6 +11734,31 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               {#if view === "collections"}<label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>{/if}
               <button aria-label="Toggle sort direction" onclick={()=>descending=!descending}>{descending?"Descending":"Ascending"}</button>
               <span>{sorted.length}{localPageTotal>tracks.length?` of ${localPageTotal}`:""} tracks</span>
+            {/if}
+            {/snippet}
+            <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeDurationFilterCount + (localFilter !== "all" ? 1 : 0) + (sort !== "rank" ? 1 : 0)} options={listOptions} />
+          {#if phoneToolsOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close sort and filter" onclick={() => phoneToolsOpen = false}></button>{/if}
+          <div bind:this={trackTools} class="table-tools" class:phone-sheet-open={phoneToolsOpen} class:compact-tools={playlistHeroVisible || view === "library"}
+            class:playlist-pinned-tools={playlistHeroVisible} bind:offsetHeight={playlistFiltersHeight}>
+            <div class="phone-sheet-head"><strong>Sort and filter</strong><button type="button" onclick={() => phoneToolsOpen = false}>Done</button></div>
+            {#if phone && playlistHeroVisible}
+              {@render mainTrackActions()}
+              {@render mainChartActions()}
+              {@render playlistCreator()}
+              {#if view === "collections" && collectionId}<NoteCard kind="playlist" label={pageHeading} args={{ playlistId: collectionId }} heading="About this playlist" addLabel="Add playlist note" />{/if}
+            {/if}
+            {#if phone && !swipeHintSeen && view === "library" && sorted.length}<div class="phone-swipe-hint" role="note"><span>Swipe a row right to play it next, left to add it to the queue. Press and hold for more.</span><button type="button" onclick={dismissSwipeHint}>Got it</button></div>{/if}
+            {#if view === "collections"}
+              {#if localPlaylistSelectionMode}
+                <button disabled={!selectedLocalOccurrenceTracks.length} onclick={() => void addTracksToPlaylist(selectedLocalOccurrenceTracks)}>Add {selectedLocalOccurrenceTracks.length || "selected"} to playlist</button>
+                <button onclick={() => { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }}>Cancel selection</button>
+              {:else}
+                <button class="sr-only" aria-label="Select playlist tracks" onclick={() => localPlaylistSelectionMode = true}>Select</button>
+              {/if}
+            {:else if batchSelectionMode}
+              <button onclick={() => { checked = []; batchSelectionMode = false; mergeConfirmed = false; }}>Cancel selection</button>
+            {:else}
+              <button class="sr-only" aria-label="Select tracks for batch actions" onclick={() => batchSelectionMode = true}>Select</button>
             {/if}
             {#if localSortPending}<span aria-live="polite">{tracks.length ? "Preparing results… Showing the previous view." : "Preparing results…"}</span>{/if}
             {#if checked.length}<input aria-label="New playlist for selection" bind:value={newCollection} placeholder="New playlist name" />
@@ -11868,10 +11813,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               </div>
               {@render mainTrackFilters()}
             {/if}
+            <!-- The phone Library home covers this list: leave it unrendered (it was ~4000 hidden nodes re-laid-out on every navigation). -->
+            {#if !phoneHomeShown}
             {#if virtualized && startRow > 0}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${startRow * rowHeight}px`}></div>{/if}
             <TrackList hideSelectStart={phone} onSelectionAction={(action, picked) => action === "playlist" ? addTracksToPlaylist(picked) : action === "download" ? void queueSelected(picked) : action === "remove" ? (async () => { for (const item of picked) await removePlaylistRecordingOccurrences(item); })() : (async () => { for (const item of picked.filter(row => !row.favorite)) await favorite(item); })()} selectRequest={playlistSelectRequest} {playbackFailed} {playingFromStream} onNext={(track) => queueArtistTracks([track], "next")} onQueue={(track) => queueArtistTracks([track], "append")} onSwipeRemove={view === "collections" && collectionId ? (track) => void removePlaylistRecordingOccurrences(track) : undefined} notesPlaylistId={view === "collections" ? collectionId : null} reorderable={view === "collections" && sort === "rank" && !descending && !filter.trim() && localFilter === "all" && !durationMinimum && !durationMaximum && !notedOnly && !playlistReordering && !localPageLoading} reorderCount={view === "collections" ? playlistMoveLimit : undefined} onReorder={movePlaylistEntry} onInvertSelection={() => {if(view === "collections") selectedLocalOccurrences = invertSelection(localOccurrenceRows.map(row=>row.key),selectedLocalOccurrences); else {checked=invertSelection(sorted.map(track=>track.id),checked);mergeConfirmed=false;}}} onAlbum={(track) => void openTrackAlbum(track)} tracks={virtualized ? visibleTracks : sorted} logicalRowCount={sorted.length} fixedRowHeight={virtualized ? rowHeight : undefined} rowKeys={(virtualized ? visibleTracks : sorted).map((track,index) => `${track.id}:${(virtualized ? startRow : 0) + index}`)} focusedRowKey={view === "collections" ? focusedPlaylistRowKey : null} showLibraryStatus={view === "collections"} listLabel="Recordings" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} selectionMode={view === "collections" ? localPlaylistSelectionMode : batchSelectionMode} selectedTrackId={selected?.id} selectedTrackIds={view === "collections" ? selectedLocalOccurrences : checked} selectionKeys={view === "collections" ? localOccurrenceRows.slice(virtualized ? startRow : 0, virtualized ? endRow : sorted.length).map(row => row.key) : undefined} selectionLabel={(track, index) => view === "collections" ? `Select occurrence ${(virtualized ? startRow : 0) + index + 1}: ${track.title} for playlist` : `Select ${track.title}`} trackTitle={(track) => [track.title, bpmAnnotation(track), analysisAnnotation(track, "key")].filter(Boolean).join("\n")} position={(_, index) => (virtualized ? startRow : 0) + index + 1} meta={(track) => [track.bpm != null ? `${analysisAnnotation(track, "bpm") ? "≈" : ""}${String(track.bpm)} BPM` : "", track.key ? `${analysisAnnotation(track, "key") ? "≈" : ""}${track.key}` : "", !track.album && track.label ? track.label : "", track.disposition === "shortlist" ? "Shortlisted" : "", rowDownloadFeedback[track.id] ?? ""].filter(Boolean).join(" · ")} onPlay={(track, _window, index) => select(track, "click", (virtualized ? startRow : 0) + index)} onRowSelect={(track, event) => selectTrackRow(track, event)} onFavorite={favorite} onDownload={(track) => void openDownloadChooser(track, undefined, undefined, currentSavedPlaylistContext())} onArtist={(track) => void discoverArtist(track)} onContext={(track, event) => { actionTrack = track; const rect = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect(); actionAnchor = rect ? { x: rect.right, y: rect.bottom } : { x: event.clientX, y: event.clientY }; }} onSelect={(track, event, index) => { const checkedNow = (event.currentTarget as HTMLInputElement).checked; if (view === "collections") toggleLocalOccurrence((virtualized ? startRow : 0) + index, checkedNow); else { checked = checkedNow ? [...new Set([...checked, track.id])] : checked.filter(id => id !== track.id); mergeConfirmed = false; } }} virtualizationThreshold={100000} />
             {#if virtualized && endRow < sorted.length}<div class="track-list-virtual-spacer" aria-hidden="true" style={`height:${(sorted.length - endRow) * rowHeight}px`}></div>{/if}
-            {#if !sorted.length}<div class="empty">
+            {/if}
+            {#if !sorted.length && !phoneHomeShown}<div class="empty">
                 <span>♫</span>
                 <h2>
                   {view === "collections" && collectionId && (appliedFilter.trim() || localFilter !== "all" || durationMinimum || durationMaximum || notedOnly)
@@ -11906,6 +11854,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                             ? "Use the heart on a recording to save it to your Favorites playlist."
                       : "Save recordings or import local files to build your library."}
                 </p>
+                {#if view === "library" && appliedFilter.trim() && !jellyfinStatus?.endpoint}
+                  <p class="jellyfin-empty-hint" data-testid="jellyfin-not-connected">Jellyfin isn't connected on this device · <button type="button" class="link-button" onclick={() => phone ? void phoneSettings("connections") : void navigate("settings").then(() => openSettingsCategory("connections"))}>Connect</button></p>
+                {/if}
               </div>{/if}
             {#if ["library","favorites","collections"].includes(view)&&tracks.length<localPageTotal}<div class="load-more-row" use:autoPage={{key:`${view}:${collectionId}:${tracks.length}:${localPageTotal}`,enabled:!localPageLoading&&!localSortPending,onMore:()=>loadLocalPage(true)}}><button disabled={localPageLoading||localSortPending} onclick={()=>void loadLocalPage(true)}>{localSortPending?"Preparing sort…":localPageLoading?"Loading…":"Load more tracks"}</button></div>{/if}
           </div>
@@ -12310,7 +12261,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     </div>{/if}
   {#if showFullNowPlaying}{@render notifications(true)}{/if}
-  {#if showDownloads}<DownloadActivity serverOnly={webDownloads} onViewAll={() => { openPlayerPanel(null); void navigate("downloads"); }} onFindSource={(job) => void openDownloadChooser(job.track)} tagStatuses={downloadTagStatuses} onVisiblePaths={setVisibleDownloadPaths} onReviewTags={(id)=>void openAutotagReview(id)} jobs={jobs.filter(job=>!(job.track.provenance as Record<string,unknown>)?.deferredSoulseekWatchId)} onClose={() => (showDownloads = false)} onRefresh={() => void refreshJobs()} onCancel={(jobId) => void run(async () => { await call("cancel_download", {jobId}); await refreshJobs(); })} onRetry={(jobId) => void run(async () => { await call("retry_download", {jobId}); await refreshJobs(); })} onRemove={(jobId) => void run(async () => { await call("remove_download_job", {jobId}); await refreshJobs(); })} onShowFile={(path) => void run(() => call("open_in_file_manager", {path}))} />{/if}
   {#snippet playerPanel()}
   {#if showPlayingInfo || showQueue}<section class="player-panel-host" class:fullscreen-panel={showFullNowPlaying} aria-label="Player panel">{#if showQueue}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Keyboard and pointer splitter.) -->

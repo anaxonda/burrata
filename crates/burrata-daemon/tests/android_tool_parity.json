@@ -741,8 +741,8 @@
       "status": "supported"
     },
     "get_server_link_status": {
-      "reason": "Linking servers is only available in the desktop app",
-      "status": "unsupported"
+      "reason": "",
+      "status": "supported"
     },
     "get_server_visibility": {
       "reason": "",
@@ -877,22 +877,6 @@
       "status": "unsupported"
     },
     "inspect_source_chapters": {
-      "reason": "",
-      "status": "supported"
-    },
-    "inspect_spotify_artist_page": {
-      "reason": "",
-      "status": "supported"
-    },
-    "inspect_spotify_profile_page": {
-      "reason": "",
-      "status": "supported"
-    },
-    "inspect_youtube_library_page": {
-      "reason": "not probed here (network or host state); same shared handler as the daemon",
-      "status": "supported"
-    },
-    "inspect_youtube_playlist_page": {
       "reason": "",
       "status": "supported"
     },
@@ -1356,6 +1340,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remove_unavailable_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_from_collection": {
       "reason": "",
       "status": "supported"
@@ -1517,6 +1505,10 @@
       "status": "supported"
     },
     "retry_download": {
+      "reason": "",
+      "status": "supported"
+    },
+    "retry_download_import": {
       "reason": "",
       "status": "supported"
     },

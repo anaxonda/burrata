@@ -79,7 +79,7 @@ for input in "$project_root/Cargo.toml" "$project_root/Cargo.lock" "$project_roo
 done
 # These provider assets are embedded by managed_provider_session.rs at compile time.
 # Updating them also requires a new executable, even in Vite development mode.
-for embedded_input in scripts/provider-session-worker.mjs scripts/youtube-session-worker.mjs extension/spotify-auth.js extension/provider-operations.js extension/youtube-session-provider.js extension/background.js extension/content.js extension/parsers.js extension/popup.html extension/popup.js; do
+for embedded_input in extension/spotify-auth.js extension/provider-operations.js extension/background.js extension/content.js extension/parsers.js extension/popup.html extension/popup.js; do
   if [[ "$project_root/$embedded_input" -nt "$app_binary" ]]; then stale_source="$project_root/$embedded_input"; break; fi
 done
 if [[ -n "$stale_source" ]]; then

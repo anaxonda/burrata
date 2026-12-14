@@ -28,14 +28,13 @@ pub mod provider_read_requests;
 pub mod provider_transport;
 pub mod providers;
 pub mod recording_match;
-pub mod spotify_auth_cache;
-pub mod spotify_auth_refresh_process;
 pub mod spotify_role_diagnostics;
 pub mod store_hooks;
 pub mod subsonic_cache;
 pub mod subsonic_client;
 pub mod subsonic_login;
 pub mod youtube_download_recovery;
+pub mod youtube_public_catalog;
 pub mod youtube_upload_date;
 pub mod youtube_web_search;
 

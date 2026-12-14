@@ -25,6 +25,7 @@ pub(super) const NAMES: &[&str] = &[
     "get_download_operation",
     "cancel_download_operation",
     "retry_download_operation",
+    "retry_download_import",
     "resolve_album_import",
 ];
 
@@ -1004,6 +1005,19 @@ pub(super) fn call<'a>(
                     ));
                 }
                 ctx.downloads.retry(ctx, &id).await
+            }
+            "retry_download_import" => {
+                let job = optional_str_arg(&a, "jobId", 300)?;
+                let operation = optional_str_arg(&a, "operationId", 36)?;
+                let dry = dry_run_requested(&a)?;
+                let result = ctx
+                    .downloads
+                    .retry_import(ctx, job.as_deref(), operation.as_deref(), dry)
+                    .await?;
+                if dry {
+                    return Ok(planned_change("retry_download_import", result));
+                }
+                Ok(result)
             }
             "resolve_album_import" => {
                 let id = str_arg(&a, "operationId", 36)?;

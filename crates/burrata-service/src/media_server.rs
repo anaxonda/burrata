@@ -595,7 +595,11 @@ impl Service {
         password: String,
     ) -> Result<Status, String> {
         let _update = self.updates.lock().await;
-        self.connect_locked(endpoint, username, password).await
+        let connected = self.connect_locked(endpoint, username, password).await;
+        if connected.is_ok() {
+            burrata_providers::connections::connections_changed_for(&self.store);
+        }
+        connected
     }
 
     async fn connect_locked(

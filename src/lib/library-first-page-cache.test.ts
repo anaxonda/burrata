@@ -24,6 +24,15 @@ describe("library first page cache", () => {
     writeLibraryFirstPage(storage, signature, [{ blob: "x".repeat(500_000) }], 1);
     expect(storage.data.size).toBe(0);
   });
+  it("keeps the first rows that fit when whole records are large", () => {
+    const storage = memory();
+    // 100 records of ~20 KB are over the limit; the first dozen or so still fit.
+    writeLibraryFirstPage(storage, signature, Array.from({ length: 100 }, (_, id) => ({ id, blob: "x".repeat(20_000) })), 6631);
+    const kept = readLibraryFirstPage<{ id: number }>(storage, signature);
+    expect(kept?.tracks.length).toBeGreaterThanOrEqual(12);
+    expect(kept?.tracks.length).toBeLessThan(25);
+    expect(kept?.total).toBe(6631);
+  });
   it("ignores damaged entries and a failing store", () => {
     const storage = memory();
     storage.data.set("burrata.libraryFirstPage.v1", "{not json");

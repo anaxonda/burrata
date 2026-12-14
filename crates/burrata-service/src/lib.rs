@@ -35,6 +35,7 @@ mod frontend;
 pub mod handlers;
 mod hosts;
 pub mod keeper_host;
+pub mod keeper_transport;
 pub mod legacy_chapters;
 pub mod local_import;
 pub mod media_server;

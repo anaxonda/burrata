@@ -81,6 +81,15 @@ pub struct PostDownloadOutcome {
     pub jellyfin: &'static str,
 }
 
+/// What a retry of the library handoff would do for a set of finished jobs.
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryPlan {
+    pub rerun: Vec<String>,
+    pub imported: Vec<String>,
+    pub running: Vec<String>,
+}
+
 /// Called by the download host when a server-side download finishes.
 pub trait PostDownloadHook: Send + Sync {
     fn on_download_finished<'a>(
@@ -161,6 +170,47 @@ impl LibraryConnector {
             library_paths,
             jellyfin,
         }
+    }
+
+    /// Whether a handoff is running right now.
+    pub fn busy(&self) -> bool {
+        self.serial.try_lock().is_err()
+    }
+
+    /// Sort finished jobs for a retry: those already imported, those whose handoff is still
+    /// running, and those that can be handed off again. With `apply`, the failed attempt of
+    /// the last group is forgotten so the next handoff starts from the file.
+    pub fn plan_retry(&self, jobs: &[String], apply: bool) -> Result<RetryPlan, String> {
+        let mut plan = RetryPlan::default();
+        for job in jobs {
+            let Some(row) = self.store.download_import(job)? else {
+                return Err("This download was never queued for a library import".into());
+            };
+            if row["done"] == true {
+                plan.imported.push(job.clone());
+                continue;
+            }
+            if let Some(attempt) = row["attempt"].as_str() {
+                let manifest = self
+                    .store
+                    .download_handoff(attempt)
+                    .and_then(|text| {
+                        serde_json::from_str::<Manifest>(&text).map_err(|e| e.to_string())
+                    })
+                    .map_err(|_| "Could not read the earlier handoff".to_string())?;
+                if !manifest.terminal() {
+                    plan.running.push(job.clone());
+                    continue;
+                }
+            }
+            plan.rerun.push(job.clone());
+        }
+        if apply && plan.running.is_empty() && !self.busy() {
+            for job in &plan.rerun {
+                self.store.reset_download_import(job)?;
+            }
+        }
+        Ok(plan)
     }
 
     pub(crate) fn stop(&self) {

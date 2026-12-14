@@ -295,6 +295,8 @@ export interface DownloadJob {
   /** The host the job ran on, and the server's name when it was queued on a server. */
   host?: string | null;
   server?: string | null;
+  /** How the library handoff (Lidarr, Jellyfin) of a finished download stands. */
+  import?: { status: "imported" | "failed" | "running" | "pending"; message?: string | null };
   /** A finished download whose file is no longer on disk. */
   fileMissing?: boolean;
   createdAt: string;

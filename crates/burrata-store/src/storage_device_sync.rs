@@ -79,7 +79,9 @@ pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
-pub const SYNCED_SETTING_KEYS: [&str; 15] = [
+pub const SYNCED_SETTING_KEYS: [&str; 16] = [
+    // The group's one Liked Songs playlist (its id): see `apply_setting`.
+    "favoritesPlaylistId",
     "theme",
     "crossfadeEnabled",
     "crossfadeSeconds",
@@ -1523,6 +1525,11 @@ impl Store {
                 snap.put(KIND_SETTING, key.to_owned(), v.clone());
             }
         }
+        // The favorites playlist is one identity for the group. It is offered once it holds
+        // something, so a device's empty default never out-votes the group's real one.
+        if let Some(id) = self.favorites_playlist_with_tracks()? {
+            snap.put(KIND_SETTING, "favoritesPlaylistId".to_owned(), json!(id));
+        }
         // bookmarks
         snap.kinds.insert(KIND_BOOKMARK);
         {
@@ -1928,7 +1935,85 @@ impl Store {
         Ok(())
     }
 
+    /// The id of this device's Favorites playlist when it exists, is active and has tracks.
+    fn favorites_playlist_with_tracks(&self) -> Result<Option<String>> {
+        let Some(prefs) = self.get_json_preference("playlistPreferences.v1")? else {
+            return Ok(None);
+        };
+        let Some(id) = prefs["favoritesPlaylistId"]
+            .as_str()
+            .filter(|i| !i.is_empty())
+        else {
+            return Ok(None);
+        };
+        let conn = self.lock_read_connection()?;
+        let tracks: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM collections c WHERE c.id=?1 AND c.deleted_at IS NULL AND (EXISTS(SELECT 1 FROM collection_members m WHERE m.collection_id=c.id) OR EXISTS(SELECT 1 FROM playlist_ordered_entries e WHERE e.collection_id=c.id))",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        Ok((tracks > 0).then(|| id.to_owned()))
+    }
+
+    /// Adopt the group's Liked Songs playlist when this device's own is empty (a fresh default);
+    /// an empty duplicate is set aside (soft-deleted, restorable). A device whose own favorites
+    /// holds tracks keeps it.
+    fn adopt_favorites_playlist(&self, id: &str) -> Result<()> {
+        let exists: bool = {
+            let conn = self.lock_read_connection()?;
+            conn.query_row(
+                "SELECT COUNT(*) FROM collections WHERE id=?1 AND deleted_at IS NULL",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(err)?
+                > 0
+        };
+        if !exists {
+            return Err("the group's Liked Songs playlist has not arrived yet".into());
+        }
+        let mut prefs = self
+            .get_json_preference("playlistPreferences.v1")?
+            .unwrap_or_else(|| json!({}));
+        let current = prefs["favoritesPlaylistId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if current == id {
+            return Ok(());
+        }
+        if !current.is_empty() && self.favorites_playlist_with_tracks()?.is_some() {
+            return Ok(()); // this device already likes things in another playlist: keep it
+        }
+        prefs["favoritesPlaylistId"] = json!(id);
+        self.set_json_preference("playlistPreferences.v1", &prefs)?;
+        if !current.is_empty() {
+            let empty: bool = {
+                let conn = self.lock_read_connection()?;
+                conn.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM collection_members WHERE collection_id=?1) AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE collection_id=?1)",
+                    [&current],
+                    |r| r.get(0),
+                )
+                .map_err(err)?
+            };
+            if empty {
+                let _ = self.delete_collection(&current);
+            }
+        }
+        self.sync_set_meta("favorites-adopted", "1")?;
+        Ok(())
+    }
+
     fn apply_setting(&self, key: &str, dead: bool, payload: &Value) -> Result<()> {
+        if key == "favoritesPlaylistId" {
+            return match (dead, payload.as_str()) {
+                (false, Some(id)) => self.adopt_favorites_playlist(id),
+                _ => Ok(()),
+            };
+        }
         if dead || !SYNCED_SETTING_KEYS.contains(&key) {
             return Ok(());
         }
@@ -2261,13 +2346,19 @@ impl Store {
         let mut held: Vec<String> = Vec::new();
         {
             let conn = self.lock_connection()?;
-            let alive: bool = conn
+            let (known, alive): (bool, bool) = conn
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1),
+                            EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
                     [pid],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(err)?;
+            if !known {
+                // The entries arrived before their playlist (a later batch carries it): keep
+                // them marked unwritten so they are built as soon as the playlist is here.
+                return Err("the playlist has not arrived yet".into());
+            }
             if !alive {
                 return Ok(());
             }
@@ -2456,6 +2547,30 @@ mod tests {
             .iter()
             .map(|o| o.listing_id.clone())
             .collect()
+    }
+
+    #[test]
+    fn entries_that_arrive_before_their_playlist_are_built_once_it_is_here() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = a.create_collection("Late playlist").unwrap().id;
+        let tracks: Vec<Track> = (0..5).map(|n| track(&format!("late{n}"))).collect();
+        for t in &tracks {
+            a.save_track(t).unwrap();
+        }
+        a.replace_playlist_entries(&pid, &tracks).unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let (playlist, rest): (Vec<_>, Vec<_>) =
+            ops.into_iter().partition(|o| o.kind == KIND_PLAYLIST);
+        // Entries (and their tracks) first, the playlist record in a later batch.
+        b.sync_apply(&rest, &all()).unwrap();
+        assert!(b.list_playlist_occurrences(&pid).unwrap().is_empty());
+        b.sync_apply(&playlist, &all()).unwrap();
+        b.sync_retry_unmaterialized().unwrap();
+        assert_eq!(entry_titles(&b, &pid).len(), 5, "no entries are lost");
     }
 
     #[test]

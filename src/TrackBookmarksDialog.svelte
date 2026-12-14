@@ -55,7 +55,7 @@
             <span>{bookmark.name}{#if bookmark.note.trim()}<small>{bookmark.note}</small>{/if}</span>
           </button>
           <button type="button" aria-label={`Edit ${bookmark.name}`} onclick={() => editing = bookmark}>Edit</button>
-          <button type="button" class="destructive" aria-label={`Delete ${bookmark.name}`} onclick={() => void remove(bookmark)}>Delete</button>
+          <button type="button" class="destructive danger" aria-label={`Delete ${bookmark.name}`} onclick={() => void remove(bookmark)}>Delete</button>
         </li>
       {/each}
     </ul>

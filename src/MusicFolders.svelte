@@ -51,7 +51,7 @@
     {#each roots as root (root.id)}
       <li>
         <span class="music-folder-name"><strong>{root.name}</strong>{#if root.path}<small>{root.path}</small>{/if}</span>
-        <button type="button" disabled={busy} aria-label={`Remove ${root.name}`} onclick={() => void remove(root)}>Remove</button>
+        <button type="button" class="danger" disabled={busy} aria-label={`Remove ${root.name}`} onclick={() => void remove(root)}>Remove</button>
       </li>
     {/each}
   </ul>

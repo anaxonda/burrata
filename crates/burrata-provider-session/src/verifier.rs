@@ -11,6 +11,7 @@ pub struct HttpVerifier {
     http: Arc<dyn Http>,
     now_ms: Arc<dyn Fn() -> u64 + Send + Sync>,
     spotify: SpotifyVerifier,
+    ops: crate::provider_ops::ProviderOps,
 }
 
 impl HttpVerifier {
@@ -19,7 +20,53 @@ impl HttpVerifier {
             http,
             now_ms,
             spotify: SpotifyVerifier::default(),
+            ops: crate::provider_ops::ProviderOps::default(),
         }
+    }
+
+    /// Whether the shared Rust clients implement this operation.
+    pub fn supports(provider: Provider, operation: &str, args: &serde_json::Value) -> bool {
+        crate::provider_ops::ProviderOps::supports(provider, operation, args)
+    }
+
+    /// Run a playlist / search operation with the shared Rust clients (see `provider_ops`).
+    pub async fn run_operation(
+        &self,
+        provider: Provider,
+        operation: &str,
+        args: &serde_json::Value,
+        credential: &SecretString,
+    ) -> Result<serde_json::Value, crate::spotify_read::ReadError> {
+        self.ops
+            .run(
+                self.http.as_ref(),
+                provider,
+                operation,
+                args,
+                &credential.0,
+                (self.now_ms)(),
+            )
+            .await
+    }
+
+    /// Create the verification playlist with the shared Rust clients.
+    pub async fn create_verification_playlist(
+        &self,
+        provider: Provider,
+        credential: &SecretString,
+        account_id: &str,
+        intent: Option<&str>,
+    ) -> Result<serde_json::Value, crate::spotify_read::ReadError> {
+        self.ops
+            .create_verification_playlist(
+                self.http.as_ref(),
+                provider,
+                &credential.0,
+                account_id,
+                intent,
+                (self.now_ms)(),
+            )
+            .await
     }
 
     /// With the system clock.

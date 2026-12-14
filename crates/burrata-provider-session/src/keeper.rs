@@ -32,6 +32,33 @@ pub struct Verified {
 }
 
 impl Verified {
+    /// The identity both desktop and daemon report: `accountId`, `displayName` and, for YouTube,
+    /// the client context the page supplied. Never the cookie header.
+    pub fn identity_json(&self) -> serde_json::Value {
+        let Some(session) = &self.credential else {
+            return serde_json::json!({"accountId": self.account_id, "displayName": self.account_id});
+        };
+        let full: serde_json::Value = serde_json::from_str(&session.0).unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        for key in [
+            "accountId",
+            "displayName",
+            "clientName",
+            "clientVersion",
+            "apiKey",
+            "visitorData",
+            "dataSyncId",
+            "authUser",
+            "hl",
+            "gl",
+        ] {
+            if let Some(value) = full.get(key) {
+                out.insert(key.to_owned(), value.clone());
+            }
+        }
+        serde_json::Value::Object(out)
+    }
+
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: account_id.into(),
@@ -57,6 +84,8 @@ pub enum KeeperError {
     /// The provider did not accept the session; nothing was stored or changed.
     Rejected,
     Unavailable(String),
+    /// The platform withdrew the sign-in (cancelled or superseded) before it was stored.
+    Cancelled,
     Store(StoreError),
 }
 
@@ -70,6 +99,7 @@ impl std::fmt::Display for KeeperError {
             KeeperError::Malformed => f.write_str("The session is not in a usable form"),
             KeeperError::Rejected => f.write_str("The provider did not accept this session"),
             KeeperError::Unavailable(reason) => write!(f, "Could not check the session: {reason}"),
+            KeeperError::Cancelled => f.write_str("The sign-in was cancelled"),
             KeeperError::Store(error) => write!(f, "{error}"),
         }
     }
@@ -171,8 +201,24 @@ impl SessionKeeper {
         provider: Provider,
         credential: SecretString,
     ) -> Result<KeptAccount, KeeperError> {
+        self.verify_and_keep_guarded(provider, credential, &|| true)
+            .await
+    }
+
+    /// Like `verify_and_keep`, but `still_current` is asked after the provider has answered and
+    /// before anything is written; if it says no (the platform's sign-in generation moved on, the
+    /// user cancelled) nothing is stored and `Cancelled` is returned.
+    pub async fn verify_and_keep_guarded(
+        &self,
+        provider: Provider,
+        credential: SecretString,
+        still_current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<KeptAccount, KeeperError> {
         check_shape(provider, &credential)?;
         let verified = self.verifier.verify(provider, &credential).await?;
+        if !still_current() {
+            return Err(KeeperError::Cancelled);
+        }
         let account_id = verified.account_id;
         let credential = verified.credential.unwrap_or(credential);
         if !account_id_valid(provider, &account_id) {
@@ -225,6 +271,15 @@ impl SessionKeeper {
                 .get(provider.as_str())
                 .map(|a| a.account_id.clone())
         }))
+    }
+
+    /// Changes whenever any provider session is kept again or signed out: work started under an
+    /// older value must not be applied after it.
+    pub fn revision(&self) -> u64 {
+        self.state.load().ok().flatten().map_or(0, |state| {
+            state.accounts.values().map(|a| a.revision).sum::<u64>()
+                + state.accounts.len() as u64 * 1_000_000
+        })
     }
 
     /// Forget the session for a provider (the credential and the confirmed account).

@@ -3,6 +3,7 @@
 use burrata_provider_session::http::{Http, HttpRequest, HttpResponse};
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub struct ReqwestHttp {
     client: reqwest::Client,
@@ -12,6 +13,8 @@ impl ReqwestHttp {
     pub fn new() -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // Spotify and YouTube answer "client not allowed" to unknown agents; they get a desktop browser's.
+            .user_agent(DESKTOP_USER_AGENT)
             .build()
             .map_err(|error| format!("could not build the HTTP client: {error}"))?;
         Ok(Self { client })

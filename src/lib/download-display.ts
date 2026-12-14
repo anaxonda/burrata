@@ -12,7 +12,8 @@ const sources: Record<string, string> = {
   monochrome: "Monochrome", bandcamp: "Bandcamp stream",
 };
 export const downloadStateLabel = (state: string) => states[state] || state;
-export const downloadSourceLabel = (job: DownloadJob) => sources[job.candidate.provider] || job.candidate.provider;
+export const providerLabel = (provider: string) => sources[provider] || provider;
+export const downloadSourceLabel = (job: DownloadJob) => providerLabel(job.candidate.provider);
 export const downloadPeer = (job: DownloadJob) => job.candidate.source?.username || job.candidate.uploader;
 export const downloadTitle = (job: DownloadJob) => job.track.title || job.candidate.title.split(/[\\/]/).pop() || "Untitled recording";
 export function downloadTransferDetail(job: DownloadJob): string {
