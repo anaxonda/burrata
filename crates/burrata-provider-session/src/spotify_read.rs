@@ -919,3 +919,239 @@ impl SpotifyReader<'_> {
         }))
     }
 }
+
+impl SpotifyReader<'_> {
+    /// Every entry of a playlist (entry id and track id), read page by page.
+    async fn snapshot(&self, playlist_id: &str) -> Result<Vec<(String, String)>, ReadError> {
+        let mut entries: Vec<(String, String)> = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..200 {
+            let page = self
+                .get_playlist(playlist_id, Some(100), cursor.as_deref())
+                .await?;
+            for row in page["entries"].as_array().into_iter().flatten() {
+                match (row["entryId"].as_str(), row["trackId"].as_str()) {
+                    (Some(e), Some(t)) if row["available"] == json!(true) => {
+                        entries.push((e.to_owned(), t.to_owned()))
+                    }
+                    _ => {
+                        return Err(changed(
+                            "Spotify playlist has entries that cannot be edited safely.",
+                        ))
+                    }
+                }
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                return if entries.len() <= 10_000 {
+                    Ok(entries)
+                } else {
+                    Err(changed("Spotify playlist is too large to edit."))
+                };
+            }
+        }
+        Err(changed("Spotify playlist paging did not finish."))
+    }
+
+    /// Apply a reviewed sync plan: remove, add, then reorder to the desired order, and verify the
+    /// result by reading the playlist back. Nothing is sent unless the live playlist still matches
+    /// the snapshot the user reviewed. Any failure after the first write is an unknown outcome.
+    pub async fn apply_reviewed_plan(&self, args: &Value) -> Result<Value, ReadError> {
+        let conflict = || ReadError {
+            code: "CONFLICT",
+            message: "The Spotify playlist changed after preview. Review a new sync preview."
+                .into(),
+        };
+        let invalid = || unsupported("The reviewed Spotify plan is invalid.");
+        let map = args.as_object().ok_or_else(invalid)?;
+        let allowed = [
+            "previewApproved",
+            "playlistId",
+            "expectedEntries",
+            "removeEntryIds",
+            "addTrackUris",
+            "desiredTrackUris",
+            "syncPreview",
+        ];
+        if map.keys().any(|k| !allowed.contains(&k.as_str()))
+            || map.get("previewApproved") != Some(&json!(true))
+        {
+            return Err(invalid());
+        }
+        let playlist_id = map
+            .get("playlistId")
+            .and_then(Value::as_str)
+            .filter(|i| is_id22(i))
+            .ok_or_else(invalid)?;
+        let preview = map
+            .get("syncPreview")
+            .and_then(Value::as_object)
+            .filter(|p| p.len() == 5)
+            .ok_or_else(invalid)?;
+        let text_ok = |k: &str, max: usize| {
+            preview
+                .get(k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.len() <= max)
+        };
+        let id_ok = preview
+            .get("previewId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| {
+                (8..=128).contains(&s.len())
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        let hash_ok = preview
+            .get("remoteHash")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if !id_ok
+            || !hash_ok
+            || !text_ok("baselineRevision", 256)
+            || !text_ok("remoteRevision", 256)
+        {
+            return Err(invalid());
+        }
+        let (account, _) = self.account_and_token().await?;
+        if preview.get("accountId").and_then(Value::as_str) != Some(account.as_str()) {
+            return Err(invalid());
+        }
+        let strings = |key: &str| -> Result<Vec<String>, ReadError> {
+            map.get(key)
+                .and_then(Value::as_array)
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(invalid))
+                .collect()
+        };
+        let removed = strings("removeEntryIds")?;
+        let added = strings("addTrackUris")?;
+        let desired = strings("desiredTrackUris")?;
+        let track_uri = |u: &String| u.strip_prefix("spotify:track:").is_some_and(is_id22);
+        if removed.len() + added.len() > 500
+            || desired.len() > 10_000
+            || !added.iter().all(track_uri)
+            || !desired.iter().all(track_uri)
+            || removed
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != removed.len()
+        {
+            return Err(invalid());
+        }
+        let before = self.snapshot(playlist_id).await?;
+        let expected = map
+            .get("expectedEntries")
+            .and_then(Value::as_array)
+            .ok_or_else(invalid)?;
+        let same = expected.len() == before.len()
+            && expected.iter().zip(&before).all(|(row, (e, t))| {
+                row.as_object().is_some_and(|r| r.len() == 2)
+                    && row["entryId"] == json!(e)
+                    && row["trackId"] == json!(t)
+            });
+        if !same {
+            return Err(conflict());
+        }
+        if removed
+            .iter()
+            .any(|id| !before.iter().any(|(e, _)| e == id))
+        {
+            return Err(invalid());
+        }
+        let mut remaining: std::collections::BTreeMap<String, usize> = Default::default();
+        for (e, t) in &before {
+            if !removed.contains(e) {
+                *remaining.entry(t.clone()).or_default() += 1;
+            }
+        }
+        for uri in &added {
+            *remaining
+                .entry(uri["spotify:track:".len()..].to_owned())
+                .or_default() += 1;
+        }
+        let mut target: std::collections::BTreeMap<String, usize> = Default::default();
+        for uri in &desired {
+            *target
+                .entry(uri["spotify:track:".len()..].to_owned())
+                .or_default() += 1;
+        }
+        if remaining != target {
+            return Err(conflict());
+        }
+        let unknown = |e: ReadError| {
+            ReadError { code: "OUTCOME_UNKNOWN", message: format!("Spotify may have received playlist changes. Refresh the playlist before trying again. ({})", e.code) }
+        };
+        let mut applied = 0usize;
+        for chunk in removed.chunks(100) {
+            self.remove_tracks(playlist_id, chunk)
+                .await
+                .map_err(unknown)?;
+            applied += chunk.len();
+        }
+        for chunk in added.chunks(100) {
+            self.add_tracks(playlist_id, chunk).await.map_err(unknown)?;
+            applied += chunk.len();
+        }
+        let after = self.snapshot(playlist_id).await.map_err(unknown)?;
+        let mut queues: std::collections::HashMap<&str, std::collections::VecDeque<&str>> =
+            Default::default();
+        for (e, t) in &after {
+            queues.entry(t.as_str()).or_default().push_back(e.as_str());
+        }
+        let mut desired_ids: Vec<String> = Vec::new();
+        for uri in &desired {
+            let id = queues
+                .get_mut(&uri["spotify:track:".len()..])
+                .and_then(|q| q.pop_front());
+            desired_ids.push(id.ok_or_else(|| unknown(changed("order")))?.to_owned());
+        }
+        if queues.values().any(|q| !q.is_empty()) {
+            return Err(unknown(changed("order")));
+        }
+        let mut order: Vec<String> = after.iter().map(|(e, _)| e.clone()).collect();
+        for i in (0..desired_ids.len()).rev() {
+            let id = &desired_ids[i];
+            let position = order
+                .iter()
+                .position(|x| x == id)
+                .ok_or_else(|| unknown(changed("order")))?;
+            let next = desired_ids.get(i + 1);
+            let in_place = match next {
+                None => position == order.len() - 1,
+                Some(n) => order.iter().position(|x| x == n) == Some(position + 1),
+            };
+            if !in_place {
+                order.remove(position);
+                let destination = match next {
+                    None => order.len(),
+                    Some(n) => order
+                        .iter()
+                        .position(|x| x == n)
+                        .ok_or_else(|| unknown(changed("order")))?,
+                };
+                order.insert(destination, id.clone());
+                self.move_tracks(
+                    playlist_id,
+                    std::slice::from_ref(id),
+                    next.map(String::as_str),
+                )
+                .await
+                .map_err(unknown)?;
+                applied += 1;
+            }
+        }
+        let verified = self.snapshot(playlist_id).await.map_err(unknown)?;
+        let uris: Vec<String> = verified
+            .iter()
+            .map(|(_, t)| format!("spotify:track:{t}"))
+            .collect();
+        if uris != desired {
+            return Err(unknown(changed("verify")));
+        }
+        Ok(
+            json!({"accountId": account, "playlistId": playlist_id, "applied": applied, "status": "VERIFIED"}),
+        )
+    }
+}

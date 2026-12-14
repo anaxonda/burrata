@@ -344,3 +344,182 @@ fn the_verification_playlist_is_created_private_and_read_back_empty() {
         1
     );
 }
+
+// ---- the reviewed plan against a stateful playlist ----
+
+struct Live {
+    entries: Mutex<Vec<(String, String)>>,
+    next: Mutex<u32>,
+    writes: Mutex<u32>,
+}
+
+fn tid(c: char) -> String {
+    std::iter::repeat_n(c, 22).collect()
+}
+
+#[async_trait::async_trait]
+impl Http for Live {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        let body = request
+            .body
+            .as_ref()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default();
+        let ok = |v: Value| {
+            Ok(HttpResponse {
+                status: 200,
+                body: v.to_string().into_bytes(),
+            })
+        };
+        if request.url.contains("api.github.com/gists") {
+            return ok(
+                json!({"files": {"a": {"content": json!([{"s": RFC_SECRET, "v": 7}]).to_string()}}}),
+            );
+        }
+        if request.url.contains("spotify-gql-hashes") {
+            return Ok(HttpResponse {
+                status: 404,
+                body: Vec::new(),
+            });
+        }
+        if request.url.contains("/api/server-time") {
+            return ok(json!({"serverTime": 59}));
+        }
+        if request.url.contains("/api/token") {
+            return ok(
+                json!({"accessToken": "BQDfaketoken1234567890", "accessTokenExpirationTimestampMs": 1_900_000_000_000u64}),
+            );
+        }
+        let vars: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let v = &vars["variables"];
+        let mut entries = self.entries.lock().unwrap();
+        if body.contains("profileAttributes") {
+            return ok(json!({"data": {"me": {"profile": {"uri": "spotify:user:31abcdefg"}}}}));
+        }
+        if body.contains("\"operationName\":\"fetchPlaylist\"") {
+            let offset = v["offset"].as_u64().unwrap() as usize;
+            let limit = v["limit"].as_u64().unwrap() as usize;
+            let page: Vec<Value> = entries.iter().skip(offset).take(limit).map(|(u, t)| json!({"uid": u, "itemV2": {"_uri": format!("spotify:track:{t}"), "data": {"uri": format!("spotify:track:{t}"), "name": "x"}}})).collect();
+            return ok(
+                json!({"data": {"playlistV2": {"uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "name": "P", "content": {"totalCount": entries.len(), "items": page}}}}),
+            );
+        }
+        *self.writes.lock().unwrap() += 1;
+        if body.contains("removeFromPlaylist") {
+            let gone: Vec<String> = v["uids"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_str().unwrap().to_owned())
+                .collect();
+            entries.retain(|(u, _)| !gone.contains(u));
+        } else if body.contains("addToPlaylist") {
+            for uri in v["playlistItemUris"].as_array().unwrap() {
+                let mut n = self.next.lock().unwrap();
+                *n += 1;
+                entries.push((
+                    format!("new{n}"),
+                    uri.as_str().unwrap()["spotify:track:".len()..].to_owned(),
+                ));
+            }
+        } else if body.contains("moveItemsInPlaylist") {
+            let uid = v["uids"][0].as_str().unwrap().to_owned();
+            let position = entries.iter().position(|(u, _)| *u == uid).unwrap();
+            let row = entries.remove(position);
+            let at = match v["newPosition"]["fromUid"].as_str() {
+                Some(before) => entries.iter().position(|(u, _)| u == before).unwrap(),
+                None => entries.len(),
+            };
+            entries.insert(at, row);
+        }
+        ok(json!({"data": {}}))
+    }
+}
+
+fn plan(
+    expected: &[(&str, String)],
+    removed: &[&str],
+    added: &[String],
+    desired: &[String],
+) -> Value {
+    json!({
+        "previewApproved": true, "playlistId": "37i9dQZF1DXcBWIGoYBM5M",
+        "expectedEntries": expected.iter().map(|(e, t)| json!({"entryId": e, "trackId": t})).collect::<Vec<_>>(),
+        "removeEntryIds": removed, "addTrackUris": added, "desiredTrackUris": desired,
+        "syncPreview": {"previewId": "preview-0001", "accountId": "31abcdefg", "baselineRevision": "b", "remoteRevision": "r",
+                        "remoteHash": "a".repeat(64)},
+    })
+}
+
+#[test]
+fn a_reviewed_plan_removes_adds_reorders_and_reads_the_result_back() {
+    let live = Live {
+        entries: Mutex::new(vec![
+            ("u1".into(), tid('a')),
+            ("u2".into(), tid('b')),
+            ("u3".into(), tid('c')),
+        ]),
+        next: Mutex::new(0),
+        writes: Mutex::new(0),
+    };
+    let verifier = SpotifyVerifier::default();
+    let r = SpotifyReader {
+        verifier: &verifier,
+        http: &live,
+        cookie_header: COOKIE,
+        now_ms: 1_800_000_000_000,
+    };
+    let uri = |c: char| format!("spotify:track:{}", tid(c));
+    let expected = [("u1", tid('a')), ("u2", tid('b')), ("u3", tid('c'))];
+    let result = block(r.apply_reviewed_plan(&plan(
+        &expected,
+        &["u2"],
+        &[uri('d')],
+        &[uri('c'), uri('d'), uri('a')],
+    )))
+    .unwrap();
+    assert_eq!(result["status"], "VERIFIED");
+    let tracks: Vec<String> = live
+        .entries
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(tracks, vec![tid('c'), tid('d'), tid('a')]);
+}
+
+#[test]
+fn a_reviewed_plan_that_no_longer_matches_writes_nothing() {
+    let live = Live {
+        entries: Mutex::new(vec![("u1".into(), tid('a'))]),
+        next: Mutex::new(0),
+        writes: Mutex::new(0),
+    };
+    let verifier = SpotifyVerifier::default();
+    let r = SpotifyReader {
+        verifier: &verifier,
+        http: &live,
+        cookie_header: COOKIE,
+        now_ms: 1_800_000_000_000,
+    };
+    let uri = |c: char| format!("spotify:track:{}", tid(c));
+    // The user reviewed two entries; the playlist now has one.
+    let stale = [("u1", tid('a')), ("u2", tid('b'))];
+    let error = block(r.apply_reviewed_plan(&plan(&stale, &["u2"], &[], &[uri('a')]))).unwrap_err();
+    assert_eq!(error.code, "CONFLICT");
+    // Wrong account in the preview.
+    let mut wrong = plan(&[("u1", tid('a'))], &[], &[uri('d')], &[uri('a'), uri('d')]);
+    wrong["syncPreview"]["accountId"] = json!("someoneelse");
+    assert_eq!(
+        block(r.apply_reviewed_plan(&wrong)).unwrap_err().code,
+        "UNSUPPORTED"
+    );
+    // Desired order that the removals and additions cannot produce.
+    let bad = plan(&[("u1", tid('a'))], &[], &[], &[uri('a'), uri('z')]);
+    assert_eq!(
+        block(r.apply_reviewed_plan(&bad)).unwrap_err().code,
+        "CONFLICT"
+    );
+    assert_eq!(*live.writes.lock().unwrap(), 0);
+}
