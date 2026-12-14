@@ -222,6 +222,17 @@ struct Progress {
 /// How long one sync batch may take on the peer, queueing included.
 const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
+// Expire queued work before a client retries it. Never cancel a running
+// merge or let a timed-out waiter update a cursor after the client has left.
+async fn exchange_slot(
+    gate: &tokio::sync::Mutex<()>,
+    wait: Duration,
+) -> Result<tokio::sync::MutexGuard<'_, ()>, CommandError> {
+    tokio::time::timeout(wait, gate.lock())
+        .await
+        .map_err(|_| fail("This device is busy syncing. Burrata will retry automatically."))
+}
+
 /// A first sync that outlasts this wait carries on in the background loop.
 const FIRST_SYNC_WAIT_MS: u64 = 20_000;
 
@@ -1779,7 +1790,7 @@ impl DeviceSyncService {
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
         let began = Instant::now();
-        let _gate = self.gate.lock().await;
+        let _gate = exchange_slot(&self.gate, Duration::from_secs(30)).await?;
         let gate_wait = began.elapsed();
         let categories = link.categories.clone();
         let outcome = on_store(&self.store, move |s| {
@@ -1804,7 +1815,9 @@ impl DeviceSyncService {
                 self.apply_removals();
                 let _ = self.publish_device();
             });
-            on_store(&self.store, |s| s.sync_collect()).await?;
+            // sync_apply_with already collected local changes before merging.
+            // publish_device writes its record directly. A second snapshot
+            // here needlessly rescans every playlist while other peers wait.
         }
         let categories = link.categories.clone();
         let (out, more, vv) = on_store(&self.store, move |s| {
@@ -3156,28 +3169,40 @@ mod tailnet_tests {
         assert_eq!(peers[0].dns_name, "junco.t.ts.net");
         assert_eq!(peers[0].ip, "100.1.1.1");
         assert!(same_account_peers("{}").is_empty());
-        #[cfg(test)]
-        mod blocked_tests {
-            use super::*;
+    }
+}
 
-            #[test]
-            fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
-                let blocked = blocked_reason("responder", "active", None, true).unwrap();
-                assert!(blocked.0.contains("isn't visible on your network"));
-                assert_eq!(blocked.1, Some("turnOnSharing"));
-                assert!(
-                    blocked_reason("responder", "active", None, false).is_none(),
-                    "visible: nothing blocks it"
-                );
-                assert!(
-                    blocked_reason("initiator", "active", None, true).is_none(),
-                    "an initiator dials out"
-                );
-                assert!(
-                    blocked_reason("responder", "stopped", None, true).is_none(),
-                    "a stopped link is not blocked"
-                );
-            }
-        }
+#[cfg(test)]
+mod exchange_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn expired_waiters_leave_the_next_exchange_unblocked() {
+        let gate = tokio::sync::Mutex::new(());
+        let active = gate.lock().await;
+        assert!(exchange_slot(&gate, Duration::from_millis(1))
+            .await
+            .is_err());
+        drop(active);
+        assert!(exchange_slot(&gate, Duration::from_secs(1)).await.is_ok());
+    }
+
+    #[test]
+    fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
+        let blocked = blocked_reason("responder", "active", None, true).unwrap();
+        assert!(blocked.0.contains("isn't visible on your network"));
+        assert_eq!(blocked.1, Some("turnOnSharing"));
+        assert!(
+            blocked_reason("responder", "active", None, false).is_none(),
+            "visible: nothing blocks it"
+        );
+        assert!(
+            blocked_reason("initiator", "active", None, true).is_none(),
+            "an initiator dials out"
+        );
+        assert!(
+            blocked_reason("responder", "stopped", None, true).is_none(),
+            "a stopped link is not blocked"
+        );
     }
 }
