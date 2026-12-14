@@ -3,6 +3,7 @@
 // replaced by the live result as soon as that arrives, and never used for any other request.
 const KEY = "burrata.libraryFirstPage.v1";
 const MAX_TRACKS = 100;
+const MIN_TRACKS = 12;
 const MAX_BYTES = 400_000;
 
 export interface CachedLibraryPage<T> {
@@ -41,9 +42,12 @@ export function writeLibraryFirstPage<T>(storage: CacheStorage | undefined, sign
       storage.removeItem(KEY);
       return;
     }
-    const serialized = JSON.stringify({ signature, tracks: tracks.slice(0, MAX_TRACKS), total });
-    if (serialized.length > MAX_BYTES) storage.removeItem(KEY);
-    else storage.setItem(KEY, serialized);
+    // A real record is ~5 KB: keep as many of the first rows as fit, down to what one screen shows.
+    for (let keep = Math.min(MAX_TRACKS, tracks.length); keep > 0; keep = keep > MIN_TRACKS ? Math.max(MIN_TRACKS, Math.floor(keep / 2)) : 0) {
+      const serialized = JSON.stringify({ signature, tracks: tracks.slice(0, keep), total });
+      if (serialized.length <= MAX_BYTES) { storage.setItem(KEY, serialized); return; }
+    }
+    storage.removeItem(KEY);
   } catch {
     // A full or unavailable store only loses the head start.
   }

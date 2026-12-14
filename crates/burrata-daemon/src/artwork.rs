@@ -116,9 +116,9 @@ pub async fn fill(
     let directory = data_dir.join("artwork");
     let source = classify(key, allow_url_fetch);
     if let Source::Asset(id, hash) = source {
-        let store = store.clone();
+        let lookup_store = store.clone();
         let id = id.to_owned();
-        let asset = tokio::task::spawn_blocking(move || store.get_asset_by_id(&id))
+        let asset = tokio::task::spawn_blocking(move || lookup_store.get_asset_by_id(&id))
             .await
             .ok()
             .and_then(Result::ok)
@@ -126,9 +126,44 @@ pub async fn fill(
         let Some(asset) = asset.filter(|asset| asset.hash == hash) else {
             return false;
         };
-        let Ok(Some(bytes)) = burrata_providers::media::embedded_artwork_for_asset(&asset).await
-        else {
-            return false;
+        // A granted-folder file has no filesystem path: read its picture (or a folder image) through the host.
+        let saf_bytes = if asset
+            .path
+            .starts_with(burrata_service::saf_library::PATH_SCHEME)
+        {
+            let store = store.clone();
+            let id = asset.id.clone();
+            tokio::task::spawn_blocking(move || {
+                let host = burrata_service::saf_library::host()?;
+                let locator = store
+                    .get_asset_locator(&id)
+                    .ok()
+                    .flatten()
+                    .filter(|l| l.kind == "saf")?;
+                burrata_service::saf_library::cover_art(host.as_ref(), &locator.locator)
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let bytes = match saf_bytes {
+            Some(bytes) => bytes,
+            None if asset
+                .path
+                .starts_with(burrata_service::saf_library::PATH_SCHEME) =>
+            {
+                return false
+            }
+            None => {
+                let Ok(Some(bytes)) =
+                    burrata_providers::media::embedded_artwork_for_asset(&asset).await
+                else {
+                    return false;
+                };
+                bytes
+            }
         };
         let Ok(extension) = burrata_providers::media::artwork_extension(&bytes) else {
             return false;

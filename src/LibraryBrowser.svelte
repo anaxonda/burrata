@@ -7,11 +7,9 @@
   import ListGridToggle from "./ListGridToggle.svelte";
   import LetterScrubber from "./LetterScrubber.svelte";
   import { groupByLetter, sectionLetter, showLetterIndex } from "./lib/phone-list";
-  import PhoneSheet from "./PhoneSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
-  let phoneToolsSheet = $state(false);
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { tick, onMount, onDestroy, untrack } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
@@ -22,7 +20,7 @@
   import TrackList from './TrackList.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
-  import ListFilter from './ListFilter.svelte';
+  import ListHeader from './ListHeader.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
   import LibraryComposers from './LibraryComposers.svelte';
   import type { ComposerArtistTarget } from './lib/classical-library';
@@ -424,6 +422,7 @@
       if (request === trackActionGeneration) trackActionPending = '';
     }
   }
+  const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
   // Scroll updates do not trigger a new query.
   const queryKey = $derived(JSON.stringify([browserState.tab,browserState.entity?.id,browserState.section,browserState.query,browserState.sort,browserState.descending,browserState.availability,browserState.minDuration,browserState.maxDuration,filteredEntitySource(browserState.entitySource),browserState.entityAddedFrom,browserState.entityYear,browserState.entitySort,browserState.entityDescending,artistListView ? browserState.artistGrouping : null]));
   // A text-only change is applied after a short pause so typing does not run one backend scan per keystroke.
@@ -483,7 +482,7 @@
     </ArtistBanner>
     <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
   {/if}
-  {#snippet controlsBar()}<div class="controls"><ListFilter label={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} placeholder={trackView ? 'Filter saved tracks…' : browserState.entity ? 'Filter albums by title, artist, year, or source…' : browserState.tab === 'artists' ? 'Artist name or source…' : 'Filter albums by title, artist, year, or source…'} bind:value={() => browserState.query, value => change({ query: value })} />
+  {#snippet controlsBar()}<div class="controls">
     {#if artistListView}
       <select aria-label="Artist grouping" value={browserState.artistGrouping} onchange={event => setArtistGrouping(event.currentTarget.value === 'credited' ? 'credited' : 'individual')}>
         <option value="individual">Individual artists</option>
@@ -494,14 +493,8 @@
     {#if !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
   </div>{/snippet}
   {#if !albumDetailView}
-    {#if phone}
-      <div class="phone-list-tools" role="group" aria-label="List tools">
-        <span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>
-        <ListFilter compact label="Filter list" placeholder="Filter…" bind:value={() => browserState.query, value => change({ query: value })} />
-        <button type="button" aria-label="Sort and filter" aria-haspopup="dialog" onclick={() => phoneToolsSheet = true}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
-      </div>
-      {#if phoneToolsSheet}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={() => phoneToolsSheet = false}>{@render controlsBar()}</PhoneSheet>{/if}
-    {:else}{@render controlsBar()}{/if}
+    <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} />
+    {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
   {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}

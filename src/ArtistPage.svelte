@@ -14,11 +14,12 @@ import { compareTrackText } from "./lib/track-sort";
   import { groupRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import { libraryOriginLabel, normalizeLibraryTrackProviderFilter } from "./lib/library";
   import NoteCard from "./NoteCard.svelte";
+  import { openNoteEditor } from "./lib/note-editor";
   import AlbumNoteBadge from "./AlbumNoteBadge.svelte";
-  import { NOTES_CHANGED_EVENT, notedTrackIds } from "./lib/notes";
+  import { NOTES_CHANGED_EVENT, noteFor, notedTrackIds } from "./lib/notes";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
@@ -2085,6 +2086,26 @@ import { compareTrackText } from "./lib/track-sort";
     }
     return message(cause);
   }
+  // The artist note lives in the ⋯ menu (Add or Edit); the page only shows the note itself once one exists.
+  const artistNoteArgs = $derived(selectedArtist?.name ? { artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) } : null);
+  let artistHasNote = $state(false);
+  let artistNoteRevision = $state(0);
+  $effect(() => {
+    const refresh = () => artistNoteRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void artistNoteRevision;
+    const args = artistNoteArgs;
+    if (!args) { artistHasNote = false; return; }
+    let current = true;
+    void noteFor({ ...args, kind: "artist" }).then(result => { if (current) artistHasNote = Boolean(result?.note); }).catch(() => { if (current) artistHasNote = false; });
+    return () => { current = false; };
+  });
+  function editArtistNote() {
+    if (selectedArtist?.name && artistNoteArgs) openNoteEditor({ target: { kind: "artist", label: selectedArtist.name, args: artistNoteArgs } });
+  }
 </script>
 
 <section bind:this={pageElement} class="artist-page" aria-label="Artist discovery" onscroll={(event) => onScroll?.(event.currentTarget.scrollTop)}>
@@ -2166,6 +2187,7 @@ import { compareTrackText } from "./lib/track-sort";
             </div>
           {/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
+            {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if providerMenuRows.length}
               <p class="provider-menu-heading">Linked sources</p>
@@ -2228,7 +2250,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/each}
     </nav>
     {#if section === "overview"}
-      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" />{/if}
+      {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#if profile || topProvider === "youtube-music"}
@@ -2257,8 +2279,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
         {#if topTracks.length}
           {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}
-          <div class="catalog-controls" aria-label="Artist top tracks controls">
-            <ListFilter bind:value={topTrackQuery} label="Filter artist top tracks" placeholder="Filter loaded top tracks" />
+          {#snippet topOptions()}
             <label>Sort loaded tracks<select aria-label="Sort artist top tracks" bind:value={topTrackSort}>
               <option value="sourceOrder">{topProvider === "lastfm" ? "Last.fm popularity" : "Source order"}</option>
               <option value="title" disabled={!topAvailability.title}>{trackSortOptionLabelForSources(topAvailability, "title", "Title", topSortSources)}</option>
@@ -2275,8 +2296,11 @@ import { compareTrackText } from "./lib/track-sort";
             <label>Direction<select aria-label="Artist top track sort direction" bind:value={topTrackDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
             <TrackDurationFilter bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum artist top track duration" maxLabel="Maximum artist top track duration" /><TrackDownloadFilter bind:value={topDownloadAvailability} />
             <span class="loaded-track-count">{visibleTopTracks.length} of {topTracks.length} loaded tracks</span>
+          {/snippet}
+          <div class="catalog-controls" aria-label="Artist top tracks controls">
+            <ListHeader bind:value={topTrackQuery} ariaLabel="Filter artist top tracks" listName="top tracks" options={topOptions} />
           </div>
-          {#if visibleTopTracks.length}<TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
+          {#if visibleTopTracks.length}<TrackList showPlayCounts {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
         {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
           {#if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
             <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
@@ -2315,8 +2339,7 @@ import { compareTrackText } from "./lib/track-sort";
         </details>
       {:else}<p class="muted">Loading artist profile…</p>{/if}
     {:else if section === "releases"}
-      <div class="catalog-controls" aria-label="Discography filters">
-        <input bind:value={releaseQuery} placeholder="Search releases and loaded tracks" aria-label="Search discography" />
+      {#snippet releaseOptions()}
         <select bind:value={releaseFilter} aria-label="Release type"><option>Albums</option><option>EPs</option><option>Singles</option><option>All</option></select>
         <button class="secondary shared-discography-toggle" type="button" aria-label="Shared discography" aria-pressed={sharedDiscography} disabled={!selectedArtist} onclick={() => {
           if (!selectedArtist) return;
@@ -2341,7 +2364,8 @@ import { compareTrackText } from "./lib/track-sort";
           </ul>
         </details>
         {/if}
-      </div>
+      {/snippet}
+      <div class="catalog-controls" aria-label="Discography filters"><ListHeader bind:value={releaseQuery} ariaLabel="Search discography" listName="releases and loaded tracks" options={releaseOptions} /></div>
       {@const releaseNoun = releaseFilter === "Albums" ? "album" : "release"}
       {@const hasGroupIndex = combinedReleaseItems.some(isReleaseGroup)}
       {@const loadedEditionCount = releaseGroups.reduce((count, group) => count + group.editions.filter(edition => !isReleaseGroup(edition)).length, 0)}
@@ -2446,8 +2470,8 @@ import { compareTrackText } from "./lib/track-sort";
               {@const visibleReleaseOccurrences = filteredReleaseOccurrences(sourceTracks)}
               {@const visibleReleaseTracks = visibleReleaseOccurrences.map(row => row.track)}
               {@const releaseAvailability = trackSortAvailability(sourceTracks)}
-              <div class="catalog-controls release-track-controls" aria-label="Loaded release tracks">
-                <ListFilter bind:value={releaseTrackQuery} label="Filter loaded release tracks" placeholder="Filter loaded tracks" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>
+              {#snippet releaseTrackOptions()}
+                <label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>
                 <label>Sort loaded tracks
                   <select aria-label="Sort loaded release tracks" bind:value={releaseTrackSort}>
                     <option value="sourceOrder">Album order</option>
@@ -2465,6 +2489,9 @@ import { compareTrackText } from "./lib/track-sort";
                 </label>
                 <label>Direction<select aria-label="Release track sort direction" bind:value={releaseTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
                 <TrackDurationFilter bind:minDuration={releaseTrackMinDuration} bind:maxDuration={releaseTrackMaxDuration} minLabel="Minimum loaded release track duration" maxLabel="Maximum loaded release track duration" /><TrackDownloadFilter bind:value={releaseDownloadAvailability} />
+              {/snippet}
+              <div class="catalog-controls release-track-controls" aria-label="Loaded release tracks">
+                <ListHeader bind:value={releaseTrackQuery} ariaLabel="Filter loaded release tracks" listName="this release" options={releaseTrackOptions} />
                 <span class="loaded-track-count">{visibleReleaseTracks.length} of {sourceTracks.length} loaded tracks</span>
               </div>
               {#if visibleReleaseTracks.length}
@@ -2507,7 +2534,7 @@ import { compareTrackText } from "./lib/track-sort";
       </form>
       {#if catalogTrackQuery}<p class="muted" role="status">Catalog results for “{catalogTrackQuery}”</p>{/if}
       <p class="muted">{tracks?.source ?? "Loading source recordings…"} · {visibleSourceTracks.length} of {(tracks?.items ?? []).length} loaded recordings</p>
-      <div class="catalog-controls"><ListFilter bind:value={trackQuery} label="Filter loaded tracks" placeholder="Filter loaded tracks" /><select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label></div>
+      {#snippet loadedOptions()}<select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>{/snippet}<div class="catalog-controls"><ListHeader bind:value={trackQuery} ariaLabel="Filter loaded tracks" listName="loaded tracks" options={loadedOptions} /></div>
       <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleSourceTracks} isCurrentRow={playingTrack ? (_, index) => visibleSourceOccurrences[index]?.sourceIndex === currentSourceIndex : undefined} selectionContext={`artist-source:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${tracks?.source ?? ""}:${catalogTrackQuery}`} selectionKeys={visibleSourceOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks?.items ?? []} selectionTrackKeys={(tracks?.items ?? []).map((_, index) => String(index))} listLabel="Artist recordings" meta={track => track.releaseDate ?? "Date unknown"} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {#if tracks && !visibleSourceTracks.length}<p class="muted">{tracks.items.length ? "No loaded tracks match these filters." : catalogTrackQuery ? "No catalog tracks match this title." : "No tracks have been returned by this source."}</p>{/if}
       {#if tracks?.nextCursor}<button class="secondary" use:autoPage={{key:`${tracks?.nextCursor}:${tracks?.items.length}`,enabled:!busy,onMore:moreTracks}} onclick={() => void moreTracks()} disabled={busy}>Load more tracks</button>{/if}
@@ -2533,9 +2560,8 @@ import { compareTrackText } from "./lib/track-sort";
       <ArtistHistory artistKey={selectedArtist ? `${selectedArtist.artist.provider}:${selectedArtist.artist.id}` : ""} refs={[...(selectedArtist ? [selectedArtist.artist] : []), ...supplementalArtists, ...linkedArtistRefs]} names={localArtistNames()} {showProviderCounts} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} {onQueueTracks} onAddToPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {:else}
       {#if onLoadLocalAssetsPage}
-        <div class="catalog-controls" aria-label="Artist tracks in your library controls">
+        {#snippet localOptions()}
           <LibrarySourcePicker value={localArtistSource} servers={libraryServers} onchange={value => { localArtistSource = value; resetLocalArtistQuery(); }} />
-          <ListFilter bind:value={() => localArtistQuery, value => { localArtistQuery = value; resetLocalArtistQuery(); }} label="Filter local artist recordings" placeholder="Filter tracks" />
           <select aria-label="Local artist track availability" bind:value={localArtistAvailability} onchange={resetLocalArtistQuery}><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select>
           <label>Sort local tracks<select aria-label="Sort local artist tracks" bind:value={localArtistSort} onchange={resetLocalArtistQuery}>
             <option value="sourceOrder">Library order</option>
@@ -2552,6 +2578,9 @@ import { compareTrackText } from "./lib/track-sort";
           </select></label>
           <label>Direction<select aria-label="Local artist sort direction" bind:value={localArtistDirection} onchange={resetLocalArtistQuery}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
           <TrackDurationFilter bind:minDuration={localArtistMinDuration} bind:maxDuration={localArtistMaxDuration} minLabel="Minimum local artist duration" maxLabel="Maximum local artist duration" onchange={resetLocalArtistQuery} />
+        {/snippet}
+        <div class="catalog-controls" aria-label="Artist tracks in your library controls">
+          <ListHeader bind:value={() => localArtistQuery, value => { localArtistQuery = value; resetLocalArtistQuery(); }} ariaLabel="Filter local artist recordings" listName="local recordings" options={localOptions} />
         </div>
         <p class="muted">{localArtistTotal} {localArtistTotal === 1 ? "track" : "tracks"}</p>
         {#if localArtistError}<p class="notice error" role="alert">This artist's library tracks are unavailable.</p>{/if}

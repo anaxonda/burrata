@@ -280,11 +280,11 @@ describe('saved library views', () => {
   it('labels album and artist filters by the fields users can search', async () => {
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums' } }); await settle();
     expect(target.querySelector<HTMLInputElement>('input[type="search"]')?.getAttribute('aria-label')).toBe('Filter saved albums');
-    expect(target.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toContain('title, artist, year, or source');
+    expect(target.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe('Search in albums');
     destroy?.(); destroy = undefined; document.body.innerHTML = '';
     const artistView = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists' } }); await settle();
     expect(artistView.target.querySelector<HTMLInputElement>('input[type="search"]')?.getAttribute('aria-label')).toBe('Filter saved artists');
-    expect(artistView.target.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toContain('name');
+    expect(artistView.target.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe('Search in artists');
   });
 
   it('shows exact-title edition families once and opens only the selected version ID', async () => {
