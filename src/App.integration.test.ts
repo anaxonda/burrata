@@ -4047,6 +4047,7 @@ describe("saved recording navigation", () => {
     const drop=new Event("drop",{bubbles:true,cancelable:true});Object.defineProperty(drop,"dataTransfer",{value:transfer});Object.defineProperty(drop,"clientY",{value:90});target.dispatchEvent(drop);await settle();
     expect(mocks.call).toHaveBeenCalledWith("move_playlist_entry",{collectionId:"linked-working",from:1,to:2});
     const first=document.querySelector<HTMLInputElement>('[aria-label^="Select occurrence 1:"]')!;first.click();await settle();
+    document.querySelector<HTMLButtonElement>(".desktop-track-list .action-more")!.click();await settle();
     document.querySelector<HTMLButtonElement>(".desktop-track-list .invert-selection")!.click();await settle();
     const selected=[...document.querySelectorAll<HTMLInputElement>('.desktop-track-list .select-track')].map(input=>input.checked);
     expect(selected).toEqual([false,true,true]);
@@ -9761,7 +9762,7 @@ describe("saved recording navigation", () => {
     const selects = [...document.querySelectorAll<HTMLInputElement>('.search-track-select input')];
     expect(selects).toHaveLength(2);
     selects.forEach(input => input.click()); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add selected to playlist")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
     const destination = document.querySelector<HTMLSelectElement>('[aria-label="Choose playlist for track"]')!;
     destination.value = "collection-empty"; destination.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const add = [...document.querySelectorAll<HTMLButtonElement>(".playlist-picker-dialog button")].find(button => button.textContent?.trim() === "Add to playlist")!;
@@ -9820,11 +9821,11 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Select search tracks"]')!.click(); await settle();
     const checkboxes = [...document.querySelectorAll<HTMLInputElement>(".search-track-select input")];
     checkboxes[0]!.click(); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add selected to playlist")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
     expect(document.querySelector(".playlist-picker-dialog header p")?.textContent).toContain("Saved Recording");
     document.querySelector<HTMLButtonElement>('[aria-label="Close playlist picker"]')!.click(); await settle();
     checkboxes[0]!.click(); checkboxes[1]!.click(); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add selected to playlist")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
     expect(finishes).toHaveLength(2);
     finishes[1]!([...collections]); await settle();
     finishes[0]!([{ id: "stale-only", name: "Stale result", trackCount: 0 }]); await settle();
@@ -13970,9 +13971,7 @@ describe("narrow phone navigation", () => {
     expect(page.querySelector('button[aria-label="New playlist"]')).not.toBeNull();
     for (const name of ["Liked Songs", "History"]) expect(page.querySelector(`button[aria-label="More actions for ${name}"]`)).not.toBeNull();
     expect(document.querySelector(".sheet-playlists.drawer-open")).toBeNull();
-    // The shared filter: a search icon that expands, then narrows the list instantly.
-    page.querySelector<HTMLButtonElement>('button[aria-label="Filter playlists"]')!.click();
-    await settle();
+    // The shared header: the field is always there and narrows the list instantly.
     const field = page.querySelector<HTMLInputElement>('input[aria-label="Filter playlists"]')!;
     field.value = "history"; field.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
@@ -14106,18 +14105,19 @@ describe("narrow phone navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("get_playlist_artwork", expect.objectContaining({ collectionIds: expect.any(Array) }));
   });
 
-  it("opens track filters directly from the phone header", async () => {
+  it("shows the shared list header on the phone: search field plus one sort and filter button that opens a sheet without the query", async () => {
     localStorage.setItem("burrata.phone.library", "tracks");
     await mountPhone();
     await openHome("Tracks");
-    const filters = document.querySelector<HTMLButtonElement>("main > header .phone-tools-open")!;
-    expect(filters.getAttribute("aria-expanded")).toBe("false");
-    filters.click();
+    const header = document.querySelector('[data-testid="list-header"]')!;
+    expect(header).not.toBeNull();
+    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Search in Tracks");
+    header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
     await tick();
-    expect(document.querySelector(".table-tools.phone-sheet-open")).not.toBeNull();
-    document.querySelector<HTMLButtonElement>(".table-tools .phone-sheet-head button")!.click();
-    await tick();
-    expect(filters.getAttribute("aria-expanded")).toBe("false");
+    const sheet = document.querySelector("dialog.phone-sheet")!;
+    expect(sheet).not.toBeNull();
+    expect(sheet.querySelector('input[type="search"]')).toBeNull();
+    expect(sheet.querySelector('select[aria-label="Sort tracks"]')).not.toBeNull();
   });
 
   it("preserves desktop Tracks and Back to Search when the window narrows", async () => {

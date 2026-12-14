@@ -419,14 +419,16 @@ pub async fn source_registry_with_remote(
     remote: Option<&crate::remote_playlists::RemotePlaylistService>,
 ) -> Result<Vec<SourceCapability>, String> {
     let mut sources = source_registry(connections)?;
-    if let Some(remote) = remote {
-        if let Some(youtube) = sources
-            .iter_mut()
-            .find(|source| source.id == "youtube" && remote.provider_operations_ready("youtube"))
-        {
-            youtube.kinds.push("playlist".into());
-            youtube.kinds.push("channel".into());
+    // YouTube playlists and channels are always offered: a signed-in session or browser companion serves them when
+    // present, otherwise the shared anonymous InnerTube search does, on every host.
+    if let Some(youtube) = sources.iter_mut().find(|source| source.id == "youtube") {
+        for kind in ["playlist", "channel"] {
+            if !youtube.kinds.iter().any(|existing| existing == kind) {
+                youtube.kinds.push(kind.into());
+            }
         }
+    }
+    if let Some(remote) = remote {
         let spotify = remote.connection_status("spotify").await;
         if let Ok(status) = spotify {
             if status.connected {
@@ -557,6 +559,23 @@ fn rank_bandcamp_results(rows: &mut [crate::providers::bandcamp::SearchResult], 
                 && (query == format!("{artist} {title}") || query == format!("{title} {artist}"))
         })
     });
+}
+
+/// Anonymous public search for the requested playlist and channel kinds (no sign-in needed).
+async fn youtube_public_playlist_channel_search(
+    query: &str,
+    kinds: &[String],
+) -> Result<Value, String> {
+    let mut items = Vec::new();
+    for kind in kinds {
+        let page = crate::youtube_public_catalog::search(query, kind).await?;
+        if let Some(rows) = page["items"].as_array() {
+            items.extend(rows.iter().cloned());
+        }
+    }
+    Ok(
+        json!({"provider": "youtube", "accountId": Value::Null, "items": items, "nextCursor": Value::Null}),
+    )
 }
 
 fn append_remote_catalog_results(out: &mut DiscoveryPage, source_id: &str, page: &Value) {
@@ -1496,7 +1515,7 @@ impl DiscoveryService {
                                 .search_catalog("youtube", q, kinds, request.cursor.as_deref())
                                 .await
                         }
-                        None => Err("YouTube playlist and channel search needs an active YouTube session or browser companion".into()),
+                        None => youtube_public_playlist_channel_search(q, &kinds).await,
                     };
                     match catalog_result {
                         Ok(page) => append_remote_catalog_results(&mut out, "youtube", &page),
@@ -2678,7 +2697,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn youtube_playlist_and_channel_kinds_follow_youtube_transport_readiness() {
+    async fn youtube_playlist_and_channel_kinds_are_always_offered_and_use_the_session_only_when_ready(
+    ) {
+        let _guard = crate::youtube_public_catalog::TEST_GUARD.lock().await;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (fixture_url, fixture_task) =
+            crate::youtube_public_catalog::tests::serve_fixture(seen.clone()).await;
+        *crate::youtube_public_catalog::TEST_ENDPOINT.lock().unwrap() = Some(fixture_url);
         for active_provider in [None, Some("spotify"), Some("youtube")] {
             let store = Arc::new(
                 crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap(),
@@ -2717,8 +2742,9 @@ mod tests {
                     && youtube.kinds.contains(&"video".into())
             );
             let youtube_ready = active_provider == Some("youtube");
-            assert_eq!(youtube.kinds.contains(&"playlist".into()), youtube_ready);
-            assert_eq!(youtube.kinds.contains(&"channel".into()), youtube_ready);
+            // Offered on every host, signed in or not.
+            assert!(youtube.kinds.contains(&"playlist".into()));
+            assert!(youtube.kinds.contains(&"channel".into()));
             service.set_remote_service(remote);
 
             for kind in ["channel", "playlist"] {
@@ -2739,9 +2765,10 @@ mod tests {
                     assert_eq!(page.results.len(), 1);
                     assert_eq!(page.results[0].kind, kind);
                 } else {
-                    assert!(page
-                        .unwrap_err()
-                        .contains("active YouTube session or browser companion"));
+                    // No session: the anonymous public search answers (fixture: 2 playlists, 1 channel).
+                    let page = page.unwrap();
+                    assert_eq!(page.results.len(), if kind == "playlist" { 2 } else { 1 });
+                    assert!(page.results.iter().all(|row| row.kind == kind));
                 }
             }
             assert_eq!(
@@ -2751,6 +2778,13 @@ mod tests {
                 if youtube_ready { 2 } else { 0 }
             );
         }
+        *crate::youtube_public_catalog::TEST_ENDPOINT.lock().unwrap() = None;
+        fixture_task.abort();
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, credentialed)| !credentialed));
     }
 
     struct FailingYoutubeCatalogTransport;

@@ -36,6 +36,7 @@ pub mod subsonic_cache;
 pub mod subsonic_client;
 pub mod subsonic_login;
 pub mod youtube_download_recovery;
+pub mod youtube_public_catalog;
 pub mod youtube_upload_date;
 pub mod youtube_web_search;
 

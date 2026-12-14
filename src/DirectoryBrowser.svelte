@@ -11,6 +11,7 @@
   import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, tick, untrack } from "svelte";
@@ -561,7 +562,6 @@
 {#snippet viewTools()}
     <div class="directory-view-tools" aria-label="Directory track view options">
       <TrackDownloadFilter bind:value={downloadAvailability} />
-      <input aria-label="Filter directory tracks" placeholder="Filter tracks by title, artist, album, or filename" bind:value={query} oninput={filterChanged} />
       <details use:dismissDetails class="directory-duration-filters"><summary class="dropdown-trigger">Duration</summary><div class="dropdown-menu">
         <label>Minimum<input aria-label="Minimum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMinimum} oninput={filterChanged} /></label>
         <label>Maximum<input aria-label="Maximum directory track duration" placeholder="seconds or mm:ss" bind:value={durationMaximum} oninput={filterChanged} /></label>
@@ -626,7 +626,7 @@
 
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
-    {#if !phone || phoneToolsOpen}{@render viewTools()}{/if}
+    <ListHeader bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} options={viewTools} />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if durationProblem}<p class="directory-error" role="alert">{durationProblem}</p>{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>

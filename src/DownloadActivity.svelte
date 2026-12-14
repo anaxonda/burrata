@@ -1,6 +1,6 @@
 <script lang="ts">
   import { downloadLink } from "./lib/download-link.svelte";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import { searchFold } from "./lib/search-fold";
   import { untrack } from "svelte";
   import { downloadStateLabel as stateLabel, downloadSourceLabel as sourceLabel, downloadPeer as peer, downloadTitle as title, downloadTransferDetail } from "./lib/download-display";
@@ -121,7 +121,7 @@
 
   <div class="activity-list" bind:this={activityList}>
     <LinkedDownloads />
-    <ListFilter bind:value={jobFilter} label="Filter downloads" placeholder="Filter downloads…" />
+    <ListHeader bind:value={jobFilter} ariaLabel="Filter downloads" listName="downloads" />
     <ServerDownloads />
     {#if !serverOnly}
     {#if downloadLink.profile.paired && filteredJobs.length}<h3 class="destination-heading">This computer</h3>{/if}

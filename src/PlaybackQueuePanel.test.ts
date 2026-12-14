@@ -437,10 +437,12 @@ describe("PlaybackQueuePanel", () => {
     await tick();
     const selects = target.querySelectorAll<HTMLButtonElement>(".queue-list article .queue-drag-select");
     expect(selects[1]!.getAttribute("aria-pressed")).toBe("true");
-    target.querySelector<HTMLButtonElement>('.queue-selection button')!.click();
+    target.querySelector<HTMLButtonElement>('.queue-selection .action-more')!.click(); await tick();
+    target.querySelector<HTMLButtonElement>('.queue-selection .invert-selection')!.click();
     await tick();
     expect([...target.querySelectorAll<HTMLElement>(".queue-list article")].map(row => row.classList.contains("queue-selected"))).toEqual([true, false, true]);
-    target.querySelector<HTMLButtonElement>('.queue-selection button:last-child')!.click();
+    target.querySelector<HTMLButtonElement>('.queue-selection .action-more')!.click(); await tick();
+    [...target.querySelectorAll<HTMLButtonElement>('.queue-selection [role=menuitem]')].find(item => item.textContent === "Remove from queue")!.click();
     expect(onRemoveMany).toHaveBeenCalledWith([2]);
   });
 
@@ -703,7 +705,8 @@ it("displays the chapter playable duration instead of the full parent duration",
      expect(onRemoveMany).not.toHaveBeenCalled();
      grips[1]!.click();
      grips[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); await tick();
-     [...target.querySelectorAll<HTMLButtonElement>(".queue-selection button")].find(button => button.textContent === "Remove selected")!.click();
+     target.querySelector<HTMLButtonElement>(".queue-selection .action-more")!.click(); await tick();
+     [...target.querySelectorAll<HTMLButtonElement>(".queue-selection [role=menuitem]")].find(button => button.textContent === "Remove from queue")!.click();
    }
    else grips[3]!.dispatchEvent(new KeyboardEvent("keydown",{key:"Delete",bubbles:true,cancelable:true}));
    await tick();
@@ -750,7 +753,7 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   const target = render({ phone: true, inline: true, tracks: [track, track, track], onPlay });
   await tick();
   expect(target.querySelector(".queue-header")?.textContent).toContain("3 tracks");
-  expect(target.querySelector(".close, .download-filter, .queue-selection, .clear-queue")).toBeNull();
+  expect(target.querySelector(".close, .queue-selection, .clear-queue")).toBeNull();
   target.querySelector<HTMLButtonElement>(".queue-tools-toggle")!.click();
   await tick();
   const menu = target.querySelector("dialog")!;
@@ -764,7 +767,7 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   await tick();
   expect(target.querySelector(".queue-selection")?.textContent).toContain("2 selected");
   expect(onPlay).not.toHaveBeenCalled();
-  target.querySelector<HTMLButtonElement>(".queue-selection button:last-child")!.click();
+  target.querySelector<HTMLButtonElement>(".queue-selection .cancel-selection")!.click();
   await tick();
   expect(target.querySelector(".queue-selection")).toBeNull();
   rows[1]!.click();

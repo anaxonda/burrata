@@ -1035,6 +1035,10 @@ fn track(
     } else if let Some(label) = item.view_count_text {
         provenance["remoteCatalog"]["viewCountText"] = json!(label);
     }
+    // The artist page's Songs shelf shows "1.2M plays" in one of the row's columns.
+    if let Some(count) = row_play_count(row) {
+        burrata_core::play_count::set_play_count(&mut provenance, count, "youtubeMusic");
+    }
     Some(Track {
         id: format!("youtube:{}", item.id),
         provider: "youtube".into(),
@@ -1053,6 +1057,19 @@ fn track(
         provenance,
         ..Track::default()
     })
+}
+
+/// The "<n> plays" label of a YouTube Music list row, as a number.
+fn row_play_count(row: &Value) -> Option<u64> {
+    row["flexColumns"]
+        .as_array()?
+        .iter()
+        .filter_map(|column| {
+            column["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"].as_array()
+        })
+        .flatten()
+        .filter_map(|run| run["text"].as_str())
+        .find_map(burrata_core::play_count::parse_plays_label)
 }
 
 fn album_shelf(body: &Value) -> Option<&Value> {
@@ -1234,6 +1251,30 @@ mod tests {
                 {"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": "3:17"}]}}}
             ]
         }})
+    }
+
+    #[test]
+    fn top_song_rows_carry_their_play_count() {
+        let mut row = track_row("abcdefghijk", "Song")["musicResponsiveListItemRenderer"].clone();
+        assert!(track(&row, None, None, None)
+            .unwrap()
+            .provenance
+            .get("playCount")
+            .is_none());
+        row["flexColumns"].as_array_mut().unwrap().push(json!(
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "1.2M plays"}]}}}
+        ));
+        let parsed = track(&row, None, None, None).unwrap();
+        assert_eq!(parsed.provenance["playCount"], 1_200_000);
+        assert_eq!(parsed.provenance["playCountSource"], "youtubeMusic");
+        // A bare album or view label is not a play count.
+        row["flexColumns"][2]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]
+            ["text"] = json!("1.2M views");
+        assert!(track(&row, None, None, None)
+            .unwrap()
+            .provenance
+            .get("playCount")
+            .is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@
   import { onMount } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
-  import ListFilter from "./ListFilter.svelte";
+  import ListHeader from "./ListHeader.svelte";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
   let { query = "", onQuery }: { query?: string; onQuery: (query: string) => void } = $props();
@@ -64,9 +64,11 @@
 </script>
 
 <section class="library-notes" aria-label="Notes">
-  <div class="controls">
-    <ListFilter bind:value={() => query, onQuery} label="Filter notes" placeholder="Search note text or names…" />
+  {#snippet noteOptions()}
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
+  {/snippet}
+  <div class="controls">
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} />
     <small>{items.length} of {total} notes</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}
