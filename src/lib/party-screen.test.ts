@@ -43,4 +43,16 @@ describe("party screen helpers", () => {
     expect(doc.removeEventListener).toHaveBeenCalled();
     expect(() => keepScreenAwake({}, doc)()).not.toThrow();
   });
+  it("also asks the Android shell to keep the screen on, and lets go on leave", () => {
+    const keepScreenOn = vi.fn();
+    (globalThis as unknown as { BurrataAndroid?: unknown }).BurrataAndroid = { keepScreenOn };
+    try {
+      const stop = keepScreenAwake({}, undefined);
+      expect(keepScreenOn).toHaveBeenLastCalledWith(true);
+      stop();
+      expect(keepScreenOn).toHaveBeenLastCalledWith(false);
+    } finally {
+      delete (globalThis as unknown as { BurrataAndroid?: unknown }).BurrataAndroid;
+    }
+  });
 });

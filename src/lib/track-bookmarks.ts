@@ -20,7 +20,8 @@ export type SeekBookmarkMarker = Pick<TrackBookmark, "id" | "positionSeconds" | 
 
 export type SeekBookmarkRequest =
   | { kind: "add"; positionSeconds: number; anchor: { x: number; y: number } }
-  | { kind: "bookmark"; bookmark: SeekBookmarkMarker; anchor: { x: number; y: number } };
+  | { kind: "bookmark"; bookmark: SeekBookmarkMarker; anchor: { x: number; y: number } }
+  | { kind: "cluster"; bookmarks: SeekBookmarkMarker[]; anchor: { x: number; y: number } };
 
 export const defaultBookmarkName = (seconds: number) => `Bookmark ${formatSeekTime(seconds)}`;
 
@@ -61,4 +62,20 @@ export function groupBookmarksByTrack(bookmarks: readonly TrackBookmark[]): Book
   }
   for (const group of groups.values()) group.bookmarks.sort((left, right) => left.positionSeconds - right.positionSeconds);
   return [...groups.values()];
+}
+
+export type BookmarkCluster = { positionSeconds: number; bookmarks: SeekBookmarkMarker[] };
+/**
+ * Marks closer than `minGapPx` on screen cannot be told apart by a finger: they merge into one group that
+ * opens a list. Without a measured width (or with a zero gap) every mark stays on its own.
+ */
+export function clusterBookmarkMarkers(markers: readonly SeekBookmarkMarker[], duration: number, widthPx: number, minGapPx: number): BookmarkCluster[] {
+  const clusters: BookmarkCluster[] = [];
+  const pixels = (seconds: number) => (widthPx > 0 && duration > 0 ? seconds / duration * widthPx : 0);
+  for (const marker of markers) {
+    const last = clusters[clusters.length - 1];
+    if (last && minGapPx > 0 && widthPx > 0 && pixels(marker.positionSeconds - last.bookmarks[last.bookmarks.length - 1].positionSeconds) < minGapPx) last.bookmarks.push(marker);
+    else clusters.push({ positionSeconds: marker.positionSeconds, bookmarks: [marker] });
+  }
+  return clusters;
 }

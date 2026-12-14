@@ -151,6 +151,9 @@ pub enum Role {
     Guest,
     /// A party-mode guest (item 73c): a guest that may use the party tools.
     Party,
+    /// The Android shell's own WebView. Only the shell process can issue this invite (the invitation route takes
+    /// "owner" or "guest"), and it redeems only on the plain loopback listener. See [`crate::tokens::EMBEDDED_PREFIX`].
+    Embedded,
 }
 
 impl Role {
@@ -158,6 +161,7 @@ impl Role {
         match self {
             Role::Owner => "owner",
             Role::Guest => "guest",
+            Role::Embedded => "owner",
             Role::Party => "party",
         }
     }
@@ -293,7 +297,7 @@ fn random_byte() -> u8 {
 /// 1 in 300 000 chance per code. Other codes keep the lettered alphabet.
 fn random_code(role: Role) -> String {
     match role {
-        Role::Owner => numeric_code_from_bytes(random_byte),
+        Role::Owner | Role::Embedded => numeric_code_from_bytes(random_byte),
         Role::Guest | Role::Party => code_from_bytes(random_byte),
     }
 }
@@ -913,6 +917,23 @@ impl Web {
     ) -> Result<(Device, String, u64), String> {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         match role {
+            Role::Embedded => {
+                let expires =
+                    Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
+                let (info, token) = self.devices.create_embedded(suffix, tier, Some(expires))?;
+                Ok((
+                    Device {
+                        id: info.id,
+                        name: info.name,
+                        tier: info.tier,
+                        sync_allowed: info.sync_allowed,
+                        device_type: info.device_type,
+                        permissions: None,
+                    },
+                    token,
+                    OWNER_SESSION.as_secs(),
+                ))
+            }
             Role::Owner => {
                 let expires =
                     Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
@@ -1294,6 +1315,8 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
             "name": device.name,
             "tier": device.tier.as_str(),
             "remoteManage": state.web.remote_manage,
+            // The shell re-pairs an older session that predates the embedded role.
+            "embedded": device.is_embedded(),
         }),
     )
 }
@@ -1423,6 +1446,16 @@ async fn pair(
             )
         }
     };
+    // The embedded app's session is for the loopback plain listener only: never the TLS door, the party door or a LAN peer.
+    if role == Role::Embedded
+        && (state.secure || state.party_only || peer.is_some_and(|ip| !ip.is_loopback()))
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "that code is only for the app on this device",
+        );
+    }
     let ((device, token, max_age), display) = if role == Role::Party {
         match party.join(
             generation.as_deref(),
@@ -1560,6 +1593,13 @@ async fn pair_device(
             .redeem_budget(Budget::Owner, peer, code, now, None)
     } {
         Ok(Role::Owner) => {}
+        Ok(Role::Embedded) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "that code is only for the app on this device",
+            )
+        }
         Ok(Role::Guest | Role::Party) => {
             return error_response(
                 StatusCode::FORBIDDEN,
@@ -1688,7 +1728,7 @@ async fn create_invitation(
         }
     };
     let default_ttl = match role {
-        Role::Owner => DEFAULT_PAIR_TTL,
+        Role::Owner | Role::Embedded => DEFAULT_PAIR_TTL,
         Role::Guest | Role::Party => DEFAULT_GUEST_TTL,
     };
     let ttl = body

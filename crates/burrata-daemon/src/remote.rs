@@ -219,10 +219,16 @@ impl RemotePolicy {
         {
             return Ok(Verdict::Allow);
         }
+        // The app's own embedded session is the person holding this device: like the desktop app, its ordinary deletions need
+        // no remote two-step. Catastrophic tools classify separately and stay refused; paired, LAN and token clients are unchanged.
+        if device.is_embedded() && classify(spec) == Class::Deletion {
+            return Ok(Verdict::Allow);
+        }
         let verdict = self.check(device.tier, spec)?;
         // A device (not a guest: guests have their own switches) is held to its switches, too.
         if !device.is_guest()
             && !device.is_party_guest()
+            && !device.is_embedded()
             && device.tier != crate::tokens::Tier::Downloads
         {
             crate::device_access::gate(&crate::device_access::of(device), spec)?;
@@ -1200,5 +1206,44 @@ mod tests {
             settings,
             serde_json::json!({"theme":"dark","crossfadeSeconds":4})
         );
+    }
+
+    #[test]
+    fn the_embedded_session_deletes_without_the_remote_two_step_and_nothing_else_changes() {
+        let policy = RemotePolicy {
+            remote_manage: true,
+        };
+        let mut embedded = device(Tier::Manage);
+        embedded.name = format!("{}abc123", crate::tokens::EMBEDDED_PREFIX);
+        assert!(embedded.is_embedded());
+        // Ordinary deletions are allowed outright for the app's own session.
+        for tool in ["delete_track_bookmark", "remove_playlist_entries"] {
+            if registry().lookup(tool).is_some() {
+                assert_eq!(
+                    policy.check_device(&embedded, spec(tool)),
+                    Ok(Verdict::Allow),
+                    "{tool}"
+                );
+            }
+        }
+        // A paired or LAN owner session (manage tier, ordinary name) still gets the two-step or a refusal.
+        let paired = device(Tier::Manage);
+        assert!(!paired.is_embedded());
+        assert!(policy
+            .check_device(&paired, spec("delete_track_bookmark"))
+            .is_err());
+        assert_eq!(
+            policy.check_device(&device(Tier::Admin), spec("delete_track_bookmark")),
+            Ok(Verdict::NeedsConfirmation)
+        );
+        // Catastrophic tools stay refused, even for the embedded session.
+        for tool in CATASTROPHIC_NAMES {
+            if registry().lookup(tool).is_some() {
+                assert!(
+                    policy.check_device(&embedded, spec(tool)).is_err(),
+                    "{tool}"
+                );
+            }
+        }
     }
 }

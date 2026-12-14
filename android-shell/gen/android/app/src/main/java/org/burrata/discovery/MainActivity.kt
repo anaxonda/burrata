@@ -170,6 +170,15 @@ class MainActivity : TauriActivity() {
 
   /** Exposed to the page as `BurrataAndroid`; the WebView only ever loads the daemon's own origin. */
   inner class FolderBridge {
+    /** The party screen keeps the display on while it is shown (FLAG_KEEP_SCREEN_ON), and releases it on leave. */
+    @android.webkit.JavascriptInterface
+    fun keepScreenOn(on: Boolean) {
+      runOnUiThread {
+        if (on) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+      }
+    }
+
     /** Link from the other Burrata's Pair action. Returns "" when the connection was started. */
     @android.webkit.JavascriptInterface
     fun connectRemote(link: String): String {

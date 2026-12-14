@@ -421,7 +421,7 @@
   function submitFromEnter(event: KeyboardEvent) {
     if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
     if (artistSuggestionIndex >= 0 && artistSuggestions.length) return;
-    if (searchHistoryOpen && !phone && !text.trim() && searchHistoryIndex >= 0) return;
+    if (searchHistoryOpen && !text.trim() && searchHistoryIndex >= 0) return;
     event.preventDefault();
     cancelArtistSuggestions();
     searchInputElement?.blur();
@@ -2187,8 +2187,8 @@
   <form class="search-form" onsubmit={submitSearch}>
     <div class="search-input-wrap">
       <input bind:this={searchInputElement} aria-label="Search music" role="combobox" type={phone ? "search" : undefined} inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-autocomplete={artistSuggestionsAvailable ? "list" : "none"}
-        aria-expanded={artistSuggestions.length > 0 || (searchHistoryOpen && !phone && !text.trim())}
-        aria-controls={artistSuggestions.length ? "artist-search-suggestions" : searchHistoryOpen && !phone && !text.trim() ? "search-history-menu" : undefined}
+        aria-expanded={artistSuggestions.length > 0 || (searchHistoryOpen && !text.trim())}
+        aria-controls={artistSuggestions.length ? "artist-search-suggestions" : searchHistoryOpen && !text.trim() ? "search-history-menu" : undefined}
         aria-activedescendant={artistSuggestionIndex >= 0 ? `artist-search-suggestion-${artistSuggestionIndex}` : searchHistoryOpen && !text.trim() && searchHistoryIndex >= 0 ? `search-history-item-${searchHistoryIndex}` : undefined}
         onfocus={() => { searchInputFocused = true; if (!text.trim() && searchHistory.length) searchHistoryOpen = true; }}
         onblur={closeSearchPopupsOnBlur} onkeydown={handleSearchInputKeys} bind:value={text} oninput={updateSearchInput}
@@ -2207,7 +2207,7 @@
             </li>
           {/each}
         </ul>
-      {:else if searchHistoryOpen && !phone && !text.trim() && searchHistory.length}<div id="search-history-menu" class="search-history-menu" role="listbox" aria-label="Recent searches">
+      {:else if searchHistoryOpen && !text.trim() && searchHistory.length}<div id="search-history-menu" class="search-history-menu" role="listbox" aria-label="Recent searches">
         <div class="search-history-heading"><strong>Recent searches</strong><button type="button" class="clear-search-history" onclick={clearSearchHistory}>Clear history</button></div>
         {#each searchHistory as entry, index (entry.query.toLocaleLowerCase())}<div class="search-history-row" role="option" aria-selected={searchHistoryIndex === index}><button id={`search-history-item-${index}`} class="history-query" type="button" tabindex="-1" onclick={() => restoreSearchHistory(entry)}>{entry.query}<small>{entry.mode === "library" ? "My library" : entry.sourceChoice === "merged" ? "Merged catalogs" : entry.sourceChoice === "custom" ? "Selected sources" : entry.sourceChoice === "all" ? "All online sources" : sources.find(source => source.id === entry.sourceChoice)?.name ?? "Online"} · {kinds.find(option => option.id === entry.kind)?.label ?? "All"}</small></button><button class="remove-search-history" type="button" aria-label={`Remove ${entry.query} from search history`} title="Remove recent search" onclick={() => removeHistoryEntry(entry)}>×</button></div>{/each}
       </div>{/if}
@@ -2216,12 +2216,6 @@
     {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
     <button type="button" class="phone-filters-open" aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={activeFilterCount ? `Filters, ${activeFilterCount} active` : "Filters"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>{#if activeFilterCount}<span class="phone-filters-badge" aria-hidden="true">{activeFilterCount}</span>{/if}</button>
   </form>
-  {#if phone && !text.trim() && !submitted && searchHistory.length}
-    <section class="phone-recent-searches" aria-label="Recent searches">
-      <div class="phone-recent-searches-head"><h3>Recent searches</h3><button type="button" class="clear-search-history" onclick={clearSearchHistory}>Clear</button></div>
-      <ul>{#each searchHistory.slice(0, 12) as entry (entry.query.toLocaleLowerCase())}<li><button type="button" class="phone-recent-chip" onclick={() => restoreSearchHistory(entry)}>{entry.query}</button></li>{/each}</ul>
-    </section>
-  {/if}
   {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close filters" onclick={() => filtersOpen = false}></button>{/if}
   {#if navigationNotice}<p role="status" class="navigation-notice">{navigationNotice}</p>{/if}

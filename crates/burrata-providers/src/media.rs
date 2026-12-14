@@ -1264,29 +1264,50 @@ pub(crate) async fn same_audio(a: &Path, b: &Path, settings: &Settings) -> Resul
 }
 
 async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
-    let mut command = Command::new(crate::tools::executable(&settings.ffprobe_path, "ffprobe"));
-    crate::tools::configure_no_console_tokio(&mut command);
-    command
-        .kill_on_drop(true)
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-format_whitelist",
-            crate::tools::INPUT_FORMATS,
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "stream=codec_name,bit_rate,duration,sample_rate,channels,bits_per_sample,bits_per_raw_sample:format=duration,bit_rate,format_name",
-            "-of",
-            "json",
-        ])
-        .arg(path);
-    let output = tokio::time::timeout(Duration::from_secs(30), command.output())
-        .await
-        .map_err(|_| "Media inspection timed out".to_string())?
-        .map_err(|e| format!("Cannot run ffprobe: {e}"))?;
+    let run = |legacy_fd: bool| {
+        let mut command = Command::new(crate::tools::executable(&settings.ffprobe_path, "ffprobe"));
+        crate::tools::configure_no_console_tokio(&mut command);
+        command
+            .kill_on_drop(true)
+            .args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                burrata_core::local_source::local_input_protocols(path),
+                "-format_whitelist",
+                crate::tools::INPUT_FORMATS,
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_name,bit_rate,duration,sample_rate,channels,bits_per_sample,bits_per_raw_sample:format=duration,bit_rate,format_name",
+                "-of",
+                "json",
+            ]);
+        match burrata_core::local_source::fd_input(path) {
+            // ffmpeg 5.1+ wants the descriptor as an option; older builds only know the `fd:N` URL.
+            Some(_) if legacy_fd => {
+                command.arg(path);
+            }
+            _ => {
+                let mut input = Vec::new();
+                burrata_core::local_source::push_child_input(&mut input, None, path);
+                command.args(input);
+            }
+        }
+        async move {
+            tokio::time::timeout(Duration::from_secs(30), command.output())
+                .await
+                .map_err(|_| "Media inspection timed out".to_string())?
+                .map_err(|e| format!("Cannot run ffprobe: {e}"))
+        }
+    };
+    let mut output = run(false).await?;
+    if !output.status.success()
+        && burrata_core::local_source::is_fd_input(path)
+        && String::from_utf8_lossy(&output.stderr).contains("Option not found")
+    {
+        output = run(true).await?;
+    }
     if !output.status.success() {
         return Err(format!(
             "Invalid media: {}",
@@ -6097,18 +6118,98 @@ pub async fn inspect_local_file(path: &Path, settings: &Settings) -> Result<Trac
     let info = probe(path, settings).await?;
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let file = Probe::open(&path).map_err(|e| e.to_string())?.guess_file_type().map_err(|e| e.to_string())?.read().map_err(|e| e.to_string())?;
-        let tag = file.primary_tag().or_else(|| file.first_tag());
-        let text = |key: ItemKey| tag.and_then(|t| t.get_string(&key)).map(str::to_owned);
-        let (release_date, recording_date) = local_date_fields(
-            text(ItemKey::ReleaseDate),
-            text(ItemKey::RecordingDate),
-            date_kind_marker(text(ItemKey::Comment)).as_deref(),
-        );
-        let mut track=Track { id: format!("local:{}", hash_file(&path)?), provider: "local".into(), provider_id: path.to_string_lossy().into(), source_url: String::new(), artist: tag.and_then(|t| t.artist()).map(|s| s.into_owned()).unwrap_or_default(), title: tag.and_then(|t| t.title()).map(|s| s.into_owned()).unwrap_or_else(|| path.file_stem().unwrap_or_default().to_string_lossy().into()), album: tag.and_then(|t| t.album()).map(|s| s.into_owned()), genre: tag.and_then(|t| t.genre()).map(|s| s.into_owned()), label: text(ItemKey::Label), bpm: text(ItemKey::Bpm).or_else(|| text(ItemKey::Unknown("BPM".into()))).or_else(|| text(ItemKey::IntegerBpm)).and_then(|s| s.parse::<f64>().ok()).filter(|bpm| bpm.is_finite() && *bpm > 0.0 && *bpm <= 1000.0), key: text(ItemKey::InitialKey), release_date, recording_date, isrc: text(ItemKey::Isrc), catalog_number: text(ItemKey::CatalogNumber), duration_seconds: Some(info.duration), local_path: Some(path.to_string_lossy().into()), provenance: serde_json::json!({"source":"local file tags", "codec":info.codec, "bitrateKbps":info.bitrate}), ..Track::default() };
-        apply_local_library_tags(&mut track,tag);
-        Ok(track)
-    }).await.map_err(|e| e.to_string())?
+        let file = Probe::open(&path)
+            .map_err(|e| e.to_string())?
+            .guess_file_type()
+            .map_err(|e| e.to_string())?
+            .read()
+            .map_err(|e| e.to_string())?;
+        let hash = hash_file(&path)?;
+        Ok(local_track(&path, hash, info, &file))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Inspect an open document that has no readable path (a file of a granted Android folder). `child_input` is
+/// the `fd:N` input the already-inherited descriptor has in ffprobe; tags are read from a duplicate of the
+/// descriptor, so nothing re-opens the document by path.
+pub async fn inspect_local_document(
+    document: &std::fs::File,
+    child_input: &Path,
+    hash: String,
+    settings: &Settings,
+) -> Result<Track, String> {
+    use std::io::{BufReader, Seek, SeekFrom};
+    let mut reader = document.try_clone().map_err(|e| e.to_string())?;
+    // Duplicates share one file offset (and so does the child): every reader starts from the beginning.
+    reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let info = probe(child_input, settings).await?;
+    reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let name = child_input.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let file = Probe::new(BufReader::new(reader))
+            .guess_file_type()
+            .map_err(|e| e.to_string())?
+            .read()
+            .map_err(|e| e.to_string())?;
+        Ok(local_track(&name, hash, info, &file))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn local_track(
+    path: &Path,
+    hash: String,
+    info: MediaInfo,
+    file: &lofty::file::TaggedFile,
+) -> Track {
+    let tag = file.primary_tag().or_else(|| file.first_tag());
+    let text = |key: ItemKey| tag.and_then(|t| t.get_string(&key)).map(str::to_owned);
+    let (release_date, recording_date) = local_date_fields(
+        text(ItemKey::ReleaseDate),
+        text(ItemKey::RecordingDate),
+        date_kind_marker(text(ItemKey::Comment)).as_deref(),
+    );
+    let mut track = Track {
+        id: format!("local:{hash}"),
+        provider: "local".into(),
+        provider_id: path.to_string_lossy().into(),
+        source_url: String::new(),
+        artist: tag
+            .and_then(|t| t.artist())
+            .map(|s| s.into_owned())
+            .unwrap_or_default(),
+        title: tag
+            .and_then(|t| t.title())
+            .map(|s| s.into_owned())
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into()
+            }),
+        album: tag.and_then(|t| t.album()).map(|s| s.into_owned()),
+        genre: tag.and_then(|t| t.genre()).map(|s| s.into_owned()),
+        label: text(ItemKey::Label),
+        bpm: text(ItemKey::Bpm)
+            .or_else(|| text(ItemKey::Unknown("BPM".into())))
+            .or_else(|| text(ItemKey::IntegerBpm))
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|bpm| bpm.is_finite() && *bpm > 0.0 && *bpm <= 1000.0),
+        key: text(ItemKey::InitialKey),
+        release_date,
+        recording_date,
+        isrc: text(ItemKey::Isrc),
+        catalog_number: text(ItemKey::CatalogNumber),
+        duration_seconds: Some(info.duration),
+        local_path: Some(path.to_string_lossy().into()),
+        provenance: serde_json::json!({"source":"local file tags", "codec":info.codec, "bitrateKbps":info.bitrate}),
+        ..Track::default()
+    };
+    apply_local_library_tags(&mut track, tag);
+    track
 }
 
 fn local_date_fields(

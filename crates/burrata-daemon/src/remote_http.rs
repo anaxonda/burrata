@@ -314,7 +314,18 @@ async fn gated_call(
                     }
                 }
             }
-            None => state.policy.check_device(device, spec)?,
+            None => match state.policy.check_device(device, spec) {
+                // An owner's own browser session (cookie) on a daemon that allows remote management takes the
+                // same two-step as an admin token: preview, then confirm. Bearer tokens and guests keep the
+                // plain refusal.
+                Err(error)
+                    if error.code == ErrorCode::TokenScopeDenied
+                        && owner_two_step(local, device, spec) =>
+                {
+                    Verdict::NeedsConfirmation
+                }
+                other => other?,
+            },
         };
         // A party guest sees the host's library only when the host shares it.
         if device.is_party_guest() && crate::party::is_library_read_tool(&spec.name) {
@@ -425,7 +436,7 @@ async fn gated_call(
         )
         .await?;
     if call.name == "get_capabilities" {
-        narrow_capabilities(state, device, &mut result);
+        narrow_capabilities(state, device, local, &mut result);
     }
     if let Some(perms) = &guest_perms {
         if call.name == "create_playlist" && !dry_run {
@@ -452,13 +463,24 @@ async fn gated_call(
     Ok(result)
 }
 
-fn narrow_capabilities(state: &RemoteState, device: &Device, result: &mut Value) {
+/// A deletion an owner's own browser session may take through the preview-and-confirm two-step.
+fn owner_two_step(local: bool, device: &Device, spec: &burrata_service::CommandSpec) -> bool {
+    local
+        && device.tier >= Tier::Manage
+        && !device.is_guest()
+        && crate::remote::classify(spec) == crate::remote::Class::Deletion
+}
+
+fn narrow_capabilities(state: &RemoteState, device: &Device, local: bool, result: &mut Value) {
     if let Some(tools) = result["tools"].as_array_mut() {
         tools.retain(|tool| {
             tool["name"]
                 .as_str()
                 .and_then(|name| catalog::registry().lookup(name))
-                .is_some_and(|spec| state.policy.visible_to(device, spec))
+                .is_some_and(|spec| {
+                    state.policy.visible_to(device, spec)
+                        || (state.policy.remote_manage && owner_two_step(local, device, spec))
+                })
         });
     }
     result["credentialScope"] = json!(device.tier.as_str());

@@ -200,7 +200,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let web = running.web.clone();
     // One-time owner code; the page redeems it synchronously before the UI boots.
     let (code, _) = web.invites.issue(
-        burrata_daemon::web::Role::Owner,
+        burrata_daemon::web::Role::Embedded,
         Duration::from_secs(300),
         false,
     );
@@ -222,7 +222,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     window.__BURRATA_NATIVE_OUTPUT__ = true;
     var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
     // An older session (paired before this app managed itself) lacks the manage tier: pair again.
-    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage") return;
+    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage" && JSON.parse(s.responseText).embedded === true) return;
     var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);
     p.setRequestHeader("content-type", "application/json"); p.setRequestHeader("x-burrata-request", "1");
     p.send(JSON.stringify({{ code: "{code}", name: "Android app" }}));
@@ -263,7 +263,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
                 if !allowed.iter().any(|o| payload.url().origin().ascii_serialization() == *o) {
                     return;
                 }
-                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(60), false);
+                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Embedded, Duration::from_secs(60), false);
                 let page_origin = payload.url().origin().ascii_serialization();
                 let _ = window.eval(format!(
                     r#"(function () {{
@@ -271,7 +271,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     // Bind to the exact document that finished loading: top frame, same origin.
     if (window.top !== window || location.origin !== "{page_origin}") return;
     var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
-    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage") {{ sessionStorage.removeItem("burrata-repair"); return; }}
+    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage" && JSON.parse(s.responseText).embedded === true) {{ sessionStorage.removeItem("burrata-repair"); return; }}
     if (sessionStorage.getItem("burrata-repair") === "1") return;
     sessionStorage.setItem("burrata-repair", "1");
     var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);

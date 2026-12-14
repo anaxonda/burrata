@@ -1009,7 +1009,7 @@ impl Inner {
             }
         }
         let default_ttl = match request.role {
-            Role::Owner => web::DEFAULT_PAIR_TTL,
+            Role::Owner | Role::Embedded => web::DEFAULT_PAIR_TTL,
             Role::Guest | Role::Party => web::DEFAULT_GUEST_TTL,
         };
         let now = std::time::Instant::now();
@@ -1027,7 +1027,7 @@ impl Inner {
         // browser-trusted chain's for its names, else the pinned one.
         let served_fp = self.served_fingerprint(base.as_deref());
         let fragment = match request.role {
-            Role::Owner => format!("pair={code}&fp=SHA256:{served_fp}"),
+            Role::Owner | Role::Embedded => format!("pair={code}&fp=SHA256:{served_fp}"),
             Role::Guest | Role::Party => format!("pair={code}"),
         };
         let link = base.as_ref().map(|base| format!("{base}/#{fragment}"));

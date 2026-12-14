@@ -355,3 +355,33 @@ describe("HttpTransport web parity commands", () => {
     expect(http.supports("get_current_track_lyrics")).toBe(true);
   });
 });
+
+describe("two-step deletion for a remote owner session", () => {
+  const refusalOf = () => reply({ content: [], isError: true, structuredContent: { error: { code: "CONFIRMATION_REQUIRED", message: "dryRun first" } } }, 200);
+  const preview = () => reply(envelope({ dryRun: true, requiresConfirmation: true, confirmationToken: "tok-1", preview: { summary: "1 bookmark" } }));
+  const bodyOf = (fetchMock: ReturnType<typeof vi.fn>, index: number) => JSON.parse(fetchMock.mock.calls[index][1].body as string);
+
+  it("previews, asks, then repeats the call with the server's token", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(async () => refusalOf()).mockResolvedValueOnce(preview()).mockResolvedValueOnce(reply(envelope({ deleted: true })));
+    const confirmDeletion = vi.fn().mockResolvedValue(true);
+    const http = new HttpTransport({ fetch: fetchMock, confirmDeletion });
+    await expect(http.callTool("delete_track_bookmark", { id: "b1" })).resolves.toEqual({ deleted: true });
+    expect(confirmDeletion).toHaveBeenCalledWith({ tool: "delete_track_bookmark", preview: { summary: "1 bookmark" } });
+    expect(bodyOf(fetchMock, 1).dryRun).toBe(true);
+    expect(bodyOf(fetchMock, 2)).toMatchObject({ name: "delete_track_bookmark", arguments: { id: "b1" }, confirmationToken: "tok-1" });
+  });
+
+  it("deletes nothing when the person declines", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(async () => refusalOf()).mockResolvedValueOnce(preview());
+    const http = new HttpTransport({ fetch: fetchMock, confirmDeletion: async () => false });
+    await expect(http.callTool("delete_track_bookmark", { id: "b1" })).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the plain refusal when no confirmation handler is installed", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => refusalOf());
+    const http = new HttpTransport({ fetch: fetchMock });
+    await expect(http.callTool("delete_track_bookmark", { id: "b1" })).rejects.toBeInstanceOf(WebCallError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

@@ -2,7 +2,8 @@
   import HeartIcon from "./HeartIcon.svelte";
   import VideoDescriptionText from "./VideoDescriptionText.svelte";
   import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
-  import { getContext } from "svelte";
+  import { getContext, onMount } from "svelte";
+  import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { liveBpmLabel } from "./lib/live-bpm";
   import { classicalTrackDisplay, displayAlbum, trackDisplayVersion } from "./lib/track-display";
@@ -173,6 +174,15 @@ import { trackSource } from "./lib/source-link";
     onCancelLoudnessAnalysis?: () => void;
     onRetryLoudnessAnalysis?: () => void;
   } = $props();
+  const bookmarksContext = getContext<TrackBookmarksContext | undefined>(TRACK_BOOKMARKS);
+  let bookmarkCount = $state(0);
+  $effect(() => {
+    const subject = track;
+    if (!bookmarksContext || !subject || subject.provider === "radio") { bookmarkCount = 0; return; }
+    let current = true;
+    void bookmarksContext.count(subject).then(count => { if (current) bookmarkCount = count; }).catch(() => {});
+    return () => { current = false; };
+  });
 
   function loudnessStatusText(): string {
     if (!loudnessStatus) return "Playback status is unavailable for this recording.";
@@ -424,6 +434,9 @@ import { trackSource } from "./lib/source-link";
       </div>
     </div>
 
+    {#if bookmarksContext && bookmarkCount}
+      <section class="track-bookmarks-summary" aria-label="Bookmarks"><dl><div><dt>Bookmarks</dt><dd><button type="button" class="bookmarks-open" onclick={() => bookmarksContext.open(track)}>{bookmarkCount} on this track ›</button></dd></div></dl></section>
+    {/if}
     {#if librarySummary}
       <section class="track-library-summary" aria-label="Library and listening activity">
         <dl>
@@ -600,6 +613,7 @@ import { trackSource } from "./lib/source-link";
   .hero-copy { min-width: 0; }
   .hero-copy .eyebrow { margin-bottom: 6px; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
+  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
   .artist-link { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 2px 0; overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; background: transparent; color: var(--accent); text-align: left; font-size: 15px; }
   .unknown-artist { margin:2px 0; color:var(--muted); font-size:13px; }
   .track-version { margin: 0 0 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
