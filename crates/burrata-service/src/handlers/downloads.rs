@@ -174,7 +174,7 @@ pub(super) fn call<'a>(
                         .store
                         .transfer_review(&job.id)
                         .map_err(CommandError::failed)?;
-                    let mut item = safe_job(job);
+                    let mut item = crate::download_ops::job_json(job);
                     if !review.is_empty() {
                         item["transfers"] = json!(review);
                     }

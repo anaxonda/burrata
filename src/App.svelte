@@ -11521,7 +11521,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if soulseekConfigured}<button onclick={() => showSavedSoulseekSearches = true}>Saved Soulseek searches…</button>{/if}
       </div>
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
-      <ServerDownloads heading="On the server" limit={100} />
+      <ServerDownloads heading="Downloads" limit={100} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
       <section class="queue">
         <VirtualResults items={sortedDownloadJobs} itemKey={(job) => job.id} estimateHeight={() => 112} scrollKey={`downloads:${downloadSortField}:${downloadSortDirection}:${downloadMinDuration}:${downloadMaxDuration}`} regionKey="download-jobs" scrollRootSelector=".queue" ariaLabel="Download job rows">

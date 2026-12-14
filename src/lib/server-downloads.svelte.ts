@@ -7,7 +7,7 @@ import {
   type ImportStatus,
   type ServerPhase,
 } from "./server-download-phase";
-import { serverClient } from "./server-downloads";
+import { serverClient, serverLabel } from "./server-downloads";
 import type { DownloadJob } from "./types";
 
 export interface ServerDownloadItem {
@@ -25,6 +25,14 @@ export interface ServerDownloadItem {
   counts: { done: number; total: number } | null;
   operationId?: string;
   jobId?: string;
+  /** Where it was queued, from the record only: no recorded destination means this device. */
+  where: string;
+  fileMissing: boolean;
+}
+
+/** "On <server>" only for a job recorded as queued on a server; everything else is this device. */
+export function whereLabel(destination: unknown, server?: string | null): string {
+  return destination === "server" ? (server?.trim() ? `On ${server.trim()}` : serverLabel()) : "This device";
 }
 
 interface OperationSummary {
@@ -32,6 +40,7 @@ interface OperationSummary {
   kind: "album" | "playlist";
   name: string;
   createdAt: string;
+  destination?: string | null;
   state: string;
   counts: { requested?: number; completed?: number; jobFailed?: number; skipped?: number; failed?: number };
 }
@@ -68,6 +77,8 @@ export function operationItem(operation: OperationFull, reports: Map<string, Imp
     createdAt: operation.createdAt,
     counts: { done: operation.counts.completed ?? 0, total },
     operationId: operation.operationId,
+    where: whereLabel(operation.destination),
+    fileMissing: false,
   };
 }
 
@@ -86,6 +97,8 @@ export function jobItem(job: ServerJob, reports: Map<string, ImportReport>): Ser
     createdAt: job.createdAt,
     counts: null,
     jobId: job.id,
+    where: whereLabel(job.destination ?? (job.track.provenance as Record<string, unknown>)?.downloadDestination, job.server),
+    fileMissing: job.fileMissing === true,
   };
 }
 

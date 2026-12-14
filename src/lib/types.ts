@@ -290,6 +290,13 @@ export interface DownloadJob {
   progress: number;
   error?: string | null;
   outputPath?: string | null;
+  /** Where the job was queued, as recorded when it was queued ("server" or "device"). */
+  destination?: "server" | "device" | null;
+  /** The host the job ran on, and the server's name when it was queued on a server. */
+  host?: string | null;
+  server?: string | null;
+  /** A finished download whose file is no longer on disk. */
+  fileMissing?: boolean;
   createdAt: string;
   outputProfile: string;
   formatId?: string | null;

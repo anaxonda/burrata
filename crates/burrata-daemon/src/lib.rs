@@ -523,9 +523,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     ));
     // Downloads on this host land on the server. The tap runs post-download
     // hooks for every finished job, whoever queued it.
-    let downloads = burrata_service::download_ops::DownloadService::new(
-        burrata_service::download_ops::DESTINATION_SERVER,
-    );
+    // On Android the daemon is the phone's own host: its downloads land on the device, not on
+    // a download server, and are recorded that way.
+    let downloads =
+        burrata_service::download_ops::DownloadService::new(if config.own_device_label.is_some() {
+            burrata_service::download_ops::DESTINATION_DEVICE
+        } else {
+            burrata_service::download_ops::DESTINATION_SERVER
+        });
     // Files of folders granted through the Android folder picker are opened through the host.
     if let Some(host) = burrata_service::saf_library::host() {
         burrata_core::local_source::set_opener(Arc::new(burrata_service::saf_library::SafOpener {
