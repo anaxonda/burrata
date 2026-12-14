@@ -5494,6 +5494,22 @@ pub fn embedded_artwork(path: &Path) -> Option<Vec<u8>> {
         .ok()?
         .read()
         .ok()?;
+    first_picture(&tagged)
+}
+
+/// The same from an already open document (an Android granted-folder file has no path, only a descriptor).
+pub fn embedded_artwork_from_reader<R: std::io::Read + std::io::Seek>(
+    reader: R,
+) -> Option<Vec<u8>> {
+    let tagged = Probe::new(std::io::BufReader::new(reader))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    first_picture(&tagged)
+}
+
+fn first_picture(tagged: &lofty::file::TaggedFile) -> Option<Vec<u8>> {
     tagged
         .tags()
         .iter()
@@ -6950,6 +6966,11 @@ mod tests {
             ..Track::default()
         };
         tag_media(&with_cover, &old_track, Some(cover.clone())).unwrap();
+        // The same picture through an open document (no path), as an Android granted-folder file is read.
+        assert_eq!(
+            embedded_artwork_from_reader(File::open(&with_cover).unwrap()).as_deref(),
+            Some(cover.as_slice())
+        );
         let selected = Track {
             artist: "Bulgarian Choir".into(),
             title: "Svatba".into(),

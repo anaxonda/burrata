@@ -43,6 +43,50 @@ pub trait SafLibraryHost: Send + Sync {
     }
     /// Open a document for reading. The returned file owns a descriptor from the content resolver.
     fn open(&self, locator: &str) -> Result<std::fs::File, String>;
+    /// Open the first file with one of these names (compared without case) that sits in the same folder as
+    /// `locator`, or `None`. Hosts that cannot look beside a document keep the default.
+    fn open_sibling(
+        &self,
+        _locator: &str,
+        _names: &[&str],
+    ) -> Result<Option<std::fs::File>, String> {
+        Ok(None)
+    }
+}
+
+/// Folder images looked for beside a document, in order.
+pub const FOLDER_ART_NAMES: &[&str] = &[
+    "cover.jpg",
+    "cover.jpeg",
+    "cover.png",
+    "folder.jpg",
+    "folder.jpeg",
+    "folder.png",
+    "front.jpg",
+    "front.png",
+    "albumart.jpg",
+    "albumart.png",
+];
+
+/// Cover art for a granted-folder document: its embedded picture (read through the open descriptor), then a
+/// folder image beside it. The caller falls back to an online lookup like for any other track.
+pub fn cover_art(host: &dyn SafLibraryHost, locator: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if let Ok(file) = host.open(locator) {
+        if let Some(bytes) = burrata_providers::media::embedded_artwork_from_reader(file) {
+            return Some(bytes);
+        }
+    }
+    let mut file = host
+        .open_sibling(locator, FOLDER_ART_NAMES)
+        .ok()
+        .flatten()?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(8 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (!bytes.is_empty() && bytes.len() <= 8 * 1024 * 1024).then_some(bytes)
 }
 
 static HOST: OnceLock<Arc<dyn SafLibraryHost>> = OnceLock::new();
@@ -672,6 +716,51 @@ mod tests {
                 _ => Err("document is gone".into()),
             }
         }
+        fn open_sibling(
+            &self,
+            locator: &str,
+            names: &[&str],
+        ) -> Result<Option<std::fs::File>, String> {
+            if locator != "doc:good" {
+                return Ok(None);
+            }
+            // Case-insensitive like a document provider's display names.
+            for name in names {
+                let Ok(entries) = std::fs::read_dir(&self.dir) else {
+                    return Ok(None);
+                };
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(name)
+                    {
+                        return std::fs::File::open(entry.path())
+                            .map(Some)
+                            .map_err(|e| e.to_string());
+                    }
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn cover_art_falls_back_to_a_folder_image_beside_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("good.wav"), wav_bytes()).unwrap();
+        let host = FakeHost {
+            dir: dir.path().to_path_buf(),
+        };
+        // No embedded picture and no folder image yet.
+        assert_eq!(cover_art(&host, "doc:good"), None);
+        std::fs::write(dir.path().join("Folder.JPG"), b"\xff\xd8\xff-image").unwrap();
+        assert_eq!(
+            cover_art(&host, "doc:good"),
+            Some(b"\xff\xd8\xff-image".to_vec())
+        );
+        // A document that cannot be opened gives nothing.
+        assert_eq!(cover_art(&host, "doc:gone"), None);
     }
 
     #[tokio::test]
