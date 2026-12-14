@@ -114,45 +114,85 @@ fn cases() -> Vec<Case> {
         case!("preview_backup_restore", json!({}), RestoreStateSummary),
         case!("get_backup_schedule", json!({}), BackupSchedule),
         case!("get_connections", json!({}), ConnectionStatus),
-        case!("get_radio_song_track", json!({}), Track),
+        case!(
+            "get_radio_song_track",
+            json!({"stationId":"s1","metadata":{"artist":"Fixture Artist","title":"Real Title"}}),
+            Track
+        ),
         case!("search_playback_history", json!({}), PlaybackHistoryPage),
         case!(
             "get_artist_top_tracks",
-            json!({}),
+            json!({"artist":{"provider":"musicbrainz","id":"11111111-2222-4333-8444-555555555555"}}),
             crate::artists::ArtistTrackPage
         ),
         case!(
             "get_artist_tracks",
-            json!({}),
+            json!({"artist":{"provider":"musicbrainz","id":"11111111-2222-4333-8444-555555555555"}}),
             crate::artists::ArtistTrackPage
         ),
-        case!("apply_selected_analysis", json!({}), Track),
+        case!(
+            "apply_selected_analysis",
+            json!({"kind":"asset","id":"asset-dl1","jobId":"j","fields":["artist"]}),
+            Track
+        ),
         case!(
             "get_cached_stream_media_analysis",
-            json!({}),
+            json!({"track":{"id":"local:dl1"},"provider":"local","sourceId":"dl1","durationSeconds":4.0}),
             Option<WholeTrackAnalysis>
         ),
-        case!("search_source", json!({}), crate::discovery::DiscoveryPage),
-        case!("apply_autotag_review", json!({}), LocalAsset),
-        case!("review_recognition", json!({}), LocalAsset),
+        case!(
+            "search_source",
+            json!({"query":"fixture","sourceIds":["musicbrainz"]}),
+            crate::discovery::DiscoveryPage
+        ),
+        case!(
+            "apply_autotag_review",
+            json!({"assetId":"asset-dl1"}),
+            LocalAsset
+        ),
+        case!(
+            "review_recognition",
+            json!({"assetId":"asset-dl1","fieldKeys":["artist"]}),
+            LocalAsset
+        ),
         case!(
             "get_managed_provider_session_status",
             json!({}),
             crate::managed_provider_session::ManagedProviderSessionStatus
         ),
-        case!("list_genres", json!({}), Vec<Genre>),
-        case!("list_snapshots", json!({}), Vec<Chart>),
+        case!(
+            "list_genres",
+            json!({"providerId":"youtube-music"}),
+            Vec<Genre>
+        ),
+        case!(
+            "list_snapshots",
+            json!({"providerId":"youtube-music","url":"https://music.youtube.com/charts"}),
+            Vec<Chart>
+        ),
         case!("list_favorite_track_ids", json!({}), Vec<String>),
         case!(
             "detect_playing_track_segment",
-            json!({}),
+            json!({"trackId":"local:dl1","generation":0,"seekSerial":0,"captureId":"c1","position":1.0}),
             DetectionResourceView
         ),
         case!("list_collections", json!({}), Vec<Collection>),
-        case!("delete_collection", json!({}), Collection),
-        case!("restore_collection", json!({}), Collection),
+        case!(
+            "delete_collection",
+            json!({"collectionId":"c1"}),
+            Collection
+        ),
+        case!(
+            "restore_collection",
+            json!({"collectionId":"c1"}),
+            Collection
+        ),
         case!("create_collection", json!({"name": "Guard"}), Collection),
-        case!("rename_collection", json!({}), Collection),
+        case!(
+            "rename_collection",
+            json!({"collectionId":"c1","name":"Renamed"}),
+            Collection
+        ),
         case!(
             "get_playback_diagnostics_status",
             json!({}),
@@ -161,27 +201,31 @@ fn cases() -> Vec<Case> {
         case!("clear_playback_diagnostics", json!({}), DiagnosticsStatus),
         case!(
             "translate_lyrics",
-            json!({}),
+            json!({"sourceHash":"h1","lineStart":0,"lineEnd":1}),
             crate::lyrics_translation::LyricsTranslationResponse
         ),
         case!(
             "get_cached_stream_analysis",
-            json!({}),
+            json!({"trackId":"local:dl1","generation":0}),
             Option<WholeTrackAnalysis>
         ),
-        case!("set_preferred_track_file", json!({}), Track),
+        case!(
+            "set_preferred_track_file",
+            json!({"trackId":"local:dl1","assetId":"asset-dl1"}),
+            Track
+        ),
         case!(
             "cancel_remote_playlist_import",
-            json!({}),
+            json!({"jobId":"job-1"}),
             RemotePlaylistJobStatus
         ),
         case!(
             "search_remote_playlist_writeback_candidates",
-            json!({}),
+            json!({"bindingId":"b1","localTrackId":"local:dl1"}),
             RemotePlaylistTrackMatches
         ),
         case!("count_assets", json!({}), usize),
-        case!("export_mp3", json!({}), LocalAsset),
+        case!("export_mp3", json!({"assetId":"asset-dl1"}), LocalAsset),
     ]
 }
 
@@ -244,12 +288,23 @@ async fn shared_results_decode_into_the_desktop_structs() {
             &json!({"read":true,"control":true,"manage":true}),
         )
         .unwrap();
+    seed_asset(&daemon, dir.path());
+    // What the desktop calls with: the app's own scope (host paths shown) and its playlist-edit host.
+    let mut app_ctx = daemon.service.ctx.clone();
+    app_ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
+    app_ctx.playlist_edit = Some(std::sync::Arc::new(crate::automation::PlaylistEdit));
+    let ctx = &app_ctx;
     let mut report = Vec::new();
     let mut offenders = Vec::new();
+    let overrides = fixture_arguments(ctx, dir.path()).await;
     for case in cases() {
+        let args = overrides
+            .get(case.tool)
+            .cloned()
+            .unwrap_or_else(|| case.args.clone());
         let answer = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            burrata_service::handlers::call(&daemon.service.ctx, case.tool, case.args.clone()),
+            burrata_service::handlers::call(ctx, case.tool, args),
         )
         .await;
         match answer {
@@ -261,16 +316,16 @@ async fn shared_results_decode_into_the_desktop_structs() {
                 }
             },
             Ok(Err(error)) => report.push(format!(
-                "{}\tnot run ({}) required={:?}",
+                "{}\tnot run ({}: {}) required={:?}",
                 case.tool,
                 error.code.as_str(),
+                error.message,
                 (case.required)()
             )),
             Err(_) => report.push(format!("{}\ttimed out", case.tool)),
         }
     }
     // The collection tools need a real id: create one, then rename, delete and restore it.
-    let ctx = &daemon.service.ctx;
     let created =
         burrata_service::handlers::call(ctx, "create_collection", json!({"name": "Guard"}))
             .await
@@ -300,4 +355,131 @@ async fn shared_results_decode_into_the_desktop_structs() {
     }
     assert!(offenders.is_empty(), "{offenders:#?}");
     daemon.shutdown().await;
+}
+
+/// A real (tiny) WAV registered as asset `asset-dl1` of track `local:dl1`.
+fn seed_asset(daemon: &burrata_daemon::RunningDaemon, root: &std::path::Path) {
+    use burrata_core::models::{LocalAsset, Track};
+    let music = root.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    let music = std::fs::canonicalize(&music).unwrap();
+    let path = music.join("dl1.wav");
+    let rate = 22_050u32;
+    let data_len = rate * 2;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((36 + data_len).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * 2).to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(data_len.to_le_bytes());
+    for n in 0..rate {
+        let sample =
+            ((n as f64 * 440.0 * std::f64::consts::TAU / rate as f64).sin() * 8000.0) as i16;
+        bytes.extend(sample.to_le_bytes());
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let store = &daemon.service.ctx.store;
+    let mut settings = store.settings().unwrap();
+    settings.music_directory = music.to_string_lossy().into_owned();
+    store.save_settings(&settings).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let track = Track {
+        id: "local:dl1".into(),
+        provider: "local".into(),
+        provider_id: "dl1".into(),
+        source_url: "https://example.test/dl1".into(),
+        artist: "Fixture Artist".into(),
+        title: "Real Title".into(),
+        duration_seconds: Some(1.0),
+        local_path: Some(path.clone()),
+        local_availability: "available".into(),
+        ..Default::default()
+    };
+    store.save_track(&track).unwrap();
+    store
+        .save_asset(&LocalAsset {
+            id: "asset-dl1".into(),
+            recording_id: track.id.clone(),
+            path,
+            hash: format!(
+                "{:x}",
+                sha2::Digest::finalize(sha2::Digest::chain_update(sha2::Sha256::default(), &bytes))
+            ),
+            source_codec: "wav".into(),
+            final_codec: "wav".into(),
+            source_bitrate: None,
+            final_bitrate: None,
+            sample_rate: None,
+            channels: None,
+            bit_depth: None,
+            duration_seconds: Some(1.0),
+            size_bytes: Some(bytes.len() as u64),
+            bitrate_origin: None,
+            processing: "none".into(),
+            track,
+        })
+        .unwrap();
+}
+
+/// Arguments that need state built through the real tools first (a backup archive to preview, a radio
+/// station's metadata), keyed by tool.
+async fn fixture_arguments(
+    ctx: &burrata_service::ServiceCtx,
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<&'static str, Value> {
+    let mut out = std::collections::BTreeMap::new();
+    let archive = root.join("guard.burrata-backup");
+    let created = burrata_service::handlers::call(
+        ctx,
+        "create_backup",
+        json!({"path": archive.to_string_lossy()}),
+    )
+    .await
+    .expect("create_backup");
+    let job_id = created["jobId"].clone();
+    for _ in 0..200 {
+        let job = burrata_service::handlers::call(ctx, "get_backup_job", json!({"jobId": job_id}))
+            .await
+            .expect("get_backup_job");
+        let state = job["job"]["state"].as_str().unwrap_or("");
+        assert_ne!(state, "failed", "backup failed: {job}");
+        if archive.exists() && !matches!(state, "running" | "queued" | "starting") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let inspected = burrata_service::handlers::call(
+        ctx,
+        "inspect_backup",
+        json!({"path": archive.to_string_lossy()}),
+    )
+    .await
+    .expect("inspect_backup");
+    let components: Vec<Value> = inspected["components"]
+        .as_array()
+        .map(|list| list.iter().map(|c| c["id"].clone()).collect())
+        .unwrap_or_default();
+    out.insert(
+        "preview_backup_restore",
+        json!({"previewId": inspected["previewId"], "mode": "merge", "componentIds": components}),
+    );
+    let station = burrata_providers::radio::get_radio_stations()
+        .into_iter()
+        .next()
+        .expect("a built-in station");
+    out.insert(
+        "get_radio_song_track",
+        json!({"stationId": station.id, "metadata": {
+            "stationId": station.id, "artist": "Fixture Artist", "title": "Real Title",
+            "album": null, "year": null, "artworkUrl": null,
+            "sourceUrl": "https://example.test/radio", "metadataConfidence": "program-metadata"
+        }}),
+    );
+    out
 }
