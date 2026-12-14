@@ -84,7 +84,7 @@ describe("calls to the server's download tools", () => {
     const http = connect(() => ({ job: { id: "j", destination: "server" } }));
     const candidate = { id: "slskd:peer/a.flac", provider: "slskd", source: { kind: "soulseek", username: "peer", filename: "a.flac" } } as never;
     await enqueueOnServer(track, { candidate });
-    const [tool, args = {}] = http.callTool.mock.calls.at(-1)!;
+    const [tool, args = {}] = http.callTool.mock.calls[http.callTool.mock.calls.length - 1]!;
     expect(tool).toBe("enqueue_download");
     expect(args).toMatchObject({ trackId: "local:1", destination: "server", candidate });
     expect(args).not.toHaveProperty("auto");
