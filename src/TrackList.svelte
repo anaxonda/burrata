@@ -24,7 +24,7 @@
   import { trackSource } from "./lib/source-link";
   import { performerNameTrack, trackCreditArtistRef } from "./lib/artist-navigation";
   import { sameTrackIdentity } from "./lib/track-identity";
-  import { playableDuration } from "./lib/track-sort";
+  import { formatPlayCount, playableDuration, trackPlayCount } from "./lib/track-sort";
   import { classicalRowDisplay, classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
   import type { ClassicalTrackListRow, WorkProgramme } from "./lib/classical-works";
   import { trackProviderCount } from "./lib/provider-counts";
@@ -60,7 +60,7 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showUpcomingAvailability = false,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
     hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
@@ -68,6 +68,8 @@
     /** Parent-batched membership; supplying a set suppresses per-list reads. */
     libraryMembership?: ReadonlySet<string>;
     showProviderCounts?: boolean;
+    /** Show the provider-reported play count ("1.2M plays") on rows that have one. */
+    showPlayCounts?: boolean;
     showUpcomingAvailability?: boolean;
     orderedRows?: Array<ClassicalTrackListRow | { kind: "status"; key: string; title: string; detail: string }>;
     /** "work": recognised classical movements outside a work group show the work on line 1 and the movement on line 2. "movement": always lead with the movement (a list of one work's movements). */
@@ -713,6 +715,7 @@
       </div>
       {#if showLibraryStatus && (libraryMembership ?? ownedIds).has(track.id)}<span class="library-saved-status" aria-label="In library" title={`${track.title} is in your library`}>In library</span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
+      {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{/if}{/if}
       {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{/if}
       <div class="row-actions">
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
@@ -810,4 +813,5 @@
   @keyframes eq-bounce{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
   @media (prefers-reduced-motion: reduce){.playback-playing-icon .eq-bar{animation:none}}
   .library-saved-status{flex:none;color:#87ce68;font-size:.75rem;white-space:nowrap}
+  .play-count { flex: none; margin-inline: 6px; color: var(--muted, #a3a8ae); font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 </style>

@@ -6842,6 +6842,11 @@ fn parse_lastfm_tracks(value: &Value, artist_name: &str, artist: &ArtistRef) -> 
     value["toptracks"]["track"].as_array().into_iter().flatten().filter_map(|item| {
         let title = item["name"].as_str().filter(|title| !title.trim().is_empty())?.to_owned();
         let url = item["url"].as_str().and_then(secure_url).unwrap_or_else(|| format!("https://www.last.fm/music/{}/_/{}", url_component(artist_name), url_component(&title)));
+        let mut provenance = json!({"source":"Last.fm top tracks", "provider":"lastfm", "artistRef":artist, "sourceUrl":url});
+        // Last.fm reports the count as a string of digits.
+        if let Some(count) = item["playcount"].as_str().and_then(|text| text.trim().parse::<u64>().ok()).or_else(|| item["playcount"].as_u64()).filter(|count| *count <= burrata_core::play_count::MAX_PLAY_COUNT) {
+            burrata_core::play_count::set_play_count(&mut provenance, count, "lastfm");
+        }
         Some(Track {
             id: format!("lastfm:{}:{}", artist.id, title.to_lowercase()),
             provider: "lastfm".into(),
@@ -6850,7 +6855,7 @@ fn parse_lastfm_tracks(value: &Value, artist_name: &str, artist: &ArtistRef) -> 
             artist: artist_name.to_owned(),
             title,
             artwork_url: lastfm_image(&item["album"]["image"]),
-            provenance: json!({"source":"Last.fm top tracks", "provider":"lastfm", "artistRef":artist, "sourceUrl":url}),
+            provenance,
             ..Track::default()
         })
     }).collect()
@@ -10212,6 +10217,21 @@ mod tests {
         assert_eq!(parsed_tracks[0].title, "Signal Bloom");
         assert_eq!(requests.load(Ordering::SeqCst), 2);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn lastfm_top_tracks_report_play_counts_when_present() {
+        let artist = ArtistRef { provider: "musicbrainz".into(), id: "fixture-artist".into() };
+        let recorded = json!({"toptracks": {"track": [
+            {"name": "Popular", "playcount": "1234567", "listeners": "800"},
+            {"name": "Unreported"},
+            {"name": "Garbage", "playcount": "lots"}
+        ]}});
+        let tracks = parse_lastfm_tracks(&recorded, "Fixture Artist", &artist);
+        assert_eq!(tracks[0].provenance["playCount"], 1_234_567);
+        assert_eq!(tracks[0].provenance["playCountSource"], "lastfm");
+        assert!(tracks[1].provenance.get("playCount").is_none());
+        assert!(tracks[2].provenance.get("playCount").is_none());
     }
 
     #[test]

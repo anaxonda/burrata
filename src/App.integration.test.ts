@@ -4047,6 +4047,7 @@ describe("saved recording navigation", () => {
     const drop=new Event("drop",{bubbles:true,cancelable:true});Object.defineProperty(drop,"dataTransfer",{value:transfer});Object.defineProperty(drop,"clientY",{value:90});target.dispatchEvent(drop);await settle();
     expect(mocks.call).toHaveBeenCalledWith("move_playlist_entry",{collectionId:"linked-working",from:1,to:2});
     const first=document.querySelector<HTMLInputElement>('[aria-label^="Select occurrence 1:"]')!;first.click();await settle();
+    document.querySelector<HTMLButtonElement>(".desktop-track-list .action-more")!.click();await settle();
     document.querySelector<HTMLButtonElement>(".desktop-track-list .invert-selection")!.click();await settle();
     const selected=[...document.querySelectorAll<HTMLInputElement>('.desktop-track-list .select-track')].map(input=>input.checked);
     expect(selected).toEqual([false,true,true]);
@@ -9761,7 +9762,7 @@ describe("saved recording navigation", () => {
     const selects = [...document.querySelectorAll<HTMLInputElement>('.search-track-select input')];
     expect(selects).toHaveLength(2);
     selects.forEach(input => input.click()); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add selected to playlist")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
     const destination = document.querySelector<HTMLSelectElement>('[aria-label="Choose playlist for track"]')!;
     destination.value = "collection-empty"; destination.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const add = [...document.querySelectorAll<HTMLButtonElement>(".playlist-picker-dialog button")].find(button => button.textContent?.trim() === "Add to playlist")!;
@@ -9820,11 +9821,11 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Select search tracks"]')!.click(); await settle();
     const checkboxes = [...document.querySelectorAll<HTMLInputElement>(".search-track-select input")];
     checkboxes[0]!.click(); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add selected to playlist")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
     expect(document.querySelector(".playlist-picker-dialog header p")?.textContent).toContain("Saved Recording");
     document.querySelector<HTMLButtonElement>('[aria-label="Close playlist picker"]')!.click(); await settle();
     checkboxes[0]!.click(); checkboxes[1]!.click(); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add selected to playlist")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Add to playlist…")!.click(); await settle();
     expect(finishes).toHaveLength(2);
     finishes[1]!([...collections]); await settle();
     finishes[0]!([{ id: "stale-only", name: "Stale result", trackCount: 0 }]); await settle();

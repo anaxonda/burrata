@@ -2,16 +2,24 @@ import { describe, expect, it } from "vitest";
 import { dispatchLocalTrackPage, usesLibrarySearch } from "./local-track-page";
 
 describe("library text search", () => {
-  it("routes a plain Library query through search_library and keeps other views on the exact list", async () => {
-    const calls: Array<[string, Record<string, unknown>]> = [];
-    const call = async <R,>(command: string, args: Record<string, unknown>) => { calls.push([command, args]); return (command === "search_library" ? { items: [{ id: "t" }], total: 8 } : { tracks: [], total: 0 }) as R; };
-    const page = await dispatchLocalTrackPage<{ id: string }>(call, { view: "library", query: " interstellar ", sortField: "sourceOrder", direction: "asc", availability: "all", provider: "all", limit: 50, offset: 100 });
-    expect(calls[0]).toEqual(["search_library", { query: "interstellar", limit: 50, offset: 100 }]);
+  const exact = { tracks: [], total: 0 };
+  const run = async (args: Record<string, unknown>, found: unknown) => {
+    const calls: string[] = [];
+    const call = async <R,>(command: string) => { calls.push(command); if (command === "search_library") { if (found instanceof Error) throw found; return found as R; } return exact as R; };
+    return { page: await dispatchLocalTrackPage<{ id: string }>(call, args), calls };
+  };
+  const plain = { view: "library", query: " interstellar ", sortField: "sourceOrder", direction: "asc", availability: "all", provider: "all", limit: 200, offset: 0 };
+  it("retries an empty plain query through search_library", async () => {
+    const { page, calls } = await run(plain, { items: [{ id: "t" }], total: 8 });
+    expect(calls).toEqual(["list_tracks_page", "search_library"]);
     expect(page).toMatchObject({ tracks: [{ id: "t" }], total: 8 });
-    await dispatchLocalTrackPage(call, { view: "library", query: "x", sortField: "title", limit: 50, offset: 0 });
-    await dispatchLocalTrackPage(call, { view: "collections", collectionId: "c", query: "x", limit: 50, offset: 0 });
-    await dispatchLocalTrackPage(call, { view: "library", query: "", limit: 50, offset: 0 });
-    expect(calls.slice(1).map(([command]) => command)).toEqual(["list_tracks_page", "list_tracks_page", "list_tracks_page"]);
+  });
+  it("keeps the exact answer when the search finds nothing, fails, or the request has other filters", async () => {
+    expect((await run(plain, { items: [], total: 0 })).page).toEqual(exact);
+    expect((await run(plain, new Error("x"))).page).toEqual(exact);
+    expect((await run({ ...plain, sortField: "title" }, { items: [{ id: "t" }], total: 1 })).calls).toEqual(["list_tracks_page"]);
+    expect((await run({ ...plain, view: "collections", collectionId: "c" }, undefined)).calls).toEqual(["list_tracks_page"]);
+    expect((await run({ ...plain, query: "" }, undefined)).calls).toEqual(["list_tracks_page"]);
     expect(usesLibrarySearch({ view: "library", query: "a", hasNote: true })).toBe(false);
   });
 });
