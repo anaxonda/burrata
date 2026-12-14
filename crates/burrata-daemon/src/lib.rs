@@ -125,6 +125,9 @@ pub struct DaemonConfig {
     /// The window a host opens to sign in to Spotify or YouTube (Android's WebView). A server
     /// has none and signs in by importing a captured browser session.
     pub login_surface: Option<Arc<dyn burrata_provider_session::traits::LoginSurface>>,
+    /// What the UI is told about where Spotify and YouTube sign-ins are stored
+    /// (`"android-keystore"` on Android); `None` derives it from the credential store in use.
+    pub credential_storage_label: Option<&'static str>,
     /// The HTTP the provider checks use; `None` is the shared reqwest client. Tests inject
     /// recorded answers so nothing reaches Spotify or YouTube.
     pub provider_http: Option<Arc<dyn burrata_provider_session::http::Http>>,
@@ -170,6 +173,7 @@ impl DaemonConfig {
             secrets_file: None,
             credentials: None,
             login_surface: None,
+            credential_storage_label: None,
             provider_http: None,
             sync_name: None,
             sync_hub: None,
@@ -680,11 +684,14 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         };
         let verifier =
             Arc::new(burrata_provider_session::verifier::HttpVerifier::with_system_clock(http));
-        let storage_kind = if config.credentials.is_some() {
-            "host-store"
-        } else {
-            "encrypted-file"
-        };
+        let storage_kind =
+            config
+                .credential_storage_label
+                .unwrap_or(if config.credentials.is_some() {
+                    "host-store"
+                } else {
+                    "encrypted-file"
+                });
         let keeper = Arc::new(burrata_provider_session::keeper::SessionKeeper::new(
             Arc::new(provider_session_stores::ConnectorBackedCredentials::new(
                 credentials.clone(),

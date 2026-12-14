@@ -141,6 +141,9 @@ async fn start_daemon(
     );
     // The key must not outlive its use: child processes (yt-dlp, ffmpeg) never see it.
     std::env::remove_var("BURRATA_CREDENTIAL_KEY");
+    // Spotify and YouTube sign-in: the WebView window below, kept by the shared SessionKeeper.
+    config.login_surface = Some(Arc::new(provider_login::AndroidLoginSurface));
+    config.credential_storage_label = Some("android-keystore");
     config.direct_youtube_streams = true;
     config.youtube_support_host = Some(support_host);
     config.own_device_label = Some("This phone".into());
