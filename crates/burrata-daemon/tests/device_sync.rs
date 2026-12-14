@@ -1707,7 +1707,9 @@ async fn a_stopped_link_says_why_and_is_resumed_by_naming_it() {
         .contains("Desktop stopped syncing"));
     assert_eq!(theirs["canResume"], false);
 
-    // When the other end no longer holds the link, resuming says so and stays stopped.
+    // When the other end stopped the link itself too, it no longer holds it: resuming says so
+    // and stays stopped.
+    phone.sync().stop("Desktop").await.unwrap();
     let report = desktop.sync().sync_now(Some("Phone")).await.unwrap();
     assert_eq!(report["peers"][0]["ok"], false);
     let still = peer_state_of(&desktop);
@@ -2281,6 +2283,197 @@ async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
     );
 }
 
+/// Connections are a default-on category: a device that joins gets the owner's connections
+/// without any send or use call, and the relay hub cannot read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_device_gets_connections_without_any_send_or_use_call() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    // The phone joins later; nobody calls reseal, sendConnections or useConnections.
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    sync_all(&[&desktop, &phone, &hub]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("slskd-secret-key"),
+        "the phone received the connection on its own"
+    );
+    // The hub relays ciphertext only: it never received a copy for itself and cannot open one.
+    assert!(hub.keyring.get("slskd").unwrap().is_none());
+    let hub_files = std::fs::read_dir(hub.dir.path())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .any(|bytes| bytes.windows(16).any(|w| w == b"slskd-secret-key"));
+    assert!(!hub_files, "the secret is not in any hub file");
+}
+
+/// A connection added after the devices are linked reaches them without any send call, and a
+/// device with connections switched off neither receives nor sends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_connection_flows_and_the_per_device_switch_turns_it_off() {
+    let (desktop, phone, tablet) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Tablet", false).await,
+    );
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    desktop.pair_to(&tablet, Tier::Manage);
+    join(&desktop, &tablet, all()).await;
+    tablet.sync().set_connections_enabled(false).unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    // The connection appears after the links exist.
+    desktop.keyring.set("slskd", "slskd-secret-key").unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("slskd-secret-key")
+    );
+    assert!(
+        tablet.keyring.get("slskd").unwrap().is_none(),
+        "switched off: nothing received"
+    );
+    assert_eq!(tablet.sync().status().unwrap()["connectionsEnabled"], false);
+    // Switched back on, it receives (sealed again on the next exchange).
+    tablet.sync().set_connections_enabled(true).unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    assert_eq!(
+        tablet.keyring.get("slskd").unwrap().as_deref(),
+        Some("slskd-secret-key")
+    );
+    // A receiving device never overwrites what it already has: the status says so.
+    phone.keyring.set("lastfm", "phone-own-key").unwrap();
+    desktop.keyring.set("lastfm", "desktop-key").unwrap();
+    sync_all(&[&desktop, &phone, &tablet]).await;
+    assert_eq!(
+        phone.keyring.get("lastfm").unwrap().as_deref(),
+        Some("phone-own-key")
+    );
+    let outcomes = phone.sync().status().unwrap()["connections"].to_string();
+    assert!(outcomes.contains("kept-existing"), "{outcomes}");
+}
+
+/// Saving a connection wakes device sync: another device has it well before the 30 s tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_a_connection_reaches_the_group_immediately() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    sync_all(&[&desktop, &phone]).await;
+    desktop
+        .daemon
+        .service
+        .ctx
+        .connections
+        .set_credential("slskd", "slskd-saved-key", false)
+        .unwrap();
+    let started = std::time::Instant::now();
+    loop {
+        if phone.keyring.get("slskd").unwrap().as_deref() == Some("slskd-saved-key") {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(12),
+            "not shared before the 30 s tick"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// The whole media-server sign-in travels (address, user and secret), not just the address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_media_server_sign_in_travels_whole() {
+    let n = node("Phone", false).await;
+    let host = Arc::new(FakeSignIns {
+        stored: Mutex::new(Vec::new()),
+    });
+    let builtin = BuiltinConnections {
+        store: n.store(),
+        manager: n.daemon.service.ctx.connections.clone(),
+        sign_ins: Some(host.clone()),
+    };
+    let item = ConnItem {
+        provider: "jellyfin".into(),
+        secret: "owner-password".into(),
+        settings: json!({"endpoint": "http://192.168.1.5:8096", "username": "owner", "secretKind": "password"}),
+    };
+    assert_eq!(builtin.import(item, "Phone", false).await, "copied");
+    let stored = host.stored.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(stored.secret, "owner-password");
+    assert_eq!(stored.settings["endpoint"], "http://192.168.1.5:8096");
+    assert_eq!(stored.settings["username"], "owner");
+}
+
+fn peer_field(node: &Node, name: &str, field: &str) -> Value {
+    node.sync().status().unwrap()["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .map(|p| p[field].clone())
+        .unwrap_or(Value::Null)
+}
+
+/// A stop the other side never heard is delivered later, the reason names who stopped, and the
+/// side that stopped it resumes by naming it (the other side accepts the call).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_is_recorded_on_both_sides_and_the_stopper_resumes_it() {
+    let (phone, hub) = (node("Phone", false).await, node("Home server", true).await);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&phone, &hub, all()).await;
+    sync_all(&[&phone, &hub, &phone]).await;
+    phone.sync().stop("Home server").await.unwrap();
+    assert_eq!(peer_field(&hub, "Phone", "stoppedBy"), json!("them"));
+    assert_eq!(peer_field(&phone, "Home server", "stoppedBy"), json!("us"));
+    assert_eq!(peer_field(&hub, "Phone", "canLinkAgain"), json!(true));
+    phone.sync().sync_now(Some("Home server")).await.unwrap();
+    assert_eq!(peer_state(&hub, "Phone"), "active");
+    assert_eq!(peer_state(&phone, "Home server"), "active");
+    assert!(
+        peer_field(&phone, "Home server", "stoppedBy").is_null()
+            || peer_state(&phone, "Home server") == "active"
+    );
+}
+
+/// A removal is final for the removed device (it needs a fresh pairing), is visible as such on
+/// the removed side, and resume is refused for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_shows_removed_and_resume_is_refused_until_linked_again() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &hub, &phone, &hub]).await;
+    desktop.sync().remove_device("Phone").await.unwrap();
+    sync_all(&[&desktop, &hub, &phone, &hub]).await;
+    assert_eq!(peer_state(&hub, "Phone"), "stopped");
+    assert_eq!(peer_field(&hub, "Phone", "stoppedBy"), json!("removed"));
+    assert_eq!(peer_field(&hub, "Phone", "canResume"), json!(false));
+    assert_eq!(peer_field(&hub, "Phone", "canLinkAgain"), json!(true));
+    // The phone learns at its next contact and shows why.
+    sync_all(&[&phone, &hub]).await;
+    assert_eq!(peer_state(&phone, "Home server"), "stopped");
+    assert_eq!(
+        peer_field(&phone, "Home server", "stoppedBy"),
+        json!("removed")
+    );
+    // Link again: forget the removal, pair afresh.
+    hub.sync().forget_removal("Phone").unwrap();
+    assert_eq!(peer_field(&hub, "Phone", "canLinkAgain"), json!(true));
+}
+
 /// The owner's device name replaces the host default for peers and the party,
 /// and an empty name restores the default.
 #[tokio::test(flavor = "multi_thread")]
@@ -2303,4 +2496,115 @@ async fn the_device_name_can_be_chosen_and_reset() {
     assert_eq!(svc.device_name_view()["default"], "host-default");
     assert!(svc.set_device_name(&"x".repeat(65)).is_err());
     assert_eq!(svc.set_device_name("").unwrap()["name"], "host-default");
+}
+
+/// The group has one Liked Songs playlist: a device that only has its own empty default adopts
+/// the group's (and sets its own empty duplicate aside); a device whose own favorites holds
+/// tracks keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_favorites_playlist_is_one_identity_for_the_group() {
+    use burrata_providers::playlist_preferences::load;
+    let (desktop, junco) = (node("Desktop", false).await, node("Junco", false).await);
+    desktop.pair_to(&junco, Tier::Manage);
+    // Each side creates its own default "Liked Songs".
+    let theirs = load(&junco.store()).unwrap().favorites_playlist_id;
+    let mine = load(&desktop.store()).unwrap().favorites_playlist_id;
+    assert_ne!(mine, theirs);
+    let track = desktop.track("liked one");
+    desktop.store().save_track(&track).unwrap();
+    desktop
+        .store()
+        .add_to_collection(&mine, std::slice::from_ref(&track))
+        .unwrap();
+    join(&desktop, &junco, all()).await;
+    sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    assert_eq!(load(&junco.store()).unwrap().favorites_playlist_id, mine);
+    assert_eq!(
+        junco
+            .store()
+            .list_tracks("collection", Some(&mine))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        !junco
+            .store()
+            .list_collections()
+            .unwrap()
+            .iter()
+            .any(|c| c.id == theirs),
+        "the empty duplicate is set aside"
+    );
+}
+
+/// Both devices end with the same playlists and the same occurrences (duplicate tracks, a
+/// playlist deleted on one side, edits made on both sides while linked), whatever the order of
+/// the exchanges and however often they repeat.
+#[tokio::test(flavor = "multi_thread")]
+async fn playlist_placements_converge_after_edits_deletes_and_repeated_exchanges() {
+    let (desktop, junco) = (node("Desktop", false).await, node("Junco", false).await);
+    desktop.pair_to(&junco, Tier::Manage);
+    join(&desktop, &junco, all()).await;
+    let tracks: Vec<_> = (0..6).map(|n| desktop.track(&format!("pl{n}"))).collect();
+    for t in &tracks {
+        desktop.store().save_track(t).unwrap();
+    }
+    let a = desktop.store().create_collection("Mix A").unwrap();
+    let b = desktop.store().create_collection("Mix B").unwrap();
+    let gone = desktop.store().create_collection("Gone").unwrap();
+    // Duplicate occurrences of the same track are real placements.
+    let with_dupes: Vec<_> = tracks.iter().chain(tracks[..3].iter()).cloned().collect();
+    desktop
+        .store()
+        .add_to_collection(&a.id, &with_dupes)
+        .unwrap();
+    desktop
+        .store()
+        .add_to_collection(&b.id, &tracks[2..])
+        .unwrap();
+    desktop
+        .store()
+        .add_to_collection(&gone.id, &tracks[..2])
+        .unwrap();
+    sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    // Edits on both sides, one deletion, then many exchanges.
+    desktop.store().delete_collection(&gone.id).unwrap();
+    junco
+        .store()
+        .add_to_collection(&b.id, &tracks[..2])
+        .unwrap();
+    desktop
+        .store()
+        .add_to_collection(&a.id, &tracks[4..])
+        .unwrap();
+    for _ in 0..3 {
+        sync_all(&[&desktop, &junco, &desktop, &junco]).await;
+    }
+    let shape = |n: &Node| -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = n
+            .store()
+            .list_collections()
+            .unwrap()
+            .into_iter()
+            .map(|c| {
+                let occ = n
+                    .store()
+                    .list_playlist_occurrences(&c.id)
+                    .unwrap()
+                    .into_iter()
+                    .map(|o| o.listing_id)
+                    .collect();
+                (c.id, occ)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(shape(&desktop), shape(&junco));
+    let total: usize = shape(&desktop).iter().map(|(_, o)| o.len()).sum();
+    assert_eq!(
+        total,
+        shape(&junco).iter().map(|(_, o)| o.len()).sum::<usize>()
+    );
 }

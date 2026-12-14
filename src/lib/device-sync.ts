@@ -17,6 +17,8 @@ export type SyncPeerRow = {
   syncing?: { received: number; sent: number; rounds: number } | null;
   conflictsResolved?: number;
   lastError?: string | null;
+  stoppedBy?: "us" | "them" | "removed" | null;
+  canLinkAgain?: boolean;
   /** When this link last moved changes (the last time the other device was seen). */
   lastAttemptAt?: string | null;
   /** Why the link is not moving right now, in plain words. */
@@ -43,6 +45,7 @@ export type DeviceSyncStatus = {
   deviceId?: string;
   name?: string;
   hub?: boolean;
+  connectionsEnabled?: boolean;
   peers: SyncPeerRow[];
   candidates?: SyncCandidate[];
   incoming: SyncIncoming[];

@@ -876,22 +876,6 @@
       "reason": "",
       "status": "supported"
     },
-    "inspect_spotify_artist_page": {
-      "reason": "",
-      "status": "supported"
-    },
-    "inspect_spotify_profile_page": {
-      "reason": "",
-      "status": "supported"
-    },
-    "inspect_youtube_library_page": {
-      "reason": "not probed here (network or host state); same shared handler as the daemon",
-      "status": "supported"
-    },
-    "inspect_youtube_playlist_page": {
-      "reason": "",
-      "status": "supported"
-    },
     "inspect_youtube_source": {
       "reason": "",
       "status": "supported"

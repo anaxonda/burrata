@@ -329,8 +329,6 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run test:extension
-      - name: Provider worker and private auth protocol fixtures
-        run: node --test scripts/provider-session-worker.test.mjs scripts/youtube-session-worker.test.mjs scripts/provider-session-auth-cache.test.mjs
       - run: npm run test:mcp
       - run: npm run test:player
       - name: Check isolated launcher boundaries

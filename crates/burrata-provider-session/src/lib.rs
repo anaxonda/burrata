@@ -1,15 +1,24 @@
 //! One implementation of the managed provider sessions for every platform.
 //! Batch 1: validation, secrets and the persisted session shape. See
 //! `docs/specs/provider-sessions.md`.
+#[cfg(test)]
+mod catalog_tests;
 pub mod errors;
 pub mod http;
 pub mod keeper;
+pub mod provider_ops;
+#[cfg(test)]
+mod read_tests;
+pub mod spotify_catalog;
+pub mod spotify_profile;
+pub mod spotify_read;
 pub mod spotify_verify;
 pub mod traits;
 pub mod validate;
 pub mod verifier;
 #[cfg(test)]
 mod verify_tests;
+pub mod youtube_playlists;
 pub mod youtube_verify;
 pub use validate::*;
 

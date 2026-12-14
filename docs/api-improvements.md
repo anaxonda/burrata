@@ -210,6 +210,9 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [owner scope] A device paired with `burrata-daemon pair` got a control token, so the web Settings answered "a control token cannot call manage-scoped tools" (`update_settings` via save_settings; `repair_soulseek_metadata` was also refused on every start). Owner devices now manage by default (`remoteManage` is still read but no longer restricts); `onlyLocalChanges` in daemon.json (`burrata-daemon manage disable`) locks the server to its own machine; the web client asks `get_capabilities` for the tools its token may call and refuses the rest with a plain message. Still open: a Settings banner for locked or limited sessions, and a shared tool to read and set the lock.
 - [pairing] `burrata-daemon pair` prints one QR and one https link (it carries host, port, code and `fp`); the apps already parse that link. The printed fingerprint is a public-key pin (clients accept either form), which is why it differs from the certificate hash `openssl` shows for the tailnet name.
 
+## Removed (2026-12)
+
+- Retired the four provider-qualification probes `inspect_spotify_profile_page`, `inspect_spotify_artist_page`, `inspect_youtube_library_page` and `inspect_youtube_playlist_page` (response-shape counts and hashes only; no UI, sync or CLI caller). Their Node-worker inspect modes went with them: the provider operations now run in the shared Rust clients, which are tested with recorded answers instead of live shape probes.
 ## Same-account add without a code (2026-12-13)
 
 - New read tool `list_tailnet_servers` (online devices of this Tailscale account that answer as Burrata servers) and a `tailnet` argument on `link_server` (CLI: `servers tailnet`, `servers link <kind> --tailnet <name>`). The server decides by `tailscale whois` and refuses other accounts, tagged devices, LAN and plain HTTP; `disableTailnetPairing` turns it off.
