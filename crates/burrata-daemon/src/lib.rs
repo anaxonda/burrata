@@ -752,6 +752,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }))
         });
     let slice_host = Arc::new(stream::SliceHost::default());
+    let remote_playlists = Some(Arc::new(
+        burrata_providers::remote_playlists::RemotePlaylistService::new(
+            store.clone(),
+            Arc::new(burrata_service::keeper_transport::KeeperTransport::new(
+                session_keeper.0.clone(),
+                session_keeper.2.clone(),
+            )),
+        ),
+    ));
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
@@ -762,13 +771,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         history,
         events,
         mutations: Arc::new(tokio::sync::Mutex::new(())),
-        // TODO (step T): remote playlists need a ProviderTransport (managed
-        // browser session); provider session, browser import,
+        // Remote playlists run over the shared keeper (no browser companion). Browser import,
         // collection import, playlist enrichment, artist links, mixxx export,
         // release downloads, YouTube support and the UI bridge are app-side
         // hosts. Queued-playback receipts are not implemented (see
         // `playback.rs`).
-        remote_playlists: None,
+        remote_playlists,
         provider_reads: Some(Arc::new(Default::default())),
         provider_session: Some(provider_session_host),
         autotag: Some(autotag),

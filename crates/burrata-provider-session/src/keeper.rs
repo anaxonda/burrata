@@ -254,6 +254,15 @@ impl SessionKeeper {
         }))
     }
 
+    /// Changes whenever any provider session is kept again or signed out: work started under an
+    /// older value must not be applied after it.
+    pub fn revision(&self) -> u64 {
+        self.state.load().ok().flatten().map_or(0, |state| {
+            state.accounts.values().map(|a| a.revision).sum::<u64>()
+                + state.accounts.len() as u64 * 1_000_000
+        })
+    }
+
     /// Forget the session for a provider (the credential and the confirmed account).
     pub async fn sign_out(&self, provider: Provider) -> Result<(), KeeperError> {
         let Some(mut state) = self.state.load()? else {

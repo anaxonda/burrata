@@ -49,6 +49,17 @@ impl Http for Spotify {
             });
         }
         if request.url.contains("pathfinder") {
+            let body =
+                String::from_utf8_lossy(request.body.as_deref().unwrap_or_default()).into_owned();
+            if body.contains("libraryV3") {
+                return ok(
+                    json!({"data": {"me": {"libraryV3": {"totalCount": 1, "items": [{"item": {
+                    "__typename": "PlaylistResponseWrapper",
+                    "data": {"uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M", "name": "Concertos",
+                             "ownerV2": {"data": {"uri": "spotify:user:31abcdefg", "name": "Me"}},
+                             "attributes": [{"key": "totalcount", "value": "12"}]}}}]}}}}),
+                );
+            }
             return ok(json!({"data": {"me": {"profile": {"uri": "spotify:user:31abcdefg"}}}}));
         }
         if request.url == "https://api.spotify.com/v1/me/playlists" {
@@ -213,6 +224,38 @@ async fn a_headless_host_creates_the_verification_playlist_once_and_reads_it_bac
     .unwrap_err();
     assert!(error.contains("already attempted"), "{error}");
     assert_eq!(http.calls.lock().unwrap().len(), before);
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_headless_host_lists_the_signed_in_accounts_remote_playlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let http = Arc::new(Spotify {
+        token_status: Mutex::new(200),
+        calls: Mutex::new(Vec::new()),
+    });
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.remote_manage = true;
+    config.provider_http = Some(http.clone());
+    let daemon = start(config).await.unwrap();
+    call(
+        &daemon,
+        "import_provider_session",
+        json!({"provider": "spotify", "cookieHeader": COOKIE}),
+    )
+    .await
+    .unwrap();
+    let listed = call(
+        &daemon,
+        "list_remote_playlists",
+        json!({"provider": "spotify"}),
+    )
+    .await
+    .unwrap();
+    assert!(listed.to_string().contains("Concertos"), "{listed}");
+    assert!(!listed.to_string().contains("sp_dc"));
     daemon.shutdown().await;
 }
 
