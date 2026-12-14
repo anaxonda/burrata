@@ -13966,6 +13966,39 @@ describe("narrow phone navigation", () => {
     expect(footer.querySelector(".device-chip")).not.toBeNull();
     expect(document.querySelector(".phone-player-tabs")).not.toBeNull();
   });
+  it("leaves phone Now Playing for a Track info playlist without restarting playback", async ({ onTestFinished }) => {
+    const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    onTestFinished(() => {
+      if (desc) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", desc);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
+    delayedBrowserImports = Promise.resolve([]); // Exercise a personal playlist, not the chart fixture sharing its ID.
+    const original = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command, args) => command === "get_track_library_summary"
+      ? Promise.resolve({ trackId: collectionTrack.id, inLibrary: true, downloaded: false, playCount: 0, playedAt: [],
+          playlists: [{ id: "collection-full", name: "Saved Collection" }] })
+      : original(command, args));
+    nativePlaybackSnapshot = makeNativeSnapshot({ revision: 50, generation: 9, status: "playing", paused: false,
+      trackId: collectionTrack.id, track: collectionTrack, queue: [collectionTrack], currentIndex: 0 });
+    explicitNativeFixture = true;
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>("footer.player .now-playing-open")!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>("#np-info")!.click();
+    await settle();
+    expect(document.querySelector(".phone-np .playlist-membership-link")?.textContent).toBe("Saved Collection");
+    mocks.call.mockClear();
+    document.querySelector<HTMLButtonElement>(".playlist-membership-link")!.click();
+    await settle();
+    expect(document.querySelector(".phone-np, .playing-info")).toBeNull();
+    expect(document.querySelector("main[data-view='collections']")?.textContent).toContain("Saved Collection");
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+    expect(mocks.call.mock.calls.map(([command]) => command)).not.toContain("playback_command");
+    expect(mocks.call.mock.calls.map(([command]) => command)).not.toContain("play_tracks");
+  });
+
   it("opens the station page from the station name in the phone player, never an artist search", async () => {
     radioStationState = [{ id: "main", name: "Main Mix", streamUrl: "https://radio.example/main", sourceUrl: "https://radio.example", provider: "radio_paradise", isCustom: false }];
     const track: Track = { ...savedTrack, id: "radio:main", provider: "radio", providerId: "main", title: "Main Mix", artist: "Radio Paradise", sourceUrl: "https://radio.example", provenance: { stationId: "main", sourceKind: "radio", radioStreamUrl: "https://radio.example/main" } };

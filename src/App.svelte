@@ -4116,8 +4116,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
   }
   async function openPlaylistMembership(playlistId: string, trackId: string) {
-    showPlayingInfo = false;
-    await openPlaylist(playlistId);
+    // Following a playlist leaves the player, unlike dismissing just the info panel.
+    if (showFullNowPlaying) closePhonePlayer();
+    else openPlayerPanel(null);
+    await phoneOpen("library", () => openPlaylist(playlistId));
     if (view !== "collections" || collectionId !== playlistId) return;
     const membershipNavigationRequest = navigationRequest;
     const stillViewingMembership = () => view === "collections" && collectionId === playlistId && navigationRequest === membershipNavigationRequest;
