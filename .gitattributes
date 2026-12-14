@@ -2,3 +2,6 @@
 /scripts/release/licenses/LGPL-2.1.txt -text
 
 /docs/api-improvements.md merge=union
+
+# Extension parser snapshots are compared byte-for-byte with JSON.stringify output.
+/crates/burrata-daemon/tests/fixtures/browser_snapshots/*.json text eol=lf
