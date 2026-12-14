@@ -989,7 +989,7 @@ data commands (read-only):
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
-  downloads [--on-server]     download jobs or linked operations
+  downloads [--on-server] [--status queued|downloading|completed|failed|cancelled|interrupted|missing] | downloads clean [--dry-run]   download jobs or linked operations; clean removes the records of failed, cancelled and missing downloads (files are kept)
   soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]   what is shared on Soulseek (hard links; default off)
   download-server             the linked download server: name, address, reachable
   download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
@@ -2956,15 +2956,21 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             true,
             None,
         ),
+        "downloads" if rest.first().map(String::as_str) == Some("clean") => {
+            let opts = parse_opts(&rest[1..], &[], &["--dry-run"])?;
+            let mut args = json!({});
+            if opts.has("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("remove_unavailable_downloads", args)
+        }
         "downloads" => {
-            parse_opts(rest, &[], &[])?;
-            query(
-                "download_jobs",
-                page_args(g, DEFAULT_LIMIT, 100),
-                Shape::Jobs,
-                true,
-                None,
-            )
+            let opts = parse_opts(rest, &["--status"], &[])?;
+            let mut args = page_args(g, DEFAULT_LIMIT, 100);
+            if let Some(status) = opts.val("--status") {
+                args.insert("status".into(), json!(status));
+            }
+            query("download_jobs", args, Shape::Jobs, true, None)
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
@@ -5437,6 +5443,15 @@ mod tests {
         assert_eq!(p.args["playlistId"], "abc");
         assert_eq!(p.args["snapshotId"], "s1");
         assert_eq!(call_of(&["downloads"]).tool, "download_jobs");
+        assert_eq!(
+            call_of(&["downloads", "--status", "failed"]).args["status"],
+            "failed"
+        );
+        let clean = call_of(&["downloads", "clean", "--dry-run"]);
+        assert_eq!(
+            (clean.tool.as_str(), clean.args["dryRun"].clone()),
+            ("remove_unavailable_downloads", json!(true))
+        );
         assert_eq!(call_of(&["track", "t1"]).args, json!({"trackId":"t1"}));
         assert_eq!(call_of(&["radio"]).tool, "list_radio_stations");
         let r = call_of(&["radio", "search", "jazz", "--country", "France"]);

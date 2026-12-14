@@ -7530,6 +7530,19 @@ impl Store {
             Err("Only failed, cancelled or interrupted download jobs can be removed".into())
         }
     }
+    /// Remove the record of a download that cannot be used any more: failed, cancelled or
+    /// interrupted, or completed with its file gone (the caller checked that). Files are never touched.
+    pub fn delete_unavailable_job(&self, id: &str) -> Result<()> {
+        let removed = self.lock_connection()?.execute(
+            "DELETE FROM download_jobs WHERE id=?1 AND state IN ('failed','cancelled','interrupted','completed')",
+            params![id],
+        ).map_err(err)?;
+        if removed == 1 {
+            Ok(())
+        } else {
+            Err("This download is still running and cannot be removed".into())
+        }
+    }
     pub fn get_job(&self, id: &str) -> Result<DownloadJob> {
         let raw: String = self
             .connection

@@ -587,6 +587,7 @@ mod tests {
                 "set_download_layout",
                 "update_settings",
                 "retry_download",
+                "remove_unavailable_downloads",
                 "delete_note",
                 "update_track_bookmark",
                 "delete_track_bookmark",

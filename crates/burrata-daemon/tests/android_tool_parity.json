@@ -1352,6 +1352,10 @@
       "reason": "",
       "status": "supported"
     },
+    "remove_unavailable_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
     "remove_from_collection": {
       "reason": "",
       "status": "supported"

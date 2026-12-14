@@ -12,6 +12,38 @@ use burrata_core::models::{Candidate, DownloadRequest};
 use burrata_providers::acquisition::AcquisitionProvider;
 use serde_json::{json, Value};
 
+/// The `status` filter of `download_jobs`.
+pub(crate) const DOWNLOAD_STATUSES: &[&str] = &[
+    "queued",
+    "downloading",
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+    "missing",
+];
+
+fn file_gone(job: &burrata_core::models::DownloadJob) -> bool {
+    job.state == "completed"
+        && job
+            .output_path
+            .as_deref()
+            .is_some_and(|path| !std::path::Path::new(path).is_file())
+}
+
+fn matches_status(job: &burrata_core::models::DownloadJob, status: &str) -> bool {
+    match status {
+        "missing" => file_gone(job),
+        "completed" => job.state == "completed" && !file_gone(job),
+        other => job.state == other,
+    }
+}
+
+/// A record worth clearing: the download failed or was cancelled, or its file is gone.
+pub(crate) fn is_unavailable(job: &burrata_core::models::DownloadJob) -> bool {
+    matches!(job.state.as_str(), "failed" | "cancelled" | "interrupted") || file_gone(job)
+}
+
 pub(super) const NAMES: &[&str] = &[
     "search_audio_sources",
     "inspect_audio_source",
@@ -25,6 +57,7 @@ pub(super) const NAMES: &[&str] = &[
     "retry_download",
     "cancel_download",
     "remove_download_job",
+    "remove_unavailable_downloads",
     "analyze_library",
     "analysis_status",
     "download_candidate",
@@ -166,7 +199,19 @@ pub(super) fn call<'a>(
             "download_jobs" => {
                 let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
                 let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
-                let all = ctx.store.list_jobs().map_err(CommandError::failed)?;
+                let status = optional_str_arg(&a, "status", 16)?;
+                if let Some(status) = status.as_deref() {
+                    if !DOWNLOAD_STATUSES.contains(&status) {
+                        return Err(CommandError::invalid_argument(format!(
+                            "status must be one of {}",
+                            DOWNLOAD_STATUSES.join(", ")
+                        )));
+                    }
+                }
+                let mut all = ctx.store.list_jobs().map_err(CommandError::failed)?;
+                if let Some(status) = status.as_deref() {
+                    all.retain(|job| matches_status(job, status));
+                }
                 let total = all.len();
                 let mut items = Vec::new();
                 for job in all.into_iter().skip(offset).take(limit) {
@@ -206,10 +251,41 @@ pub(super) fn call<'a>(
             }
             "remove_download_job" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
-                ctx.store
-                    .delete_failed_job(&job_id)
-                    .map_err(CommandError::failed)?;
+                let job = ctx.store.get_job(&job_id).map_err(CommandError::failed)?;
+                if is_unavailable(&job) {
+                    ctx.store
+                        .delete_unavailable_job(&job_id)
+                        .map_err(CommandError::failed)?;
+                } else {
+                    ctx.store
+                        .delete_failed_job(&job_id)
+                        .map_err(CommandError::failed)?;
+                }
                 json!({"removed":true})
+            }
+            "remove_unavailable_downloads" => {
+                // Records only, never files: failed/cancelled/interrupted jobs and finished ones whose file is gone.
+                let doomed: Vec<_> = ctx
+                    .store
+                    .list_jobs()
+                    .map_err(CommandError::failed)?
+                    .into_iter()
+                    .filter(is_unavailable)
+                    .map(|job| job.id)
+                    .collect();
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        "remove_unavailable_downloads",
+                        json!({"removed": doomed.len(), "jobIds": doomed}),
+                    ));
+                }
+                let mut removed = 0usize;
+                for id in &doomed {
+                    if ctx.store.delete_unavailable_job(id).is_ok() {
+                        removed += 1;
+                    }
+                }
+                json!({"removed": removed})
             }
             "cancel_download" => {
                 ctx.acquisition
