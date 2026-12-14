@@ -727,14 +727,13 @@ fn engine(
 fn device_label(ctx: &ServiceCtx) -> String {
     ctx.device_sync
         .as_ref()
-        .map(|sync| sync.device_name().to_owned())
+        .map(|sync| sync.device_name())
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(crate::playback::server_name)
 }
 
 fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
-    ctx.store
-        .get_json_preference(SETTINGS_KEY)
+    crate::off_worker(|| ctx.store.get_json_preference(SETTINGS_KEY))
         .map_err(CommandError::failed)?
         .map(serde_json::from_value)
         .transpose()

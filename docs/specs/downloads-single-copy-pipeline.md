@@ -30,9 +30,13 @@ removed first; if anything fails the original is unchanged and only the scratch 
 scratch file is removed on success (no tag change), failure and error alike;
 `recover_retag_journals` deletes a partial scratch copy and its journal left by a crash.
 
-## Leftovers from older versions or crashes
+## Stragglers
 
-`preview_orphaned_retag_temps` / `remove_orphaned_retag_temps` (CLI `files leftovers`,
-`files remove-leftovers`) report and delete, after user confirmation: old `.burrata-retag-*` copies
-that duplicate a present file or a record whose file is gone, staging folders of completed jobs (and empty folders of failed or cancelled ones), and
-the `.chapter-source-cache`. Copies younger than a day or named by a journal are never removed.
+There is no cleanup tool or notice. Pipeline guarantees instead: a retag scratch file is removed on every
+exit path, and `recover_retag_journals` runs at startup and deletes the partial scratch copy (and its
+journal) of an interrupted retag automatically; a staged download is consumed by the in-place tag or
+removed after publication. Copies left by older versions are removed by hand.
+
+## Chapter downloads fetch a time range (branch 2)
+
+A chapter download no longer fetches the whole source and keeps a copy of it for the next chapter. yt-dlp is given `--download-sections "*from-to"` for the span of the chosen chapters (padded 2 s each side, `chapter_download_range` in `acquisition.rs`), and the exact cut (`split_chapter`) is made on the partial file with the chapter times rebased to its start (`rebase_chapter`). Choosing every chapter, a Soulseek file or no chapter keeps the whole-file path. The `.chapter-source-cache` directory and its in-memory cache are removed; leftovers are deleted when the next download starts.

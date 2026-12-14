@@ -265,6 +265,10 @@ pub struct Store {
     change_feed: Mutex<crate::change_feed::Ring>,
     connection: Mutex<Connection>,
     read_connections: Vec<Mutex<Connection>>,
+    /// One more read-only connection kept for tiny request-path lookups
+    /// (permissions, party settings): the two pool readers can both be held
+    /// for seconds by big listings, and every request would queue behind them.
+    light_reader: Option<Mutex<Connection>>,
     next_reader: AtomicU64,
     /// Extra device-sync record kinds owned by crates above the store (play history).
     sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
@@ -1862,6 +1866,17 @@ impl Store {
                     .collect()
             })
             .unwrap_or_default();
+        let light_reader = conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .and_then(|path| {
+                let reader =
+                    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+                reader
+                    .execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=5000;")
+                    .ok()?;
+                Some(Mutex::new(reader))
+            });
         let wal_path = conn
             .path()
             .filter(|path| !path.is_empty())
@@ -1873,6 +1888,7 @@ impl Store {
             change_feed: Mutex::new(crate::change_feed::Ring::default()),
             connection: Mutex::new(conn),
             read_connections,
+            light_reader,
             next_reader: AtomicU64::new(0),
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
@@ -2014,6 +2030,20 @@ impl Store {
         let result = self.connection.lock().map_err(err)?;
         let wait_ns = started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.connection_wait_metrics.record_wait(operation, wait_ns);
+        if wait_ns >= 2_000_000_000 {
+            let holder = self
+                .connection_wait_metrics
+                .writer_holder
+                .lock()
+                .ok()
+                .and_then(|h| h.clone())
+                .map(|(op, since)| format!("{op} for {}ms", since.elapsed().as_millis()))
+                .unwrap_or_default();
+            eprintln!(
+                "[db] long_lock_wait op={operation} wait_ms={} holder_at_acquire={holder}",
+                wait_ns / 1_000_000
+            );
+        }
         if !operation.starts_with("read:") {
             if let Ok(mut holder) = self.connection_wait_metrics.writer_holder.lock() {
                 *holder = Some((operation.to_string(), Instant::now()));
@@ -2031,16 +2061,17 @@ impl Store {
     /// TEMP tables or custom SQL functions. Readers return committed state
     /// without delaying restore; staged restore files install after restart.
     #[track_caller]
-    fn lock_read_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
+    pub(crate) fn lock_read_connection(&self) -> Result<MeasuredConnectionGuard<'_>> {
         if self.read_connections.is_empty() {
             return self.lock_connection_inner("read:primary", None);
         }
         let metrics = self
             .connection_metrics_enabled
             .then_some(&self.connection_wait_metrics);
+        // Captured outside the closure: a closure does not inherit track_caller.
+        let caller = std::panic::Location::caller();
         let operation = metrics
             .map(|_| {
-                let caller = std::panic::Location::caller();
                 format!(
                     "read:{}:{}",
                     caller.file().rsplit('/').next().unwrap_or(caller.file()),
@@ -2185,14 +2216,17 @@ impl Store {
     }
 
     pub fn get_json_preference(&self, key: &str) -> Result<Option<serde_json::Value>> {
-        let conn = self.lock_read_connection()?;
-        let raw: Option<String> = conn
-            .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
+        let query = |conn: &Connection| -> Result<Option<String>> {
+            conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
                 row.get(0)
             })
             .optional()
-            .map_err(err)?;
-        drop(conn);
+            .map_err(err)
+        };
+        let raw = match &self.light_reader {
+            Some(light) => query(&*light.lock().unwrap_or_else(|e| e.into_inner()))?,
+            None => query(&*self.lock_read_connection()?)?,
+        };
         raw.map(decode).transpose()
     }
     pub fn recording_is_in_library(&self, recording_id: &str) -> Result<bool> {
@@ -3752,11 +3786,20 @@ impl Store {
                 }
             }
         }
-        if !later.is_empty() {
-            let writer = self.lock_connection()?;
-            for (index, track) in later {
-                out[index] = Some(hydrate(self.hooks.as_ref(), &writer, track)?);
+        // Tracks the reader cannot finish need the writer's file matching. Take the writer a few tracks at a
+        // time, never for the whole page: a big listing holding it for seconds starves every other writer
+        // (a device sync batch waited minutes behind repeated library listings).
+        const WRITER_CHUNK: usize = 16;
+        let mut later = later.into_iter().peekable();
+        while later.peek().is_some() {
+            {
+                let writer = self.lock_connection()?;
+                for (index, track) in later.by_ref().take(WRITER_CHUNK) {
+                    out[index] = Some(hydrate(self.hooks.as_ref(), &writer, track)?);
+                }
             }
+            // std mutexes are not fair: let a waiting writer take its turn.
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         Ok(out.into_iter().flatten().collect())
     }
@@ -5657,7 +5700,7 @@ impl Store {
         }
         drop(imports);
         let mut stmt = conn
-            .prepare("SELECT id FROM collections WHERE deleted_at IS NULL ORDER BY name,id")
+            .prepare("SELECT id FROM collections WHERE deleted_at IS NULL ORDER BY name COLLATE TRACK_TEXT,id")
             .map_err(err)?;
         let ids = stmt
             .query_map([], |row| row.get::<_, String>(0))
@@ -6144,7 +6187,7 @@ impl Store {
     }
     pub fn list_collections(&self) -> Result<Vec<Collection>> {
         let conn = self.lock_connection()?;
-        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE COUNT(m.recording_id) END FROM collections c LEFT JOIN collection_members m ON m.collection_id=c.id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name").map_err(err)?;
+        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE COUNT(m.recording_id) END FROM collections c LEFT JOIN collection_members m ON m.collection_id=c.id WHERE c.deleted_at IS NULL GROUP BY c.id ORDER BY c.name COLLATE TRACK_TEXT").map_err(err)?;
         let rows = stmt
             .query_map([], |r| {
                 Ok(Collection {
@@ -6159,7 +6202,7 @@ impl Store {
     }
     pub fn list_deleted_collections(&self) -> Result<Vec<Collection>> {
         let conn = self.lock_connection()?;
-        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE (SELECT COUNT(*) FROM collection_members m WHERE m.collection_id=c.id) END FROM collections c WHERE c.deleted_at IS NOT NULL ORDER BY c.name").map_err(err)?;
+        let mut stmt = conn.prepare("SELECT c.id,c.name,CASE WHEN EXISTS(SELECT 1 FROM playlist_ordered_collections o WHERE o.collection_id=c.id) THEN (SELECT COUNT(*) FROM playlist_ordered_entries e WHERE e.collection_id=c.id) ELSE (SELECT COUNT(*) FROM collection_members m WHERE m.collection_id=c.id) END FROM collections c WHERE c.deleted_at IS NOT NULL ORDER BY c.name COLLATE TRACK_TEXT").map_err(err)?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(Collection {
@@ -9667,7 +9710,7 @@ impl Store {
                                JOIN catalog_listings member ON member.id=e.listing_id
                                WHERE e.collection_id=c.id AND member.recording_id=target.recording_id)
                    )
-                 ) ORDER BY c.name COLLATE NOCASE,c.id",
+                 ) ORDER BY c.name COLLATE TRACK_TEXT,c.id",
             )
             .map_err(err)?;
         let rows = stmt

@@ -83,7 +83,7 @@ const EXTENSION_FILES: &[(&str, &str)] = &[
     ),
 ];
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManagedProviderSessionStatus {
     pub enabled: bool,

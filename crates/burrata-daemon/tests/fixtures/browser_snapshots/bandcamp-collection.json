@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "provider": "bandcamp",
+  "kind": "playlist",
+  "title": "Mix",
+  "sourceUrl": "https://bandcamp.com/collection/example",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": null,
+  "warnings": [
+    "Only rendered song rows were captured; album cards were not treated as tracks.",
+    "Provider total unavailable; completeness is unknown."
+  ],
+  "entries": [
+    {
+      "providerId": null,
+      "sourceUrl": "https://bandcamp.com/track/song",
+      "artist": "Artist",
+      "title": "Song",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": "Mix",
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": "https://f4.bcbits.com/img/a123.jpg",
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": null
+    },
+    {
+      "providerId": null,
+      "sourceUrl": "https://bandcamp.com/track/song-two",
+      "artist": "Artist",
+      "title": "Song Two",
+      "position": 2,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": "Mix",
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": "https://f4.bcbits.com/img/a124_2.jpg",
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": null
+    }
+  ]
+}

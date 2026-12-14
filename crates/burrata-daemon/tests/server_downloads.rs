@@ -633,6 +633,169 @@ async fn single_track_search_pick_and_download() {
     h.finish().await;
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn soulseek_sharing_is_off_by_default_and_shares_only_hard_links() {
+    use std::os::unix::fs::MetadataExt;
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let found = h
+        .read_only("find_download_candidates", json!({"trackId": track.id}))
+        .await
+        .unwrap();
+    let recommended = found["recommended"].as_str().unwrap();
+    let chosen = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["candidate"]["id"] == recommended)
+        .unwrap()["candidate"]
+        .clone();
+    let queued = h
+        .full(
+            "enqueue_download",
+            json!({"trackId": track.id, "candidate": chosen}),
+        )
+        .await
+        .unwrap();
+    h.wait_job(queued["job"]["id"].as_str().unwrap(), "completed")
+        .await;
+    let farm = h.dir.path().join("music").join(".burrata-share");
+    let library_file = h.store().list_assets().unwrap().remove(0).path;
+
+    let status = h.read_only("get_soulseek_share", json!({})).await.unwrap();
+    assert_eq!(
+        (status["mode"].as_str(), status["linkedFiles"].as_u64()),
+        (Some("off"), Some(0))
+    );
+    assert!(!farm.exists(), "nothing is shared until the user chooses");
+
+    // A preview changes nothing.
+    h.full(
+        "set_soulseek_share",
+        json!({"mode": "library", "dryRun": true}),
+    )
+    .await
+    .unwrap();
+    assert!(!farm.exists());
+
+    // Chosen with an unknown track shares nothing; the real track is linked, not copied.
+    let none = h
+        .full(
+            "set_soulseek_share",
+            json!({"mode": "chosen", "trackIds": ["nope"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(none["linkedFiles"], 0);
+    let some = h
+        .full("set_soulseek_share", json!({"mode": "chosen", "trackIds": [h.store().list_assets().unwrap()[0].recording_id.clone()]}))
+        .await
+        .unwrap();
+    assert_eq!(some["linkedFiles"], 1, "{some}");
+    let linked: Vec<_> = walk_files(&farm);
+    assert_eq!(linked.len(), 1);
+    assert_eq!(
+        std::fs::metadata(&linked[0]).unwrap().ino(),
+        std::fs::metadata(&library_file).unwrap().ino()
+    );
+
+    // Single tracks are added and removed without resending the set.
+    let recording = h.store().list_assets().unwrap()[0].recording_id.clone();
+    let removed = h
+        .full(
+            "set_soulseek_share",
+            json!({"removeTrackIds": [recording.clone()]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            removed["linkedFiles"].as_u64(),
+            removed["chosenTracks"].as_u64()
+        ),
+        (Some(0), Some(0))
+    );
+    let added = h
+        .full(
+            "set_soulseek_share",
+            json!({"addTrackIds": [recording.clone()]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(added["linkedFiles"], 1);
+    assert_eq!(added["chosen"], json!([recording]));
+    // Editing single tracks while sharing the whole library is refused, not guessed.
+    h.full("set_soulseek_share", json!({"mode": "library"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.full("set_soulseek_share", json!({"addTrackIds": ["x"]}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    h.full("set_soulseek_share", json!({"mode": "chosen"}))
+        .await
+        .unwrap();
+
+    // A retag replaces the library file by rename. The share follows on its own: the
+    // background refresher sees the library write and relinks, with no tool call.
+    let asset = h.store().list_assets().unwrap().remove(0);
+    let replacement = Path::new(&asset.path).with_file_name(".replacement.tmp");
+    std::fs::write(&replacement, b"retagged bytes").unwrap();
+    std::fs::rename(&replacement, &asset.path).unwrap();
+    // The library write that goes with a retag, re-saved unchanged: it fires the same feed.
+    h.store().save_asset(&asset).unwrap();
+    let relinked = async {
+        loop {
+            if linked
+                .first()
+                .is_some_and(|link| std::fs::read(link).is_ok_and(|b| b == b"retagged bytes"))
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(40), relinked)
+        .await
+        .expect("the share followed the library change without a tool call");
+
+    // Whole library, then off: the links go, the library file stays.
+    let all = h
+        .full("set_soulseek_share", json!({"mode": "library"}))
+        .await
+        .unwrap();
+    assert_eq!(all["linkedFiles"], 1);
+    let off = h
+        .full("set_soulseek_share", json!({"mode": "off"}))
+        .await
+        .unwrap();
+    assert_eq!(off["linkedFiles"], 0);
+    assert!(!farm.exists());
+    assert!(Path::new(&library_file).is_file());
+    h.daemon.service.ctx.shutdown_workers().await;
+    h.finish().await;
+}
+
+#[cfg(unix)]
+fn walk_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_files(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn auto_pick_dry_run_and_idempotent_replay() {
     let h = Harness::start().await;
@@ -699,6 +862,72 @@ async fn linked_recording_does_not_need_a_cached_desktop_id() {
         TITLES[0]
     );
     h.assert_no_paths(&linked);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_tools_take_a_track_id_of_any_length_and_name_the_accepted_sources() {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    // The harness's single-provider search is not wired to the fake peer, so the search itself
+    // fails the same way through both tools; what matters is that a plain trackId and a long
+    // providerId get past validation and reach the search, while a missing track does not.
+    let direct = h
+        .read_only(
+            "find_download_candidates",
+            json!({"trackId": track.id, "providerId": "slskd"}),
+        )
+        .await;
+    let through_server_tool = h
+        .read_only(
+            "find_server_candidates",
+            json!({"trackId": track.id, "providerId": "slskd"}),
+        )
+        .await;
+    assert_eq!(through_server_tool, direct);
+    assert_ne!(
+        h.read_only(
+            "find_server_candidates",
+            json!({"trackId": "no-such-track", "providerId": "slskd"}),
+        )
+        .await,
+        direct,
+        "an unknown track is refused before any search"
+    );
+    // download_on_server takes one trackId and starts the operation.
+    let dry = h
+        .full(
+            "download_on_server",
+            json!({"kind":"track","trackId":track.id,"dryRun":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["dryRun"], true, "{dry}");
+    // `source` is the documented name and soulseek is accepted for slskd.
+    let named = h
+        .read_only(
+            "find_server_candidates",
+            json!({"trackId": track.id, "source": "soulseek"}),
+        )
+        .await;
+    assert_eq!(named, through_server_tool);
+    // A 36 character recording id passed as providerId is refused with the accepted values,
+    // not a length error; a missing track is its own error.
+    let uuid = "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11";
+    let wrong = h
+        .read_only(
+            "find_server_candidates",
+            json!({"trackId": track.id, "providerId": uuid}),
+        )
+        .await;
+    assert_eq!(wrong.unwrap_err(), "INVALID_ARGUMENT");
+    // The status tool answers on a standalone server.
+    let status = h
+        .read_only("download_server_status", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["role"], "server");
+    assert_eq!(status["reachable"], true);
     h.finish().await;
 }
 

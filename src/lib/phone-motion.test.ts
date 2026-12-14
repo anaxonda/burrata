@@ -14,14 +14,14 @@ describe("page transitions", () => {
     expect(Object.keys(pageKeyframes("fade")[0]!)).toEqual(["opacity"]);
     for (const kind of ["push", "pop", "fade"] as const) for (const frame of pageKeyframes(kind)) expect(Object.keys(frame).every(key => key === "transform" || key === "opacity")).toBe(true);
   });
-  it("animates the page container once within 180-250 ms, and not at all for reduced motion", () => {
+  it("animates the page container once within 150 ms, and not at all for reduced motion", () => {
     const element = document.createElement("main");
     const animate = vi.fn(); Object.assign(element, { animate });
     reduced(false);
     expect(playPageMotion(element, "push")).toBe(true);
     expect(animate).toHaveBeenCalledTimes(1);
     const { duration } = animate.mock.calls[0]![1] as { duration: number };
-    expect(duration).toBeGreaterThanOrEqual(180); expect(duration).toBeLessThanOrEqual(250);
+    expect(duration).toBeGreaterThanOrEqual(80); expect(duration).toBeLessThanOrEqual(150);
     animate.mockClear(); reduced(true);
     expect(playPageMotion(element, "push")).toBe(false);
     expect(animate).not.toHaveBeenCalled();

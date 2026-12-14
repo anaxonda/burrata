@@ -10,7 +10,7 @@ describe("buildDeviceRows", () => {
   it("merges a paired device and its sync link into one row", () => {
     const rows = buildDeviceRows([client({ syncAllowed: true })], sync([{ peerId: "p1", name: "phone", state: "active", categories: ["library"] }]));
     expect(rows).toHaveLength(1);
-    expect(rows[0].status).toBe("Syncing · Can control this");
+    expect(rows[0].status).toBe("Syncing · Can play music here");
     expect(rows[0].controlSwitchable && rows[0].syncSwitchable).toBe(true);
   });
 
@@ -39,6 +39,17 @@ describe("buildDeviceRows", () => {
     expect(rows[0].status).toBe("Remote · Paused");
     expect(rows[0].syncing).toBe(false);
     expect(rows[0].blocked?.fix).toBe("turnOnSharing");
-    expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone \(last seen /);
+    expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone to connect · last seen /);
+  });
+});
+
+describe("a stopped link's reason", () => {
+  it("is carried on the row's peer and offers resume only when this device holds the link", async () => {
+    const { peerLine } = await import("./device-sync");
+    const peer = { peerId: "p", name: "Burrata desktop", state: "stopped", categories: [], role: "initiator", blockedReason: "Stopped: Burrata desktop stopped syncing with this device", canResume: true };
+    expect(peerLine(peer)).toContain("Burrata desktop stopped syncing");
+    const rows = buildDeviceRows([], { peers: [peer], incoming: [], outgoing: [] });
+    expect(rows[0].peer?.canResume).toBe(true);
+    expect(rows[0].syncing).toBe(false);
   });
 });

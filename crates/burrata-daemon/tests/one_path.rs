@@ -64,7 +64,7 @@ impl Side {
     async fn in_process(&self, tool: &str, args: Value) -> Value {
         match burrata_service::handlers::call(&self.daemon.service.ctx, tool, args).await {
             Ok(value) => value,
-            Err(error) => json!({"error": format!("{:?}", error.code)}),
+            Err(error) => json!({"error": error.code.as_str()}),
         }
     }
 }

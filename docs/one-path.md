@@ -9,10 +9,10 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 |---|---|
 | UI commands | 407 |
 | Reach a shared tool over HTTP | 316 (pass-through 269, adapted 47) |
-| Desktop command calls the shared service code | 305 of 316 |
-| Desktop command still has its own copy of the logic | 11 of 316 |
-| Own copy, reason recorded below | 8 |
-| Own copy, no reason recorded | 3 |
+| Desktop command calls the shared service code | 316 of 316 |
+| Desktop command still has its own copy of the logic | 0 of 316 |
+| Own copy, reason recorded below | 0 |
+| Own copy, no reason recorded | 0 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
 | Open (no shared tool yet) | 0 |
@@ -483,14 +483,6 @@ Every command whose desktop body does not call the shared service code has a rea
 <!-- own-copy-reasons:begin -->
 | Command | Code | Reason |
 |---|---|---|
-| `create_backup` | DIALOG | Opens a native save dialog to choose the file, then runs the shared backup |
-| `create_share_invite` | STATE | Manages this desktop app's own network-share server (settings window state); the web client is served by that server |
-| `get_managed_provider_session_status` | STATE | Also records the observed provider session into the app's playback state |
-| `get_network_share` | STATE | Reads this desktop app's own network-share server state; the web client is served by that server |
-| `get_release_setup` | STATE | Needs the desktop app handle to find the bundled tools |
-| `youtube_support_check` | STATE | Desktop-owned yt-dlp manager; emits its state event to the window |
-| `youtube_support_set_auto_update` | STATE | Desktop-owned yt-dlp manager; the tool strips the status path the desktop shows |
-| `youtube_support_update` | STATE | Desktop-owned yt-dlp manager; streams update progress events to the window |
 <!-- own-copy-reasons:end -->
 
 ## DIFF rows resolved (enqueue_download, list_tracks_page, poll_radio_station)

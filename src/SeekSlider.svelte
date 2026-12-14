@@ -5,14 +5,30 @@
   import { detectionMarkers } from "./lib/detection-markers";
   import type { DetectedTrackObservation } from "./lib/playing-track-detection";
   import SeekNoteAnchors from "./SeekNoteAnchors.svelte";
+  import { isPhone } from "./lib/phone.svelte";
+  import SeekDragBubble from "./SeekDragBubble.svelte";
   import type { NoteAnchor } from "./lib/notes";
-  import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
+  import { bookmarkMarkerTitle, contextMenuSeekPosition, visibleBookmarkMarkers, clusterBookmarkMarkers, type SeekBookmarkMarker, type SeekBookmarkRequest } from "./lib/track-bookmarks";
   let { position, duration, disabled, onSeek, onSeekActive, detections = [], detectionSourceOffset = 0, playing = false, playbackIdentity = null, seekIdentity, bookmarks = [], noteAnchors = [], onBookmarkRequest }: {onSeekActive?:(active:boolean)=>void;noteAnchors?:NoteAnchor[];position:number;duration:number;disabled:boolean;onSeek:(value:number)=>void;detections?:DetectedTrackObservation[];detectionSourceOffset?:number;playing?:boolean;playbackIdentity?:unknown;seekIdentity?:unknown;bookmarks?:SeekBookmarkMarker[];onBookmarkRequest?:(request:SeekBookmarkRequest)=>void} = $props();
   const animated = smoothPlaybackPosition(() => ({ position, duration, playing, identity: playbackIdentity }));
   const gesture = seekInteraction(() => seekIdentity ?? playbackIdentity, () => disabled, () => duration, value => onSeek(value), active => onSeekActive?.(active));
   const previewPosition = $derived(gesture.preview);
   const markers = $derived(detectionMarkers(detections, duration, detectionSourceOffset));
   const bookmarkMarkers = $derived(visibleBookmarkMarkers(bookmarks, duration));
+  let controlWidth = $state(0);
+  function measureWidth(node: HTMLElement) {
+    const read = () => { controlWidth = node.clientWidth; };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(node);
+    return { destroy: () => observer.disconnect() };
+  }
+  // On a phone, marks closer than a finger merge into one count bubble that opens the list.
+  const bookmarkClusters = $derived(clusterBookmarkMarkers(bookmarkMarkers, duration, controlWidth, isPhone() ? 30 : 0));
+  function clusterRequest(event: MouseEvent, cluster: { bookmarks: SeekBookmarkMarker[] }) {
+    onBookmarkRequest?.({ kind: "cluster", bookmarks: cluster.bookmarks, anchor: { x: event.clientX, y: event.clientY } });
+  }
   function seekContextMenu(event: MouseEvent & { currentTarget: HTMLInputElement }) {
     if (!onBookmarkRequest || disabled || !(duration > 0)) return;
     event.preventDefault();
@@ -26,12 +42,17 @@
     onBookmarkRequest({ kind: "bookmark", bookmark, anchor: { x: event.clientX, y: event.clientY } });
   }
 </script>
-<div class="seek-control">
+<div class="seek-control" use:measureWidth>
 {#each markers as marker, index (`${marker.startSeconds}:${marker.endSeconds}:${index}`)}
   <span class={`detection-marker detection-color-${marker.colorIndex}`} style={`left:${100 * marker.startSeconds / duration}%;width:${100 * (marker.endSeconds - marker.startSeconds) / duration}%`} title={`Approximate observed span for ${marker.title}`} aria-hidden="true"></span>
 {/each}
-{#each bookmarkMarkers as bookmark (bookmark.id)}
-  <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
+{#each bookmarkClusters as cluster (cluster.bookmarks[0].id)}
+  {#if cluster.bookmarks.length > 1}
+    <button type="button" class="bookmark-marker bookmark-cluster" style={`left:${100 * Math.min(cluster.positionSeconds, duration) / duration}%`} aria-label={`${cluster.bookmarks.length} bookmarks near ${formatSeekTime(cluster.positionSeconds)}`} disabled={disabled} onclick={(event) => clusterRequest(event, cluster)}>{cluster.bookmarks.length}</button>
+  {:else}
+    {@const bookmark = cluster.bookmarks[0]}
+    <button type="button" class="bookmark-marker" style={`left:${100 * Math.min(bookmark.positionSeconds, duration) / duration}%`} aria-label={`Bookmark ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} title={bookmarkMarkerTitle(bookmark)} disabled={disabled} onclick={() => onSeek(bookmark.positionSeconds)} oncontextmenu={(event) => bookmarkContextMenu(event, bookmark)}></button>
+  {/if}
 {/each}
 <SeekNoteAnchors anchors={noteAnchors} {duration} {disabled} {onSeek} />
 <input class="seek" type="range" min="0" max={duration || 1} step="0.1"
@@ -48,7 +69,9 @@
   onlostpointercapture={gesture.pointerUp}
   onpointercancel={gesture.pointerCancel}
   onblur={gesture.commit} />
-{#if previewPosition !== null && !disabled && duration > 0}
+{#if gesture.target !== null && !disabled && duration > 0}
+  <SeekDragBubble {position} target={gesture.target} {duration} />
+{:else if previewPosition !== null && !disabled && duration > 0}
   <span class="seek-hover-guide" style={`left:${100 * previewPosition / duration}%`} aria-hidden="true"></span>
   <span class="seek-hover-time" style={`left:clamp(32px, ${100 * previewPosition / duration}%, calc(100% - 32px))`} aria-hidden="true">{formatSeekTime(previewPosition)}</span>
 {/if}
@@ -60,6 +83,7 @@
   .seek-control .seek:disabled{cursor:default}
   .detection-marker{position:absolute;z-index:1;top:-4px;height:3px;min-width:2px;opacity:.9;pointer-events:none}
   .bookmark-marker{position:absolute;z-index:2;top:-13px;width:9px;height:9px;min-width:0;min-height:0;margin:0 0 0 -4.5px;padding:0;border:1px solid var(--surface,#17191c);border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--accent,#71bda2);cursor:pointer;box-shadow:0 1px 3px #0006}
+  .bookmark-cluster{width:auto;min-width:16px;height:16px;top:-17px;padding:0 4px;font-size:.62rem;line-height:14px;color:var(--bg,#101311);text-align:center;border-radius:8px}
   .bookmark-marker:hover,.bookmark-marker:focus-visible{background:var(--text,#eef5f0);outline:none}
   .bookmark-marker:disabled{cursor:default;opacity:.6}
   .detection-color-0{background:#62d6b0}.detection-color-1{background:#f2b84b}.detection-color-2{background:#e879a9}.detection-color-3{background:#78aaff}.detection-color-4{background:#bf91f5}.detection-color-5{background:#f27d61}

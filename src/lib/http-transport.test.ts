@@ -56,6 +56,21 @@ describe("HttpTransport.call", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("calls every shared-only tool by its own name, arguments unchanged, and reports it supported", async () => {
+    const { SHARED_ONLY_TOOLS } = await import("./shared-tools");
+    const { supportsOnWeb, toolFor } = await import("./http-commands");
+    expect(SHARED_ONLY_TOOLS.size).toBeGreaterThan(50);
+    for (const name of SHARED_ONLY_TOOLS) {
+      expect(supportsOnWeb(name), name).toBe(true);
+      // A command that also has a web mapping keeps that mapping; the rest reach the tool of the same name.
+      if (toolFor(name)) continue;
+      const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ ok: true })));
+      const http = new HttpTransport({ fetch: fetchMock });
+      expect(await http.call(name, { a: 1, dropped: null })).toEqual({ ok: true });
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name, arguments: { a: 1 } });
+    }
+  });
+
   it("maps aliased commands to their registry tool", async () => {
     const fetchMock = vi.fn().mockResolvedValue(reply(envelope([])));
     await new HttpTransport({ fetch: fetchMock }).call("get_radio_stations");
@@ -353,5 +368,35 @@ describe("HttpTransport web parity commands", () => {
     expect(http.supports("pick_directory")).toBe(false);
     await expect(http.call("open_in_file_manager", {})).rejects.toMatchObject({ code: "UNSUPPORTED_ON_WEB" });
     expect(http.supports("get_current_track_lyrics")).toBe(true);
+  });
+});
+
+describe("two-step deletion for a remote owner session", () => {
+  const refusalOf = () => reply({ content: [], isError: true, structuredContent: { error: { code: "CONFIRMATION_REQUIRED", message: "dryRun first" } } }, 200);
+  const preview = () => reply(envelope({ dryRun: true, requiresConfirmation: true, confirmationToken: "tok-1", preview: { summary: "1 bookmark" } }));
+  const bodyOf = (fetchMock: ReturnType<typeof vi.fn>, index: number) => JSON.parse(fetchMock.mock.calls[index][1].body as string);
+
+  it("previews, asks, then repeats the call with the server's token", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(async () => refusalOf()).mockResolvedValueOnce(preview()).mockResolvedValueOnce(reply(envelope({ deleted: true })));
+    const confirmDeletion = vi.fn().mockResolvedValue(true);
+    const http = new HttpTransport({ fetch: fetchMock, confirmDeletion });
+    await expect(http.callTool("delete_track_bookmark", { id: "b1" })).resolves.toEqual({ deleted: true });
+    expect(confirmDeletion).toHaveBeenCalledWith({ tool: "delete_track_bookmark", preview: { summary: "1 bookmark" } });
+    expect(bodyOf(fetchMock, 1).dryRun).toBe(true);
+    expect(bodyOf(fetchMock, 2)).toMatchObject({ name: "delete_track_bookmark", arguments: { id: "b1" }, confirmationToken: "tok-1" });
+  });
+
+  it("deletes nothing when the person declines", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(async () => refusalOf()).mockResolvedValueOnce(preview());
+    const http = new HttpTransport({ fetch: fetchMock, confirmDeletion: async () => false });
+    await expect(http.callTool("delete_track_bookmark", { id: "b1" })).rejects.toMatchObject({ code: "CANCELLED" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the plain refusal when no confirmation handler is installed", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => refusalOf());
+    const http = new HttpTransport({ fetch: fetchMock });
+    await expect(http.callTool("delete_track_bookmark", { id: "b1" })).rejects.toBeInstanceOf(WebCallError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

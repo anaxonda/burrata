@@ -782,8 +782,6 @@ pub const DIRECT_YOUTUBE_FORMAT_MISS_TTL: Duration = Duration::from_secs(300);
 pub const PLAYBACK_EXTRACTION_PROFILE: &str = "playback-metadata-v1-managed-mweb-progressive";
 pub const PLAYBACK_PROFILE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 pub const PLAYBACK_PROFILE_COOLDOWN_MAX: usize = 256;
-pub const CHAPTER_SOURCE_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
-pub const CHAPTER_SOURCE_CACHE_MAX: usize = 16;
 pub const INSPECTION_CACHE_TTL: Duration = Duration::from_secs(90);
 pub const INSPECTION_CACHE_MAX: usize = 128;
 
@@ -3683,222 +3681,110 @@ pub struct CachedTracks {
     entry_count: usize,
 }
 
-#[derive(Clone)]
-pub struct CachedChapterSource {
-    cached_at: Instant,
-    path: PathBuf,
-    cache_root: PathBuf,
-    staging_root: PathBuf,
-}
-
-#[derive(Default)]
-pub struct ChapterSourceCacheState {
-    entries: HashMap<String, CachedChapterSource>,
-    in_flight: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
-}
-
-#[derive(Default)]
-pub struct ChapterSourceCache {
-    state: Mutex<ChapterSourceCacheState>,
-}
-
-pub struct ChapterSourceCacheGate {
-    cache: Arc<ChapterSourceCache>,
-    key: String,
-    gate: Arc<tokio::sync::Mutex<()>>,
-    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
-}
-
-impl Drop for ChapterSourceCacheGate {
-    fn drop(&mut self) {
-        self.guard.take();
-        if let Ok(mut state) = self.cache.state.lock() {
-            if state.in_flight.get(&self.key).is_some_and(|current| {
-                Arc::ptr_eq(current, &self.gate) && Arc::strong_count(current) == 2
-            }) {
-                state.in_flight.remove(&self.key);
-            }
-        }
+/// The yt-dlp command line for one source download into `staging`. With a chapter range only
+/// that part of the source is fetched (`--download-sections "*from-to"`).
+pub async fn ytdlp_download_args(
+    settings: &Settings,
+    provider: &str,
+    format: &str,
+    candidate_url: &str,
+    staging: &Path,
+    chapter_range: Option<(f64, f64)>,
+) -> Result<
+    (
+        Vec<String>,
+        Option<crate::managed_youtube::ProviderInvocation>,
+    ),
+    String,
+> {
+    let mut args = base_args(settings);
+    let (_, provider_invocation) =
+        add_youtube_support_args(&mut args, provider, settings, None).await?;
+    if let Some((from, to)) = chapter_range {
+        args.extend(["--download-sections".into(), format!("*{from:.3}-{to:.3}")]);
     }
+    args.extend([
+        "--no-playlist".into(),
+        "--no-simulate".into(),
+        "--newline".into(),
+        "--progress".into(),
+        "--progress-delta".into(),
+        "0.5".into(),
+        "--progress-template".into(),
+        "download:BURRATA_PROGRESS %(progress)j".into(),
+        "--print".into(),
+        "after_move:BURRATA_FILE %(filepath)j".into(),
+        "--retries".into(),
+        "3".into(),
+        "--fragment-retries".into(),
+        "3".into(),
+        "--socket-timeout".into(),
+        "20".into(),
+        "-f".into(),
+        format.to_owned(),
+        "-x".into(),
+        "--audio-format".into(),
+        "best".into(),
+        "-o".into(),
+        staging
+            .join("source.%(ext)s")
+            .to_string_lossy()
+            .into_owned(),
+        "--".into(),
+        candidate_url.to_owned(),
+    ]);
+    let ffmpeg = crate::tools::executable(&settings.ffmpeg_path, "ffmpeg");
+    if let Some(location) = ffmpeg_location(&ffmpeg.to_string_lossy()) {
+        let position = args.len() - 2;
+        args.splice(position..position, ["--ffmpeg-location".into(), location]);
+    }
+    Ok((args, provider_invocation))
 }
 
-impl ChapterSourceCache {
-    async fn gate(self: &Arc<Self>, key: &str) -> Result<ChapterSourceCacheGate, String> {
-        let gate = self
-            .state
-            .lock()
-            .map_err(|_| "Chapter source cache lock poisoned")?
-            .in_flight
-            .entry(key.to_owned())
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone();
-        let guard = gate.clone().lock_owned().await;
-        Ok(ChapterSourceCacheGate {
-            cache: self.clone(),
-            key: key.to_owned(),
-            gate,
-            guard: Some(guard),
-        })
-    }
+/// Seconds of audio kept on each side of the chosen chapters so the exact cut never lands on
+/// a keyframe edge of the partial download.
+const CHAPTER_RANGE_PAD: f64 = 2.0;
 
-    async fn copy_to_staging(&self, key: &str, staging: &Path) -> Option<PathBuf> {
-        let (cached, expired) = {
-            let mut state = self.state.lock().ok()?;
-            let expired_keys = state
-                .entries
-                .iter()
-                .filter(|(_, value)| value.cached_at.elapsed() >= CHAPTER_SOURCE_CACHE_TTL)
-                .map(|(key, _)| key.clone())
-                .collect::<Vec<_>>();
-            let expired = expired_keys
-                .into_iter()
-                .filter_map(|key| state.entries.remove(&key).map(|value| value.path))
-                .collect::<Vec<_>>();
-            (state.entries.get(key).cloned(), expired)
-        };
-        for path in expired {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-        let cached = cached?;
-        let result = async {
-            let real_root = tokio::fs::canonicalize(&cached.cache_root).await.ok()?;
-            let real_staging_parent = tokio::fs::canonicalize(&cached.staging_root).await.ok()?;
-            if !real_root.starts_with(&real_staging_parent) {
-                return None;
-            }
-            let real_source = tokio::fs::canonicalize(&cached.path).await.ok()?;
-            if !real_source.starts_with(&real_root)
-                || !tokio::fs::metadata(&real_source).await.ok()?.is_file()
-            {
-                return None;
-            }
-            let real_staging = tokio::fs::canonicalize(staging).await.ok()?;
-            if !real_staging.starts_with(&real_staging_parent) {
-                return None;
-            }
-            let extension = safe_audio_extension(&real_source);
-            let target = real_staging.join(format!("chapter-source.{extension}"));
-            if tokio::fs::copy(&real_source, &target).await.is_err() {
-                let _ = tokio::fs::remove_file(&target).await;
-                return None;
-            }
-            let real_target = tokio::fs::canonicalize(&target).await.ok()?;
-            if !real_target.starts_with(&real_staging)
-                || !tokio::fs::metadata(&real_target).await.ok()?.is_file()
-            {
-                let _ = tokio::fs::remove_file(&target).await;
-                return None;
-            }
-            Some(real_target)
-        }
-        .await;
-        if result.is_none() {
-            if let Ok(mut state) = self.state.lock() {
-                state.entries.remove(key);
-            }
-            let _ = tokio::fs::remove_file(cached.path).await;
-        }
-        result
+/// The time range to fetch for a chapter download: the span of the chosen chapters, padded.
+/// `None` for whole-file jobs, a Soulseek file (no sections), or a range that is the whole source.
+pub fn chapter_download_range(job: &DownloadJob) -> Option<(f64, f64)> {
+    if job.candidate.provider == "slskd" {
+        return None;
     }
-
-    async fn insert_from_staging(
-        &self,
-        key: &str,
-        source: &Path,
-        job_staging: &Path,
-        music_directory: &Path,
-    ) {
-        let cache_root = music_directory
-            .join(".burrata-staging")
-            .join(".chapter-source-cache");
-        if tokio::fs::create_dir_all(&cache_root).await.is_err() {
-            return;
-        }
-        let Some(real_cache_root) = tokio::fs::canonicalize(&cache_root).await.ok() else {
-            return;
-        };
-        let staging_root = music_directory.join(".burrata-staging");
-        let Some(real_staging_parent) = tokio::fs::canonicalize(&staging_root).await.ok() else {
-            return;
-        };
-        if !real_cache_root.starts_with(&real_staging_parent) {
-            return;
-        }
-        let Some(real_source) = tokio::fs::canonicalize(source).await.ok() else {
-            return;
-        };
-        let Some(real_job_staging) = tokio::fs::canonicalize(job_staging).await.ok() else {
-            return;
-        };
-        if !real_job_staging.starts_with(&real_staging_parent)
-            || !real_source.starts_with(&real_job_staging)
-            || !tokio::fs::metadata(&real_source)
-                .await
-                .is_ok_and(|m| m.is_file())
+    let ids = job.chapter_ids.as_ref().filter(|ids| !ids.is_empty())?;
+    let chapters = job.candidate.chapters.as_ref()?;
+    let mut start = f64::INFINITY;
+    let mut end = 0.0_f64;
+    for id in ids {
+        let chapter = chapters.iter().find(|chapter| &chapter.id == id)?;
+        if !chapter.start_seconds.is_finite()
+            || !chapter.end_seconds.is_finite()
+            || chapter.start_seconds < 0.0
+            || chapter.end_seconds <= chapter.start_seconds
         {
-            return;
+            return None;
         }
-        let extension = safe_audio_extension(&real_source);
-        let target =
-            real_cache_root.join(format!("{}.{}", chapter_source_key_hash(key), extension));
-        let temp = real_cache_root.join(format!(
-            "{}.{}.tmp",
-            chapter_source_key_hash(key),
-            Uuid::new_v4()
-        ));
-        if tokio::fs::copy(&real_source, &temp).await.is_err() {
-            let _ = tokio::fs::remove_file(temp).await;
-            return;
-        }
-        let _ = tokio::fs::remove_file(&target).await;
-        if tokio::fs::rename(&temp, &target).await.is_err() {
-            let _ = tokio::fs::remove_file(temp).await;
-            return;
-        }
-        let mut evicted = Vec::new();
-        if let Ok(mut state) = self.state.lock() {
-            let expired_keys = state
-                .entries
-                .iter()
-                .filter(|(_, value)| value.cached_at.elapsed() >= CHAPTER_SOURCE_CACHE_TTL)
-                .map(|(key, _)| key.clone())
-                .collect::<Vec<_>>();
-            evicted.extend(
-                expired_keys
-                    .into_iter()
-                    .filter_map(|key| state.entries.remove(&key).map(|value| value.path)),
-            );
-            if let Some(previous) = state.entries.remove(key) {
-                evicted.push(previous.path);
-            }
-            state.entries.insert(
-                key.to_owned(),
-                CachedChapterSource {
-                    cached_at: Instant::now(),
-                    path: target.clone(),
-                    cache_root: real_cache_root.clone(),
-                    staging_root: real_staging_parent.clone(),
-                },
-            );
-            while state.entries.len() > CHAPTER_SOURCE_CACHE_MAX {
-                let Some(oldest) = state
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, value)| value.cached_at)
-                    .map(|(key, _)| key.clone())
-                else {
-                    break;
-                };
-                if let Some(entry) = state.entries.remove(&oldest) {
-                    evicted.push(entry.path);
-                }
-            }
-        }
-        for path in evicted {
-            if path != target {
-                let _ = tokio::fs::remove_file(path).await;
-            }
-        }
+        start = start.min(chapter.start_seconds);
+        end = end.max(chapter.end_seconds);
+    }
+    let from = (start - CHAPTER_RANGE_PAD).max(0.0);
+    let to = end + CHAPTER_RANGE_PAD;
+    let whole = job
+        .candidate
+        .duration_seconds
+        .is_some_and(|total| from <= 0.5 && to + 0.5 >= total as f64);
+    (!whole).then_some((from, to))
+}
+
+/// The chapter's times measured from the start of the partial download.
+pub fn rebase_chapter(chapter: &Chapter, range: Option<(f64, f64)>) -> Chapter {
+    let Some((offset, _)) = range else {
+        return chapter.clone();
+    };
+    Chapter {
+        start_seconds: chapter.start_seconds - offset,
+        end_seconds: chapter.end_seconds - offset,
+        ..chapter.clone()
     }
 }
 
@@ -3943,14 +3829,6 @@ pub fn safe_audio_extension(path: &Path) -> String {
         })
         .unwrap_or("media")
         .to_ascii_lowercase()
-}
-
-pub fn chapter_source_key_hash(key: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(key.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 #[derive(Default)]
@@ -8820,7 +8698,6 @@ pub struct Inner {
     playback_access_cache: PreviewAudioCache,
     playback_session_epochs: Mutex<HashMap<String, Arc<AtomicU64>>>,
     direct_youtube_format_misses: Mutex<HashMap<String, (Instant, ProviderSessionStamp)>>,
-    chapter_source_cache: Arc<ChapterSourceCache>,
     preview_search: PreviewSearchState,
     slots: Semaphore,
     soulseek_slots: Semaphore,
@@ -9081,7 +8958,6 @@ impl AcquisitionManager {
                 playback_access_cache: PreviewAudioCache::for_signed_stream_access(),
                 playback_session_epochs: Mutex::new(HashMap::new()),
                 direct_youtube_format_misses: Mutex::default(),
-                chapter_source_cache: Arc::new(ChapterSourceCache::default()),
                 preview_search: PreviewSearchState::default(),
                 slots: Semaphore::new(2),
                 soulseek_slots: Semaphore::new(SOULSEEK_PENDING_LIMIT),
@@ -12533,6 +12409,8 @@ impl AcquisitionManager {
         job.track.provenance = Value::Object(provenance);
         let staging_parent = PathBuf::from(&settings.music_directory).join(".burrata-staging");
         burrata_core::safe_copy::directory(&staging_parent, true)?;
+        // The whole-file chapter cache of earlier versions is gone; reclaim what it left.
+        let _ = tokio::fs::remove_dir_all(staging_parent.join(".chapter-source-cache")).await;
         let mut scratch = if needs_verification {
             crate::verification_staging::create(&staging_parent, &job.id)?
         } else {
@@ -12545,39 +12423,10 @@ impl AcquisitionManager {
         }
         let owned_verification_staging = needs_verification.then_some(&scratch);
         let staging = scratch.path().to_owned();
-        let chapter_source_key = if job.chapter_ids.as_ref().is_some_and(|ids| !ids.is_empty())
-            && job.candidate.provider != "slskd"
-        {
-            Some(
-                serde_json::json!([
-                    "chapter-source-v1",
-                    job.candidate.provider,
-                    job.candidate.url,
-                    job.format_id.as_deref().unwrap_or("bestaudio"),
-                    settings.music_directory,
-                ])
-                .to_string(),
-            )
-        } else {
-            None
-        };
-        let _chapter_source_gate = if let Some(key) = chapter_source_key.as_deref() {
-            Some(self.inner.chapter_source_cache.gate(key).await?)
-        } else {
-            None
-        };
-        let cached_chapter_source = if let Some(key) = chapter_source_key.as_deref() {
-            self.inner
-                .chapter_source_cache
-                .copy_to_staging(key, &staging)
-                .await
-        } else {
-            None
-        };
-        let used_cached_chapter_source = cached_chapter_source.is_some();
-        let path = if let Some(cached) = cached_chapter_source {
-            cached
-        } else if job.candidate.provider == "slskd" {
+        // A chapter download fetches only the chosen chapters' time range (padded a little so the
+        // exact cut below always has audio on both sides); no whole-file copy is kept around.
+        let chapter_range = chapter_download_range(job);
+        let path = if job.candidate.provider == "slskd" {
             let connection = self
                 .inner
                 .connections
@@ -12739,48 +12588,15 @@ impl AcquisitionManager {
                             let format = format_id.unwrap_or_else(|| "bestaudio".into());
                             let provider = attempt_job.candidate.provider.clone();
                             let candidate_url = attempt_job.candidate.url.clone();
-                            let mut args = base_args(&settings);
-                            let (_, mut provider_invocation) =
-                                add_youtube_support_args(&mut args, &provider, &settings, None)
-                                    .await?;
-                            args.extend([
-                                "--no-playlist".into(),
-                                "--no-simulate".into(),
-                                "--newline".into(),
-                                "--progress".into(),
-                                "--progress-delta".into(),
-                                "0.5".into(),
-                                "--progress-template".into(),
-                                "download:BURRATA_PROGRESS %(progress)j".into(),
-                                "--print".into(),
-                                "after_move:BURRATA_FILE %(filepath)j".into(),
-                                "--retries".into(),
-                                "3".into(),
-                                "--fragment-retries".into(),
-                                "3".into(),
-                                "--socket-timeout".into(),
-                                "20".into(),
-                                "-f".into(),
-                                format,
-                                "-x".into(),
-                                "--audio-format".into(),
-                                "best".into(),
-                                "-o".into(),
-                                staging
-                                    .join("source.%(ext)s")
-                                    .to_string_lossy()
-                                    .into_owned(),
-                                "--".into(),
-                                candidate_url,
-                            ]);
-                            let ffmpeg = crate::tools::executable(&settings.ffmpeg_path, "ffmpeg");
-                            if let Some(location) = ffmpeg_location(&ffmpeg.to_string_lossy()) {
-                                let position = args.len() - 2;
-                                args.splice(
-                                    position..position,
-                                    ["--ffmpeg-location".into(), location],
-                                );
-                            }
+                            let (args, mut provider_invocation) = ytdlp_download_args(
+                                &settings,
+                                &provider,
+                                &format,
+                                &candidate_url,
+                                &staging,
+                                chapter_range,
+                            )
+                            .await?;
                             let raw = run_tool(
                                 &settings,
                                 args,
@@ -12878,15 +12694,6 @@ impl AcquisitionManager {
         } else {
             None
         };
-        if !used_cached_chapter_source {
-            if let Some(key) = chapter_source_key.as_deref() {
-                self.inner
-                    .chapter_source_cache
-                    .insert_from_staging(key, &path, &staging, Path::new(&settings.music_directory))
-                    .await;
-            }
-        }
-        drop(_chapter_source_gate);
         let selected_chapters = if let Some(ids) =
             job.chapter_ids.clone().filter(|ids| !ids.is_empty())
         {
@@ -12921,8 +12728,14 @@ impl AcquisitionManager {
                         return Err("Cancelled".into());
                     }
                     Some(
-                        media::split_chapter(&path, &chapter, settings, &job.id, selected.len())
-                            .await?,
+                        media::split_chapter(
+                            &path,
+                            &rebase_chapter(&chapter, chapter_range),
+                            settings,
+                            &job.id,
+                            selected.len(),
+                        )
+                        .await?,
                     )
                 } else {
                     None
@@ -20633,30 +20446,120 @@ Remixer: Bugz in the Attic"
         assert!(!resumable_soulseek_job(&job));
     }
 
+    fn chapter(id: &str, start: f64, end: f64) -> Chapter {
+        Chapter {
+            id: id.into(),
+            title: id.into(),
+            start_seconds: start,
+            end_seconds: end,
+            confidence: "high".into(),
+            suggested_track: None,
+            suggestion_confidence: None,
+        }
+    }
+
+    fn chapter_job(ids: &[&str], provider: &str) -> DownloadJob {
+        DownloadJob {
+            flexible_matching: Default::default(),
+            disposition: Default::default(),
+            id: "job".into(),
+            track: Track::default(),
+            candidate: Candidate {
+                provider: provider.into(),
+                duration_seconds: Some(1200.0),
+                chapters: Some(vec![
+                    chapter("a", 0.0, 300.0),
+                    chapter("b", 300.0, 700.0),
+                    chapter("c", 700.0, 1200.0),
+                ]),
+                ..Candidate::default()
+            },
+            state: "queued".into(),
+            progress: 0.0,
+            error: None,
+            output_path: None,
+            created_at: String::new(),
+            output_profile: "source".into(),
+            format_id: None,
+            chapter_ids: Some(ids.iter().map(|id| id.to_string()).collect()),
+            soulseek: None,
+            download_layout: DownloadLayout::Flat,
+            playlist_context: None,
+        }
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
-    async fn chapter_raw_source_is_copied_to_each_jobs_confined_staging() {
-        let temp = tempfile::tempdir().unwrap();
-        let music = temp.path().join("music");
-        let first_stage = music.join(".burrata-staging").join("job-one");
-        let second_stage = music.join(".burrata-staging").join("job-two");
-        tokio::fs::create_dir_all(&first_stage).await.unwrap();
-        tokio::fs::create_dir_all(&second_stage).await.unwrap();
-        let source = first_stage.join("source.webm");
-        tokio::fs::write(&source, b"raw audio bytes").await.unwrap();
-        let cache = ChapterSourceCache::default();
-        cache
-            .insert_from_staging("candidate-format-dir", &source, &first_stage, &music)
-            .await;
-        let copied = cache
-            .copy_to_staging("candidate-format-dir", &second_stage)
+    async fn the_downloader_receives_download_sections_only_for_a_chapter_range() {
+        let directory = tempfile::tempdir().unwrap();
+        let record = directory.path().join("argv");
+        let (_tool, settings) = fake_tool(&format!(
+            "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'",
+            record.display()
+        ));
+        let staging = directory.path().join("staging");
+        let job = chapter_job(&["b"], "soundcloud");
+        let range = chapter_download_range(&job);
+        for (range, expect_sections) in [(range, true), (None, false)] {
+            let (args, _) = ytdlp_download_args(
+                &settings,
+                "soundcloud",
+                "bestaudio",
+                "https://soundcloud.com/a/b",
+                &staging,
+                range,
+            )
             .await
             .unwrap();
-        assert!(copied.starts_with(tokio::fs::canonicalize(&second_stage).await.unwrap()));
-        assert_eq!(tokio::fs::read(copied).await.unwrap(), b"raw audio bytes");
-        assert!(cache
-            .copy_to_staging("missing", &second_stage)
-            .await
-            .is_none());
+            let (_stop, cancel) = idle_cancel();
+            run_tool(&settings, args, cancel, Duration::from_secs(10), |_| {})
+                .await
+                .unwrap();
+            let argv: Vec<String> = std::fs::read_to_string(&record)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            let at = argv.iter().position(|arg| arg == "--download-sections");
+            assert_eq!(at.is_some(), expect_sections, "{argv:?}");
+            if let Some(at) = at {
+                assert_eq!(argv[at + 1], "*298.000-702.000");
+                // The URL still follows `--`, after the section option.
+                assert!(at < argv.iter().position(|arg| arg == "--").unwrap());
+            }
+            assert_eq!(argv.last().unwrap(), "https://soundcloud.com/a/b");
+        }
+    }
+
+    #[test]
+    fn a_chapter_download_fetches_only_the_padded_time_range() {
+        // One chapter: its span plus 2 s each side, and the cut is rebased onto it.
+        let job = chapter_job(&["b"], "youtube");
+        let range = chapter_download_range(&job);
+        assert_eq!(range, Some((298.0, 702.0)));
+        let rebased = rebase_chapter(&job.candidate.chapters.as_ref().unwrap()[1], range);
+        assert_eq!((rebased.start_seconds, rebased.end_seconds), (2.0, 402.0));
+        // Several chapters: the covering span, so every chapter still falls inside it.
+        assert_eq!(
+            chapter_download_range(&chapter_job(&["a", "b"], "youtube")),
+            Some((0.0, 702.0))
+        );
+        // Every chapter is the whole file: no sections at all.
+        assert_eq!(
+            chapter_download_range(&chapter_job(&["a", "b", "c"], "youtube")),
+            None
+        );
+        // Soulseek files and whole-file jobs have no range; an unknown chapter id has none either.
+        assert_eq!(chapter_download_range(&chapter_job(&["b"], "slskd")), None);
+        assert_eq!(chapter_download_range(&chapter_job(&[], "youtube")), None);
+        assert_eq!(
+            chapter_download_range(&chapter_job(&["zzz"], "youtube")),
+            None
+        );
+        assert_eq!(
+            rebase_chapter(&chapter("x", 5.0, 9.0), None).start_seconds,
+            5.0
+        );
     }
 
     #[test]

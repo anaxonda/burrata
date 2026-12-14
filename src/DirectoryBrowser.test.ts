@@ -69,6 +69,19 @@ describe("DirectoryBrowser", () => {
     expect(target.textContent).toContain("Imported 1 track into the library.");
   });
 
+  it("never shows raw call error text when the sort availability check fails", async () => {
+    const call = vi.fn(async (command: string) => {
+      if (command === "list_directory_browser_roots") return [root];
+      if (command === "browse_directory_browser") return browse();
+      if (command === "start_directory_browser_sort_availability") throw Error("WebCallError: Directory root is not registered");
+      return {};
+    });
+    const { target } = render(call);
+    await settle();
+    expect(target.textContent).not.toContain("WebCallError");
+    expect(target.textContent).not.toContain("not registered");
+  });
+
   it("adds a folder by typed path where the host has no native picker", async () => {
     const previous = transport();
     const http = new HttpTransport();

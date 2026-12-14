@@ -131,3 +131,60 @@ export function filterCandidates(candidates: Candidate[], filters: CandidateFilt
     return true;
   });
 }
+
+const PROVIDER_LABELS: Record<string, string> = { slskd: "Soulseek", youtube: "YouTube", soundcloud: "SoundCloud", bandcamp: "Bandcamp", monochrome: "Monochrome" };
+/** Display name of a download source provider. */
+export function providerLabel(provider: string) {
+  return PROVIDER_LABELS[provider] ?? (provider ? provider.charAt(0).toUpperCase() + provider.slice(1) : "Other source");
+}
+
+export type SourceChip = { provider: string; label: string; count: number };
+/** One chip per provider with its candidate count, in the order given by `order` (then alphabetical). */
+export function sourceChips(candidates: Candidate[], order: string[] = []): SourceChip[] {
+  const counts = new Map<string, number>();
+  for (const candidate of candidates) counts.set(providerName(candidate), (counts.get(providerName(candidate)) ?? 0) + 1);
+  const rank = (provider: string) => { const index = order.indexOf(provider); return index < 0 ? Infinity : index; };
+  return [...counts.entries()]
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([provider, count]) => ({ provider, label: providerLabel(provider), count }));
+}
+
+/** Keep candidates from the chosen providers; an empty choice means every source. */
+export function filterBySources(candidates: Candidate[], providers: readonly string[]): Candidate[] {
+  return providers.length ? candidates.filter(candidate => providers.includes(providerName(candidate))) : candidates;
+}
+
+/** The best usable candidate: strongest match, then quality; restricted sources never win. */
+export function bestCandidate(candidates: Candidate[]): Candidate | null {
+  const usable = candidates.filter(candidate => candidate.permission !== "restricted");
+  if (!usable.length) return null;
+  return [...usable].sort((a, b) => compareMatch(a, b) || compareQuality(a, b))[0]!;
+}
+
+/** One short line saying why a candidate is recommended. */
+export function whyBest(candidate: Candidate): string {
+  const parts: string[] = [`${candidate.confidence ? candidate.confidence.charAt(0).toUpperCase() + candidate.confidence.slice(1) : "Best"} match`];
+  const rate = bitrate(candidate);
+  if (advertisedLossless(candidate)) parts.push("lossless listed");
+  else if (rate) parts.push(`${Math.round(rate)} kbps`);
+  const peer = peerAvailability(candidate);
+  if (peer.freeSlot === true) parts.push("free upload slot");
+  else if (peer.queue !== null) parts.push(`queue ${peer.queue}`);
+  const reason = candidate.reasons?.find(item => !item.startsWith("availability:"));
+  if (reason) parts.push(reason);
+  return parts.join(" · ");
+}
+
+export type CandidateBadge = { label: string; tone: "good" | "warn" | "muted" };
+/** Small status badges for a row: match strength, restricted, unknown size, peer queue. */
+export function candidateBadges(candidate: Candidate): CandidateBadge[] {
+  const badges: CandidateBadge[] = [];
+  const confidence = (candidate.confidence || "").toLowerCase();
+  badges.push({ label: confidence ? `${confidence.charAt(0).toUpperCase()}${confidence.slice(1)} match` : "Match ?", tone: confidence === "high" ? "good" : confidence === "low" || !confidence ? "warn" : "muted" });
+  if (candidate.permission === "restricted") badges.push({ label: "Restricted", tone: "warn" });
+  else if (candidate.source?.username) badges.push({ label: "Peer source · unverified", tone: "muted" });
+  const peer = peerAvailability(candidate);
+  if (peer.freeSlot === true) badges.push({ label: "Free slot", tone: "good" });
+  else if (peer.queue !== null) badges.push({ label: `Queue ${peer.queue}`, tone: "muted" });
+  return badges;
+}

@@ -16,8 +16,6 @@ use std::{path::Path, sync::Arc};
 
 pub(super) const NAMES: &[&str] = &[
     "check_library_files",
-    "preview_orphaned_retag_temps",
-    "remove_orphaned_retag_temps",
     "locate_missing_track_file",
     "remove_missing_track_file_record",
     "delete_track_file",
@@ -86,13 +84,6 @@ fn sanitized<T: serde::Serialize>(ctx: &ServiceCtx, value: &T) -> Result<Value, 
         strip_host_paths(&mut value);
     }
     Ok(value)
-}
-
-fn bool_flag(a: &Value, key: &str) -> Result<bool, CommandError> {
-    a.get(key).map_or(Ok(false), |v| {
-        v.as_bool()
-            .ok_or_else(|| CommandError::invalid_argument(&format!("{key} must be a boolean")))
-    })
 }
 
 fn browser(ctx: &ServiceCtx) -> Result<Arc<DirectoryBrowser>, CommandError> {
@@ -185,10 +176,35 @@ fn root_view(
     root: &burrata_providers::directory_browser::DirectoryRoot,
 ) -> Value {
     if shows_host_paths {
-        json!({"id": root.id, "name": root.name, "path": root.path})
+        json!({"id": root.id, "name": root.name, "path": root.path, "displayPath": display_path(&root.path)})
     } else {
-        json!({"id": root.id, "name": root.name})
+        json!({"id": root.id, "name": root.name, "displayPath": display_path(&root.path)})
     }
+}
+
+const SAF_SORT_JOB: &str = "saf-sort:";
+
+/// The sort-availability job of a granted folder: complete at once, every field available.
+fn saf_sort_availability(root_id: &str, relative: &str) -> Value {
+    json!({"jobId": format!("{SAF_SORT_JOB}{root_id}"), "rootId": root_id, "relativePath": relative,
+        "state": "completed", "completed": 0, "total": null, "fields": vec![true; 10], "error": null})
+}
+
+/// The last two folder names of a root (`Music/Jazz`): enough to tell two roots with the same
+/// name apart, without telling a network client where the host keeps them.
+fn display_path(path: &str) -> String {
+    let names: Vec<String> = std::path::Path::new(path)
+        .components()
+        .filter_map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    // A folder directly under /home/<user> or /Users/<user> would put the account name in the label.
+    let under_home =
+        names.len() >= 3 && matches!(names[names.len() - 3].as_str(), "home" | "Users");
+    let keep = if under_home { 1 } else { 2 };
+    names[names.len().saturating_sub(keep)..].join("/")
 }
 
 fn saf_host() -> Result<Arc<dyn crate::saf_library::SafLibraryHost>, CommandError> {
@@ -290,40 +306,6 @@ pub(super) fn call<'a>(
                 })
                 .await?;
                 sanitized(ctx, &report)
-            }
-            "preview_orphaned_retag_temps" => {
-                let include = bool_flag(&a, "includeUnmatched")?;
-                let store = ctx.store.clone();
-                let report = blocking(move || {
-                    burrata_providers::orphaned_retag_temps::preview(&store, include)
-                })
-                .await?;
-                sanitized(ctx, &report)
-            }
-            "remove_orphaned_retag_temps" => {
-                let include = bool_flag(&a, "includeUnmatched")?;
-                let store = ctx.store.clone();
-                if dry_run_requested(&a)? {
-                    let report = blocking(move || {
-                        burrata_providers::orphaned_retag_temps::preview(&store, include)
-                    })
-                    .await?;
-                    return Ok(planned_change(
-                        "remove_orphaned_retag_temps",
-                        json!({
-                            "removeCount": report.removable_count + report.staging.removable_count,
-                            "freedBytes": report.removable_bytes + report.staging.removable_bytes,
-                            "retagTemps": report.removable_count,
-                            "stagingFolders": report.staging.removable_count,
-                        }),
-                    ));
-                }
-                let _guard = ctx.mutations.lock().await;
-                let result = blocking(move || {
-                    burrata_providers::orphaned_retag_temps::remove(&store, include)
-                })
-                .await?;
-                sanitized(ctx, &result)
             }
             "locate_missing_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;
@@ -646,8 +628,18 @@ pub(super) fn call<'a>(
                     return Ok(planned_change("add_directory_root", json!({"name": name})));
                 }
                 let _guard = ctx.mutations.lock().await;
-                let root = blocking(move || browser.add_root(&path)).await?;
-                Ok(json!({"root": root_json(ctx, &root)}))
+                let root = blocking({
+                    let browser = browser.clone();
+                    move || browser.add_root(&path)
+                })
+                .await?;
+                let mut result = json!({"root": root_json(ctx, &root)});
+                // `scan: true` starts the index scan straight away (the same job start_directory_scan starts).
+                if a.get("scan").and_then(Value::as_bool) == Some(true) {
+                    let scan = browser.start_scan(&root.id).map_err(not_found_or_failed)?;
+                    result["scan"] = scan_json(ctx, &scan)?;
+                }
+                Ok(result)
             }
             "remove_directory_root" => {
                 let root_id = str_arg(&a, "rootId", 300)?;
@@ -784,6 +776,11 @@ pub(super) fn call<'a>(
                     duration_max: a.get("durationMax").and_then(Value::as_f64),
                     ..Default::default()
                 };
+                // A granted folder is not a registry root: it has no per-file index to probe, so every
+                // sort option stays enabled (the UI treats "all fields available" as the plain state).
+                if crate::saf_library::folder_id_of_root(&root_id).is_some() {
+                    return Ok(saf_sort_availability(&root_id, &relative));
+                }
                 let browser = browser(ctx)?;
                 let job =
                     blocking(move || browser.start_sort_availability(&root_id, &relative, options))
@@ -792,12 +789,18 @@ pub(super) fn call<'a>(
             }
             "get_directory_sort_availability" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                if let Some(root_id) = job_id.strip_prefix(SAF_SORT_JOB) {
+                    return Ok(saf_sort_availability(root_id, ""));
+                }
                 let browser = browser(ctx)?;
                 let job = blocking(move || browser.get_sort_availability(&job_id)).await?;
                 sanitized(ctx, &job)
             }
             "cancel_directory_sort_availability" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
+                if let Some(root_id) = job_id.strip_prefix(SAF_SORT_JOB) {
+                    return Ok(saf_sort_availability(root_id, ""));
+                }
                 let browser = browser(ctx)?;
                 let job = blocking(move || browser.cancel_sort_availability(&job_id)).await?;
                 sanitized(ctx, &job)
@@ -938,8 +941,20 @@ mod root_view_tests {
         };
         assert_eq!(
             root_view(true, &root),
-            json!({"id":"r1","name":"Music","path":"/home/listener/Music"})
+            json!({"id":"r1","name":"Music","path":"/home/listener/Music","displayPath":"Music"})
         );
-        assert_eq!(root_view(false, &root), json!({"id":"r1","name":"Music"}));
+        // A network client gets only the last two folder names, never where the host keeps them.
+        let remote = root_view(false, &root);
+        assert_eq!(
+            remote,
+            json!({"id":"r1","name":"Music","displayPath":"Music"})
+        );
+        assert!(!remote.to_string().contains("listener"));
+        let nested = burrata_providers::directory_browser::DirectoryRoot {
+            id: "r2".into(),
+            name: "Jazz".into(),
+            path: "/mnt/disk/Music/Jazz".into(),
+        };
+        assert_eq!(root_view(false, &nested)["displayPath"], "Music/Jazz");
     }
 }

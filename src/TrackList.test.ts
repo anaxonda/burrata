@@ -2,6 +2,8 @@
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const sources = import.meta.glob("./*.svelte", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS } from "./lib/track-actions";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import TrackList from "./TrackList.svelte";
@@ -38,6 +40,81 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("TrackList", () => {
+  it("uses the shared selection bar and menu: standard actions in order, a whole-selection menu inside the selection, single row outside", async () => {
+    const rows = Array.from({ length: 6 }, (_, i) => ({ ...tracks[0]!, id: `m-${i}`, providerId: `m-${i}`, title: `Mix ${i}` }));
+    const handlers = { onPlay: vi.fn(), onNext: vi.fn(), onQueue: vi.fn(), onFavorite: vi.fn(), onDownload: vi.fn(), onAddSelectedToPlaylist: vi.fn(), onRemoveSelected: vi.fn() };
+    const target = render({ tracks: rows, presentation: "playlist", ...handlers, selectionContext: "menu-test" });
+    await tick();
+    target.querySelector<HTMLButtonElement>(".start-selection")!.click(); await tick();
+    const click = (el: Element, init: MouseEventInit = {}) => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init })); return tick(); };
+    const boxes = () => [...target.querySelectorAll<HTMLInputElement>("input.select-track")];
+    await click(boxes()[1]!); await click(boxes()[3]!, { ctrlKey: true });
+    const bar = target.querySelector('[aria-label="Track selection"]')!;
+    expect(bar.textContent).toContain("2 selected");
+    const labels = [...bar.querySelectorAll("button.selection-action")].map(b => b.getAttribute("aria-label") ?? b.textContent?.trim());
+    expect(labels).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Like", "Download…", "More selection actions", "Cancel"]);
+    // Right-click on a selected row opens the menu for the whole selection.
+    const items = target.querySelectorAll("li");
+    items[1]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })); await tick();
+    expect(document.body.textContent).toContain("2 tracks");
+    expect(document.body.textContent).not.toContain("Track information");
+    [...document.querySelectorAll("button")].find(b => b.textContent === "Play next")!.click(); await tick();
+    expect(handlers.onNext).toHaveBeenCalledTimes(2);
+    // Right-click outside the selection is a single-row menu and keeps the selection.
+    items[4]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })); await tick();
+    expect(document.body.textContent).toContain("Mix 4");
+    expect(document.body.textContent).not.toContain("2 tracks\n");
+    expect(boxes().filter(b => b.checked)).toHaveLength(2);
+  });
+  it("Ctrl+click enters selection mode directly, Shift with no anchor selects one row, Escape leaves", async () => {
+    const rows = Array.from({ length: 4 }, (_, i) => ({ ...tracks[0]!, id: `e-${i}`, providerId: `e-${i}`, title: `Enter ${i}` }));
+    const target = render({ tracks: rows, presentation: "playlist", onPlay: vi.fn(), onAddSelectedToPlaylist: vi.fn(), selectionContext: "enter-test" });
+    await tick();
+    const lis = () => [...target.querySelectorAll("li")];
+    const blank = (i: number) => lis()[i]!.querySelector(".position-slot") ?? lis()[i]!;
+    blank(2).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true })); await tick();
+    expect(target.querySelector(".selection-bar")).not.toBeNull();
+    expect([...target.querySelectorAll<HTMLInputElement>("input.select-track")].flatMap((b, i) => b.checked ? [i] : [])).toEqual([2]);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); await tick();
+    expect(target.querySelector(".selection-bar")).toBeNull();
+    blank(1).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true })); await tick();
+    expect([...target.querySelectorAll<HTMLInputElement>("input.select-track")].flatMap((b, i) => b.checked ? [i] : [])).toEqual([1]);
+  });
+  it("draws the selection bar and the track menu from the one action list", () => {
+    const bar = sources["./SelectionBar.svelte"]!;
+    const list = sources["./TrackList.svelte"]!;
+    expect(bar).toContain("lib/track-actions");
+    expect(list).toContain("<SelectionBar");
+    expect(list).toContain("lib/track-actions");
+    expect(PRIMARY_ACTIONS.every(id => TRACK_ACTIONS.some(action => action.id === id))).toBe(true);
+    expect([...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS].sort()).toEqual(TRACK_ACTIONS.map(action => action.id).sort());
+    expect(TRACK_ACTIONS.slice(0, 6).map(action => action.label)).toEqual(["Play", "Play next", "Add to queue", "Add to playlist…", "Like", "Download…"]);
+    // No list keeps its own ad-hoc selection buttons.
+    for (const [file, text] of Object.entries(sources).filter(([name]) => !["./SelectionBar.svelte", "./SearchPanel.svelte"].includes(name))) {
+      expect(text, file).not.toMatch(/>Queue selected<\/button>|>Add selected to playlist<\/button>/);
+    }
+  });
+  it("selects a Shift+click range from the anchor, toggles with Ctrl and does not select text", async () => {
+    const rows = Array.from({ length: 8 }, (_, i) => ({ ...tracks[0]!, id: `r-${i}`, providerId: `r-${i}`, title: `Row ${i}` }));
+    const target = render({ tracks: rows, presentation: "playlist", onPlay: vi.fn(), onAddSelectedToPlaylist: vi.fn(), selectionContext: "range-test" });
+    await tick();
+    target.querySelector<HTMLButtonElement>(".start-selection")!.click(); await tick();
+    const boxes = () => [...target.querySelectorAll<HTMLInputElement>("input.select-track")];
+    const checked = () => boxes().flatMap((box, i) => box.checked ? [i] : []);
+    const click = (el: Element, init: MouseEventInit = {}) => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init })); return tick(); };
+    await click(boxes()[1]!); await click(boxes()[5]!, { shiftKey: true });
+    expect(checked()).toEqual([1, 2, 3, 4, 5]);
+    // Ctrl toggles one row without touching the others.
+    await click(boxes()[3]!, { ctrlKey: true });
+    expect(checked()).toEqual([1, 2, 4, 5]);
+    // Shift on the row itself (not the checkbox) also ranges from the last anchor, and mousedown does not start a text selection.
+    const row = target.querySelectorAll("li")[7]!;
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true, shiftKey: true });
+    row.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    await click(row.querySelector(".track-title")!.parentElement!, { shiftKey: true });
+    expect(checked()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
   it("marks nothing unless the setting is on", async () => {
     radioMarking.on = false;
     const failed = { ...tracks[0], id: "radio_song:x", provider: "radio_song", provenance: { radioPlayback: { failed: true } } } as Track;
@@ -454,6 +531,27 @@ describe("TrackList", () => {
     expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([tracks[0]]);
   });
 
+  it("offers Share on Soulseek in the row menu and the selection toolbar only for library tracks when sharing is chosen", async () => {
+    const owned = { ...tracks[0]!, localAvailability: "available" };
+    const calls: Array<[string, unknown]> = [];
+    vi.spyOn(api, "call").mockImplementation((async (command: string, args?: unknown) => {
+      calls.push([command, args]);
+      if (command === "get_soulseek_share") return { mode: "chosen", chosen: [], enabled: true };
+      if (command === "set_soulseek_share") return { mode: "chosen", chosen: ["track-1"], enabled: true };
+      throw new Error(`Unexpected ${command}`);
+    }) as never);
+    const target = render({ tracks: [owned, tracks[1]!], onAddSelectedToPlaylist: vi.fn() });
+    target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await tick(); await tick();
+    const labels = () => [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].map(button => button.textContent?.trim());
+    expect(labels()).toContain("Share on Soulseek");
+    [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === "Share on Soulseek")!.click(); await tick(); await tick();
+    expect(calls).toContainEqual(["set_soulseek_share", { addTrackIds: ["track-1"] }]);
+    // A track the library has no file for is never offered.
+    const rows = target.querySelectorAll<HTMLButtonElement>(".more-trigger");
+    rows[1]!.click(); await tick(); await tick();
+    expect(labels().join(" ")).not.toContain("Soulseek");
+  });
+
   it("passes the exact row track to the canonical contextual source action and handles failures safely", async () => {
     const opener = vi.fn().mockResolvedValue(undefined);
     const target = document.createElement("div"); document.body.append(target);
@@ -641,7 +739,7 @@ describe("TrackList", () => {
     target.querySelector<HTMLButtonElement>(".start-selection")!.click(); await tick();
     target.querySelectorAll<HTMLInputElement>('[aria-label="Select Song Title for playlist"]')[1]!.click();
     await tick();
-    expect(target.textContent).toContain("1 tracks selected");
+    expect(target.textContent).toContain("1 selected");
     target.querySelector<HTMLButtonElement>(".add-selected")!.click();
     expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([second]);
     target.querySelectorAll<HTMLInputElement>('[aria-label="Select Song Title for playlist"]')[0]!.click();
@@ -671,14 +769,14 @@ describe("TrackList", () => {
     expect(queued[0]!.id).toBe(queued[1]!.id);
     expect(queued[0]!.provenance).toEqual({ occurrence: "source-0" });
     expect(queued[1]!.provenance).toEqual({ occurrence: "source-1" });
-    expect(target.textContent).toContain("30 tracks selected");
+    expect(target.textContent).toContain("30 selected");
   });
 
   it("disables Queue selected with no selected occurrences", async () => {
     const onQueueSelected = vi.fn<(items: Track[]) => void>();
     const target = render({ tracks: [tracks[0]!], onAddSelectedToPlaylist: vi.fn(), onQueueSelected });
     target.querySelector<HTMLButtonElement>(".start-selection")!.click(); await tick();
-    expect(target.querySelector<HTMLButtonElement>(".queue-selected")?.disabled).toBe(true);
+    expect(target.querySelector(".queue-selected")).toBeNull();
     expect(onQueueSelected).not.toHaveBeenCalled();
   });
 
@@ -733,7 +831,7 @@ describe("TrackList", () => {
     target.querySelector<HTMLButtonElement>(".start-selection")!.click(); await tick();
     target.querySelectorAll<HTMLInputElement>('[aria-label="Select Song Title for playlist"]')[0]!.click();
     await tick();
-    target.querySelector<HTMLButtonElement>(".invert-selection")!.click(); await tick();
+    target.querySelector<HTMLButtonElement>(".action-more")!.click(); await tick(); target.querySelector<HTMLButtonElement>(".invert-selection")!.click(); await tick();
     expect([...target.querySelectorAll<HTMLInputElement>('[aria-label="Select Song Title for playlist"]')].map(input => input.checked)).toEqual([false, true]);
     expect([...target.querySelectorAll<HTMLLIElement>("li[data-track-index]")].map(row => row.classList.contains("selected"))).toEqual([false, true]);
     target.querySelector<HTMLButtonElement>(".cancel-selection")!.click(); await tick();
@@ -826,7 +924,7 @@ describe("TrackList", () => {
     target.querySelector<HTMLButtonElement>(".start-selection")!.click(); await tick();
     const firstCheckbox = target.querySelector<HTMLInputElement>('[aria-label="Select Song Title for playlist"]')!;
     firstCheckbox.checked = true; firstCheckbox.dispatchEvent(new Event("change", { bubbles: true })); await tick();
-    expect(target.textContent).toContain("1 tracks selected");
+    expect(target.textContent).toContain("1 selected");
     props.tracks = [second]; props.selectionContext = "playlist:second";
     for (let index = 0; index < 8; index++) await Promise.resolve(); await tick();
     expect(target.querySelector<HTMLInputElement>('[aria-label="Select Other Song for playlist"]')).toBeNull();

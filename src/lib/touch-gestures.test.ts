@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./touch-gestures";
+import { SWIPE_START, dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./touch-gestures";
 
 function pointer(type: string, target: Element, x: number, y: number, pointerType = "touch") {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
@@ -16,12 +16,40 @@ describe("touchGestures", () => {
     const right = vi.fn(), left = vi.fn();
     touchGestures(node, { onSwipeRight: right, onSwipeLeft: left });
     pointer("pointerdown", node, 100, 100); pointer("pointermove", node, 150, 102);
-    expect(node.style.getPropertyValue("--swipe-x")).toBe("50px");
+    expect(node.style.getPropertyValue("--swipe-x")).toBe("26px");
     pointer("pointermove", node, 200, 104); pointer("pointerup", node, 200, 104);
     expect(right).toHaveBeenCalledTimes(1);
     expect(node.style.getPropertyValue("--swipe-x")).toBe("");
     pointer("pointerdown", node, 200, 100); pointer("pointermove", node, 120, 100); pointer("pointerup", node, 120, 100);
     expect(left).toHaveBeenCalledTimes(1);
+  });
+
+  it("a tap with finger drift does not slide the row and still counts as a tap", () => {
+    const node = document.createElement("li"); document.body.append(node);
+    const right = vi.fn(), tap = vi.fn();
+    node.addEventListener("click", tap);
+    touchGestures(node, { onSwipeRight: right, onSwipeLeft: vi.fn(), onLongPress: vi.fn() });
+    for (const drift of [8, 14, 20, SWIPE_START - 1]) {
+      pointer("pointerdown", node, 100, 100);
+      pointer("pointermove", node, 100 + drift, 101);
+      expect(node.style.getPropertyValue("--swipe-x")).toBe("");
+      expect(node.dataset.swipe).toBeUndefined();
+      pointer("pointerup", node, 100 + drift, 101);
+      node.click();
+    }
+    expect(tap).toHaveBeenCalledTimes(4);
+    expect(right).not.toHaveBeenCalled();
+  });
+
+  it("a deliberate swipe starts from zero, with no jump when it leaves the dead zone", () => {
+    const node = document.createElement("li"); document.body.append(node);
+    touchGestures(node, { onSwipeRight: vi.fn() });
+    pointer("pointerdown", node, 100, 100);
+    pointer("pointermove", node, 100 + SWIPE_START, 100);
+    expect(node.style.getPropertyValue("--swipe-x")).toBe("0px");
+    pointer("pointermove", node, 100 + SWIPE_START + 10, 100);
+    expect(node.style.getPropertyValue("--swipe-x")).toBe("10px");
+    expect(node.dataset.swipe).toBe("right");
   });
 
   it("ignores short swipes, vertical scrolls and mouse input", () => {

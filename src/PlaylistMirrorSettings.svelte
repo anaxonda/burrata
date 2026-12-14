@@ -1,4 +1,5 @@
 <script lang="ts">
+import { compareTrackText } from "./lib/track-sort";
   import { modalDialog } from "./lib/modal-dialog";
   import { untrack } from "svelte";
   import type { Collection, PlaylistMirrorOptions, PlaylistMirrorOptionsView } from "./lib/types";
@@ -25,7 +26,7 @@
   const choices = $derived.by(() => {
     const byId = new Map<string, Collection>();
     for (const collection of [...collections, ...specialCollections]) byId.set(collection.id, collection);
-    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return [...byId.values()].sort((a, b) => compareTrackText(a.name, b.name));
   });
   let selectedCollectionId = $state(untrack(() => initialCollectionId ?? choices[0]?.id ?? ""));
   let loaded = $state<PlaylistMirrorOptionsView | null>(null);

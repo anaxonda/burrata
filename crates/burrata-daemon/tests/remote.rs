@@ -24,6 +24,8 @@ async fn net(remote_manage: bool) -> Net {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.remote_manage = remote_manage;
     let daemon = start(config).await.unwrap();
     // The user's own manage switch is a separate, local gate.
@@ -198,7 +200,9 @@ async fn the_network_listener_is_https_only_and_pinned() {
         .send()
         .await
         .unwrap();
-    assert_eq!(local.status(), 401);
+    // A paired device's bearer also works on the loopback listener (the browser companion on the
+    // same phone uses it); its tier still limits what it may call.
+    assert_eq!(local.status(), 200);
     let local_ok = reqwest::Client::new()
         .get(format!("http://{}/v1/tools", net.daemon.addr))
         .bearer_auth(&net.daemon.tokens.full)

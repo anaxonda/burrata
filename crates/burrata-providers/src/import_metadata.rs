@@ -55,7 +55,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
                 }
             }
             "albumArtist" | "location" | "musicbrainzId" | "channelName" | "videoTitle"
-            | "availability" => {
+            | "availability" | "soundcloudTrackId" => {
                 if value.as_str().is_none_or(|s| s.len() > 2000) {
                     return Err("Invalid import text".into());
                 }

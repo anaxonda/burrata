@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import TrackMenu from "./TrackMenu.svelte";
 import { SOURCE_OPENER } from "./lib/source-opening";
+import { TRACK_BOOKMARKS } from "./lib/track-bookmark-context";
 import type { Track } from "./lib/types";
 import { webDevice } from "./lib/web-device.svelte";
 
@@ -282,4 +283,54 @@ it("offers available standalone actions without inventing callbacks and navigate
   artist.click(); await tick();
   expect(onArtist).toHaveBeenCalledOnce();
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+describe("TrackMenu bookmarks entry", () => {
+  function openWith(count: number, open = vi.fn()) {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const instance = mount(TrackMenu, { target: document.body, props: { track, onClose: vi.fn(), onDetails: vi.fn() } as never, context: new Map([[TRACK_BOOKMARKS, { count: async () => count, open }]]) });
+    destroy = () => unmount(instance);
+    return open;
+  }
+  const entry = () => [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(b => b.textContent?.includes("Bookmarks ("));
+  it("lists the track's bookmarks from the menu only when it has some", async () => {
+    const open = openWith(2);
+    await tick(); await Promise.resolve(); await tick();
+    expect(entry()?.textContent).toContain("Bookmarks (2)");
+    entry()!.click();
+    expect(open).toHaveBeenCalledWith(track);
+  });
+  it("hides the entry for a track without bookmarks", async () => {
+    openWith(0);
+    await tick(); await Promise.resolve(); await tick();
+    expect(entry()).toBeUndefined();
+  });
+});
+
+describe("TrackMenu Share on Soulseek", () => {
+  const labels = () => [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].map(button => button.textContent?.trim());
+  function open(props: Record<string, unknown>) {
+    globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value: function (this: HTMLDialogElement) { this.setAttribute("open", ""); } });
+    const instance = mount(TrackMenu, { target: document.body, props: { onClose: vi.fn(), track, ...props } as never });
+    destroy = () => unmount(instance);
+  }
+
+  it("shows the share action when offered, runs it, and hides it for groups and queue-only menus", async () => {
+    const onShare = vi.fn();
+    open({ onShare, shareLabel: "Stop sharing on Soulseek" });
+    await tick();
+    expect(labels()).toContain("Stop sharing on Soulseek");
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(b => b.textContent?.includes("Stop sharing"))!.click();
+    expect(onShare).toHaveBeenCalledTimes(1);
+    destroy?.(); document.body.innerHTML = "";
+    open({ onShare, queueOnly: true });
+    await tick();
+    expect(labels().join(" ")).not.toContain("Soulseek");
+    destroy?.(); document.body.innerHTML = "";
+    open({});
+    await tick();
+    expect(labels().join(" ")).not.toContain("Soulseek");
+  });
 });

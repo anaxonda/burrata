@@ -26,6 +26,8 @@ async fn net() -> Net {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     let daemon = start(config).await.unwrap();
     let cert = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
     let client = reqwest::Client::builder()

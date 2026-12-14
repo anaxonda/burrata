@@ -700,3 +700,166 @@ async fn unchecking_code_free_guest_access_closes_it() {
     host.stop().await;
     source.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_embedded_app_invite_never_redeems_on_the_network_listener() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let host = share(&source, share_dir.path()).await.unwrap();
+    let http = client(share_dir.path());
+    // Only the shell process can issue this role; the invitation tool refuses it by name.
+    let (code, _) =
+        host.web()
+            .invites
+            .issue(Role::Embedded, std::time::Duration::from_secs(60), false);
+    let refused = http
+        .post(format!("{}/v1/web/pair", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"code": code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        refused.status(),
+        403,
+        "the TLS door must not mint the on-device session"
+    );
+    assert!(refused.headers().get("set-cookie").is_none());
+    let tool = call(
+        &http,
+        &host,
+        &owner_token(&host, &http).await,
+        "create_share_invite",
+        json!({"role": "embedded"}),
+    )
+    .await;
+    assert!(
+        tool.to_string().contains("role must be owner or guest"),
+        "{tool}"
+    );
+    host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_browser_session_gets_the_two_step_while_bearer_tokens_keep_the_refusal() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let mut managed = config(share_dir.path());
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let http = client(share_dir.path());
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Owner,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let paired = http
+        .post(format!("{}/v1/web/pair", base(&host)))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"code": invite["code"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paired.status(), 200);
+    let cookie = paired
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let browser_call = |body: Value| {
+        let http = http.clone();
+        let url = format!("{}/v1/call", base(&host));
+        let cookie = cookie.clone();
+        let origin = base(&host);
+        async move {
+            http.post(url)
+                .header("cookie", cookie)
+                .header("x-burrata-request", "1")
+                .header("origin", origin)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let arguments = json!({"id": "00000000-0000-0000-0000-000000000000"});
+    let plain =
+        browser_call(json!({"name": "delete_track_bookmark", "arguments": arguments})).await;
+    assert!(
+        plain.to_string().contains("CONFIRMATION_REQUIRED"),
+        "an owner's browser session must be offered the two-step, not refused: {plain}"
+    );
+    let preview = browser_call(
+        json!({"name": "delete_track_bookmark", "arguments": arguments, "dryRun": true}),
+    )
+    .await;
+    // The preview itself runs the tool's dry run (this test host has manage disabled in the service); it must not be refused by policy.
+    let text = preview.to_string();
+    assert!(
+        !text.contains("TOKEN_SCOPE_DENIED") && !text.contains("REMOTE_FORBIDDEN"),
+        "the preview must pass the policy gate: {text}"
+    );
+    // A bearer manage token is unchanged: still the plain refusal.
+    let token = owner_token(&host, &http).await;
+    let refused = call(&http, &host, &token, "delete_track_bookmark", arguments).await;
+    assert!(
+        refused
+            .to_string()
+            .contains("remote deletions need an admin token"),
+        "{refused}"
+    );
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_embedded_server_answers_visibility_like_a_headless_one() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = host_services(source_dir.path()).await;
+    let mut options = config(share_dir.path());
+    options.visible = Some(burrata_daemon::visibility::VisibleOn {
+        tailscale: false,
+        local_network: true,
+    });
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), options)
+        .await
+        .unwrap();
+    let status = host
+        .visibility_status(
+            Some(burrata_daemon::visibility::VisibleOn {
+                tailscale: false,
+                local_network: true,
+            }),
+            true,
+        )
+        .await;
+    assert_eq!(status["visibleOn"]["localNetwork"], true);
+    assert_eq!(status["visibleOn"]["tailscale"], false);
+    assert_eq!(status["running"]["tailscale"], false);
+    assert!(status["running"]["listening"]
+        .as_array()
+        .is_some_and(|l| !l.is_empty()));
+    // The same shape a headless server returns.
+    for key in ["guestHttp", "available", "canRestart", "port"] {
+        assert!(status.get(key).is_some(), "{key}");
+    }
+    host.stop().await;
+    source.shutdown().await;
+}

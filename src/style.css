@@ -32,6 +32,9 @@ select,
 textarea {
   font: inherit;
 }
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+select,
+textarea { border-radius: var(--button-radius, 8px); }
 button,
 input,
 select,
@@ -49,7 +52,8 @@ button {
   background: var(--button-fill, var(--raised));
   border: 1px solid var(--button-edge, var(--line));
   border-radius: var(--button-radius, 8px);
-  padding: 7px 12px;
+  padding: 0 12px;
+  box-sizing: border-box;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.25;
@@ -108,10 +112,14 @@ textarea:focus-visible {
 #main-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .app-shell {
-  --button-min-height: 34px;
+  /* Button design tokens: one shape at every width. The phone layout changes only the height (and,
+     through hit-area padding, the touch target), never the radius, fill or type. */
+  --btn-height: 32px;
+  --button-min-height: var(--btn-height);
   --button-radius: 8px;
+  --button-round: 999px;
   --button-fill: color-mix(in srgb, var(--raised) 88%, var(--text));
-  --button-edge: color-mix(in srgb, var(--line) 75%, var(--muted));
+  --button-edge: transparent;
   --button-hover: color-mix(in srgb, var(--raised) 82%, var(--accent));
   --button-down: color-mix(in srgb, var(--surface) 90%, var(--accent));
   --panel: var(--surface);
@@ -340,12 +348,18 @@ h3 {
 /* Whatever state a .primary button is in, its label stays readable on the accent fill. */
 .primary,
 .primary:is(:hover, :focus, :focus-visible, :active, [aria-pressed="true"], [aria-current]) { color: var(--accent-ink); }
-.secondary {
-  background: transparent;
-  color: var(--text);
-}
-.secondary:hover:not(:disabled) { background: var(--raised); }
+/* Variants: primary (above), secondary (the default button), ghost, icon, chip. */
+.secondary { background: var(--button-fill); color: var(--text); border-color: transparent; }
+.secondary:hover:not(:disabled) { background: var(--button-hover); }
 .secondary:active:not(:disabled) { background: var(--button-down); }
+.ghost, .quiet { background: transparent; color: var(--text); border-color: transparent; }
+.ghost:hover:not(:disabled), .quiet:hover:not(:disabled) { background: var(--raised); }
+.ghost:active:not(:disabled), .quiet:active:not(:disabled) { background: var(--button-down); }
+.icon-button { display: inline-grid; place-items: center; width: var(--btn-height); min-width: var(--btn-height); padding: 0; background: transparent; border-color: transparent; border-radius: var(--button-round); }
+.icon-button:hover:not(:disabled) { background: var(--raised); }
+.icon-button:active:not(:disabled) { background: var(--button-down); }
+.chip { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: var(--button-round); }
+.chip:is([aria-pressed="true"], [aria-current], .active) { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 .danger {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));

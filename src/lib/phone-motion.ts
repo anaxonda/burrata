@@ -1,12 +1,12 @@
 /**
  * Phone-layout motion. Everything here animates transform and opacity only (GPU compositing, no relayout),
- * between 120 and 250 ms, and does nothing at all when the user prefers reduced motion.
+ * at most 150 ms, and does nothing at all when the user prefers reduced motion.
  *
  * Page changes animate the page container (`main`) once; the virtualized track list inside is never animated
  * on its own, so long lists do not re-layout while a page slides.
  */
-export const MOTION_MS = 220;
-export const FADE_MS = 140;
+export const MOTION_MS = 150;
+export const FADE_MS = 100;
 export const EASING = "cubic-bezier(0.2, 0, 0, 1)";
 
 export function prefersReducedMotion(): boolean {

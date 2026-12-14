@@ -18,6 +18,7 @@
  * `null` arguments are dropped before sending (a Tauri `Option` and an absent
  * JSON property mean the same).
  */
+import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { PARITY_COMMAND_TOOLS, PARITY_EMPTY_RESULTS, PARITY_LOCAL_COMMANDS } from "./http-commands-parity";
 
 export interface ToolMapping {
@@ -77,6 +78,8 @@ export const EXACT_TOOLS = [
   "import_saf_library_folder",
   "remove_saf_library_folder",
   "get_device_sync_status",
+  "get_device_name",
+  "set_device_name",
   "start_device_sync",
   "stop_device_sync",
   "get_playback_snapshot",
@@ -160,7 +163,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
     args: (a) => ({ ...a, release: pick(a.release, RELEASE_KEYS) }),
     result: field("tracks"),
   },
-  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat and caps at 200; the history page filters downloaded rows itself, so availability is not sent on the web.
+  // The UI nests the filters under `options`, asks for 200 rows and an availability filter; the tool is flat and caps at 1000; the history page filters downloaded rows itself, so availability is not sent on the web.
   search_playback_history: {
     tool: "search_playback_history",
     shape: "adapted",
@@ -168,7 +171,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
       const options = { ...((a.options ?? {}) as Record<string, unknown>) };
       // The web filters downloaded rows on the client.
       delete options.availability;
-      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 200);
+      if (typeof options.limit === "number") options.limit = Math.min(options.limit, 1000);
       return options;
     },
   },
@@ -225,7 +228,8 @@ export function toolFor(command: string): ToolMapping | undefined {
 }
 
 export function supportsOnWeb(command: string): boolean {
-  return toolFor(command) !== undefined || WEB_LOCAL_COMMANDS.includes(command) || Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command);
+  // A shared tool with no desktop command of its own is the tool of that name on the web too.
+  return toolFor(command) !== undefined || SHARED_ONLY_TOOLS.has(command) || WEB_LOCAL_COMMANDS.includes(command) || Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command);
 }
 
 /** Core-subset commands that still lack a registry tool. */

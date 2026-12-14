@@ -49,6 +49,12 @@ const listingRef = (track: unknown): Args => ({ trackId: idOf(track), track: pic
 /** The tool's page size limit (`MAX_PAGE`). */
 const MAX_PAGE = 100;
 
+function playingSource(a: Record<string, unknown>): { generation?: number; seekSerial?: number } {
+  return Number.isInteger(a.generation) && Number.isInteger(a.seekSerial)
+    ? { generation: a.generation as number, seekSerial: a.seekSerial as number }
+    : {};
+}
+
 /** The lyrics tools take the shown track as `visibleTrack`; the app's extra fields (file path, detection claim) are not sent. */
 const VISIBLE_TRACK_KEYS = ["provider", "trackId", "trackName", "artistName", "albumName", "durationSeconds", "playbackRange", "radio"] as const;
 const visibleTrack = (a: Args): Args => ({ visibleTrack: a.visibleTrack ? pickKeys(a.visibleTrack, VISIBLE_TRACK_KEYS) : undefined });
@@ -137,6 +143,10 @@ export const PARITY_EXACT_TOOLS = [
   "get_library_track_membership",
   "get_loudness_analysis_status",
   "get_managed_provider_session_status",
+  "start_managed_provider_login",
+  "confirm_managed_provider_account",
+  "start_managed_provider_background",
+  "stop_managed_provider_session",
   "get_managed_slskd_download_settings",
   "get_playback_diagnostics_status",
   "get_playlist_enrichment_status",
@@ -154,8 +164,6 @@ export const PARITY_EXACT_TOOLS = [
   "list_radio_playlist_targets",
   "list_track_files",
   "locate_missing_track_file",
-  "preview_orphaned_retag_temps",
-  "remove_orphaned_retag_temps",
   "notes_album_summaries",
   "place_imported_playlist_items",
   "preview_collection_import",
@@ -246,6 +254,7 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   get_playback_waveform: exact("get_playback_waveform"),
   apply_selected_asset_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "asset", jobId: a.jobId, id: a.assetId, ...applySelection(a.selection) })),
   apply_selected_stream_analysis: adapted("apply_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId, id: a.trackId, ...applySelection(a.selection) })),
+  record_playback: exact("record_playback"),
   record_radio_song_playback: exact("record_radio_song_playback"),
   resolve_radio_song: adapted("resolve_radio_song", (a) => listingRef(a.track)),
 
@@ -326,8 +335,10 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   get_local_waveform_analysis: adapted("get_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), (r) => ((r as { cached?: boolean } | null)?.cached === false ? null : r)),
   get_local_waveform_analysis_status: adapted("get_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
   cancel_local_waveform_analysis: adapted("cancel_waveform_analysis", (a) => pickKeys(a, ["jobId"])),
-  get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId })),
-  set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled })),
+  // The playing source's generation and seek serial name the audio the host engine plays: without them the host
+  // keys the setting by the saved track while detection keys by that audio, and detection stays "turned off".
+  get_playing_track_detections: adapted("get_track_detections", (a) => ({ trackId: a.trackId, ...playingSource(a) })),
+  set_playing_track_detection_enabled: adapted("set_track_detection_enabled", (a) => ({ trackId: a.trackId, enabled: a.enabled, ...playingSource(a) })),
   start_selected_stream_analysis: adapted("start_selected_analysis", (a) => ({ kind: "stream", ids: a.trackIds, fields: [...((a.fields as Iterable<string>) ?? [])] })),
   get_selected_stream_analysis: adapted("get_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
   cancel_selected_stream_analysis: adapted("cancel_selected_analysis", (a) => ({ kind: "stream", jobId: a.jobId })),
@@ -429,10 +440,6 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "watches the machine running Burrata (browser companion, playlist folder watcher); the UI asks only when supported": [
     "get_browser_status", "playlist_watcher_running",
-  ],
-  "opens a provider sign-in window on the machine running Burrata": [
-    "confirm_managed_provider_account", "start_managed_provider_background", "start_managed_provider_login",
-    "stop_managed_provider_session",
   ],
   "called through partyTool(), which reaches the tools directly on the web": [
     "get_party", "party_block_guest", "party_end", "party_start", "set_party_settings",

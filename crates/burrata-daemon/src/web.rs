@@ -151,6 +151,9 @@ pub enum Role {
     Guest,
     /// A party-mode guest (item 73c): a guest that may use the party tools.
     Party,
+    /// The Android shell's own WebView. Only the shell process can issue this invite (the invitation route takes
+    /// "owner" or "guest"), and it redeems only on the plain loopback listener. See [`crate::tokens::EMBEDDED_PREFIX`].
+    Embedded,
 }
 
 impl Role {
@@ -158,6 +161,7 @@ impl Role {
         match self {
             Role::Owner => "owner",
             Role::Guest => "guest",
+            Role::Embedded => "owner",
             Role::Party => "party",
         }
     }
@@ -293,7 +297,7 @@ fn random_byte() -> u8 {
 /// 1 in 300 000 chance per code. Other codes keep the lettered alphabet.
 fn random_code(role: Role) -> String {
     match role {
-        Role::Owner => numeric_code_from_bytes(random_byte),
+        Role::Owner | Role::Embedded => numeric_code_from_bytes(random_byte),
         Role::Guest | Role::Party => code_from_bytes(random_byte),
     }
 }
@@ -589,6 +593,8 @@ pub struct Web {
     plain_url: std::sync::RwLock<Option<String>>,
     /// Why there is no plain-HTTP guest link although it was asked for.
     plain_note: std::sync::RwLock<Option<String>>,
+    /// Who is signed in to this machine's Tailscale account; set when same-account pairing is on.
+    tailnet: OnceLock<Arc<dyn crate::tailscale::TailnetIdentity>>,
     /// HMAC key for signed artwork URLs.
     url_key: Vec<u8>,
     /// Signed stream links (same key, its own context).
@@ -630,8 +636,14 @@ impl Web {
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
             plain_note: std::sync::RwLock::new(None),
+            tailnet: OnceLock::new(),
             url_key,
         })
+    }
+
+    /// Turn on pairing without a code for devices of the same Tailscale account.
+    pub fn set_tailnet_identity(&self, identity: Arc<dyn crate::tailscale::TailnetIdentity>) {
+        let _ = self.tailnet.set(identity);
     }
 
     /// Serve the UI from embedded assets (call before building the router).
@@ -664,10 +676,8 @@ impl Web {
                 fingerprint,
             })
         };
-        match burrata_remote::discover::Responder::spawn(
-            burrata_remote::discover::default_bind(),
-            offer,
-        ) {
+        let bind = burrata_remote::discover::configured_bind()?;
+        match burrata_remote::discover::Responder::spawn(bind, offer) {
             Ok(responder) => Some(responder),
             Err(error) => {
                 eprintln!("burrata: {error}");
@@ -863,14 +873,29 @@ impl Web {
         label: &str,
         tier: Tier,
     ) -> Result<(Device, String), String> {
-        let suffix = &Uuid::new_v4().simple().to_string()[..6];
-        let (info, token) = self.devices.create(&owner_name(label, suffix), tier)?;
+        self.mint_native_device_as(label, tier, crate::device_access::DeviceType::App)
+    }
+
+    /// Like [`Web::mint_native_device_at`], recording what kind of device paired (the app, or a
+    /// server acting as a hub). The kind comes from the pairing path, never a user agent.
+    pub fn mint_native_device_as(
+        &self,
+        label: &str,
+        tier: Tier,
+        kind: crate::device_access::DeviceType,
+    ) -> Result<(Device, String), String> {
+        let (info, token) = self
+            .devices
+            .create(&owner_name(&self.devices, label), tier)?;
+        self.devices.set_device_type(&info.id, kind)?;
         Ok((
             Device {
                 id: info.id,
                 name: info.name,
                 tier: info.tier,
                 sync_allowed: info.sync_allowed,
+                device_type: kind,
+                permissions: None,
             },
             token,
         ))
@@ -890,20 +915,41 @@ impl Web {
     ) -> Result<(Device, String, u64), String> {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         match role {
-            Role::Owner => {
+            Role::Embedded => {
                 let expires =
                     Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
-                let (info, token) = self.devices.create_expiring(
-                    &owner_name(label, suffix),
-                    tier,
-                    Some(expires),
-                )?;
+                let (info, token) = self.devices.create_embedded(suffix, tier, Some(expires))?;
                 Ok((
                     Device {
                         id: info.id,
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: info.device_type,
+                        permissions: None,
+                    },
+                    token,
+                    OWNER_SESSION.as_secs(),
+                ))
+            }
+            Role::Owner => {
+                let expires =
+                    Utc::now() + chrono::Duration::seconds(OWNER_SESSION.as_secs() as i64);
+                let (info, token) = self.devices.create_expiring(
+                    &owner_name(&self.devices, label),
+                    tier,
+                    Some(expires),
+                )?;
+                self.devices
+                    .set_device_type(&info.id, crate::device_access::DeviceType::Browser)?;
+                Ok((
+                    Device {
+                        id: info.id,
+                        name: info.name,
+                        tier: info.tier,
+                        sync_allowed: info.sync_allowed,
+                        device_type: crate::device_access::DeviceType::Browser,
+                        permissions: None,
                     },
                     token,
                     OWNER_SESSION.as_secs(),
@@ -951,6 +997,8 @@ impl Web {
                         name: info.name,
                         tier: info.tier,
                         sync_allowed: info.sync_allowed,
+                        device_type: crate::device_access::DeviceType::Browser,
+                        permissions: None,
                     },
                     token,
                     max_age,
@@ -986,14 +1034,25 @@ fn guest_lifetime(duration: crate::guest_access::GuestDuration) -> (Option<DateT
     )
 }
 
-fn owner_name(label: &str, suffix: &str) -> String {
+/// A browser's name in the device list: the label it sent ("Firefox on Android"), with " (2)",
+/// " (3)" only when another device already has that name. Without a label, "Browser".
+fn owner_name(devices: &TokenStore, label: &str) -> String {
     let label: String = label.chars().filter(|c| !c.is_control()).take(32).collect();
-    let label = label.trim();
-    if label.is_empty() {
-        format!("Browser {suffix}")
-    } else {
-        format!("{label} {suffix}")
+    let base = match label.trim() {
+        "" => "Browser",
+        text => text,
+    };
+    let taken: Vec<String> = devices
+        .list()
+        .map(|all| all.into_iter().map(|d| d.name.to_lowercase()).collect())
+        .unwrap_or_default();
+    let mut name = base.to_owned();
+    let mut n = 2;
+    while taken.contains(&name.to_lowercase()) {
+        name = format!("{base} ({n})");
+        n += 1;
     }
+    name
 }
 
 pub fn role_of(device: &Device) -> Role {
@@ -1100,6 +1159,60 @@ struct WebState {
     /// The two loopback discovery tokens, on the loopback listener only.
     loopback: Option<Arc<Tokens>>,
     secure: bool,
+}
+
+/// Latency tuning for an accepted socket: small responses (a 500-byte page, a
+/// JSON answer) must not wait for a delayed ACK behind Nagle's algorithm.
+pub(crate) fn tune_socket(tcp: &tokio::net::TcpStream) {
+    let _ = tcp.set_nodelay(true);
+}
+
+/// gzip/br for JSON and text; never audio, images or event streams.
+pub(crate) fn compressed(app: Router) -> Router {
+    use tower_http::compression::{
+        predicate::{DefaultPredicate, NotForContentType, Predicate},
+        CompressionLayer,
+    };
+    // HTTP/2 carries the host as `:authority`, with no Host header; every host
+    // and origin check reads Host, so synthesize it before they run.
+    let app = app.layer(axum::middleware::from_fn(
+        |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+            if !req.headers().contains_key(header::HOST) {
+                if let Some(value) = req
+                    .uri()
+                    .authority()
+                    .and_then(|a| HeaderValue::from_str(a.as_str()).ok())
+                {
+                    req.headers_mut().insert(header::HOST, value);
+                }
+            }
+            next.run(req).await
+        },
+    ));
+    app.layer(
+        CompressionLayer::new().compress_when(
+            DefaultPredicate::new()
+                .and(NotForContentType::const_new("audio/"))
+                .and(NotForContentType::const_new("video/"))
+                .and(NotForContentType::const_new("application/octet-stream")),
+        ),
+    )
+}
+
+/// Serve one TLS connection: HTTP/2 when the client negotiated `h2`,
+/// HTTP/1.1 (with WebSocket upgrades) otherwise.
+pub(crate) async fn serve_tls_connection<I>(io: I, app: Router)
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let builder =
+        hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+    let _ = builder
+        .serve_connection_with_upgrades(
+            hyper_util::rt::TokioIo::new(io),
+            hyper_util::service::TowerToHyperService::new(app),
+        )
+        .await;
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -1254,6 +1367,8 @@ async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response 
             "name": device.name,
             "tier": device.tier.as_str(),
             "remoteManage": state.web.remote_manage,
+            // The shell re-pairs an older session that predates the embedded role.
+            "embedded": device.is_embedded(),
         }),
     )
 }
@@ -1265,6 +1380,9 @@ struct PairBody {
     /// is open).
     #[serde(default)]
     guest: bool,
+    /// Join as an owner without a code, as a device of the same Tailscale account.
+    #[serde(default)]
+    tailnet: bool,
     /// Optional browser label shown in `token list`. For a party link this is
     /// the display name the guest chose.
     name: Option<String>,
@@ -1356,6 +1474,10 @@ async fn pair(
                 )
             }
         },
+        None if body.tailnet && !state.party_only => match tailnet_owner(&state, peer).await {
+            Ok(_) => Role::Owner,
+            Err(refusal) => return refusal,
+        },
         // "Ask guests for a code": the host's guest policy closes the code-free way in.
         None if body.guest
             && !state.party_only
@@ -1376,6 +1498,16 @@ async fn pair(
             )
         }
     };
+    // The embedded app's session is for the loopback plain listener only: never the TLS door, the party door or a LAN peer.
+    if role == Role::Embedded
+        && (state.secure || state.party_only || peer.is_some_and(|ip| !ip.is_loopback()))
+    {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "that code is only for the app on this device",
+        );
+    }
     let ((device, token, max_age), display) = if role == Role::Party {
         match party.join(
             generation.as_deref(),
@@ -1422,9 +1554,56 @@ async fn pair(
 struct DeviceBody {
     #[serde(default, rename = "downloadsOnly")]
     downloads_only: bool,
+    /// "app" (default) or "server": what is pairing. Never a browser: that is the web page's path.
+    #[serde(default, rename = "deviceType")]
+    device_type: Option<String>,
     code: Option<String>,
+    /// No code: the caller is a device of the same Tailscale account (checked with Tailscale).
+    #[serde(default)]
+    tailnet: bool,
     /// Label shown in `token list` (the app's name for itself).
     name: Option<String>,
+}
+
+/// Pairing with no code for a caller on the tailnet signed in to the same Tailscale account as
+/// this server: the server asks Tailscale who owns the caller's address. Never over plain HTTP,
+/// never from outside the tailnet, never for tagged or shared-in devices; every use is logged.
+async fn tailnet_owner(state: &WebState, peer: Option<IpAddr>) -> Result<String, Response> {
+    tailnet_check(
+        state.web.tailnet.get(),
+        state.secure,
+        state.party_only,
+        peer,
+    )
+    .await
+    .map_err(|(status, message)| error_response(status, "TAILNET_PAIRING", &message))
+}
+
+/// The whole rule, apart from the HTTP: a code-less pairing needs the feature on, HTTPS, a caller
+/// on the tailnet, and Tailscale saying the caller is the same user as this server.
+async fn tailnet_check(
+    identity: Option<&Arc<dyn crate::tailscale::TailnetIdentity>>,
+    secure: bool,
+    party_only: bool,
+    peer: Option<IpAddr>,
+) -> Result<String, (StatusCode, String)> {
+    let refuse = |message: &str| Err((StatusCode::FORBIDDEN, message.to_owned()));
+    let Some(identity) = identity else {
+        return refuse("pairing without a code is turned off on this server; use a pairing code");
+    };
+    if !secure || party_only {
+        return refuse("pairing without a code needs the HTTPS address");
+    }
+    let Some(ip) = peer.filter(|ip| crate::tailscale::is_tailnet_ip(*ip)) else {
+        return refuse("pairing without a code works only from a device on your Tailscale network");
+    };
+    match identity.same_user(ip).await {
+        Ok(login) => {
+            eprintln!("burrata: paired a device without a code: {ip} is signed in as {login}");
+            Ok(login)
+        }
+        Err(reason) => refuse(&reason),
+    }
 }
 
 /// Pairing for the Burrata apps: the same one-time owner code as the browser
@@ -1442,7 +1621,14 @@ async fn pair_device(
             "expected {\"code\": ...}",
         );
     };
-    let Some(code) = body.code.as_deref().filter(|code| !code.trim().is_empty()) else {
+    let code = body.code.as_deref().filter(|code| !code.trim().is_empty());
+    let via_tailnet = code.is_none() && body.tailnet;
+    if via_tailnet {
+        if let Err(refusal) = tailnet_owner(&state, peer).await {
+            return refusal;
+        }
+    }
+    let Some(code) = code.or(via_tailnet.then_some("")) else {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "INVALID_CODE",
@@ -1450,12 +1636,22 @@ async fn pair_device(
         );
     };
     let now = Instant::now();
-    match state
-        .web
-        .invites
-        .redeem_budget(Budget::Owner, peer, code, now, None)
-    {
+    match if via_tailnet {
+        Ok(Role::Owner)
+    } else {
+        state
+            .web
+            .invites
+            .redeem_budget(Budget::Owner, peer, code, now, None)
+    } {
         Ok(Role::Owner) => {}
+        Ok(Role::Embedded) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "FORBIDDEN",
+                "that code is only for the app on this device",
+            )
+        }
         Ok(Role::Guest | Role::Party) => {
             return error_response(
                 StatusCode::FORBIDDEN,
@@ -1474,14 +1670,27 @@ async fn pair_device(
             )
         }
     }
+    let kind = match body.device_type.as_deref() {
+        None | Some("app") => crate::device_access::DeviceType::App,
+        Some("server") => crate::device_access::DeviceType::Server,
+        Some(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "deviceType must be app or server",
+            )
+        }
+    };
     let (device, token) = match if body.downloads_only {
         state
             .web
-            .mint_native_device_at("Desktop downloads", Tier::Downloads)
+            .mint_native_device_as("Desktop downloads", Tier::Downloads, kind)
     } else {
-        state
-            .web
-            .mint_native_device(body.name.as_deref().unwrap_or("Burrata app"))
+        state.web.mint_native_device_as(
+            body.name.as_deref().unwrap_or("Burrata app"),
+            state.web.owner_tier(),
+            kind,
+        )
     } {
         Ok(minted) => minted,
         Err(message) => {
@@ -1571,7 +1780,7 @@ async fn create_invitation(
         }
     };
     let default_ttl = match role {
-        Role::Owner => DEFAULT_PAIR_TTL,
+        Role::Owner | Role::Embedded => DEFAULT_PAIR_TTL,
         Role::Guest | Role::Party => DEFAULT_GUEST_TTL,
     };
     let ttl = body
@@ -1734,6 +1943,12 @@ async fn sign_artwork(
 #[serde(rename_all = "camelCase")]
 struct StreamSignBody {
     track_id: String,
+    /// Also resolve the source now and answer what the browser would learn
+    /// from a `HEAD` (and warm the daemon's plan cache): one round trip.
+    #[serde(default)]
+    probe: bool,
+    #[serde(default)]
+    format: Option<String>,
 }
 
 /// Mint 1-hour signed stream and download links for one track, bound to the
@@ -1786,14 +2001,32 @@ async fn sign_stream(
     };
     let now = now_unix();
     let signer = state.web.signer();
-    json_response(
-        StatusCode::OK,
-        json!({
-            "url": signer.sign(&body.track_id, &device_id, false, now),
-            "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
-            "expiresInSeconds": crate::stream::SIGNED_TTL.as_secs(),
-        }),
-    )
+    let mut answer = json!({
+        "url": signer.sign(&body.track_id, &device_id, false, now),
+        "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
+        "expiresInSeconds": crate::stream::SIGNED_TTL.as_secs(),
+    });
+    if body.probe {
+        match crate::stream::probe(
+            state.remote.service(),
+            &body.track_id,
+            body.format.as_deref(),
+            false,
+        )
+        .await
+        {
+            Ok(info) => {
+                answer["info"] = json!({
+                    "transcoded": info.transcoded,
+                    "duration": info.duration,
+                    "mimeType": info.mime_type,
+                });
+            }
+            // The client falls back to a HEAD, which reports the same refusal.
+            Err(_) => {}
+        }
+    }
+    json_response(StatusCode::OK, answer)
 }
 
 /// Cached artwork by its source key: only files the artwork cache itself
@@ -2173,6 +2406,72 @@ pub fn advertised_urls(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn browsers_are_named_by_their_label_and_numbered_only_when_names_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = TokenStore::open(dir.path()).unwrap();
+        assert_eq!(
+            owner_name(&devices, "Firefox on Android"),
+            "Firefox on Android"
+        );
+        devices.create("Firefox on Android", Tier::Control).unwrap();
+        assert_eq!(
+            owner_name(&devices, "firefox on android"),
+            "firefox on android (2)"
+        );
+        assert_eq!(
+            owner_name(&devices, "Firefox on Android"),
+            "Firefox on Android (2)"
+        );
+        assert_eq!(owner_name(&devices, "  "), "Browser");
+    }
+
+    struct Fake(Result<String, String>);
+    #[async_trait::async_trait]
+    impl crate::tailscale::TailnetIdentity for Fake {
+        async fn same_user(&self, _: IpAddr) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn pairing_without_a_code_needs_https_the_tailnet_and_the_same_tailscale_user() {
+        let mine: Arc<dyn crate::tailscale::TailnetIdentity> =
+            Arc::new(Fake(Ok("me@x.com".into())));
+        let other: Arc<dyn crate::tailscale::TailnetIdentity> = Arc::new(Fake(Err(
+            "that device is signed in to another Tailscale account".into(),
+        )));
+        let tailnet: Option<IpAddr> = Some("100.74.67.100".parse().unwrap());
+        // The same user, over HTTPS, from the tailnet: accepted.
+        assert_eq!(
+            tailnet_check(Some(&mine), true, false, tailnet)
+                .await
+                .as_deref(),
+            Ok("me@x.com")
+        );
+        // Another Tailscale account: refused.
+        assert!(tailnet_check(Some(&other), true, false, tailnet)
+            .await
+            .is_err());
+        // Never from the local network, loopback or a public address, whatever Tailscale says.
+        for ip in ["192.168.1.20", "127.0.0.1", "8.8.8.8", "100.63.0.1"] {
+            let peer: Option<IpAddr> = Some(ip.parse().unwrap());
+            assert!(
+                tailnet_check(Some(&mine), true, false, peer).await.is_err(),
+                "{ip}"
+            );
+        }
+        assert!(tailnet_check(Some(&mine), true, false, None).await.is_err());
+        // Never over plain HTTP or the party guest door, and not when the feature is off.
+        assert!(tailnet_check(Some(&mine), false, false, tailnet)
+            .await
+            .is_err());
+        assert!(tailnet_check(Some(&mine), true, true, tailnet)
+            .await
+            .is_err());
+        assert!(tailnet_check(None, true, false, tailnet).await.is_err());
+    }
+
     use super::*;
 
     #[test]

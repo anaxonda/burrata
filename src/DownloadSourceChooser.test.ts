@@ -4,7 +4,7 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Candidate, LocalAsset } from "./lib/types";
 import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
-import { candidateSizeLabel, groupDownloadCandidates } from "./lib/download-source-chooser";
+import { bestCandidate, candidateBadges, candidateSizeLabel, filterBySources, groupDownloadCandidates, sourceChips, whyBest } from "./lib/download-source-chooser";
 
 const candidate = (id: string, provider: string, overrides: Partial<Candidate> = {}): Candidate => ({
   id, provider, url: `https://${provider}.example/${id}`, title: `${provider} ${id}`, formats: [], permission: "allowed",
@@ -136,5 +136,75 @@ describe("DownloadSourceChooser", () => {
     target.querySelector<HTMLButtonElement>(".file-actions .replace")?.click();
     expect(onReplace).toHaveBeenCalledWith("asset-1");
     expect(onPreferred).not.toHaveBeenCalled();
+  });
+});
+
+describe("unified download sheet", () => {
+  const lossless = [{ id: "f", codec: "flac", extension: "flac", lossless: true }];
+  const mixed = () => [
+    candidate("yt1", "youtube", { confidence: "medium", score: .6 }),
+    candidate("yt2", "youtube", { confidence: "low", score: .3 }),
+    candidate("sc1", "soundcloud", { confidence: "low", score: .2 }),
+    candidate("peer1", "slskd", { confidence: "high", score: .95, formats: lossless, source: { kind: "soulseek", username: "p", filename: "a.flac", size_bytes: 20_000_000 }, reasons: ["availability:free-upload-slot"] }),
+  ];
+  const mountSheet = async (props: Record<string, unknown>) => {
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(DownloadSourceChooser, { target, props: { onSelect: vi.fn(), ...props } });
+    destroy = () => unmount(instance);
+    await tick();
+    return target;
+  };
+
+  it("counts sources per provider and filters by one or several chips", async () => {
+    const items = mixed();
+    expect(sourceChips(items).map(chip => `${chip.label}:${chip.count}`)).toEqual(["Soulseek:1", "SoundCloud:1", "YouTube:2"]);
+    expect(filterBySources(items, ["youtube", "slskd"]).map(item => item.id).sort()).toEqual(["peer1", "yt1", "yt2"]);
+    expect(filterBySources(items, [])).toHaveLength(4);
+    const target = await mountSheet({ candidates: items });
+    const chip = (text: string) => [...target.querySelectorAll<HTMLButtonElement>(".chip")].find(button => button.textContent?.trim() === text)!;
+    expect(chip("All · 4")).toBeTruthy();
+    expect(chip("YouTube · 2")).toBeTruthy();
+    chip("YouTube · 2").click(); await tick();
+    chip("Soulseek · 1").click(); await tick();
+    expect(chip("YouTube · 2").getAttribute("aria-pressed")).toBe("true");
+    expect(target.textContent).toContain("3 sources");
+    expect(target.textContent).not.toContain("soundcloud sc1");
+    chip("All · 4").click(); await tick();
+    expect(target.textContent).toContain("4 sources");
+  });
+
+  it("pins the best candidate with a why line and folds every other provider", async () => {
+    const items = mixed();
+    expect(bestCandidate(items)?.id).toBe("peer1");
+    expect(whyBest(items[3]!)).toMatch(/High match · lossless listed · free upload slot/);
+    const target = await mountSheet({ candidates: items });
+    expect(target.querySelector(".best-pick")?.textContent).toContain("slskd peer1");
+    expect(target.querySelector(".best-pick .why")?.textContent).toContain("High match");
+    const toggles = [...target.querySelectorAll<HTMLButtonElement>(".section-toggle")];
+    const state = Object.fromEntries(toggles.map(toggle => [toggle.textContent?.trim().split(/\d/)[0]?.replace(/[▾▸]/g, "").trim(), toggle.getAttribute("aria-expanded")]));
+    expect(state).toMatchObject({ Soulseek: "true", YouTube: "false", SoundCloud: "false" });
+    // Folded sections show no rows; the pinned row is not repeated in its own section.
+    expect(target.querySelectorAll("button.candidate")).toHaveLength(1);
+    toggles.find(toggle => toggle.textContent?.includes("YouTube"))!.click(); await tick();
+    expect(target.querySelectorAll("button.candidate")).toHaveLength(3);
+  });
+
+  it("opens the section holding the selected source and pre-marks the best as selected by the parent", async () => {
+    const items = mixed();
+    const target = await mountSheet({ candidates: items, selected: items[1] });
+    expect(target.querySelector("button.candidate[aria-pressed='true']")?.textContent).toContain("youtube yt2");
+  });
+
+  it("filters on lossless, bitrate and size and replaces stacked text with badges", async () => {
+    const items = mixed();
+    const target = await mountSheet({ candidates: items });
+    const box = target.querySelector<HTMLInputElement>(".quick-filters input[type=checkbox]")!;
+    box.click(); await tick();
+    expect(target.textContent).toContain("1 source");
+    expect(target.querySelector(".badges")?.textContent).toMatch(/High match/);
+    expect(target.querySelector(".badges")?.textContent).toMatch(/Free slot/);
+    expect(target.textContent).not.toMatch(/Source available|Availability unknown/);
+    expect(candidateBadges(candidate("x", "youtube")).map(badge => badge.label)).toEqual(["Medium match"]);
+    expect(candidateBadges(candidate("x", "youtube", { permission: "restricted" })).map(badge => badge.label)).toContain("Restricted");
   });
 });

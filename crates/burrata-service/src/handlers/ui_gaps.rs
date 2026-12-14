@@ -67,6 +67,8 @@ pub(super) const NAMES: &[&str] = &[
 ];
 
 const MAX_ROWS: usize = 200;
+/// The rows a view's loaded prefix can hold (the library list asks for as many rows as it has loaded).
+const MAX_PREFIX_ROWS: usize = 50_000;
 
 fn failed(error: impl std::fmt::Display) -> CommandError {
     CommandError::failed(error.to_string())
@@ -111,12 +113,29 @@ pub(super) fn call<'a>(
     })
 }
 
-fn remote_service(
-    ctx: &ServiceCtx,
-) -> Result<Arc<burrata_providers::remote_playlists::RemotePlaylistService>, CommandError> {
-    ctx.remote_playlists
+fn keeper_session(ctx: &ServiceCtx) -> Result<Arc<dyn crate::ProviderSessionHost>, CommandError> {
+    ctx.provider_session
         .clone()
         .ok_or_else(|| CommandError::failed("Remote playlist service is unavailable"))
+}
+
+/// A provider card's account status read from the host's provider session status.
+fn keeper_account(status: &Value, provider: &str, error: Option<&str>) -> Value {
+    let key = if provider == "youtube" {
+        "youtubeAccountId"
+    } else {
+        "spotifyAccountId"
+    };
+    let account = status.get(key).and_then(Value::as_str);
+    json!({
+        "provider": provider,
+        "connected": account.is_some(),
+        "accountId": account,
+        "displayName": Value::Null,
+        "writeSyncEnabled": false,
+        "checkedAt": chrono::Utc::now().to_rfc3339(),
+        "error": if account.is_some() { None } else { error },
+    })
 }
 
 async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandError> {
@@ -537,7 +556,7 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
             let store = ctx.store.clone();
             let view = str_arg(&a, "view", 40)?;
             let collection = optional_str_arg(&a, "collectionId", 200)?;
-            let limit = usize_arg(&a, "limit", 50)?.unwrap_or(50).min(MAX_ROWS);
+            let limit = usize_arg(&a, "limit", MAX_PREFIX_ROWS)?.unwrap_or(50);
             let text = |k: &str| optional_str_arg(&a, k, 200);
             let (query, sort, direction, availability, provider, added) = (
                 text("query")?,
@@ -728,13 +747,26 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "connect_remote_playlist_provider" => {
             let provider = str_arg(&a, "provider", 32)?;
-            let service = remote_service(ctx)?;
+            let Some(service) = ctx.remote_playlists.clone() else {
+                // A host with a provider session and no playlist service: open its sign-in window.
+                let session = keeper_session(ctx)?;
+                session.start_login(&provider).map_err(failed)?;
+                return Ok(keeper_account(
+                    &session.status(),
+                    &provider,
+                    Some("Signing in…"),
+                ));
+            };
             let status = service.connect(&provider).await.map_err(failed)?;
             serde_json::to_value(status).map_err(failed)
         }
         "disconnect_remote_playlist_provider" => {
             let provider = str_arg(&a, "provider", 32)?;
-            let service = remote_service(ctx)?;
+            let Some(service) = ctx.remote_playlists.clone() else {
+                let session = keeper_session(ctx)?;
+                let status = session.sign_out(&provider).await.map_err(failed)?;
+                return Ok(keeper_account(&status, &provider, None));
+            };
             let status = service.disconnect(&provider).map_err(failed)?;
             serde_json::to_value(status).map_err(failed)
         }
@@ -792,10 +824,10 @@ async fn run(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, CommandErr
         }
         "remote_playlist_connection_status" => {
             let provider = str_arg(&a, "provider", 32)?;
-            let service = ctx
-                .remote_playlists
-                .clone()
-                .ok_or_else(|| CommandError::failed("Remote playlist service is unavailable"))?;
+            let Some(service) = ctx.remote_playlists.clone() else {
+                let session = keeper_session(ctx)?;
+                return Ok(keeper_account(&session.status(), &provider, None));
+            };
             let status = service.connection_status(&provider).await.map_err(failed)?;
             serde_json::to_value(status).map_err(failed)
         }

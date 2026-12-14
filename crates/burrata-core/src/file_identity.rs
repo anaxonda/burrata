@@ -8,6 +8,11 @@ use std::path::Path;
 /// SHA-256 of a file, lowercase hex.
 pub fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| e.to_string())?;
+    hash_reader(&mut file)
+}
+
+/// SHA-256 of everything a reader yields, lowercase hex.
+pub fn hash_reader(file: &mut impl Read) -> Result<String, String> {
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {

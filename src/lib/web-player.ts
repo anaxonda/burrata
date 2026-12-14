@@ -83,12 +83,16 @@ export async function installWebPlayer(
   };
   const backend = new WebPlaybackBackend({
     stationDetails: (stationId) => http.call("get_station_details", { stationId }),
-    signStream: (trackId) => http.signStream(trackId),
+    signStream: (trackId, probe) => http.signStream(trackId, probe),
     artworkUrl: (track: Track) => (track.artworkUrl ? http.signArtwork(track.artworkUrl) : null),
     preferAac: options.preferAac ?? wantsAac(),
     ...(options.createAudio ? { createAudio: options.createAudio } : {}),
     ...(options.fetch ? { fetch: options.fetch } : {}),
-    onPlayed: (track) => { if (options.guest) guestStore.recordPlay(track.id); },
+    onPlayed: (track) => {
+      if (options.guest) { guestStore.recordPlay(track.id); return; }
+      // The server's History and Recently played also show what a browser played.
+      void http.callTool("record_playback", { sessionId: `web-${deviceId}-${Date.now()}`, provider: track.provider, track }).catch(() => {});
+    },
     onSessionChange: (session, entryId) => {
       if (restoring || disconnected) return;
       latest = { session, entryId };

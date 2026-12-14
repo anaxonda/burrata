@@ -119,12 +119,27 @@ pub(super) fn call<'a>(
                         json!({"channel": channel, "check": check}),
                     ));
                 }
+                // The app's progress id: each download step is sent to its listeners as an event.
+                let operation_id = a
+                    .get("operationId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let events = ctx.events.clone();
+                let report = move |progress: Value| {
+                    if let Some(id) = &operation_id {
+                        let _ = burrata_core::event_sink::try_emit(
+                            events.as_ref(),
+                            "youtube-support-update-progress",
+                            json!({"operationId": id, "progress": progress}),
+                        );
+                    }
+                };
                 let status = match channel {
-                    "recommended" => host.update(channel).await,
+                    "recommended" => host.update_with_progress(channel, &report).await,
                     "stable" | "nightly" if !managed => {
                         Err("Burrata uses an externally managed yt-dlp executable".into())
                     }
-                    "stable" | "nightly" => host.update(channel).await,
+                    "stable" | "nightly" => host.update_with_progress(channel, &report).await,
                     _ => {
                         return Err(CommandError::invalid_argument(
                             "channel must be recommended, stable or nightly",
@@ -133,6 +148,10 @@ pub(super) fn call<'a>(
                 }
                 .map_err(CommandError::failed)?;
                 let _ = ctx.emit_event("youtube-support-changed", ());
+                let mut status = status;
+                if !ctx.caller.shows_host_paths() {
+                    super::library_files::strip_host_paths(&mut status);
+                }
                 status
             }
             _ => {

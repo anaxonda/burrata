@@ -269,14 +269,23 @@ async fn get_release_setup(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value> {
+    // The shared facts come from the shared tool; the bundled tool locations only this app knows.
+    let mut snapshot = service_tool(&state, "get_release_setup", serde_json::json!({})).await?;
     let store = state.store.clone();
     // Filesystem/tool discovery must not block Tauri's UI thread during navigation.
-    tokio::task::spawn_blocking(move || release_setup_snapshot(&app, &store))
-        .await
-        .map_err(|error| error.to_string())?
+    tokio::task::spawn_blocking(move || {
+        add_local_release_setup(&app, &store, &mut snapshot)?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
-fn release_setup_snapshot(app: &tauri::AppHandle, store: &Store) -> Result<serde_json::Value> {
+fn add_local_release_setup(
+    app: &tauri::AppHandle,
+    store: &Store,
+    snapshot: &mut serde_json::Value,
+) -> Result<()> {
     let settings = store.settings()?;
     let paths = [
         ("yt-dlp", settings.yt_dlp_path.as_str()),
@@ -307,15 +316,13 @@ fn release_setup_snapshot(app: &tauri::AppHandle, store: &Store) -> Result<serde
                 "burrata-mcp"
             }),
     );
-    // The shared facts (setup flag, radio recognition, recognizer availability) come from the service.
-    let mut snapshot = burrata_service::ui_gaps::release_setup_base(store)?;
     snapshot["musicDirectory"] = serde_json::json!(settings.music_directory);
     snapshot["mcpCommand"] = serde_json::json!([mcp]);
     snapshot["browser"] = serde_json::json!(install_integration::status());
     snapshot["toolPaths"] = serde_json::json!(paths);
     snapshot["usesManagedYtDlp"] =
         serde_json::json!(acquisition::uses_managed_ytdlp(&settings.yt_dlp_path));
-    Ok(snapshot)
+    Ok(())
 }
 #[tauri::command]
 fn complete_release_setup(state: State<'_, AppState>, radio_recognition: bool) -> Result<()> {
@@ -324,30 +331,6 @@ fn complete_release_setup(state: State<'_, AppState>, radio_recognition: bool) -
 #[tauri::command]
 fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()> {
     burrata_service::ui_gaps::set_radio_recognition(&state.store, enabled)
-}
-#[tauri::command]
-async fn preview_orphaned_retag_temps(
-    state: State<'_, AppState>,
-    include_unmatched: Option<bool>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "preview_orphaned_retag_temps",
-        serde_json::json!({"includeUnmatched": include_unmatched.unwrap_or(false)}),
-    )
-    .await
-}
-#[tauri::command]
-async fn remove_orphaned_retag_temps(
-    state: State<'_, AppState>,
-    include_unmatched: Option<bool>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "remove_orphaned_retag_temps",
-        serde_json::json!({"includeUnmatched": include_unmatched.unwrap_or(false)}),
-    )
-    .await
 }
 #[tauri::command]
 async fn check_library_files(state: State<'_, AppState>) -> Result<serde_json::Value> {
@@ -685,15 +668,25 @@ async fn get_jellyfin_status(state: State<'_, AppState>) -> Result<serde_json::V
 async fn connect_jellyfin(
     state: State<'_, AppState>,
     endpoint: String,
-    username: String,
-    password: String,
+    username: Option<String>,
+    password: Option<String>,
+    use_configured_api_key: Option<bool>,
+    user: Option<String>,
 ) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "connect_jellyfin",
-        serde_json::json!({"endpoint": endpoint, "username": username, "password": password}),
-    )
-    .await
+    let mut arguments = serde_json::json!({"endpoint": endpoint});
+    for (key, value) in [
+        ("username", username),
+        ("password", password),
+        ("user", user),
+    ] {
+        if let Some(value) = value {
+            arguments[key] = serde_json::json!(value);
+        }
+    }
+    if let Some(flag) = use_configured_api_key {
+        arguments["useConfiguredApiKey"] = serde_json::json!(flag);
+    }
+    service_tool(&state, "connect_jellyfin", arguments).await
 }
 
 #[tauri::command]
@@ -791,14 +784,15 @@ async fn youtube_support_status(state: State<'_, AppState>) -> Result<serde_json
 #[tauri::command]
 async fn youtube_support_check(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     channel: Option<String>,
-) -> Result<youtube_support::UpdateCheck> {
-    let result = match channel.as_deref().unwrap_or("recommended") {
-        "recommended" => Ok(youtube_manager()?.check_recommended_update().await),
-        "stable" => youtube_manager()?.check_stable_update().await,
-        "nightly" => youtube_manager()?.check_advanced_update().await,
-        _ => Err("Choose stable, recommended or nightly".into()),
-    };
+) -> Result<serde_json::Value> {
+    let result = service_tool(
+        &state,
+        "check_youtube_support_update",
+        serde_json::json!({"channel": channel.unwrap_or_else(|| "recommended".into())}),
+    )
+    .await;
     emit_youtube_support_state(&app).await;
     result
 }
@@ -811,10 +805,15 @@ async fn emit_youtube_support_state(app: &tauri::AppHandle) {
 #[tauri::command]
 async fn youtube_support_set_auto_update(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     enabled: bool,
-) -> Result<youtube_support::SupportStatus> {
-    youtube_manager()?.set_auto_update(enabled);
-    let status = youtube_manager()?.status().await;
+) -> Result<serde_json::Value> {
+    let status = service_tool(
+        &state,
+        "set_youtube_support_auto_update",
+        serde_json::json!({"enabled": enabled}),
+    )
+    .await?;
     let _ = app.emit("youtube-support-state", &status);
     Ok(status)
 }
@@ -824,37 +823,14 @@ async fn youtube_support_update(
     state: State<'_, AppState>,
     channel: Option<String>,
     operation_id: Option<uuid::Uuid>,
-) -> Result<youtube_support::SupportStatus> {
-    if state
-        .store
-        .list_jobs()?
-        .iter()
-        .any(|j| !matches!(j.state.as_str(), "completed" | "failed" | "cancelled"))
-    {
-        return Err("Finish or cancel active downloads before changing YouTube support".into());
+) -> Result<serde_json::Value> {
+    // Download progress reaches the window as `youtube-support-update-progress` from the shared tool.
+    let mut arguments =
+        serde_json::json!({"channel": channel.unwrap_or_else(|| "recommended".into())});
+    if let Some(id) = operation_id {
+        arguments["operationId"] = serde_json::json!(id.to_string());
     }
-    let progress = |progress: youtube_support::UpdateProgress| {
-        if let Some(operation_id) = operation_id {
-            let _ = app.emit(
-                "youtube-support-update-progress",
-                serde_json::json!({
-                    "operationId": operation_id,
-                    "progress": progress
-                }),
-            );
-        }
-    };
-    let result = match channel.as_deref().unwrap_or("recommended") {
-        "recommended" => youtube_manager()?.update_recommended().await,
-        "stable" | "nightly"
-            if !acquisition::uses_managed_ytdlp(&state.store.settings()?.yt_dlp_path) =>
-        {
-            Err("Burrata uses an externally managed yt-dlp executable".into())
-        }
-        "stable" => youtube_manager()?.update_stable(progress).await,
-        "nightly" => youtube_manager()?.update_advanced(progress).await,
-        _ => Err("Choose stable, recommended or nightly".into()),
-    };
+    let result = service_tool(&state, "update_youtube_support", arguments).await;
     emit_youtube_support_state(&app).await;
     result
 }
@@ -1168,13 +1144,16 @@ async fn create_backup(
         name.push(".burrata-backup");
         destination.set_file_name(name);
     }
-    let job_id = state.backup_manager.start_create(
-        app_context::shared_events(app),
-        destination,
-        options.include_media,
-        false,
-    )?;
-    Ok(serde_json::json!({"jobId":job_id}))
+    let result = service_tool(
+        &state,
+        "create_backup",
+        serde_json::json!({
+            "includeMedia": options.include_media,
+            "path": destination.to_string_lossy(),
+        }),
+    )
+    .await?;
+    Ok(serde_json::json!({"jobId": result["jobId"]}))
 }
 
 #[tauri::command]
@@ -2025,19 +2004,20 @@ fn record_radio_history(
     )
 }
 #[tauri::command]
-fn record_playback(
+async fn record_playback(
     state: State<'_, AppState>,
     session_id: String,
     provider: String,
     track: Track,
     chapter: Option<serde_json::Value>,
 ) -> Result<bool> {
-    if state.store.get_track(&track.id)?.is_none() {
-        state.store.cache_track(&track)?;
+    let mut arguments =
+        serde_json::json!({"sessionId": session_id, "provider": provider, "track": track});
+    if let Some(chapter) = chapter {
+        arguments["chapter"] = chapter;
     }
-    state
-        .history
-        .record_enriched(&state.store, &session_id, &provider, &track, chapter)
+    let result = service_tool(&state, "record_playback", arguments).await?;
+    Ok(result["recorded"].as_bool().unwrap_or(false))
 }
 #[tauri::command]
 async fn search_playback_history(
@@ -4466,10 +4446,17 @@ fn observe_managed_playback_session(
 }
 
 #[tauri::command]
-fn get_managed_provider_session_status(
+async fn get_managed_provider_session_status(
     state: State<'_, AppState>,
-) -> managed_provider_session::ManagedProviderSessionStatus {
-    observe_managed_playback_session(&state, state.managed_provider_session.status(), &[])
+) -> Result<managed_provider_session::ManagedProviderSessionStatus> {
+    let status: managed_provider_session::ManagedProviderSessionStatus = service_typed(
+        &state,
+        "get_managed_provider_session_status",
+        serde_json::json!({}),
+    )
+    .await?;
+    // The shared status is what every client reads; only the app also records what it observed.
+    Ok(observe_managed_playback_session(&state, status, &[]))
 }
 
 #[tauri::command]
@@ -4572,116 +4559,12 @@ async fn request_browser_import(state: State<'_, AppState>, url: String) -> Resu
     .await
 }
 
-fn beatport_browser_artist_credits(
-    track: &models::Track,
-) -> Option<Vec<browser_bridge::BrowserArtistCredit>> {
-    let artists = track.provenance["raw"]["artists"].as_array()?;
-    if artists.is_empty() || artists.len() > 32 {
-        return None;
-    }
-    let mut credits = Vec::with_capacity(artists.len());
-    for (index, row) in artists.iter().enumerate() {
-        let identity = row.get("artist").unwrap_or(row);
-        let name = row["name"]
-            .as_str()
-            .or(identity["name"].as_str())
-            .or(identity["artist_name"].as_str())?
-            .trim();
-        if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
-            return None;
-        }
-        let role = row["role"]["name"]
-            .as_str()
-            .or(row["role"].as_str())
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("artist");
-        let provider_id = row["id"]
-            .as_str()
-            .or(identity["id"].as_str())
-            .map(str::to_owned);
-        credits.push(browser_bridge::BrowserArtistCredit {
-            name: name.to_owned(),
-            role: Some(role.to_owned()),
-            provider_id,
-            join_phrase: Some(if index + 1 < artists.len() {
-                ", ".to_owned()
-            } else {
-                String::new()
-            }),
-            provenance: Some("beatportCatalogArtistRow".into()),
-        });
-    }
-    Some(credits)
-}
-
-pub(crate) async fn read_collection_snapshot(
-    url: &str,
-    connections: &connections::ConnectionManager,
-) -> Result<browser_bridge::BrowserSnapshot> {
-    let provider = browser_bridge::provider_from_url(&url)?;
-    let snapshot = if matches!(provider, "beatport" | "traxsource") {
-        let source = providers::provider(provider)?.get_chart(&url).await?;
-        let entries = source
-            .tracks
-            .into_iter()
-            .enumerate()
-            .map(|(index, t)| browser_bridge::BrowserEntry {
-                metadata: serde_json::json!({"remixers":t.remixers.clone().map(serde_json::to_value).and_then(std::result::Result::ok).unwrap_or_else(||t.provenance["remixers"].clone())}),
-                artist_credits: beatport_browser_artist_credits(&t),
-                provider_id: Some(t.provider_id),
-                source_url: Some(t.source_url),
-                artist: t.artist,
-                title: t.title,
-                version: t.version,
-                position: (index + 1) as u32,
-                rank: t.rank,
-                duration_seconds: t.duration_seconds,
-                bpm: t.bpm,
-                key: t.key,
-                album: t.album,
-                label: t.label,
-                genre: t.genre,
-                release_date: t.release_date,
-                artwork_url: t.artwork_url,
-                isrc: t.isrc,
-                catalog_number: t.catalog_number,
-            })
-            .collect::<Vec<_>>();
-        let top100 = url.ends_with("/top-100") || url.ends_with("/top");
-        browser_bridge::BrowserSnapshot {
-            failed_sources: vec![],
-            album_urls: vec![],
-            schema_version: 1,
-            provider: provider.into(),
-            kind: "chart".into(),
-            title: source.title,
-            raw_page_title: None,
-            source_url: source.source_url,
-            captured_at: chrono::Utc::now().to_rfc3339(),
-            complete: top100 && entries.len() == 100,
-            expected_total: top100.then_some(100),
-            warnings: if top100 {
-                vec![]
-            } else {
-                vec![
-                    "Direct page capture has no verified total; retained as a partial import."
-                        .into(),
-                ]
-            },
-            entries,
-        }
-    } else {
-        collection_sources::import_source(&url, connections).await?
-    };
-    Ok(snapshot)
-}
-
 #[tauri::command]
 async fn import_collection_url(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<browser_bridge::BrowserImportResult> {
-    let snapshot = read_collection_snapshot(&url, &state.connections).await?;
+    let snapshot = collection_imports::read_collection_snapshot(&url, &state.connections).await?;
     let mut chart = browser_bridge::validate_snapshot(&snapshot)?;
     for track in &mut chart.tracks {
         track.provenance["browserImport"] = serde_json::json!(false);
@@ -10642,7 +10525,7 @@ pub fn run() {
             submit_backup_checkpoint,
             inspect_backup_settings,
             apply_backup_settings,
-            list_track_files,list_track_info_files,preview_orphaned_retag_temps,remove_orphaned_retag_temps,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
+            list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,

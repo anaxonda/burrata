@@ -85,6 +85,8 @@ async fn non_loopback_listen_needs_allow_network() {
     let error = start(config.clone()).await.err().expect("refused");
     assert!(error.contains("--allow-network"), "{error}");
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     let daemon = start(config).await.unwrap();
     daemon.shutdown().await;
 }

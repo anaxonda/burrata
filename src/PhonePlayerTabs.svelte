@@ -38,6 +38,9 @@
         onclick={() => select(active === tab ? null : tab)}>{labels[tab]}</button>
     {/each}
   </div>
+  {#if active}<button type="button" class="np-close" aria-label="Close panel, back to the cover" title="Back to the cover" onclick={() => select(null)}>
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>{/if}
   <div id="np-panel" role="tabpanel" aria-labelledby={active ? "np-" + active : undefined} hidden={!active}>
     {#if active}{@render children()}{/if}
   </div>
@@ -57,6 +60,12 @@
   [role="tabpanel"] { transform: translate3d(calc(var(--swipe-x, 0px) * 0.35), 0, 0); transition: transform 220ms cubic-bezier(0.2, 0, 0, 1); }
   :global([data-swipe]) [role="tabpanel"] { transition: none; }
   @media (prefers-reduced-motion: reduce) { .np-indicator, [role="tabpanel"] { transition: none; } }
+  /* Landscape has no mini bar to tap for "back to the cover": the panel carries its own close button, and the open tab toggles too. */
+  .np-close { display: none; }
+  @media (orientation: landscape) and (max-height: 500px) {
+    .has-panel [role="tablist"] { padding-right: 56px; }
+    .np-close { display: flex; position: absolute; top: 0; right: calc(4px + env(safe-area-inset-right, 0px)); z-index: 2; flex: none; width: 52px; height: 48px; align-items: center; justify-content: center; color: var(--text); }
+  }
   button { flex: 1; height: 48px; background: transparent; border: none; border-radius: 0; }
   button[aria-selected="true"] { color: var(--accent); }
   [role="tabpanel"] { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; }

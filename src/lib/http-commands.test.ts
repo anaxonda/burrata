@@ -103,6 +103,8 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   import_saf_library_folder: { folderId: "f1", limit: 100 },
   remove_saf_library_folder: { folderId: "f1" },
   get_device_sync_status: {},
+  get_device_name: {},
+  set_device_name: { name: "Studio" },
   start_device_sync: { action: "request", peer: "p1" },
   stop_device_sync: { peer: "p1" },
   create_collection: { name: "Mix" },
@@ -221,6 +223,13 @@ describe("command to tool table", () => {
     const history = toolFor("search_playback_history")!.args!(UI_REQUESTS.search_playback_history);
     expect(history.limit).toBe(200);
     expect("availability" in history).toBe(false);
+  });
+
+  it("tells the host which playing source a detection setting belongs to", () => {
+    const owner = { trackId: "t1", generation: 3, seekSerial: 2 };
+    expect(toolFor("set_playing_track_detection_enabled")!.args!({ ...owner, enabled: true })).toEqual({ ...owner, enabled: true });
+    expect(toolFor("get_playing_track_detections")!.args!(owner)).toEqual(owner);
+    expect(toolFor("get_playing_track_detections")!.args!({ trackId: "t1" })).toEqual({ trackId: "t1" });
   });
 
   it("sends the download picker's requests as the UI does and reads the candidates from the rows", () => {

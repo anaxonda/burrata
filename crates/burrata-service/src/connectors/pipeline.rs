@@ -474,6 +474,10 @@ impl LibraryConnector {
         let key = self.secret(LIDARR_CREDENTIAL).await?;
         let client = LidarrClient::new(&m.settings.lidarr.url, &key)?;
         if m.phase == Phase::Preparing {
+            // Lidarr imports only into an album it holds: add it, monitored, when it does not.
+            if let Some(group) = ensure_album_in_lidarr(&client, &m.event.album).await? {
+                m.event.album.musicbrainz_release_group_id = Some(group);
+            }
             let mut snapshot = m.clone();
             let store = self.store.clone();
             let (updated, result) = tokio::task::spawn_blocking(move || {
@@ -604,6 +608,58 @@ pub(crate) async fn resolve_release_group(
                 .is_some_and(|t| burrata_core::matching::normalize(t) == wanted)
         })
         .and_then(|item| item.release_group_id)
+}
+
+/// Make sure Lidarr holds the album, adding it (monitored, nothing searched) when it
+/// does not. Returns the release group id, or `None` when the event has no album to look
+/// up (the scan then goes ahead as before).
+pub(crate) async fn ensure_album_in_lidarr(
+    client: &LidarrClient,
+    album: &AlbumMeta,
+) -> Result<Option<String>, String> {
+    let known = album
+        .musicbrainz_release_group_id
+        .clone()
+        .filter(|id| !id.is_empty());
+    if let Some(id) = &known {
+        if client.album_by_release_group(id).await?.in_lidarr {
+            return Ok(known);
+        }
+    }
+    let (Some(artist), Some(title)) = (album.artist.as_deref(), album.album.as_deref()) else {
+        return Ok(known);
+    };
+    let wanted = burrata_core::matching::normalize(title);
+    let wanted_artist = burrata_core::matching::normalize(artist);
+    let items = client
+        .album_lookup_raw(&format!("{artist} {title}"))
+        .await?;
+    let found = items.iter().find(|item| {
+        let same_title = item["title"]
+            .as_str()
+            .is_some_and(|t| burrata_core::matching::normalize(t) == wanted);
+        let same_artist = item["artist"]["artistName"]
+            .as_str()
+            .is_some_and(|a| burrata_core::matching::normalize(a) == wanted_artist);
+        let group_matches = known
+            .as_deref()
+            .is_none_or(|id| item["foreignAlbumId"].as_str() == Some(id));
+        same_title && same_artist && group_matches
+    });
+    let Some(item) = found else {
+        return if known.is_some() {
+            Ok(known)
+        } else {
+            Err(format!(
+                "Lidarr does not know the album {artist} - {title}, so it cannot import the download."
+            ))
+        };
+    };
+    let group = item["foreignAlbumId"].as_str().map(str::to_owned);
+    if item["id"].as_u64().unwrap_or(0) == 0 {
+        client.add_album(item).await?;
+    }
+    Ok(group.or(known))
 }
 
 fn emit_status(events: &dyn EventSink, job_id: &str, status: ImportStatus, message: Option<&str>) {

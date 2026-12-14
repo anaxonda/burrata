@@ -1,4 +1,5 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
+import { SHARED_ONLY_TOOLS } from "./shared-tools";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { PlaybackBackend } from "./playback-backend";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
@@ -17,7 +18,15 @@ export class WebCallError extends Error {
   }
 }
 
+export interface DeletionConfirmation {
+  tool: string;
+  /** The server's dry-run preview of what would be deleted (shape varies by tool). */
+  preview: unknown;
+}
+
 export interface HttpTransportOptions {
+  /** Second step of a remote deletion: ask the person, true to go ahead. Without it, deletions stay refused. */
+  confirmDeletion?: (request: DeletionConfirmation) => Promise<boolean>;
   /** Origin of the daemon; "" (default) means same origin as the page. */
   base?: string;
   fetch?: typeof fetch;
@@ -97,16 +106,19 @@ export class HttpTransport implements Transport {
   }
 
   /** Mint signed stream/download URLs for a track (`<audio src>` cannot send headers). */
-  async signStream(trackId: string): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number }> {
+  async signStream(
+    trackId: string,
+    options: { probe?: boolean; format?: string } = {},
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1" },
-      body: JSON.stringify({ trackId }),
+      body: JSON.stringify(options.probe ? { trackId, probe: true, ...(options.format ? { format: options.format } : {}) } : { trackId }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     if (!response.ok) throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 
@@ -171,6 +183,10 @@ export class HttpTransport implements Transport {
     (globalThis as { __burrataCallLog?: (command: string, supported: boolean) => void }).__burrataCallLog?.(command, supportsOnWeb(command));
     if (!mapping && Object.prototype.hasOwnProperty.call(WEB_EMPTY_RESULTS, command)) {
       return structuredClone(WEB_EMPTY_RESULTS[command]) as T;
+    }
+    // A shared tool the desktop reaches through `call_shared_tool` is called by its own name, arguments unchanged.
+    if (!mapping && SHARED_ONLY_TOOLS.has(command)) {
+      return (await this.invoke<unknown>(command, withoutNulls(args))) as T;
     }
     if (!mapping) {
       throw new WebCallError(
@@ -243,12 +259,27 @@ export class HttpTransport implements Transport {
         "NOT_ALLOWED_FOR_THIS_DEVICE",
       );
     }
+    try {
+      return await this.send<T>(tool, args, {}, keepalive);
+    } catch (failure) {
+      const confirm = this.options.confirmDeletion;
+      if (!confirm || !(failure instanceof WebCallError) || failure.code !== "CONFIRMATION_REQUIRED") throw failure;
+      // A remote owner session deletes in two steps: preview, ask, then repeat with the server's one-time token.
+      const preview = await this.send<{ requiresConfirmation?: boolean; confirmationToken?: string; preview?: unknown }>(
+        tool, args, { dryRun: true });
+      if (!preview?.requiresConfirmation || !preview.confirmationToken) throw failure;
+      if (!(await confirm({ tool, preview: preview.preview }))) throw new WebCallError("Nothing was deleted.", "CANCELLED");
+      return this.send<T>(tool, args, { confirmationToken: preview.confirmationToken });
+    }
+  }
+
+  private async send<T>(tool: string, args: Record<string, unknown>, extra: Record<string, unknown>, keepalive = false): Promise<T> {
     const response = await this.fetchImpl(`${this.base}/v1/call`, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", [CSRF_HEADER]: "1", [CLIENT_HEADER]: clientHeaderValue() },
       keepalive,
-      body: JSON.stringify({ name: tool, arguments: args }),
+      body: JSON.stringify({ name: tool, arguments: args, ...extra }),
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     this.reportVersion(response);

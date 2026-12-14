@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "provider": "lastfm",
+  "kind": "playlist",
+  "title": "Saved tracks",
+  "sourceUrl": "https://www.last.fm/user/example/library/tracks",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 36,
+  "warnings": [
+    "Captured 1 of 36 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": null,
+      "sourceUrl": "https://www.last.fm/music/Artist/_/Song",
+      "artist": "Artist",
+      "title": "Song",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrl": "https://www.last.fm/music/Artist",
+        "musicbrainzId": null,
+        "plays": null,
+        "listeners": null
+      }
+    }
+  ]
+}

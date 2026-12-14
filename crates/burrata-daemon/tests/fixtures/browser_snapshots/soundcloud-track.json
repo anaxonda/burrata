@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "provider": "soundcloud",
+  "kind": "chart",
+  "title": "DJ North — Night Drive",
+  "sourceUrl": "https://soundcloud.com/dj-north/night-drive",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 1,
+  "warnings": [
+    "Captured 1 of 1 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "987654321",
+      "sourceUrl": "https://soundcloud.com/dj-north/night-drive",
+      "artist": "DJ North",
+      "title": "Night Drive",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": 184,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "soundcloudTrackId": "987654321"
+      }
+    }
+  ]
+}

@@ -32,6 +32,7 @@ function resetBurrataStorage(storage: Storage) {
 async function startWeb(): Promise<boolean> {
   const http = new HttpTransport({
     onUnauthorized: () => location.reload(),
+    confirmDeletion: request => import("./lib/confirm-deletion").then(module => module.confirmDeletion(request)),
     onVersion: (check) => {
       if (check.level === "error") {
         // The server and this page cannot work together: say so instead of failing call by call.
@@ -78,6 +79,16 @@ async function startWeb(): Promise<boolean> {
       const caps = await http.callTool<{ tools?: { name: string }[] }>("get_capabilities");
       if (Array.isArray(caps?.tools) && caps.tools.length) http.setVisibleTools(caps.tools.map((tool) => tool.name));
     } catch { /* keep every control; the server still enforces */ }
+  }
+  if (session.role === "owner") {
+    // A browser paired by an older version has a name like "Linux armv81 f9fa94": rename it once, itself.
+    try {
+      const me = await http.callTool<{ kind?: string; name?: string }>("get_my_permissions");
+      if (me?.kind === "device" && me.name) {
+        const { renameOldBrowser } = await import("./lib/device-name");
+        await renameOldBrowser((name) => http.callTool("rename_this_device", { name }), me.name, navigator.userAgent, navigator.platform);
+      }
+    } catch { /* an older server has no such tool: the name stays */ }
   }
   // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
   const player = await installWebPlayer(http, { guest: session.role === "guest" });

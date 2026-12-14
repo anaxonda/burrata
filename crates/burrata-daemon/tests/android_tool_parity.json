@@ -12,6 +12,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_soulseek_share": {
+      "reason": "",
+      "status": "supported"
+    },
     "add_managed_slskd_share": {
       "reason": "",
       "status": "supported"
@@ -516,6 +520,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_device_name": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_device_sync_status": {
       "reason": "",
       "status": "supported"
@@ -529,6 +537,10 @@
       "status": "supported"
     },
     "get_download_operation": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_guest_access": {
       "reason": "",
       "status": "supported"
     },
@@ -593,6 +605,10 @@
       "status": "supported"
     },
     "get_musicbrainz_recording_credits": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_my_permissions": {
       "reason": "",
       "status": "supported"
     },
@@ -724,6 +740,10 @@
       "reason": "Linking servers is only available in the desktop app",
       "status": "unsupported"
     },
+    "get_server_visibility": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_settings": {
       "reason": "",
       "status": "supported"
@@ -733,6 +753,10 @@
       "status": "supported"
     },
     "get_slskd_search": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_soulseek_share": {
       "reason": "",
       "status": "supported"
     },
@@ -788,6 +812,10 @@
       "reason": "",
       "status": "supported"
     },
+    "give_guest_lasting_access": {
+      "reason": "",
+      "status": "supported"
+    },
     "identify_playing_track": {
       "reason": "needs the playback engine (present in the app)",
       "status": "supported"
@@ -802,6 +830,10 @@
     },
     "import_onetagger_discogs": {
       "reason": "not probed: reaches the network or host state; review",
+      "status": "supported"
+    },
+    "import_provider_session": {
+      "reason": "",
       "status": "supported"
     },
     "import_remote_playlists": {
@@ -896,6 +928,10 @@
       "reason": "",
       "status": "supported"
     },
+    "download_server_status": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_download_operations": {
       "reason": "",
       "status": "supported"
@@ -977,6 +1013,10 @@
       "status": "supported"
     },
     "list_snapshots": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_tailnet_servers": {
       "reason": "",
       "status": "supported"
     },
@@ -1108,6 +1148,10 @@
       "reason": "",
       "status": "supported"
     },
+    "play_on_device": {
+      "reason": "",
+      "status": "supported"
+    },
     "play_radio_station": {
       "reason": "",
       "status": "supported"
@@ -1196,10 +1240,6 @@
       "reason": "",
       "status": "supported"
     },
-    "preview_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
     "preview_portable_playlist_export": {
       "reason": "",
       "status": "supported"
@@ -1237,6 +1277,10 @@
       "status": "supported"
     },
     "read_analysis_cache_record": {
+      "reason": "",
+      "status": "supported"
+    },
+    "record_playback": {
       "reason": "",
       "status": "supported"
     },
@@ -1312,10 +1356,6 @@
       "reason": "",
       "status": "supported"
     },
-    "remove_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
     "remove_playlist_entries": {
       "reason": "",
       "status": "supported"
@@ -1337,6 +1377,10 @@
       "status": "supported"
     },
     "rename_radio_station": {
+      "reason": "",
+      "status": "supported"
+    },
+    "rename_this_device": {
       "reason": "",
       "status": "supported"
     },
@@ -1600,6 +1644,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "set_device_name": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_device_sync_access": {
       "reason": "",
       "status": "supported"
@@ -1621,6 +1669,10 @@
       "status": "supported"
     },
     "set_favorites_playlist": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_guest_access": {
       "reason": "",
       "status": "supported"
     },
@@ -1708,6 +1760,10 @@
       "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "set_server_visibility": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_subsonic_preferences": {
       "reason": "",
       "status": "supported"
@@ -1761,8 +1817,8 @@
       "status": "supported"
     },
     "start_managed_provider_login": {
-      "reason": "start_managed_provider_login (it drives the desktop window) is not available in the headless daemon",
-      "status": "unsupported"
+      "reason": "not probed here (opens the host's own sign-in window); same shared handler as the daemon",
+      "status": "supported"
     },
     "start_organize_downloads": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
@@ -1857,30 +1913,6 @@
       "status": "supported"
     },
     "youtube_upload_dates": {
-      "reason": "",
-      "status": "supported"
-    },
-    "play_on_device": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_guest_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "get_my_permissions": {
-      "reason": "",
-      "status": "supported"
-    },
-    "set_guest_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "give_guest_lasting_access": {
-      "reason": "",
-      "status": "supported"
-    },
-    "import_provider_session": {
       "reason": "",
       "status": "supported"
     }

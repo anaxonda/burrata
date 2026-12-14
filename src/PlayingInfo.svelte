@@ -2,7 +2,8 @@
   import HeartIcon from "./HeartIcon.svelte";
   import VideoDescriptionText from "./VideoDescriptionText.svelte";
   import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
-  import { getContext } from "svelte";
+  import { getContext, onMount } from "svelte";
+  import { TRACK_BOOKMARKS, type TrackBookmarksContext } from "./lib/track-bookmark-context";
   import { SOURCE_OPENER, type SourceOpener } from "./lib/source-opening";
   import { liveBpmLabel } from "./lib/live-bpm";
   import { classicalTrackDisplay, displayAlbum, trackDisplayVersion } from "./lib/track-display";
@@ -22,7 +23,7 @@ import { trackSource } from "./lib/source-link";
   import MenuIcon from "./MenuIcon.svelte";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate } from "./lib/types";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
-  import { loudnessMeasurementSourceLabel, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
+  import { loudnessMeasurementSourceLabel, streamLoudnessText, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
 
   function estimateNote(track: Track, field: "bpm" | "key"): string {
     const provenance = (track.provenance ?? {}) as Record<string, unknown>;
@@ -173,6 +174,15 @@ import { trackSource } from "./lib/source-link";
     onCancelLoudnessAnalysis?: () => void;
     onRetryLoudnessAnalysis?: () => void;
   } = $props();
+  const bookmarksContext = getContext<TrackBookmarksContext | undefined>(TRACK_BOOKMARKS);
+  let bookmarkCount = $state(0);
+  $effect(() => {
+    const subject = track;
+    if (!bookmarksContext || !subject || subject.provider === "radio") { bookmarkCount = 0; return; }
+    let current = true;
+    void bookmarksContext.count(subject).then(count => { if (current) bookmarkCount = count; }).catch(() => {});
+    return () => { current = false; };
+  });
 
   function loudnessStatusText(): string {
     if (!loudnessStatus) return "Playback status is unavailable for this recording.";
@@ -424,6 +434,9 @@ import { trackSource } from "./lib/source-link";
       </div>
     </div>
 
+    {#if bookmarksContext && bookmarkCount}
+      <section class="track-bookmarks-summary" aria-label="Bookmarks"><dl><div><dt>Bookmarks</dt><dd><button type="button" class="bookmarks-open" onclick={() => bookmarksContext.open(track)}>{bookmarkCount} on this track ›</button></dd></div></dl></section>
+    {/if}
     {#if librarySummary}
       <section class="track-library-summary" aria-label="Library and listening activity">
         <dl>
@@ -513,6 +526,7 @@ import { trackSource } from "./lib/source-link";
     {/if}
 
     <PlaybackQuality {track} {asset} {streamQuality} />
+    {#if loudnessStatus?.stream}<p class="stream-loudness" aria-label="Stream loudness">{streamLoudnessText(loudnessStatus.stream)}</p>{/if}
     {#if availableFiles.length}<TrackFiles assets={availableFiles} {preferredAssetId} onPreferred={onPreferredFile} verifyPresence={verifyFilePresence} onLocate={onLocateFile} onRedownload={onRedownloadFile} onRemoveRecord={onRemoveFileRecord} compact />{/if}
     {#if loudnessMode !== "off" && loudnessStatus?.mode !== "off" && loudnessStatus?.status !== "off"}<section class="loudness-details" aria-label="Loudness normalization playback details">
       <strong>Loudness normalization</strong>
@@ -599,6 +613,7 @@ import { trackSource } from "./lib/source-link";
   .hero-copy { min-width: 0; }
   .hero-copy .eyebrow { margin-bottom: 6px; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
+  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
   .artist-link { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 2px 0; overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; background: transparent; color: var(--accent); text-align: left; font-size: 15px; }
   .unknown-artist { margin:2px 0; color:var(--muted); font-size:13px; }
   .track-version { margin: 0 0 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -629,6 +644,7 @@ import { trackSource } from "./lib/source-link";
   .history-occurrence,.playlist-membership-link{min-height:28px;padding:2px 4px;border:0;background:transparent;color:var(--accent);text-align:left;text-decoration:underline;cursor:pointer}
   .history-occurrence:focus-visible,.playlist-membership-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
   .track-library-loading{margin:12px 0 0;color:var(--muted);font-size:11px}
+  .stream-loudness{margin:6px 0 0;color:var(--muted);font-size:11px}
   .loudness-details{display:grid;gap:5px;margin-top:12px;padding:9px;border:1px solid var(--line);border-radius:8px}.loudness-details strong{font-size:12px}.loudness-details p{margin:0;color:var(--muted);font-size:11px;line-height:1.4}.loudness-details progress{width:100%}.loudness-details button{justify-self:start}
   dl { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; margin: 18px 0 0; }
   dl > div { display: flex; justify-content: space-between; gap: 10px; min-width: 0; padding: 8px 0; border-bottom: 1px solid var(--line); }

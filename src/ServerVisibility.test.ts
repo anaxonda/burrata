@@ -1,0 +1,57 @@
+// @vitest-environment jsdom
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error Match the browser runtime used by the direct import above.
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+
+const calls: Array<[string, unknown]> = [];
+let visibility: Record<string, unknown>;
+vi.mock("./lib/api", () => ({
+  call: async (tool: string, args?: unknown) => {
+    calls.push([tool, args]);
+    if (tool === "get_server_visibility") return visibility;
+    if (tool === "set_server_visibility") return { ...visibility, restarting: true, visibleOn: { tailscale: true, localNetwork: true } };
+    throw new Error(`unexpected ${tool}`);
+  },
+}));
+import ServerVisibility from "./ServerVisibility.svelte";
+
+let destroy: (() => void) | undefined;
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
+async function settle() { for (let i = 0; i < 6; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
+async function render() {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const instance = mount(ServerVisibility, { target, props: { name: "junco" } });
+  destroy = () => unmount(instance);
+  await settle();
+  return target;
+}
+const base = () => ({
+  visibleOn: { tailscale: true, localNetwork: false },
+  guestHttp: { enabled: false, port: 8788 },
+  available: { tailscale: "100.74.67.100", localNetwork: "192.168.20.225" },
+  running: { guestHttp: null },
+  canRestart: true,
+});
+
+describe("Visible on", () => {
+  it("asks before turning the local network on, then saves and says the server restarts", async () => {
+    visibility = base();
+    const target = await render();
+    expect(target.textContent).toContain("junco");
+    const boxes = target.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+    expect(boxes[0].checked).toBe(true);
+    expect(boxes[1].checked).toBe(false);
+    boxes[1].checked = true;
+    boxes[1].dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(calls.some(([tool]) => tool === "set_server_visibility")).toBe(false);
+    expect(target.textContent).toContain("Everyone on this network");
+    [...target.querySelectorAll("button")].find((b) => b.textContent === "Turn on")!.click();
+    await settle();
+    expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ localNetwork: true, acknowledged: true });
+    expect(target.textContent).toContain("restarting");
+  });
+});

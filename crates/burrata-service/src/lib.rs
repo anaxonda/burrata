@@ -10,12 +10,14 @@
 
 pub mod analysis_jobs;
 pub mod android_youtube_host;
+pub mod app_status;
 pub mod args;
 pub mod artist_support;
 pub mod auth;
 mod autotag_host;
 pub mod backups;
 pub mod catalog;
+pub mod collection_imports;
 pub mod connectors;
 mod ctx;
 pub mod device_sync;
@@ -44,6 +46,7 @@ mod registry;
 pub mod saf_library;
 pub mod secrets;
 pub mod session_http;
+pub mod share_sync;
 pub mod shared;
 mod spec;
 pub mod storage_export;

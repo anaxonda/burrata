@@ -25,6 +25,10 @@ pub trait ProviderSessionHost: Send + Sync {
     fn confirm_account<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn start_background(&self) -> Result<Value, String>;
     fn stop(&self) -> Result<Value, String>;
+    /// Forget the kept sign-in for `provider`.
+    fn sign_out<'a>(&'a self, _provider: &'a str) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("This host cannot sign out of a provider".to_string()) })
+    }
     fn return_youtube_login_to_music(&self) -> BoxFuture<'_, Result<Value, String>>;
     fn preview_verification_playlist_intent(&self, provider: &str) -> Result<Value, String>;
     fn apply_verification_playlist_intent<'a>(
@@ -90,6 +94,15 @@ pub trait YouTubeSupportHost: Send + Sync {
     /// `channel` is `recommended`, `stable` or `nightly`.
     fn check_update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     fn update<'a>(&'a self, channel: &'a str) -> BoxFuture<'a, Result<Value, String>>;
+    /// Like `update`, reporting download progress (each step as JSON) while it runs.
+    /// Hosts without progress ignore the callback.
+    fn update_with_progress<'a>(
+        &'a self,
+        channel: &'a str,
+        _progress: &'a (dyn Fn(Value) + Send + Sync),
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        self.update(channel)
+    }
     /// `{from, to}` of a rollback after its checks, without changing anything.
     fn rollback_plan(&self) -> Result<Value, String>;
     /// Switch back to the previously installed (or bundled) yt-dlp.
@@ -326,6 +339,18 @@ pub trait ServerLibraryHost: Send + Sync {
         username: &'a str,
         password: String,
     ) -> BoxFuture<'a, Result<Value, String>>;
+    /// Sign in to a Jellyfin server with the API key this server already holds, browsing as `user`
+    /// (the first administrator when none is named). The key is passed in once and kept only in
+    /// the credential store.
+    fn connect_with_key<'a>(
+        &'a self,
+        _provider: &'a str,
+        _endpoint: &'a str,
+        _user: Option<&'a str>,
+        _api_key: String,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async { Err("Using the server's API key is unavailable on this host".to_owned()) })
+    }
     /// Forget the connection and its cached catalog.
     fn disconnect<'a>(&'a self, provider: &'a str) -> BoxFuture<'a, Result<Value, String>>;
     /// Show the server's tracks in the library, and allow tag-matched fallback playback.

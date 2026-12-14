@@ -14,6 +14,8 @@
   import ShareQrView from "./ShareQrView.svelte";
   import PartySection from "./PartySection.svelte";
   import PartyPanel from "./PartyPanel.svelte";
+  import ServerVisibility from "./ServerVisibility.svelte";
+  import DeviceAccess from "./DeviceAccess.svelte";
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
@@ -36,6 +38,13 @@
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
   let askSync = $state(false);
+  /** True when this host answers get_server_visibility: the one "Visible on" header carries the Tailscale and Local network switches. */
+  let visibilityTools = $state(false);
+  /** Servers of this Tailscale account found on the tailnet: one click, no code. */
+  let tailnet = $state<{ name: string; address: string }[]>([]);
+  /** After adding a server as a device: "Also use X for downloads / as your library?" */
+  let alsoUse = $state("");
+  let typedName = $state("");
   let askControl = $state(true);
   /** Bumped to show a fresh single-use code for the next device. */
   let round = $state(0);
@@ -101,6 +110,11 @@
       sync = await call<DeviceSyncStatus>("get_device_sync_status");
     } catch {
       sync = null;
+    }
+    try {
+      ownName = await call<{ name: string; default: string; custom: boolean }>("get_device_name");
+    } catch {
+      ownName = null;
     }
     if (hasServers) {
       remote = await call<RemoteStatus>("remote_status").catch(() => ({ paired: false, enabled: false }));
@@ -221,8 +235,18 @@
     if (row.client && row.syncSwitchable) await run("set_device_sync_access", { deviceId: row.client.id, allowed: on }, "Could not change this device's sync.");
     else if (row.peer && !on) await run("stop_device_sync", { peer: row.peer.peerId });
   }
-  const setControl = (row: DeviceRow, on: boolean) =>
-    row.client && run("update_paired_device", { deviceId: row.client.id, control: on }, "Could not change what this device can do.");
+  /** Change some of a device's switches (or give it Full access / nothing). */
+  const setAccess = (row: DeviceRow, permissions: Record<string, unknown>, preset?: "full" | "none") =>
+    row.client && run("update_paired_device", { deviceId: row.client.id, access: { ...(preset ? { preset } : {}), ...(Object.keys(permissions).length ? { permissions } : {}) } }, "Could not change what this device can do.");
+  const setControl = (row: DeviceRow, on: boolean) => setAccess(row, { playback: on ? "full" : "queue" });
+
+  /** This device's own name (what linked devices and party guests see), editable in place. */
+  let ownName = $state<{ name: string; default: string; custom: boolean } | null>(null);
+  let editingName = $state<string | null>(null);
+  async function saveOwnName(): Promise<void> {
+    if (editingName === null) return;
+    if (await run("set_device_name", { name: editingName }, "Could not rename this device.")) editingName = null;
+  }
 
   async function rename(): Promise<void> {
     const target = renaming;
@@ -344,6 +368,21 @@
     askSync = false;
     askControl = true;
     adding = true;
+    void call<{ servers: { name: string; address: string }[] }>("list_tailnet_servers").then((found) => (tailnet = found.servers ?? [])).catch(() => (tailnet = []));
+  }
+  const kindOf = { device: "device", remote: "library", download: "downloads" } as const;
+  /** Add a server of the same Tailscale account: the server asks Tailscale who this device belongs to, so no code. */
+  async function addTailnet(server: { name: string }): Promise<void> {
+    const added = await run("link_server", { kind: kindOf[role], tailnet: server.name, name: server.name }, `Could not add ${server.name}.`);
+    if (!added) return;
+    // A server added as a device may also serve as the library or the download server: ask, never assume.
+    if (role === "device") alsoUse = server.name;
+    else closeAdd();
+  }
+  async function alsoUseAs(kind: "library" | "downloads"): Promise<void> {
+    const name = alsoUse;
+    alsoUse = "";
+    await run("link_server", { kind, tailnet: name, name }, `Could not use ${name} that way.`);
   }
   function closeAdd(): void {
     adding = false;
@@ -371,10 +410,25 @@
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices and Sharing</h2>
-  <div class="setting-row">
-    <label for="network-share-toggle"><strong>This computer</strong> · {status.running ? "Visible on your network" : "Not visible on your network"}</label>
+  <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
+  {#if !visibilityTools}<div class="setting-row">
+    <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
     <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
-  </div>
+  </div>{/if}
+  {#if ownName}
+    <div class="setting-row own-name" data-testid="own-device-name-row">
+      {#if editingName === null}
+        <span>Name: <strong data-testid="own-device-name">{ownName.name}</strong></span>
+        <button type="button" aria-label="Rename this device" data-testid="own-name-edit" onclick={() => (editingName = ownName?.name ?? "")}>✎</button>
+      {:else}
+        <form class="devices-rename" onsubmit={(event) => { event.preventDefault(); void saveOwnName(); }}>
+          <input aria-label="This device's name" data-testid="own-name-input" maxlength="64" placeholder={ownName.default} bind:value={editingName} />
+          <button type="submit" disabled={busy}>Save</button>
+          <button type="button" onclick={() => (editingName = null)}>Cancel</button>
+        </form>
+      {/if}
+    </div>
+  {/if}
   {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
@@ -434,21 +488,20 @@
             {:else}
               <span class="devices-name">{row.name}</span>
             {/if}
-            <span class="devices-status" data-testid="device-status">{row.status}</span>
+            <span class="devices-status" data-testid="device-status" title={row.statusTip || undefined}>{row.status}</span>
             {#if row.peer?.hub}<span class="devices-hub" data-testid="device-hub">Hub (keeps everything in step)</span>{/if}
             {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Last synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
             {#if row.blocked}
-              <span class="devices-blocked" data-testid="device-blocked">{row.blocked.reason}. {row.blocked.waiting}.</span>
+              <span class="devices-blocked" data-testid="device-blocked">{#if /^Waiting for /.test(row.blocked.reason)}{row.blocked.waiting}{:else}{row.blocked.reason}. {row.blocked.waiting}{/if}</span>
+              {#if row.peer?.canResume}
+                <button type="button" class="devices-fix" data-testid="device-resume" disabled={busy} onclick={() => void run("start_device_sync", { action: "syncNow", peer: row.peer!.peerId })}>Resume</button>
+              {/if}
               {#if row.blocked.fix === "turnOnSharing"}
                 <button type="button" class="devices-fix" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
               {/if}
             {/if}
             {#if linkNote && row.peer?.state === "stopped"}<span class="devices-blocked" data-testid="device-link-note">{linkNote}</span>{/if}
-            {#if row.peer?.state === "stopped" && row.peer.stoppedReason}
-              <span class="devices-blocked" data-testid="device-stopped-reason">{row.peer.stoppedReason}.</span>
-              {#if row.peer.canResume}
-                <button type="button" class="devices-fix" data-testid="device-resume" disabled={busy} onclick={() => void run("start_device_sync", { action: "resume", peer: row.peer!.peerId })}>Resume</button>
-              {/if}
+            {#if row.peer?.state === "stopped"}
               {#if row.peer.canLinkAgain}
                 <button type="button" class="devices-fix" data-testid="device-link-again" disabled={busy} onclick={() => void linkAgain(row.peer!.peerId)}>Link again</button>
               {/if}
@@ -466,13 +519,19 @@
                     <label><input type="checkbox" checked={destination === "server"} onchange={(event) => makeDefaultDestination(event.currentTarget.checked)} /> Send downloads here by default</label>
                   {/if}
                 {:else}
-                <label>
-                  <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
-                </label>
-                {#if row.client}
+                {#if row.client?.access}
+                  <DeviceAccess name={row.name} access={row.client.access} {busy} onchange={(change, preset) => void setAccess(row, change, preset)} />
+                {:else}
                   <label>
-                    <input type="checkbox" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
+                    <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
                   </label>
+                  {#if row.client}
+                    <label>
+                      <input type="checkbox" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
+                    </label>
+                  {/if}
+                {/if}
+                {#if row.client}
                   <button type="button" onclick={() => { renaming = { key: row.key, value: row.name }; menu = null; }}>Rename</button>
                 {/if}
                 {/if}
@@ -522,7 +581,7 @@
   {/if}
   {#if hub}
     <div class="devices-request" data-testid="hub-suggestion">
-      <span>Your server <strong>{hub.name}</strong> can keep everything in step, even when your devices are not online together.</span>
+      <span><strong>{hub.name}</strong> is in your devices. Sync through it? It keeps everything in step even when your devices are not online together.</span>
       <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
     </div>
   {/if}
@@ -617,6 +676,29 @@
           </select>
         </label>
       {/if}
+      {#if tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())).length}
+        <div class="devices-tailnet" data-testid="tailnet-servers">
+          <strong>Found on Tailscale</strong>
+          {#each tailnet.filter((server) => !rows.some((row) => row.name.toLowerCase() === server.name.toLowerCase())) as server (server.address)}
+            <span>{server.name} <button type="button" disabled={busy} onclick={() => void addTailnet(server)}>Add</button></span>
+          {/each}
+          <small>Signed in to the same Tailscale account: no code needed.</small>
+        </div>
+      {/if}
+      <div class="devices-tailnet" data-testid="tailnet-name">
+        <label>Add a Tailscale device by name
+          <input aria-label="Tailscale name" placeholder="junco" bind:value={typedName} autocomplete="off" autocapitalize="off" spellcheck="false" />
+        </label>
+        <button type="button" disabled={busy || !typedName.trim()} onclick={() => { const name = typedName.trim(); typedName = ""; void addTailnet({ name }); }}>Add</button>
+      </div>
+      {#if alsoUse}
+        <div class="devices-request" role="group" aria-label="Also use this server" data-testid="also-use">
+          <span><strong>{alsoUse}</strong> was added. Also use it for:</span>
+          <button type="button" onclick={() => void alsoUseAs("downloads")}>Downloads</button>
+          <button type="button" onclick={() => void alsoUseAs("library")}>Your library</button>
+          <button type="button" onclick={() => (alsoUse = "")}>No thanks</button>
+        </div>
+      {/if}
       {#if scanAvailable()}<button type="button" data-testid="scan-qr" onclick={() => void scan()}>Scan the other device's QR code</button>{/if}
       <PairCodeField {busy} label="Enter a code from another device" onComplete={pairByNumber} onLink={(text) => { link = text; return reviewLink(); }} hint="Type the number the other device shows. It looks on this network and your tailnet, and pairs when the last digit is in." />
       <label class="devices-link" data-testid="paste-link">Or paste a link (works over Tailscale or the internet)
@@ -643,6 +725,7 @@
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
+  .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-group { border: 1px solid var(--border, #444); border-radius: 10px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
   .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
   .devices-paired { border-style: dashed; }

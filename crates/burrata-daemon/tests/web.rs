@@ -4,7 +4,7 @@ use burrata_daemon::{start, DaemonConfig, RunningDaemon};
 use reqwest::{header, Client, Method, RequestBuilder, StatusCode};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 struct Web {
     _dir: tempfile::TempDir,
@@ -906,6 +906,8 @@ async fn the_https_listener_serves_the_ui_and_sets_secure_cookies() {
     config.start_playback = false;
     config.listen = "0.0.0.0:0".parse().unwrap();
     config.allow_network = true;
+    // Several daemons share one test process: no pairing-search listener on the fixed port.
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
     config.tls_sans.push("share.example".into());
     config.chain.disable_tailscale = true;
     config.web_ui = Some(ui.path().to_path_buf());
@@ -1132,6 +1134,18 @@ async fn cookie_sessions_stream_and_signed_stream_urls_need_no_headers() {
         .json()
         .await
         .unwrap();
+    assert!(minted.get("info").is_none(), "no probe unless asked");
+    let probed: Value = w
+        .browser_post("/v1/stream/sign", Some(&guest))
+        .json(&json!({"trackId": "local:c1", "probe": true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probed["info"]["transcoded"], false, "{probed}");
+    assert_eq!(probed["info"]["mimeType"], "audio/flac");
     assert_eq!(minted["expiresInSeconds"], 3600);
     let url = minted["url"].as_str().unwrap().to_owned();
     let download = minted["downloadUrl"].as_str().unwrap().to_owned();
@@ -1375,10 +1389,7 @@ async fn browser_owner_sessions_expire_with_their_cookie_but_native_devices_do_n
         .await
         .unwrap();
     let listed = w.daemon.devices.list().unwrap();
-    let browser = listed
-        .iter()
-        .find(|d| d.name.starts_with("Browser "))
-        .unwrap();
+    let browser = listed.iter().find(|d| d.name == "Browser").unwrap();
     let deadline = browser
         .expires_at
         .expect("the browser record carries its deadline");
@@ -1386,6 +1397,153 @@ async fn browser_owner_sessions_expire_with_their_cookie_but_native_devices_do_n
     assert!((29..=30).contains(&days), "{days}");
     let app = listed.iter().find(|d| d.id == native["deviceId"]).unwrap();
     assert!(app.expires_at.is_none(), "native pairing stays durable");
+    w.daemon.shutdown().await;
+}
+
+/// The browser companion on the same phone pairs with a code and then calls tools with the
+/// device token as a bearer, from an extension origin that is not a loopback page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paired_device_token_calls_tools_on_the_loopback_listener_from_an_extension_origin() {
+    let w = web(true, true).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let native: Value = w
+        .req(Method::POST, "/v1/pair/device")
+        .json(&json!({"code": invitation["code"], "name": "Browser companion"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = native["token"].as_str().unwrap().to_owned();
+    assert_eq!(native["tier"], "manage");
+    let call = |bearer: &str, tool: &str| {
+        w.req(Method::POST, "/v1/call")
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .header(
+                header::ORIGIN,
+                "moz-extension://5f2c0c1e-0000-4000-8000-000000000000",
+            )
+            .json(&json!({"name": tool, "arguments": {}}))
+            .send()
+    };
+    let ok: Value = call(&token, "get_capabilities")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ok["isError"], false, "{ok}");
+    // The collection-import tools the companion uses exist for this tier (the host decides availability).
+    let listed: Value = w
+        .req(Method::GET, "/v1/commands")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<&str> = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for tool in [
+        "preview_browser_snapshot",
+        "apply_collection_import",
+        "list_playlists",
+    ] {
+        assert!(names.contains(&tool), "{tool} missing from {names:?}");
+    }
+    let wrong = call("not-a-token", "get_capabilities").await.unwrap();
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    w.daemon.shutdown().await;
+}
+
+/// The daemon (headless and Android) answers the browser-snapshot import tools exactly as the
+/// desktop host does: the desktop wraps the same `ServiceHost`, so each supported site's snapshot
+/// (produced by the extension's real parsers, see extension/tests/host-snapshots.test.mjs) must
+/// give the same preview and the same applied result through the daemon and through the host.
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_snapshot_import_matches_the_shared_host_for_every_supported_site() {
+    use burrata_service::{collection_imports::ServiceHost, CollectionImportHost};
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser_snapshots");
+    let mut files: Vec<_> = std::fs::read_dir(&fixtures)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files.len(),
+        18,
+        "one fixture per supported site and page type: {files:?}"
+    );
+    let direct_dir = tempfile::tempdir().unwrap();
+    let store =
+        burrata_engine::storage_open::open_store(&direct_dir.path().join("library.db")).unwrap();
+    let host = ServiceHost;
+    let w = web(true, true).await;
+    let invitation = w.invitation(json!({"role":"owner"})).await;
+    let paired: Value = w
+        .req(Method::POST, "/v1/pair/device")
+        .json(&json!({"code": invitation["code"], "name": "Browser companion"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = paired["token"].as_str().unwrap().to_owned();
+    let call = |name: &str, arguments: Value| {
+        let name = name.to_owned();
+        let request = w
+            .req(Method::POST, "/v1/call")
+            .bearer_auth(&token)
+            .json(&json!({"name": name, "arguments": arguments}));
+        async move {
+            let reply: Value = request.send().await.unwrap().json().await.unwrap();
+            assert_eq!(reply["isError"], false, "{name}: {reply}");
+            reply["structuredContent"]["result"].clone()
+        }
+    };
+    let strip = |mut value: Value, keys: &[&str]| {
+        for key in keys {
+            value.as_object_mut().unwrap().remove(*key);
+        }
+        value
+    };
+    for file in files {
+        let site = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let snapshot: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        // Desktop path: the host called directly on its own store.
+        let direct_preview = host
+            .preview_snapshot(&store, snapshot.clone())
+            .unwrap_or_else(|error| panic!("{site}: host refused the snapshot: {error:?}"));
+        let direct_applied = host
+            .apply(&store, direct_preview["previewId"].as_str().unwrap())
+            .unwrap();
+        // Daemon path.
+        let preview = call("preview_browser_snapshot", json!({"snapshot": snapshot})).await;
+        let applied = call(
+            "apply_collection_import",
+            json!({"previewId": preview["previewId"]}),
+        )
+        .await;
+        assert!(preview["capturedCount"].as_u64().unwrap() > 0, "{site}");
+        assert_eq!(
+            strip(preview, &["previewId"]),
+            strip(direct_preview, &["previewId"]),
+            "{site}: preview differs"
+        );
+        let volatile = ["id", "fetchedAt", "collectionId"];
+        assert_eq!(
+            strip(applied, &volatile),
+            strip(direct_applied, &volatile),
+            "{site}: applied result differs"
+        );
+    }
     w.daemon.shutdown().await;
 }
 
@@ -1511,4 +1669,110 @@ async fn guests_cannot_read_the_owners_listening_history() {
     let registry = burrata_service::catalog::registry();
     let spec = registry.lookup("get_track_library_summary").unwrap();
     assert!(!guest_allows(spec));
+}
+
+#[tokio::test]
+async fn https_negotiates_h2_compresses_json_and_never_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.listen = "0.0.0.0:0".parse().unwrap();
+    config.allow_network = true;
+    config.chain.disable_tailscale = true;
+    let daemon = start(config).await.unwrap();
+    let cert = std::fs::read(dir.path().join("tls/cert.pem")).unwrap();
+    let port = daemon.network_addr.unwrap().port();
+
+    // ALPN: h2 when offered, http/1.1 otherwise.
+    use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(&cert).unwrap())
+        .unwrap();
+    for (offer, expect) in [
+        (vec![b"h2".to_vec(), b"http/1.1".to_vec()], b"h2".to_vec()),
+        (vec![b"http/1.1".to_vec()], b"http/1.1".to_vec()),
+    ] {
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots.clone())
+        .with_no_client_auth();
+        client.alpn_protocols = offer;
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
+            .await
+            .unwrap();
+        assert_eq!(tls.get_ref().1.alpn_protocol(), Some(expect.as_slice()));
+    }
+
+    // An HTTP/2 request has no Host header (only :authority): the host guard
+    // must still accept it. Needs a real h2 client: use raw h2 via hyper.
+    {
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+        let mut client = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots.clone())
+        .with_no_client_auth();
+        client.alpn_protocols = vec![b"h2".to_vec()];
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client))
+            .connect(ServerName::try_from("127.0.0.1").unwrap(), tcp)
+            .await
+            .unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tls))
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        let request = hyper::Request::builder()
+            .uri(format!("https://127.0.0.1:{port}/v1/web/status"))
+            .body(http_body_util_empty())
+            .unwrap();
+        let response = sender.send_request(request).await.unwrap();
+        assert_eq!(response.status(), 200, "h2 request refused");
+    }
+
+    // JSON answers are gzip-compressed when asked for.
+    let client = Client::builder()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(&cert).unwrap())
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{port}");
+    let (_, token) = daemon
+        .devices
+        .create("compress", burrata_daemon::tokens::Tier::Read)
+        .unwrap();
+    let call = client
+        .post(format!("{base}/v1/call"))
+        .bearer_auth(&token)
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .json(&json!({"name":"library_stats","arguments":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(call.status(), 200);
+    assert_eq!(
+        call.headers()
+            .get(header::CONTENT_ENCODING)
+            .map(|v| v.to_str().unwrap()),
+        Some("gzip")
+    );
+    daemon.shutdown().await;
+}
+
+fn http_body_util_empty() -> axum::body::Body {
+    axum::body::Body::empty()
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+import { compareTrackText } from "./lib/track-sort";
   import { onMount, untrack, type ComponentProps } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import TrackList from "./TrackList.svelte";
@@ -138,7 +139,7 @@
     const query = browserState.query;
     const rows = (index?.composers ?? []).filter(entry => classicalTextMatches(query, entry.name, ...entry.aliases)
       || entry.works.some(work => classicalTextMatches(query, entry.name, work.title, work.catalogue)));
-    const byName = (a: LibraryComposer, b: LibraryComposer) => Number(!a.key) - Number(!b.key) || a.name.localeCompare(b.name);
+    const byName = (a: LibraryComposer, b: LibraryComposer) => Number(!a.key) - Number(!b.key) || compareTrackText(a.name, b.name);
     return [...rows].sort((a, b) => direction * (listSort === "works" ? a.works.length - b.works.length
       : listSort === "recordings" ? a.recordingCount - b.recordingCount : 0) || direction * byName(a, b));
   });
@@ -149,7 +150,7 @@
   const visibleWorks = $derived.by(() => {
     const rows = (composer?.works ?? []).filter(work => (!form || work.form === form)
       && classicalTextMatches(browserState.query, work.title, work.catalogue, work.form, work.musicalKey));
-    return [...rows].sort((a, b) => direction * (pageSort === "title" ? a.title.localeCompare(b.title)
+    return [...rows].sort((a, b) => direction * (pageSort === "title" ? compareTrackText(a.title, b.title)
       : pageSort === "recordings" ? a.recordings.length - b.recordings.length || compareWorksByCatalogue(a, b) : compareWorksByCatalogue(a, b)));
   });
   const visibleRecordings = $derived((work?.recordings ?? []).filter(recording =>

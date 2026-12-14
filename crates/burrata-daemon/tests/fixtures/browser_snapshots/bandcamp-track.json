@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "provider": "bandcamp",
+  "kind": "chart",
+  "title": "Song",
+  "sourceUrl": "https://artist.bandcamp.com/track/song",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 1,
+  "warnings": [
+    "Captured 1 of 1 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "77",
+      "sourceUrl": "https://artist.bandcamp.com/track/song",
+      "artist": "Artist",
+      "title": "Song",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": 123,
+      "bpm": null,
+      "key": null,
+      "album": "Release",
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "albumUrl": "https://artist.bandcamp.com/track/song",
+        "artistUrl": "https://artist.bandcamp.com/",
+        "albumArtist": "Artist",
+        "description": null,
+        "credits": null,
+        "lyrics": null,
+        "location": null,
+        "artistBio": null,
+        "tags": [],
+        "trackNumber": 2
+      }
+    }
+  ]
+}

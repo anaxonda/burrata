@@ -158,9 +158,12 @@ async fn start_daemon(
     // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;
     config.share_toggle = true;
-    if cfg!(debug_assertions) {
-        // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
-        config.listen = "127.0.0.1:7438".parse().expect("listen address");
+    // A fixed loopback port: `scripts/dev/android-run forward` / `dev` reach it over adb, and the Burrata
+    // browser companion in Firefox for Android links to it (127.0.0.1:7438, paired with a one-time code).
+    // When another app holds the port, fall back to an ephemeral one (the companion then needs that port).
+    let preferred: std::net::SocketAddr = "127.0.0.1:7438".parse().expect("listen address");
+    if std::net::TcpListener::bind(preferred).is_ok() {
+        config.listen = preferred;
     }
     config.web_ui = Some(ui_dir);
     // Native engine (rodio -> cpal -> AAudio) in this process; the UI starts on these "speakers".
@@ -197,7 +200,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     let web = running.web.clone();
     // One-time owner code; the page redeems it synchronously before the UI boots.
     let (code, _) = web.invites.issue(
-        burrata_daemon::web::Role::Owner,
+        burrata_daemon::web::Role::Embedded,
         Duration::from_secs(300),
         false,
     );
@@ -219,7 +222,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     window.__BURRATA_NATIVE_OUTPUT__ = true;
     var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
     // An older session (paired before this app managed itself) lacks the manage tier: pair again.
-    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage") return;
+    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage" && JSON.parse(s.responseText).embedded === true) return;
     var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);
     p.setRequestHeader("content-type", "application/json"); p.setRequestHeader("x-burrata-request", "1");
     p.send(JSON.stringify({{ code: "{code}", name: "Android app" }}));
@@ -260,7 +263,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
                 if !allowed.iter().any(|o| payload.url().origin().ascii_serialization() == *o) {
                     return;
                 }
-                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Owner, Duration::from_secs(60), false);
+                let (fresh, _) = web.invites.issue(burrata_daemon::web::Role::Embedded, Duration::from_secs(60), false);
                 let page_origin = payload.url().origin().ascii_serialization();
                 let _ = window.eval(format!(
                     r#"(function () {{
@@ -268,7 +271,7 @@ async fn start_embedded(app: tauri::AppHandle) -> Result<(), String> {
     // Bind to the exact document that finished loading: top frame, same origin.
     if (window.top !== window || location.origin !== "{page_origin}") return;
     var s = new XMLHttpRequest(); s.open("GET", "/v1/web/session", false); s.send();
-    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage") {{ sessionStorage.removeItem("burrata-repair"); return; }}
+    if (s.status === 200 && JSON.parse(s.responseText).tier === "manage" && JSON.parse(s.responseText).embedded === true) {{ sessionStorage.removeItem("burrata-repair"); return; }}
     if (sessionStorage.getItem("burrata-repair") === "1") return;
     sessionStorage.setItem("burrata-repair", "1");
     var p = new XMLHttpRequest(); p.open("POST", "/v1/web/pair", false);

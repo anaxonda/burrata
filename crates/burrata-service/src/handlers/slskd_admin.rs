@@ -2,17 +2,19 @@
 //! download policy. Folder and policy changes edit the managed deployment and
 //! restart it, so they are manage-scoped and previewable.
 use crate::{
-    args::{require_no_arguments, str_arg},
+    args::{optional_str_arg, require_no_arguments, str_arg},
     support::{dry_run_requested, planned_change},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::{
     managed_slskd_settings::{self, ManagedDownloadSettings},
-    slskd,
+    slskd, soulseek_share,
 };
 use serde_json::{json, Value};
 
 pub(super) const NAMES: &[&str] = &[
+    "get_soulseek_share",
+    "set_soulseek_share",
     "get_slskd_shares",
     "rescan_slskd_shares",
     "add_managed_slskd_share",
@@ -92,6 +94,90 @@ async fn shares(ctx: &ServiceCtx) -> Result<Value, CommandError> {
     }))
 }
 
+fn share_config(ctx: &ServiceCtx) -> Result<(String, Vec<String>), CommandError> {
+    crate::share_sync::config(&ctx.store).map_err(CommandError::failed)
+}
+
+fn music_directory(ctx: &ServiceCtx) -> Result<std::path::PathBuf, CommandError> {
+    crate::share_sync::music_directory(&ctx.store).map_err(CommandError::failed)
+}
+
+fn wanted_links(
+    ctx: &ServiceCtx,
+    music: &std::path::Path,
+    mode: &str,
+    ids: &[String],
+) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf)>, CommandError> {
+    crate::share_sync::wanted_links(&ctx.store, music, mode, ids).map_err(CommandError::failed)
+}
+
+fn managed_farm_share(farm: &std::path::Path) -> Option<slskd::ManagedShareFolder> {
+    let farm = std::fs::canonicalize(farm).ok()?;
+    slskd::list_managed_share_folders()
+        .ok()?
+        .into_iter()
+        .find(|share| std::path::Path::new(&share.directory_path) == farm)
+}
+
+/// A share recorded for the farm path even after the folder itself is gone.
+fn managed_share_by_path(farm: &std::path::Path) -> Option<String> {
+    slskd::list_managed_share_folders()
+        .ok()?
+        .into_iter()
+        .find(|share| {
+            let recorded = std::path::Path::new(&share.directory_path);
+            recorded == farm
+                || recorded.ends_with(soulseek_share::SHARE_FOLDER)
+                    && recorded.parent() == farm.parent()
+        })
+        .map(|share| share.id)
+}
+
+async fn share_status(ctx: &ServiceCtx) -> Result<Value, CommandError> {
+    let (mode, ids) = share_config(ctx)?;
+    let farm = soulseek_share::farm_path(&music_directory(ctx)?);
+    let managed = ctx
+        .connections
+        .slskd()
+        .ok()
+        .flatten()
+        .is_some_and(|c| slskd::is_managed_slskd_connection(&c.base_url, &c.downloads_path));
+    let (linked, registered) = tokio::task::spawn_blocking(move || {
+        let mut files = std::collections::BTreeSet::new();
+        fn walk(dir: &std::path::Path, out: &mut std::collections::BTreeSet<std::path::PathBuf>) {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_dir() => walk(&entry.path(), out),
+                        Ok(kind) if kind.is_file() => {
+                            out.insert(entry.path());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        walk(&farm, &mut files);
+        (files.len(), managed_farm_share(&farm).is_some())
+    })
+    .await
+    .map_err(|e| CommandError::failed(e.to_string()))?;
+    Ok(json!({
+        "mode": mode,
+        "chosenTracks": ids.len(),
+        "chosen": ids,
+        "linkedFiles": linked,
+        "managed": managed,
+        "enabled": ctx.connections.slskd().ok().flatten().is_some(),
+        "sharedWithSoulseek": registered,
+        "guidance": if managed {
+            "Only the files you chose are shared, as hard links to your library (no extra disk space). Turning sharing on the first time restarts the local Soulseek service."
+        } else {
+            "This Soulseek service is managed outside Burrata. Add the .burrata-share folder inside your music folder to its slskd shares, then rescan."
+        },
+    }))
+}
+
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
     name: &'a str,
@@ -99,6 +185,105 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         match name {
+            "get_soulseek_share" => {
+                require_no_arguments(&a, name)?;
+                share_status(ctx).await
+            }
+            "set_soulseek_share" => {
+                let (current_mode, current_ids) = share_config(ctx)?;
+                let adding = if a.get("addTrackIds").is_some() {
+                    crate::args::string_array(&a, "addTrackIds", 5000)?
+                } else {
+                    vec![]
+                };
+                let removing = if a.get("removeTrackIds").is_some() {
+                    crate::args::string_array(&a, "removeTrackIds", 5000)?
+                } else {
+                    vec![]
+                };
+                let editing = !adding.is_empty() || !removing.is_empty();
+                let mode = match optional_str_arg(&a, "mode", 16)? {
+                    Some(mode) => mode,
+                    None if editing => current_mode.clone(),
+                    None => {
+                        return Err(CommandError::invalid_argument(
+                            "Give a mode, or addTrackIds/removeTrackIds",
+                        ))
+                    }
+                };
+                if !matches!(mode.as_str(), "off" | "library" | "chosen") {
+                    return Err(CommandError::invalid_argument(
+                        "mode must be off, library or chosen",
+                    ));
+                }
+                if editing && mode != "chosen" {
+                    return Err(CommandError::invalid_argument(
+                        "Adding or removing single tracks needs mode chosen; pass mode chosen to switch",
+                    ));
+                }
+                let mut ids = if a.get("trackIds").is_some() {
+                    crate::args::string_array(&a, "trackIds", 5000)?
+                } else {
+                    current_ids
+                };
+                ids.retain(|id| !removing.contains(id));
+                for id in adding {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                let music = music_directory(ctx)?;
+                let farm = soulseek_share::farm_path(&music);
+                let wanted = wanted_links(ctx, &music, &mode, &ids)?;
+                if dry_run_requested(&a)? {
+                    return Ok(planned_change(
+                        name,
+                        json!({"mode": mode, "files": wanted.len(), "hardLinks": true,
+                               "restartsSlskd": mode != "off"}),
+                    ));
+                }
+                let managed =
+                    ctx.connections.slskd().ok().flatten().filter(|c| {
+                        slskd::is_managed_slskd_connection(&c.base_url, &c.downloads_path)
+                    });
+                let work_farm = farm.clone();
+                let work_mode = mode.clone();
+                let report = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                    if work_mode == "off" {
+                        let removed = soulseek_share::remove_share_farm(&work_farm)?;
+                        // Unregister while the folder still resolves, or by its recorded path.
+                        return Ok(json!({"removed": removed}));
+                    }
+                    let sync = soulseek_share::sync_share_farm(&work_farm, &wanted)?;
+                    Ok(json!({"linked": sync.linked, "relinked": sync.relinked,
+                              "unchanged": sync.unchanged, "removed": sync.removed,
+                              "skipped": sync.skipped.len()}))
+                })
+                .await
+                .map_err(|e| CommandError::failed(e.to_string()))?
+                .map_err(CommandError::failed)?;
+                crate::share_sync::save(&ctx.store, &mode, &ids).map_err(CommandError::failed)?;
+                if managed.is_some() {
+                    let register = mode != "off";
+                    let register_farm = farm.clone();
+                    tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        if register {
+                            slskd::add_managed_share_folder(&register_farm.to_string_lossy())
+                                .map(|_| ())
+                        } else if let Some(share) = managed_share_by_path(&register_farm) {
+                            slskd::remove_managed_share_folder(&share).map(|_| ())
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .await
+                    .map_err(|e| CommandError::failed(e.to_string()))?
+                    .map_err(CommandError::failed)?;
+                }
+                let mut status = share_status(ctx).await?;
+                status["result"] = report;
+                Ok(status)
+            }
             "get_slskd_shares" => {
                 require_no_arguments(&a, name)?;
                 shares(ctx).await

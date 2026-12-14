@@ -46,3 +46,16 @@ describe("playing cover lookup", () => {
     expect(matchingAlbumCover(items, "Nobody", "Album")).toBeNull();
   });
 });
+
+import { clusterBookmarkMarkers } from "./track-bookmarks";
+describe("clusterBookmarkMarkers", () => {
+  const mark = (id: string, positionSeconds: number) => ({ id, name: id, note: "", positionSeconds }) as never;
+  it("merges marks closer than a finger and keeps far ones alone", () => {
+    const groups = clusterBookmarkMarkers([mark("a", 10), mark("b", 12), mark("c", 100)], 200, 400, 30);
+    expect(groups.map(group => group.bookmarks.length)).toEqual([2, 1]);
+  });
+  it("never merges without a measured width or on a pointer device", () => {
+    expect(clusterBookmarkMarkers([mark("a", 10), mark("b", 10.5)], 200, 0, 30)).toHaveLength(2);
+    expect(clusterBookmarkMarkers([mark("a", 10), mark("b", 10.5)], 200, 400, 0)).toHaveLength(2);
+  });
+});

@@ -39,6 +39,10 @@ pub struct DaemonService {
     pub share_manager: std::sync::OnceLock<Arc<crate::embedded::ShareManager>>,
     /// The paired-device tools on a daemon without an embedded share host.
     pub device_tools: std::sync::OnceLock<Arc<dyn crate::embedded::ShareControl>>,
+    /// Where the server listens now (for `get_server_visibility`) and how to restart it.
+    pub visibility: std::sync::OnceLock<crate::visibility::Running>,
+    pub restart_signal: std::sync::OnceLock<Arc<crate::backups::RestartSignal>>,
+    data_dir: std::path::PathBuf,
     /// Party mode (item 73c): state and tools of the shared party.
     pub party: Arc<crate::party::Party>,
 }
@@ -64,14 +68,17 @@ impl DaemonService {
             share: std::sync::OnceLock::new(),
             share_manager: std::sync::OnceLock::new(),
             device_tools: std::sync::OnceLock::new(),
+            visibility: std::sync::OnceLock::new(),
+            restart_signal: std::sync::OnceLock::new(),
+            data_dir: data_dir.to_path_buf(),
             party: crate::party::Party::new(),
         })
     }
 
     pub fn permissions(&self) -> Result<Permissions, CommandError> {
-        self.ctx
-            .store
-            .get_json_preference(PERMISSIONS_KEY)
+        // Runs on request workers: a busy store (a large sync holding every
+        // connection) must not pin one, so hand the worker's queue to another.
+        crate::off_worker(|| self.ctx.store.get_json_preference(PERMISSIONS_KEY))
             .map_err(CommandError::failed)?
             .map(serde_json::from_value)
             .transpose()
@@ -136,6 +143,22 @@ impl DaemonService {
             status =
                 json!({"running":true,"headless":true,"playback":status["playback"]["status"]});
         }
+        let (downloads, analyses) = burrata_service::app_status::active_jobs(&self.ctx.store)
+            .map_err(CommandError::failed)?;
+        let playing = if summary {
+            status["playback"].as_str()
+        } else {
+            status["playback"]["status"].as_str()
+        }
+        .unwrap_or("idle")
+        .to_owned();
+        let info = crate::version::server_info();
+        burrata_service::app_status::add_build_and_busy(
+            &mut status,
+            &info.app_version,
+            &info.build_id,
+            burrata_service::app_status::is_busy(&playing, downloads, analyses),
+        );
         Ok(status)
     }
 
@@ -180,7 +203,11 @@ impl Handler for DaemonService {
     }
 
     fn check_permission(&self, spec: &CommandSpec) -> Result<(), CommandError> {
-        if spec.drives_ui() {
+        // The provider sign-in window is the host's own login surface (Android's WebView). A host
+        // with none answers the call itself with a hint to sign in on a device and sync.
+        let own_login_window =
+            spec.name == "start_managed_provider_login" && self.ctx.provider_session.is_some();
+        if spec.drives_ui() && !own_login_window {
             return Err(unsupported(&format!(
                 "{} (it drives the desktop window)",
                 spec.name
@@ -246,6 +273,37 @@ impl Handler for DaemonService {
                 "set_network_share" if self.share_manager.get().is_some() => {
                     self.share_manager.get().unwrap().set(&arguments).await
                 }
+                "get_server_visibility" if self.share_manager.get().is_some() => {
+                    Ok(self.share_manager.get().unwrap().visibility().await)
+                }
+                "set_server_visibility" if self.share_manager.get().is_some() => {
+                    self.share_manager
+                        .get()
+                        .unwrap()
+                        .set_visibility(&arguments)
+                        .await
+                }
+                "get_server_visibility" => {
+                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    crate::visibility::status(&self.data_dir, &running).map_err(CommandError::failed)
+                }
+                "set_server_visibility" => {
+                    let running = self.visibility.get().cloned().unwrap_or_default();
+                    let tier = crate::party::CALLER.try_with(|device| device.tier).ok();
+                    let (result, restart) =
+                        crate::visibility::set(&self.data_dir, &running, &arguments, tier)
+                            .map_err(CommandError::invalid_argument)?;
+                    if restart {
+                        if let Some(signal) = self.restart_signal.get().cloned() {
+                            // After this answer has left, so the page sees it.
+                            tokio::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                                signal.request();
+                            });
+                        }
+                    }
+                    Ok(result)
+                }
                 "request_device_sync_access" if arguments["peer"].is_string() => {
                     self.ctx
                         .device_sync
@@ -267,12 +325,15 @@ impl Handler for DaemonService {
                 | "get_my_permissions"
                 | "set_guest_access"
                 | "give_guest_lasting_access"
+                | "rename_this_device"
                 | "request_device_sync_access" => {
                     let device_tool = matches!(
                         spec.name.as_str(),
                         "request_device_sync_access"
+                            | "rename_this_device"
                             | "set_device_sync_access"
                             | "update_paired_device"
+                            | "get_my_permissions"
                             | "revoke_paired_device"
                     );
                     let control = self

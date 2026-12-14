@@ -194,6 +194,7 @@ const SERVER_DOWNLOAD_TOOLS: &[&str] = &[
     "download_on_server",
     "list_download_operations",
     "get_download_operation",
+    "download_server_status",
 ];
 
 fn denied(message: impl Into<String>) -> CommandError {

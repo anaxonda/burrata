@@ -17,6 +17,20 @@
   let status = $state<Status | null>(null), slskdKey = $state(""), discogsToken = $state(""), lastfmKey = $state(""), acoustidKey = $state(""), lyricsTranslationKey = $state(""), sessionOnly = $state(false);
   let clear = $state<Record<string, boolean>>({}), busy = $state(false), message = $state("");
   let checks = $state<{ provider: string; available: boolean; message: string }[]>([]);
+  interface SoulseekShare { mode: "off" | "library" | "chosen"; chosenTracks: number; linkedFiles: number; managed: boolean; sharedWithSoulseek: boolean; guidance: string }
+  let soulseekShare = $state<SoulseekShare | null>(null), shareModeBusy = $state(false), shareModeMessage = $state("");
+  async function loadShareMode() {
+    try { soulseekShare = await call<SoulseekShare>("get_soulseek_share"); } catch { soulseekShare = null; }
+  }
+  async function chooseShareMode(mode: SoulseekShare["mode"]) {
+    if (shareModeBusy || soulseekShare?.mode === mode) return;
+    shareModeBusy = true; shareModeMessage = "";
+    try {
+      soulseekShare = await call<SoulseekShare>("set_soulseek_share", { mode });
+      shareModeMessage = mode === "off" ? "Sharing is off." : mode === "library" ? "Your library is shared with hard links; no extra disk space is used." : "Only the items you choose are shared.";
+    } catch (error) { shareModeMessage = `Could not change sharing: ${String(error)}`; }
+    finally { shareModeBusy = false; }
+  }
   let slskdSharesStatus = $state<SlskdSharesStatus | null>(null), shareDirectoryPath = $state(""), sharesBusy = $state(false), sharesLoading = $state(false), sharesMessage = $state("");
   let downloadState = $state<ManagedDownloadState | null>(null), downloadDraft = $state<ManagedDownloadSettings>({ slots: 32, speedLimitKib: null, retryAttempts: 3, retryDelayMs: 5000, retryMaxDelayMs: 60000, partialPolicy: "resume" }), downloadBusy = $state(false), downloadLoading = $state(false), downloadMessage = $state("");
   let alive = true;
@@ -29,7 +43,7 @@
     config.slskd.downloadSubfolder ??= "";
     config.slskd.baseUrl ||= "http://localhost:5030";
     onChanged(value);
-    if (slskdOpen) { void loadShares(value); void loadDownloadSettings(value); }
+    if (slskdOpen) { void loadShares(value); void loadDownloadSettings(value); void loadShareMode(); }
   }
   function applyDownloadState(value: ManagedDownloadState) {
     // Clone the plain IPC response before assigning it to reactive state.
@@ -145,7 +159,7 @@
       <LanguagePicker value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
     </div>
   </details>
-  <details id="soulseek-connection" ontoggle={(event) => { slskdOpen = event.currentTarget.open; if (slskdOpen && status) { void loadShares(); void loadDownloadSettings(); } }}>
+  <details id="soulseek-connection" ontoggle={(event) => { slskdOpen = event.currentTarget.open; if (slskdOpen && status) { void loadShares(); void loadDownloadSettings(); void loadShareMode(); } }}>
     <summary>Soulseek / slskd · {credentialLabel(status?.slskdCredential)}</summary>
     <div class="connection-intro"><p>Search and download from Soulseek through a local slskd service.</p><InfoPopover label="About slskd">Run slskd on this computer as a separate background service. Burrata uses its API and copies completed files from its download folder; you do not need a public server.</InfoPopover></div>
     <label class="check"><input type="checkbox" bind:checked={config.slskd.enabled} /> Enable Soulseek search and downloads</label>
@@ -175,6 +189,16 @@
         <p class="share-setup-note">This slskd service is configured separately. Burrata can list and rescan its shares, but folder changes must be made in slskd configuration.</p>
       {/if}
       <button disabled={sharesBusy || sharesLoading || !status?.settings.slskd.enabled || !status?.slskdCredential.present} onclick={() => void rescanShares()}>{sharesBusy ? "Starting scan…" : "Rescan shares"}</button>
+      {#if soulseekShare}
+        <fieldset class="share-mode" aria-label="Share on Soulseek" disabled={shareModeBusy}>
+          <legend>Share on Soulseek</legend>
+          {#each [["off", "Off"], ["library", "Whole library"], ["chosen", "Chosen items"]] as [value, label] (value)}
+            <label><input type="radio" name="soulseek-share-mode" {value} checked={soulseekShare.mode === value} onchange={() => void chooseShareMode(value as SoulseekShare["mode"])} /> {label}</label>
+          {/each}
+          <p class="share-setup-note">{soulseekShare.mode === "off" ? "Nothing is shared." : `${soulseekShare.linkedFiles} files shared${soulseekShare.mode === "chosen" ? ` (${soulseekShare.chosenTracks} chosen)` : ""}.`} {soulseekShare.guidance}</p>
+          {#if shareModeMessage}<p role="status" class="share-setup-note">{shareModeMessage}</p>{/if}
+        </fieldset>
+      {/if}
       {#if slskdSharesStatus?.guidance}<p class="share-setup-note">{slskdSharesStatus.guidance}</p>{/if}
       {#if slskdSharesStatus?.warning}<p role="status">Could not read the running daemon’s shares: {slskdSharesStatus.warning}</p>{/if}
       {#if sharesMessage}<p role="status">{sharesMessage}</p>{/if}
@@ -258,6 +282,7 @@
   .slskd-shares h3{margin:0;font-size:14px}
   .sharing-warning{padding:9px 11px;border-left:3px solid var(--warning,#d39c45);background:color-mix(in srgb,var(--warning,#d39c45) 10%,transparent);color:var(--text)!important;font-weight:600}
   .share-setup-note,.empty-shares{font-size:12px}
+  .share-mode{display:flex;flex-wrap:wrap;gap:6px 16px;margin:10px 0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}.share-mode legend{padding:0 4px;color:var(--muted);font-size:11px;font-weight:650}.share-mode label{display:flex;align-items:center;gap:6px;margin:0}.share-mode p{flex-basis:100%;margin:0}
   .slskd-shares ul{display:grid;gap:7px;margin:10px 0;padding:0;list-style:none}
   .slskd-shares li{display:grid;gap:3px;min-width:0;padding:8px 10px;border-radius:6px;background:var(--raised)}
   .slskd-shares li strong,.slskd-shares li small{overflow-wrap:anywhere;margin:0}
