@@ -4,7 +4,7 @@
  */
 export type TrackActionId = "play" | "next" | "queue" | "playlist" | "like" | "download" | "selectAll" | "invert" | "remove" | "bookmark" | "note" | "share";
 
-export type TrackActionSpec = { id: TrackActionId; label: string; icon: "play" | "queue" | "plus" | "heart" | "download" | "select" | "remove" | "bookmark" | "info" | "share"; shortLabel: string };
+export type TrackActionSpec = { id: TrackActionId; label: string; icon: "play" | "queue" | "plus" | "heart" | "download" | "select" | "remove" | "bookmark" | "info" | "external"; shortLabel: string };
 
 /** Order is the display order in both surfaces. */
 export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
@@ -20,7 +20,7 @@ export const TRACK_ACTIONS: readonly TrackActionSpec[] = [
   { id: "bookmark", label: "Bookmark", shortLabel: "Bookmark", icon: "bookmark" },
   { id: "note", label: "Add note…", shortLabel: "Note", icon: "info" },
   /** Soulseek sharing; the wording ("Share on Soulseek" / "Stop sharing") is supplied per selection. */
-  { id: "share", label: "Share on Soulseek", shortLabel: "Share", icon: "share" },
+  { id: "share", label: "Share on Soulseek", shortLabel: "Share", icon: "external" },
 ];
 
 /** Shown directly on the bar; the rest live under the overflow menu. */
