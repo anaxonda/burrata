@@ -3,6 +3,7 @@
 //! end-to-end sealed connection secrets.
 pub mod connections;
 pub mod seal;
+pub mod session_sign_ins;
 
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
@@ -63,6 +64,21 @@ const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
 const MAX_ATTEMPTS: u32 = 5;
 const TICK: Duration = Duration::from_secs(30);
+/// A link this device waits on (the other device holds the connection) that has not been
+/// heard from for this long, with changes pending, is reported as waiting.
+const WAITING_FOR_PEER: Duration = Duration::from_secs(15 * 60);
+
+fn last_heard_over(last: &Option<String>, limit: Duration) -> bool {
+    match last
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+    {
+        Some(at) => {
+            chrono::Utc::now().signed_duration_since(at).num_seconds() > limit.as_secs() as i64
+        }
+        None => true,
+    }
+}
 /// How long a link counts as syncing after its last batch.
 const PROGRESS_IDLE: Duration = Duration::from_secs(10);
 
@@ -1018,7 +1034,7 @@ impl DeviceSyncService {
         targets.dedup();
         for id in targets {
             let _ = self.store.sync_set_meta(&format!("removed:{id}"), "1");
-            let _ = self.store.sync_peer_stop(&id);
+            self.stop_link(&id, "this device was removed from the sync group");
             for meta in [
                 format!("member:{id}"),
                 format!("approved:{id}"),
@@ -1101,7 +1117,14 @@ impl DeviceSyncService {
             "unlink" => {
                 let id = args["deviceId"].as_str().unwrap_or_default();
                 self.require_link_owner(&caller, id)?;
-                self.store.sync_peer_stop(id).map_err(fail)?;
+                let who = self
+                    .store
+                    .sync_peer(id)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.name)
+                    .unwrap_or_else(|| "The other device".into());
+                self.stop_link(id, &format!("{who} stopped syncing with this device"));
                 Ok(json!({"ok": true}))
             }
             _ => Err(CommandError::invalid_argument(
@@ -1619,7 +1642,7 @@ impl DeviceSyncService {
         let id = a["from"].as_str().unwrap_or_default().to_owned();
         self.require_link_owner(caller, &id)?;
         if self.store.sync_device_removed(&id).map_err(fail)? {
-            self.store.sync_peer_stop(&id).map_err(fail)?;
+            self.stop_link(&id, "this device was removed from the sync group");
             return Err(fail(
                 "device sync link is not active: this device was removed from the group",
             ));
@@ -1718,7 +1741,12 @@ impl DeviceSyncService {
         code: &str,
         fingerprint: Option<&str>,
     ) -> Result<Value, String> {
-        let code = burrata_remote::pairing::normalize_code(code)?;
+        let tailnet = code.trim().is_empty();
+        let code = if tailnet {
+            String::new()
+        } else {
+            burrata_remote::pairing::normalize_code(code)?
+        };
         let mut fingerprint = fingerprint
             .map(burrata_remote::Fingerprint::parse)
             .transpose()?;
@@ -1738,9 +1766,14 @@ impl DeviceSyncService {
         let mut last = "Enter the other device's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
-            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.own_name())
-                .await
-            {
+            let attempt = if tailnet {
+                burrata_remote::RemoteClient::pair_tailnet(&address, fingerprint, &self.own_name())
+                    .await
+            } else {
+                burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.own_name())
+                    .await
+            };
+            match attempt {
                 Ok(device) => {
                     let id = self.peers.add(
                         &device.name,
@@ -2077,27 +2110,79 @@ impl DeviceSyncService {
         }
     }
 
+    /// Stop a link and keep the reason, so the status can say why it is stopped.
+    fn stop_link(&self, peer_id: &str, reason: &str) {
+        let _ = self.store.sync_peer_stop(peer_id);
+        let _ = self
+            .store
+            .sync_peer_progress(peer_id, None, 0, Some(reason));
+    }
+
+    /// Exchange with the links this device holds. A link that was stopped is taken up again when
+    /// it is named (a person asks to resume it) and the other device still has the link: the
+    /// background loop never revives one on its own. A link the other device no longer has stays
+    /// stopped and says so.
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
-        for p in peers
-            .into_iter()
-            .filter(|p| p.state == "active" && p.role == "initiator")
-        {
-            if peer.is_some_and(|w| w != p.peer_id && !w.eq_ignore_ascii_case(&p.name)) {
+        for p in peers {
+            let named = peer.is_some_and(|w| w == p.peer_id || w.eq_ignore_ascii_case(&p.name));
+            if peer.is_some() && !named {
                 continue;
             }
+            if p.role != "initiator" {
+                if named {
+                    reports.push(json!({"peerId": p.peer_id, "ok": false,
+                        "error": format!("{} connects to this device; it syncs when it next does", p.name)}));
+                }
+                continue;
+            }
+            let stopped = p.state != "active";
+            if stopped {
+                let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
+                if !named || removed {
+                    if named {
+                        reports.push(json!({"peerId": p.peer_id, "ok": false,
+                            "error": "this device was removed from the sync group; link it again"}));
+                    }
+                    continue;
+                }
+            }
+            // For a stopped link the other end must still hold it: its "exchange" answers
+            // "link is not active" when it does not.
             let result = self.exchange_with(&p).await;
             let error = result.as_ref().err().map(|e| e.message.clone());
             if let Some(message) = &error {
-                if message.contains("link is not active") {
-                    self.store.sync_peer_stop(&p.peer_id).map_err(fail)?;
+                if message.contains("link is not active") && !stopped {
+                    self.stop_link(&p.peer_id, message);
+                } else if stopped {
+                    let reason = if message.contains("link is not active") {
+                        format!("{} no longer has this link; link the devices again", p.name)
+                    } else {
+                        message.clone()
+                    };
+                    let _ = self
+                        .store
+                        .sync_peer_progress(&p.peer_id, None, 0, Some(&reason));
+                } else {
+                    self.store
+                        .sync_peer_progress(&p.peer_id, None, 0, Some(message))
+                        .map_err(fail)?;
                 }
-                self.store
-                    .sync_peer_progress(&p.peer_id, None, 0, Some(message))
-                    .map_err(fail)?;
+            } else if stopped {
+                self.store.sync_peer_resume(&p.peer_id).map_err(fail)?;
             }
-            reports.push(json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error}));
+            reports.push(
+                json!({"peerId": p.peer_id, "ok": error.is_none(), "error": error,
+                "resumed": stopped && error.is_none()}),
+            );
+        }
+        if reports.is_empty() {
+            if let Some(name) = peer {
+                reports.push(
+                    json!({"peerId": name, "ok": false, "error": "no sync link with that device"}),
+                );
+            }
         }
         self.after_exchange().await;
         Ok(json!({"peers": reports}))
@@ -2403,7 +2488,7 @@ impl DeviceSyncService {
             .ok_or_else(|| {
                 CommandError::new(ErrorCode::NotFound, "no sync link with that device")
             })?;
-        self.store.sync_peer_stop(&link.peer_id).map_err(fail)?;
+        self.stop_link(&link.peer_id, "Sync with this device was stopped here");
         if let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{}", link.peer_id)) {
             if let Ok(client) = self.dial(&dir) {
                 let _ = client
@@ -2493,14 +2578,29 @@ impl DeviceSyncService {
                 ("active", None) if blocked.is_some() => "paused",
                 (s, _) => s,
             };
+            let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
+            let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
+            let can_resume = p.state == "stopped" && p.role == "initiator" && !removed;
+            // Why this link is not syncing, in words: the reason it stopped, the last failure, or
+            // (on the device that waits to be called) that the other one has not come by.
+            let blocked_reason = match (p.state.as_str(), &p.last_error) {
+                ("stopped", Some(reason)) => Some(format!("Stopped: {reason}")),
+                ("stopped", None) => Some("Stopped, no reason was recorded".to_owned()),
+                ("active", Some(error)) => Some(format!("Could not sync: {error}")),
+                ("active", None) if p.role == "responder" && pending > 0 && last_heard_over(&p.last_sync_at, WAITING_FOR_PEER) => {
+                    Some(format!("Waiting for {} to connect; it syncs when that device next reaches this one", p.name))
+                }
+                _ => None,
+            };
             peers.push(json!({
                 "peerId": p.peer_id, "name": p.name, "state": state, "categories": p.categories,
                 "role": p.role, "hub": hub, "lastSyncAt": p.last_sync_at,
-                "pendingLocal": self.store.sync_pending_for(&p.peer_id).map_err(fail)?,
+                "canResume": can_resume,
+                "pendingLocal": pending,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
-                "blockedReason": blocked.map(|(reason, _)| reason).or(p.last_error.as_deref().filter(|_| p.state == "active")),
+                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),
@@ -2576,6 +2676,15 @@ pub async fn resolve_pairing(
     args: &Value,
 ) -> Result<burrata_remote::pairing::PairingPayload, String> {
     use burrata_remote::{pairing::PairingPayload, Fingerprint};
+    // No code: a server of the same Tailscale account, which decides by Tailscale's own answer.
+    if let Some(target) = args["tailnet"].as_str().filter(|t| !t.trim().is_empty()) {
+        let (address, fingerprint) = resolve_tailnet_server(target.trim()).await?;
+        return Ok(PairingPayload {
+            addresses: vec![address],
+            code: String::new(),
+            fingerprint: Some(fingerprint),
+        });
+    }
     let text = args["link"]
         .as_str()
         .or_else(|| args["code"].as_str())
@@ -2624,26 +2733,155 @@ pub fn explain_pin_mismatch(error: String) -> String {
     }
 }
 
+/// The port a Burrata server listens on when its address names none.
+const TAILNET_PORT: u16 = 8787;
+
+/// `junco`, `junco.tailnet.ts.net`, `100.x.y.z` or `https://host:port` to the address to dial and
+/// the certificate it presents now. The tailnet itself authenticates the address (WireGuard), and
+/// the server then asks Tailscale whether this device belongs to the same account.
+async fn resolve_tailnet_server(
+    target: &str,
+) -> Result<(String, burrata_remote::Fingerprint), String> {
+    let bare = target
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_owned();
+    let (host, port) = match bare.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') => (
+            host.to_owned(),
+            port.parse::<u16>()
+                .map_err(|_| "that port is not a number")?,
+        ),
+        _ => (bare.clone(), TAILNET_PORT),
+    };
+    let probe_host = host.clone();
+    let fingerprint = tokio::task::spawn_blocking(move || {
+        burrata_remote::pin::probe_fingerprint(&probe_host, port)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| {
+        format!("{e}. Is Burrata running on {host} and is it on your Tailscale network?")
+    })?;
+    let address = burrata_remote::pairing::normalize_address(&format!("https://{host}:{port}"))?;
+    Ok((address, fingerprint))
+}
+
+/// A device on the tailnet signed in to the same Tailscale account as this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TailnetPeer {
+    pub name: String,
+    pub dns_name: String,
+    pub ip: String,
+}
+
+/// The online devices of this device's own Tailscale account, from `tailscale status --json`.
+pub fn same_account_peers(status: &str) -> Vec<TailnetPeer> {
+    let Ok(value) = serde_json::from_str::<Value>(status) else {
+        return Vec::new();
+    };
+    let Some(own) = value["Self"]["UserID"].as_i64().filter(|id| *id > 0) else {
+        return Vec::new();
+    };
+    let mut peers: Vec<TailnetPeer> = value["Peer"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .filter(|p| p["UserID"].as_i64() == Some(own) && p["Online"].as_bool() == Some(true))
+        .filter_map(|p| {
+            Some(TailnetPeer {
+                name: p["HostName"].as_str()?.to_owned(),
+                dns_name: p["DNSName"].as_str()?.trim_end_matches('.').to_owned(),
+                ip: p["TailscaleIPs"].as_array()?.iter().find_map(|ip| {
+                    ip.as_str()
+                        .filter(|ip| !ip.contains(':'))
+                        .map(str::to_owned)
+                })?,
+            })
+        })
+        .collect();
+    peers.sort_by(|a, b| a.name.cmp(&b.name));
+    peers
+}
+
+/// Burrata servers among this account's tailnet devices: the ones that answer TLS on the default
+/// port ("Found on Tailscale: junco").
+pub async fn tailnet_servers() -> Vec<Value> {
+    let status = tokio::task::spawn_blocking(|| {
+        std::process::Command::new("tailscale")
+            .args(["status", "--json"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    let probes = same_account_peers(&status)
+        .into_iter()
+        .map(|peer| async move {
+            let ip = peer.ip.clone();
+            let seen = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::task::spawn_blocking(move || {
+                    burrata_remote::pin::probe_fingerprint(&ip, TAILNET_PORT)
+                }),
+            )
+            .await;
+            matches!(seen, Ok(Ok(Ok(_)))).then(|| {
+                json!({"name": peer.name,
+                "address": format!("https://{}:{TAILNET_PORT}", peer.dns_name),
+                "ip": peer.ip})
+            })
+        });
+    futures_util::future::join_all(probes)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 #[cfg(test)]
-mod blocked_tests {
+mod tailnet_tests {
     use super::*;
 
     #[test]
-    fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
-        let blocked = blocked_reason("responder", "active", None, true).unwrap();
-        assert!(blocked.0.contains("isn't visible on your network"));
-        assert_eq!(blocked.1, Some("turnOnSharing"));
-        assert!(
-            blocked_reason("responder", "active", None, false).is_none(),
-            "visible: nothing blocks it"
-        );
-        assert!(
-            blocked_reason("initiator", "active", None, true).is_none(),
-            "an initiator dials out"
-        );
-        assert!(
-            blocked_reason("responder", "stopped", None, true).is_none(),
-            "a stopped link is not blocked"
-        );
+    fn only_online_devices_of_the_same_account_are_offered() {
+        let status = r#"{"Self":{"UserID":7},"Peer":{
+            "a":{"UserID":7,"Online":true,"HostName":"junco","DNSName":"junco.t.ts.net.","TailscaleIPs":["100.1.1.1","fd7a:115c:a1e0::1"]},
+            "b":{"UserID":7,"Online":false,"HostName":"asleep","DNSName":"asleep.t.ts.net.","TailscaleIPs":["100.1.1.2"]},
+            "c":{"UserID":9,"Online":true,"HostName":"theirs","DNSName":"theirs.t.ts.net.","TailscaleIPs":["100.1.1.3"]}}}"#;
+        let peers = same_account_peers(status);
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, "junco");
+        assert_eq!(peers[0].dns_name, "junco.t.ts.net");
+        assert_eq!(peers[0].ip, "100.1.1.1");
+        assert!(same_account_peers("{}").is_empty());
+        #[cfg(test)]
+        mod blocked_tests {
+            use super::*;
+
+            #[test]
+            fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
+                let blocked = blocked_reason("responder", "active", None, true).unwrap();
+                assert!(blocked.0.contains("isn't visible on your network"));
+                assert_eq!(blocked.1, Some("turnOnSharing"));
+                assert!(
+                    blocked_reason("responder", "active", None, false).is_none(),
+                    "visible: nothing blocks it"
+                );
+                assert!(
+                    blocked_reason("initiator", "active", None, true).is_none(),
+                    "an initiator dials out"
+                );
+                assert!(
+                    blocked_reason("responder", "stopped", None, true).is_none(),
+                    "a stopped link is not blocked"
+                );
+            }
+        }
     }
 }

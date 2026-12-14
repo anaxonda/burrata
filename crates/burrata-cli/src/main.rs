@@ -986,7 +986,7 @@ data commands (read-only):
           [--sort newest|oldest|FIELD[:dir]] [--availability all|downloaded|not-downloaded]
           [--min-duration S] [--max-duration S]
   radio | radio search <q> [--country C] [--tag T] | radio info <id>
-  servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
+  servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
@@ -2905,6 +2905,9 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
+        "server" | "servers" if rest.first().map(String::as_str) == Some("visibility") => {
+            parse_server_visibility(&rest[1..])?
+        }
         "server" | "servers" => parse_server_link(rest)?,
         "note" | "notes" => parse_note(rest, g)?,
         "bookmarks" | "bookmark" => parse_bookmarks(rest, g)?,
@@ -3095,6 +3098,56 @@ fn secret_arg(arg: Option<&String>, what: &str) -> Result<String, String> {
     Ok(line)
 }
 
+/// `server visibility [--tailscale on|off] [--local-network on|off] [--guest-page on|off]
+/// [--guest-port N]`: where a headless server is reachable from (owner devices only).
+fn parse_server_visibility(rest: &[String]) -> Result<Action, String> {
+    let o = parse_opts(
+        rest,
+        &[
+            "--tailscale",
+            "--local-network",
+            "--guest-page",
+            "--guest-port",
+        ],
+        &[],
+    )?;
+    let flag = |name: &str| -> Result<Option<bool>, String> {
+        match o.val(name) {
+            None => Ok(None),
+            Some("on" | "true" | "yes") => Ok(Some(true)),
+            Some("off" | "false" | "no") => Ok(Some(false)),
+            Some(_) => Err(format!("{name} takes on or off")),
+        }
+    };
+    let mut args = Map::new();
+    for (name, key) in [
+        ("--tailscale", "tailscale"),
+        ("--local-network", "localNetwork"),
+        ("--guest-page", "guestHttp"),
+    ] {
+        if let Some(value) = flag(name)? {
+            args.insert(key.into(), json!(value));
+        }
+    }
+    if let Some(port) = o.val("--guest-port") {
+        let port: u16 = port
+            .parse()
+            .map_err(|_| "--guest-port takes a port number")?;
+        args.insert("guestPort".into(), json!(port));
+    }
+    if args.is_empty() {
+        Ok(query(
+            "get_server_visibility",
+            args,
+            Shape::Record,
+            false,
+            None,
+        ))
+    } else {
+        Ok(mutating("set_server_visibility", Value::Object(args)))
+    }
+}
+
 /// `servers [status|list [library|downloads|device]] | servers link <library|downloads|device>
 /// <link-or-number> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads>
 /// | servers unlink device <peer> | servers access <peer>`. `device` is a server or device to
@@ -3116,8 +3169,16 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
             query("get_server_link_status", args, Shape::Record, false, None)
         }
         Some("link") => {
-            let o = parse_opts(tail, &["--name", "--fingerprint"], &[])?;
+            let o = parse_opts(tail, &["--name", "--fingerprint", "--tailnet"], &[])?;
             let kind = kind_of(o.pos.first())?;
+            // One click, no code: a server of the same Tailscale account.
+            if let Some(target) = o.val("--tailnet") {
+                let mut args = json!({"kind": kind, "tailnet": target});
+                if let Some(name) = o.val("--name") {
+                    args["name"] = json!(name);
+                }
+                return Ok(mutating("link_server", args));
+            }
             let text = o.pos[1..].join(" ");
             if text.trim().is_empty() {
                 return Err("servers link <library|downloads> <pairing link or number>".into());
@@ -3152,6 +3213,16 @@ fn parse_server_link(rest: &[String]) -> Result<Action, String> {
                 args["peer"] = json!(peer);
             }
             mutating("unlink_server", args)
+        }
+        Some("tailnet") => {
+            parse_opts(tail, &[], &[])?;
+            query(
+                "list_tailnet_servers",
+                Map::new(),
+                Shape::Record,
+                false,
+                None,
+            )
         }
         Some("access") => {
             let o = parse_opts(tail, &[], &[])?;
@@ -3484,6 +3555,8 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_settings",
     "get_my_permissions",
     "get_server_link_status",
+    "get_server_visibility",
+    "list_tailnet_servers",
     "get_sidebar_layout",
     "get_slskd_search",
     "get_slskd_shares",

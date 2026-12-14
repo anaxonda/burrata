@@ -247,6 +247,8 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     // Desktop-only: the saved library and download servers (keyring tokens).
     "get_server_link_status",
     "link_server",
+    "get_server_visibility",
+    "set_server_visibility",
     "unlink_server",
     // Party mode (item 73c): state lives in the embedded/daemon server.
     "party_start",

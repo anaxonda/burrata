@@ -40,3 +40,36 @@ it opens Settings, Connections, Devices and Sharing; it is hidden while that pag
 device ("+ Add a device"); sync is a per-device switch in the device's menu and in the question after adding. No separate
 "Pair" or "Sync with another device" entry exists.
 After a device is added, "Add another device" shows a fresh code (codes stay single-use).
+
+## Visible on, the guest page and one-click add (decided 2026-12-13)
+
+- **Header.** Every Burrata shows "<name> · Visible on: Tailscale ☐ / Local network ☐" (`get_server_visibility`,
+  `set_server_visibility`; owner devices only, refused while the server is locked to its machine). Each switch gets its own
+  HTTPS listener on that address only; nothing else on the machine is opened. The Tailscale switch is hidden when the
+  machine has no tailnet address. Turning Local network on asks first. The guest page (plain HTTP, local network only,
+  party guests only) is a sub-option of Local network. Guest browsers keep their sign-in per address, so the owner is told
+  to reserve the machine's address in the router. The choice is saved in `daemon.json` (`visibleOn`, `guestHttp`) and
+  applied by a supervised restart (a server not run by a service manager saves it and says to restart).
+- **Same-account add, no code.** A device or server signed in to the same Tailscale account can be added with one click
+  ("Found on Tailscale: junco · Add", `list_tailnet_servers`, `link_server` with `tailnet`). The server accepts a code-less
+  pairing only when the request arrives over HTTPS from a tailnet address and `tailscale whois` says that address belongs
+  to the same Tailscale user as the server's own login. Tagged and shared-in devices, LAN and plain HTTP are never accepted;
+  every use is logged; `disableTailnetPairing` in `daemon.json` turns it off. The same rule lets a browser on the tailnet
+  claim a server that has no owner yet (`/v1/web/pair` with `tailnet`). A first start with no owner also prints a one-time
+  setup code to the journal.
+- **Sync is explicit.** Adding or pairing never starts sync; "Sync with this device" is a per-device switch (off by default),
+  in the add question and in the device menu. Once the owner turns it on there is no second approval.
+- **Grouping.** The device list shows "Syncing together", "Paired only" and "Servers".
+- **No LAN announcing.** Burrata sends no mDNS or other announcement. It answers pairing probes on the local network only
+  while a code is open.
+
+### One "Visible on" on every host (2026-12-13)
+
+The desktop app and the Android app answer `get_server_visibility` / `set_server_visibility` with the headless
+server's own listener code (`burrata_daemon::visibility` for the rules and the answer, `embedded::listening` for the
+addresses): one HTTPS listener per chosen address (the Tailscale address when present, the local network address), the
+guest page on the local network address only, and a certificate that names each chosen address. A change applies at
+once by restarting the app's own listeners (a headless server restarts under its service manager). Turning anything
+on the first time needs the one-time confirmation (`acknowledged: true`, the same as `set_network_share`); the page
+asks and retries. `set_network_share` stays as the on/off, port and plain-HTTP tool. The Tailscale switch is disabled
+where the machine has no tailnet address.

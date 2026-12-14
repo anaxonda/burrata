@@ -12,6 +12,7 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [server] Where a headless server listens (Tailscale, local network, guest page) could only be changed by editing the service command line and config by hand → get_server_visibility / set_server_visibility (owner only, saved in daemon.json as visibleOn and guestHttp, applied by a supervised restart; refused for non-owner devices and when the server is locked), CLI `burrata-cli server visibility [--tailscale on|off] [--local-network on|off] [--guest-page on|off] [--guest-port N]`, and Settings "Visible on" (found by the junco LAN access request, 2026-12-13)
 - [pairing] A desktop could not sync with a server unless its own Share on network was on: start_device_sync needed a linked device, and request_device_sync_access only reached this device own server → link_server/unlink_server/get_server_link_status take kind device (returns the peer id start_device_sync takes), request_device_sync_access takes peer, CLI `servers link device|unlink device|access|list` (found by the live desktop-junco test, 2026-12-13)
 - [media-server] Saved Jellyfin/Subsonic items went stale after a server re-index → added remap_saved_server_tracks (dry-run capable; also run by refresh_*): MusicBrainz id, then artist/title/duration; reports unresolved counts, never deletes (found by claude-s12, 2026-12-13)
 - [detection] Radio recognition (`identify_radio_station`) and long-recording detection (`detect_playing_track_segment`) are two tools with two capture paths, and the desktop still uses its PCM tap for detection → one `recognize_playing` tool that fetches an excerpt from the playing item's source on every host, then does radio or segment post-processing (see docs/specs/song-recognition.md) (found by claude set-detection, 2026-12-13)
@@ -191,6 +192,16 @@ Format: `- [area] problem → proposed fix (found by, date)`
 - [owner scope] A device paired with `burrata-daemon pair` got a control token, so the web Settings answered "a control token cannot call manage-scoped tools" (`update_settings` via save_settings; `repair_soulseek_metadata` was also refused on every start). Owner devices now manage by default (`remoteManage` is still read but no longer restricts); `onlyLocalChanges` in daemon.json (`burrata-daemon manage disable`) locks the server to its own machine; the web client asks `get_capabilities` for the tools its token may call and refuses the rest with a plain message. Still open: a Settings banner for locked or limited sessions, and a shared tool to read and set the lock.
 - [pairing] `burrata-daemon pair` prints one QR and one https link (it carries host, port, code and `fp`); the apps already parse that link. The printed fingerprint is a public-key pin (clients accept either form), which is why it differs from the certificate hash `openssl` shows for the tailnet name.
 
+## Same-account add without a code (2026-12-13)
+
+- New read tool `list_tailnet_servers` (online devices of this Tailscale account that answer as Burrata servers) and a `tailnet` argument on `link_server` (CLI: `servers tailnet`, `servers link <kind> --tailnet <name>`). The server decides by `tailscale whois` and refuses other accounts, tagged devices, LAN and plain HTTP; `disableTailnetPairing` turns it off.
+- Gap: the desktop's own Share on network switch and the Android toggle are not yet the same `set_server_visibility` tool; planned next.
+
+## One Visible on for every host (2026-12-13)
+
+`get_server_visibility` / `set_server_visibility` are now answered by the desktop (`NetworkShare`) and Android
+(`ShareManager`) as well as by `burrata-daemon`; they take `acknowledged` for the one-time confirmation. Gap: the port
+and plain-HTTP port of an embedded server still use `set_network_share`.
 - [loudness] 2026-12-13 (claude): stream loudness (passive R128 measurement per provider source, YouTube hint) is visible only as `loudnessNormalization.stream` in the playback snapshot and Track info. There is no tool to read the stored measurement of a given source, to clear it, or to ask for a re-measure → `get_stream_loudness` (read) and `clear_stream_loudness` (manage, `dryRun`) over the `stream-loudness-v1` records.
 - [loudness] 2026-12-13 (claude): measured stream loudness does not sync between devices yet. A new `stream_loudness` sync kind is rejected by older peers (`validate_op` errors on an unknown kind), so it needs a protocol-version gate or a `loudness`/`library` category decision first; until then each device measures on its own.
 - [loudness] 2026-12-13 (claude): only the direct YouTube resolver returns the player-response loudness; the yt-dlp path does not expose `loudnessDb`, so those first plays have no estimate. A browser WebAudio route has no stream normalization capability report either (the daemon `/stream` transcode applies a stored value).

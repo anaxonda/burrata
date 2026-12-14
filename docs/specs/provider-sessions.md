@@ -162,3 +162,16 @@ Staged branches (each green in CI and mergeable on its own):
 4. UI: the same Connections rows on Android (sign in, reconnect, "Sign in again" when a sync receive is rejected).
 
 Risks: Google may refuse sign-in in an embedded WebView (best effort, as agreed); providers may rotate or revoke cookies when a session appears on a second device or address, in which case `verify` fails and the receiver asks the owner to sign in there.
+
+### Verification (decided; implemented in `burrata-provider-session`)
+
+One Rust `Verifier` (`HttpVerifier`) serves the desktop, the headless server and Android. No Node worker is involved in verification on any platform. It runs over an `Http` trait (`http.rs`); the shared implementation is `burrata_service::session_http::ReqwestHttp` (no redirects, no cookie jar, 2 MiB body cap, per-request timeout). Tests inject recorded answers; CI makes no live calls.
+
+- Spotify (`spotify_verify.rs`): server time, a TOTP from the current secret, the web-player token for the cookie header (an anonymous token is a refusal), then the `profileAttributes` query for the profile id.
+  - The TOTP secret list is data, not code. It is read from the community registry gist `TOTP_REGISTRY_URL` (the same list the extension's `spotify-auth.js` uses), the newest valid version is used, and it is cached for 24 hours in memory; a stale copy is used if the registry cannot be reached. To change the source, change `TOTP_REGISTRY_URL` in `spotify_verify.rs`.
+  - The query hash comes from `HASH_REGISTRY_URL` (current and previous), with the pinned `PINNED_PROFILE_ATTRIBUTES_HASH` as the last fallback; a `412`/`PersistedQueryNotFound` moves on to the next hash.
+  - The cookie goes only to `open.spotify.com`; the bearer token only to `api-partner.spotify.com`.
+- YouTube (`youtube_verify.rs`): reads the Music page's `ytcfg` client context, asks the account switcher (falling back to the active-account menu), and resolves the selected channel's handle to its `UC...` id with `navigation/resolve_url` (one redirect, to a channel page on a YouTube host only). Every request carries the SAPISIDHASH authorisation. The returned session carries the client context the page supplied, and is what is kept.
+- A refused session (401/403, anonymous token, wrong account, no single selected account) is `Rejected`; a provider that cannot be reached, rate limits or changed shape is `Unavailable`. Neither changes the kept session.
+
+Headless: `burrata-daemon` builds the keeper from the connector credential store and the JSON session state, serves the existing provider-session status tools through `KeeperProviderSession`, and adds the manage-tier tool `import_provider_session {provider, cookieHeader, pageContext?}` to keep a login captured in a signed-in browser. Device sync moves Spotify and YouTube through `SessionSignIns` (the keeper's `export_for_sync` / `import_from_sync`).

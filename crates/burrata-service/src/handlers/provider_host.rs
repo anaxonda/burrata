@@ -19,6 +19,7 @@ pub(super) const NAMES: &[&str] = &[
     "return_youtube_login_to_music",
     "start_managed_provider_background",
     "stop_managed_provider_session",
+    "import_provider_session",
     "get_autotag_status",
     "retry_autotag",
     "repair_download_source_tags",
@@ -100,6 +101,25 @@ pub(super) fn call<'a>(
                     .ok_or_else(|| CommandError::failed("Provider session is unavailable"))?;
                 session
                     .create_verification_playlist(provider)
+                    .await
+                    .map_err(CommandError::failed)?
+            }
+            "import_provider_session" => {
+                let provider = str_arg(&a, "provider", 32)?;
+                if !matches!(provider.as_str(), "spotify" | "youtube") {
+                    return Err(CommandError::invalid_argument(
+                        "provider must be spotify or youtube",
+                    ));
+                }
+                let cookie_header = str_arg(&a, "cookieHeader", 16 * 1024)?;
+                let page_context = match a.get("pageContext") {
+                    None | Some(Value::Null) => None,
+                    Some(_) => Some(str_arg(&a, "pageContext", 2048)?),
+                };
+                ctx.provider_session
+                    .clone()
+                    .ok_or_else(|| CommandError::failed("Provider session is unavailable"))?
+                    .import_session(&provider, &cookie_header, page_context.as_deref())
                     .await
                     .map_err(CommandError::failed)?
             }

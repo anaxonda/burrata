@@ -36,6 +36,7 @@ pub mod tailscale;
 pub mod tls;
 pub mod tokens;
 pub mod version;
+pub mod visibility;
 pub mod web;
 
 use burrata_core::event_sink::EventSink;
@@ -66,6 +67,15 @@ pub(crate) const LOCK_FILE: &str = "daemon.lock";
 pub struct DaemonConfig {
     pub data_dir: PathBuf,
     pub listen: SocketAddr,
+    /// More HTTPS addresses served with the same certificate and routes (Tailscale and the
+    /// local network each get their own, so nothing else on the machine is exposed).
+    pub extra_listen: Vec<SocketAddr>,
+    /// The plain-HTTP guest page, on the local network address only.
+    pub guest_http: Option<SocketAddr>,
+    /// Pairing without a code for devices of the same Tailscale account (None: off).
+    pub tailnet_identity: Option<Arc<dyn tailscale::TailnetIdentity>>,
+    /// What the file or command line resolved to, for `get_server_visibility`.
+    pub visibility: visibility::Running,
     /// Non-loopback listen addresses are refused unless this is set (the
     /// daemon config file's `listen` counts as consent). A network listen is
     /// HTTPS only, with device tokens; see [`remote`] and [`tls`]. A
@@ -122,6 +132,15 @@ pub struct DaemonConfig {
     /// A hub relays sync between devices and, by default, does not receive
     /// connection secrets. `None`: a hub unless this is an embedded app.
     pub sync_hub: Option<bool>,
+    /// The window a host opens to sign in to Spotify or YouTube (Android's WebView). A server
+    /// has none and signs in by importing a captured browser session.
+    pub login_surface: Option<Arc<dyn burrata_provider_session::traits::LoginSurface>>,
+    /// What the UI is told about where Spotify and YouTube sign-ins are stored
+    /// (`"android-keystore"` on Android); `None` derives it from the credential store in use.
+    pub credential_storage_label: Option<&'static str>,
+    /// The HTTP the provider checks use; `None` is the shared reqwest client. Tests inject
+    /// recorded answers so nothing reaches Spotify or YouTube.
+    pub provider_http: Option<Arc<dyn burrata_provider_session::http::Http>>,
 }
 
 impl std::fmt::Debug for DaemonConfig {
@@ -146,6 +165,10 @@ impl DaemonConfig {
         Self {
             data_dir,
             listen: DEFAULT_LISTEN.parse().expect("default listen address"),
+            extra_listen: Vec::new(),
+            guest_http: None,
+            tailnet_identity: None,
+            visibility: Default::default(),
             allow_network: false,
             remote_manage: false,
             tls_sans: Vec::new(),
@@ -163,6 +186,9 @@ impl DaemonConfig {
             chain: chain::ChainConfig::default(),
             secrets_file: None,
             credentials: None,
+            login_surface: None,
+            credential_storage_label: None,
+            provider_http: None,
             sync_name: None,
             sync_hub: None,
         }
@@ -229,6 +255,14 @@ pub struct FileConfig {
     /// Do not look for Tailscale.
     #[serde(default)]
     pub disable_tailscale: bool,
+    /// Turn off pairing without a code for devices of the same Tailscale account.
+    #[serde(default)]
+    pub disable_tailnet_pairing: bool,
+    /// Where this server is reachable from (`tailscale`, `localNetwork`); when present it
+    /// decides the listen addresses, keeping the port of `listen`.
+    pub visible_on: Option<visibility::VisibleOn>,
+    /// The plain-HTTP guest page on the local network (`enabled`, `port`).
+    pub guest_http: Option<visibility::GuestHttp>,
     /// Encrypted credentials file instead of the OS keyring (see
     /// `--secrets-file`).
     pub secrets_file: Option<String>,
@@ -307,6 +341,11 @@ pub struct RunningDaemon {
     shutdown: watch::Sender<bool>,
     server: JoinHandle<()>,
     network_server: Option<JoinHandle<()>>,
+    /// The other HTTPS addresses (Tailscale and the local network each have one).
+    extra_servers: Vec<JoinHandle<()>>,
+    /// The plain-HTTP guest page, when on.
+    pub guest_http_addr: Option<SocketAddr>,
+    guest_server: Option<JoinHandle<()>>,
     /// The opt-in plain-HTTP LAN listener, when `allowPlainHttp` is on.
     pub plain_http_addr: Option<SocketAddr>,
     plain_server: Option<JoinHandle<()>>,
@@ -335,6 +374,12 @@ impl RunningDaemon {
         let _ = self.server.await;
         if let Some(network) = self.network_server {
             let _ = network.await;
+        }
+        for extra in self.extra_servers {
+            let _ = extra.await;
+        }
+        if let Some(guest) = self.guest_server {
+            let _ = guest.await;
         }
         if let Some(plain) = self.plain_server {
             let _ = plain.await;
@@ -664,6 +709,39 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         media_secrets,
     );
     burrata_service::media_server::register_with(&acquisition, &subsonic, &jellyfin);
+    // Spotify and YouTube sign-ins: the shared keeper (no Node worker), verified over HTTP.
+    let session_keeper = {
+        let http: Arc<dyn burrata_provider_session::http::Http> = match &config.provider_http {
+            Some(http) => http.clone(),
+            None => Arc::new(burrata_service::session_http::ReqwestHttp::new()?),
+        };
+        let verifier =
+            Arc::new(burrata_provider_session::verifier::HttpVerifier::with_system_clock(http));
+        let storage_kind =
+            config
+                .credential_storage_label
+                .unwrap_or(if config.credentials.is_some() {
+                    "host-store"
+                } else {
+                    "encrypted-file"
+                });
+        let keeper = Arc::new(burrata_provider_session::keeper::SessionKeeper::new(
+            Arc::new(provider_session_stores::ConnectorBackedCredentials::new(
+                credentials.clone(),
+                storage_kind,
+            )),
+            Arc::new(provider_session_stores::JsonSessionState::in_dir(&data_dir)),
+            config.login_surface.clone(),
+            verifier,
+        ));
+        (keeper, storage_kind)
+    };
+    let provider_session_host: Arc<dyn burrata_service::ProviderSessionHost> =
+        Arc::new(burrata_service::keeper_host::KeeperProviderSession::new(
+            session_keeper.0.clone(),
+            session_keeper.1,
+            config.login_surface.is_some(),
+        ));
     let device_sync = burrata_service::device_sync::DeviceSyncService::new(
         store.clone(),
         Arc::new(sync_peers::StoredPeerDirectory::new(
@@ -676,9 +754,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                 store: store.clone(),
                 manager: connections.clone(),
                 sign_ins: Some(Arc::new(
-                    burrata_service::media_server::MediaServerSignIns {
-                        subsonic: subsonic.clone(),
-                        jellyfin: jellyfin.clone(),
+                    burrata_service::device_sync::session_sign_ins::SessionSignIns {
+                        servers: burrata_service::media_server::MediaServerSignIns {
+                            subsonic: subsonic.clone(),
+                            jellyfin: jellyfin.clone(),
+                        },
+                        keeper: session_keeper.0.clone(),
                     },
                 )),
             },
@@ -719,7 +800,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         // `playback.rs`).
         remote_playlists: None,
         provider_reads: Some(Arc::new(Default::default())),
-        provider_session: None,
+        provider_session: Some(provider_session_host),
         autotag: Some(autotag),
         browser: None,
         playlist_enrichment: None,
@@ -774,6 +855,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         config.remote_manage,
     );
     service.party.bind(web.clone(), devices.clone());
+    if let Some(identity) = config.tailnet_identity.clone() {
+        web.set_tailnet_identity(identity);
+    }
     let remote_state = remote_http::RemoteState::new(
         service.clone(),
         devices.clone(),
@@ -852,6 +936,10 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let mut advertised_sans = Vec::new();
     let mut tls_fingerprint = None;
     let mut network_server = None;
+    let mut extra_listeners: Vec<tokio::net::TcpListener> = Vec::new();
+    let mut extra_servers_pending = Vec::new();
+    let mut guest_server_pending = None;
+    let mut guest_http_addr = None;
     let mut plain_http_addr = None;
     let mut plain_server = None;
     let mut chain_task = None;
@@ -864,6 +952,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             .map_err(|error| format!("cannot listen on {}: {error}", config.listen))?;
         let bound = network.local_addr().map_err(|error| error.to_string())?;
         network_addr = Some(bound);
+        for address in &config.extra_listen {
+            // The same port on each address, so one name works on all of them.
+            let address = SocketAddr::new(address.ip(), bound.port());
+            extra_listeners.push(
+                tokio::net::TcpListener::bind(address)
+                    .await
+                    .map_err(|error| format!("cannot listen on {address}: {error}"))?,
+            );
+        }
         tls_fingerprint = Some(identity.fingerprint.clone());
         web.set_fingerprint(identity.fingerprint.clone());
         web.set_identity(identity.clone());
@@ -954,6 +1051,39 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             Arc::new(move |status| publisher.set_setup(status)),
         ));
         let acceptor = identity.acceptor();
+        for listener in extra_listeners.drain(..) {
+            extra_servers_pending.push(tls::serve(
+                listener,
+                remote_app.clone(),
+                acceptor.clone(),
+                stop.clone(),
+                SHUTDOWN_GRACE,
+            ));
+        }
+        if let Some(wanted) = config.guest_http {
+            // The guest page: plain HTTP, local network only, party scope only (see plain_http).
+            match plain_http::bind_searching(wanted.ip(), wanted.port(), 50, Some(bound.port()))
+                .await
+            {
+                Ok(listener) => {
+                    let address = listener.local_addr().map_err(|error| error.to_string())?;
+                    let app = remote_http::router_with_shutdown(
+                        bus.clone(),
+                        remote_state.clone(),
+                        Some(stop.clone()),
+                    )
+                    .merge(web::party_router(web.clone(), remote_state.clone()))
+                    .layer(axum::middleware::from_fn(version::negotiate));
+                    let app = plain_http::scope(app, remote_state.clone());
+                    let app = web::guard_host(app, address, None);
+                    web.set_plain_url(Some(format!("http://{}:{}", address.ip(), address.port())));
+                    guest_server_pending =
+                        Some(plain_http::serve(listener, app, stop.clone(), true));
+                    guest_http_addr = Some(address);
+                }
+                Err(error) => eprintln!("burrata: cannot open the guest page on {wanted}: {error}"),
+            }
+        }
         let stop = stop.clone();
         network_server = Some(tls::serve(
             network,
@@ -973,11 +1103,37 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         web.set_setup(status);
     }
     let mut urls = web::advertised_urls(addr, network_addr, &advertised_sans);
+    for extra in &config.extra_listen {
+        let url = format!(
+            "https://{}:{}",
+            extra.ip(),
+            network_addr.map_or(extra.port(), |a| a.port())
+        );
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
     if let Some(plain) = plain_http_addr {
         let host = chain::primary_lan_ip().unwrap_or(plain.ip());
         urls.push(format!("http://{host}:{}", plain.port()));
     }
     web.set_urls(urls);
+    {
+        let mut running = config.visibility.clone();
+        running.https = network_addr
+            .into_iter()
+            .chain(
+                config
+                    .extra_listen
+                    .iter()
+                    .map(|a| SocketAddr::new(a.ip(), network_addr.map_or(a.port(), |n| n.port()))),
+            )
+            .collect();
+        running.guest = guest_http_addr;
+        running.port = network_addr.map_or(running.port, |a| a.port());
+        let _ = service.visibility.set(running);
+        let _ = service.restart_signal.set(restart.clone());
+    }
     discovery::write(&data_dir, addr, &tokens)?;
     if let Some(manager) = share_manager.clone() {
         // Back on after a restart when the owner left it on (needs the earlier acknowledgement).
@@ -1019,6 +1175,11 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     service.ctx.downloads.restore(&service.ctx);
     // Accept no network commands while startup can still return an error.
     let network_server = network_server.map(tokio::spawn);
+    let extra_servers: Vec<JoinHandle<()>> = extra_servers_pending
+        .into_iter()
+        .map(tokio::spawn)
+        .collect();
+    let guest_server = guest_server_pending.map(tokio::spawn);
     let plain_server = plain_server.map(tokio::spawn);
     let chain_task = chain_task.map(tokio::spawn);
     let mut serve_stop = stop.clone();
@@ -1057,6 +1218,9 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         shutdown,
         server,
         network_server,
+        extra_servers,
+        guest_http_addr,
+        guest_server,
         plain_http_addr,
         plain_server,
         chain_task,

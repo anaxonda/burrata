@@ -728,6 +728,10 @@
       "reason": "Linking servers is only available in the desktop app",
       "status": "unsupported"
     },
+    "get_server_visibility": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_settings": {
       "reason": "",
       "status": "supported"
@@ -997,6 +1001,10 @@
       "status": "supported"
     },
     "list_snapshots": {
+      "reason": "",
+      "status": "supported"
+    },
+    "list_tailnet_servers": {
       "reason": "",
       "status": "supported"
     },
@@ -1724,6 +1732,10 @@
       "reason": "set_search_continuation (it drives the desktop window) is not available in the headless daemon",
       "status": "unsupported"
     },
+    "set_server_visibility": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_subsonic_preferences": {
       "reason": "",
       "status": "supported"
@@ -1893,6 +1905,10 @@
       "status": "supported"
     },
     "give_guest_lasting_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "import_provider_session": {
       "reason": "",
       "status": "supported"
     }

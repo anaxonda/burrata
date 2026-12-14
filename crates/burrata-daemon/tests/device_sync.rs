@@ -1653,6 +1653,71 @@ async fn a_clock_warning_does_not_mark_an_active_link_offline() {
     assert!(phone.sync().status().unwrap()["peers"][0]["clockWarning"].is_null());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_link_says_why_and_is_resumed_by_naming_it() {
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    let peer_state_of = |node: &Node| node.sync().status().unwrap()["peers"][0].clone();
+    let peer_id = peer_state_of(&desktop)["peerId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // A link stopped without a recorded reason (as older versions left it) is still explained,
+    // is not revived by the background loop, and comes back when it is named.
+    desktop.store().sync_peer_stop(&peer_id).unwrap();
+    let stopped = peer_state_of(&desktop);
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped["canResume"], true);
+    assert!(stopped["blockedReason"]
+        .as_str()
+        .unwrap()
+        .contains("Stopped"));
+    assert_eq!(
+        desktop.sync().sync_now(None).await.unwrap()["peers"],
+        json!([])
+    );
+    assert_eq!(peer_state_of(&desktop)["state"], "stopped");
+    let track = desktop.track("resumed");
+    desktop.store().save_track(&track).unwrap();
+    let report = desktop.sync().sync_now(Some("Phone")).await.unwrap();
+    assert_eq!(report["peers"][0]["resumed"], true, "{report}");
+    let active = peer_state_of(&desktop);
+    assert_eq!(active["state"], "active");
+    assert!(active["blockedReason"].is_null());
+    assert!(phone.store().get_track(&track.id).unwrap().is_some());
+
+    // Stopping here records why, on this side and on the device that was told.
+    desktop.sync().stop("Phone").await.unwrap();
+    let mine = peer_state_of(&desktop);
+    assert_eq!(mine["state"], "stopped");
+    assert!(mine["blockedReason"]
+        .as_str()
+        .unwrap()
+        .contains("stopped here"));
+    let theirs = peer_state_of(&phone);
+    assert_eq!(theirs["state"], "stopped");
+    assert!(theirs["blockedReason"]
+        .as_str()
+        .unwrap()
+        .contains("Desktop stopped syncing"));
+    assert_eq!(theirs["canResume"], false);
+
+    // When the other end no longer holds the link, resuming says so and stays stopped.
+    let report = desktop.sync().sync_now(Some("Phone")).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], false);
+    let still = peer_state_of(&desktop);
+    assert_eq!(still["state"], "stopped");
+    assert!(still["blockedReason"]
+        .as_str()
+        .unwrap()
+        .contains("no longer has this link"));
+    // A name that is not a link says so instead of answering nothing.
+    let none = desktop.sync().sync_now(Some("Nobody")).await.unwrap();
+    assert_eq!(none["peers"][0]["ok"], false);
+}
+
 struct FlakyMinter(std::sync::atomic::AtomicBool);
 impl burrata_service::device_sync::TokenMinter for FlakyMinter {
     fn revoke(&self, _: &str) -> Result<(), String> {

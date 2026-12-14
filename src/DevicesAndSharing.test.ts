@@ -59,7 +59,7 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(target.querySelectorAll("h2")).toHaveLength(1);
     expect(target.querySelector("h2")!.textContent).toBe("Devices and Sharing");
-    expect(text(target.querySelector(".setting-row"))).toContain("This computer · Visible on your network");
+    expect(text(target.querySelector(".setting-row"))).toContain("Visible on: Local network · on");
     expect(target.querySelector<HTMLInputElement>("#network-share-toggle")!.checked).toBe(true);
     expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("+ Add a device");
     expect(target.querySelector("[data-testid=party-start]")).not.toBeNull();
@@ -330,5 +330,34 @@ describe("Devices and Sharing", () => {
     await new Promise((r) => setTimeout(r, 3100));
     await settle();
     expect(inGroupNames()).toContain("Tablet");
+  });
+
+  it("Add a device offers servers of the same Tailscale account with no code, by click or by typed name, then offers downloads and library", async () => {
+    standard({
+      list_tailnet_servers: () => ({ servers: [{ name: "junco", address: "https://junco.t.ts.net:8787" }] }),
+      link_server: () => ({ peer: "x", name: "junco", kind: "device" }),
+      create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }),
+    });
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    const found = document.querySelector("[data-testid=tailnet-servers]")!;
+    expect(found.textContent).toContain("Found on Tailscale");
+    click([...found.querySelectorAll("button")].find((b) => b.textContent === "Add")!);
+    await settle();
+    expect(calls.find((c) => c.command === "link_server")!.args).toMatchObject({ kind: "device", tailnet: "junco" });
+    const offer = document.querySelector("[data-testid=also-use]")!;
+    expect(offer.textContent).toContain("Also use it for");
+    click([...offer.querySelectorAll("button")].find((b) => b.textContent === "Downloads")!);
+    await settle();
+    expect(calls.filter((c) => c.command === "link_server").slice(-1)[0].args).toMatchObject({ kind: "downloads", tailnet: "junco" });
+    const input = document.querySelector<HTMLInputElement>("[aria-label='Tailscale name']")!;
+    input.value = "studio";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    click([...document.querySelectorAll("[data-testid=tailnet-name] button")].find((b) => b.textContent === "Add")!);
+    await settle();
+    expect(calls.filter((c) => c.command === "link_server").slice(-1)[0].args).toMatchObject({ kind: "device", tailnet: "studio" });
   });
 });
