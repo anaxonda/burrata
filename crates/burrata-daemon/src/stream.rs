@@ -136,6 +136,9 @@ pub struct StreamLimits {
     output: Arc<Semaphore>,
     output_cap: u64,
     output_total: u64,
+    /// Recently resolved plans, so the probe, the stream request and a
+    /// repeat play do not each re-resolve the source over a slow upstream.
+    plans: Mutex<HashMap<String, (Instant, Track, Plan)>>,
 }
 
 impl StreamLimits {
@@ -157,6 +160,7 @@ impl StreamLimits {
             output: Arc::new(Semaphore::new((DOWNLOAD_BUDGET / 1024) as usize)),
             output_cap: DOWNLOAD_OUTPUT_CAP,
             output_total: DOWNLOAD_BUDGET,
+            plans: Mutex::new(HashMap::new()),
         }
     }
 
@@ -191,6 +195,31 @@ impl StreamLimits {
         }
         entry.1 += 1;
         Ok(())
+    }
+
+    fn cached_plan(&self, id: &str) -> Option<(Track, Plan)> {
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        match plans.get(id) {
+            Some((at, track, plan)) if at.elapsed() < PLAN_TTL => {
+                Some((track.clone(), plan.clone()))
+            }
+            Some(_) => {
+                plans.remove(id);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn remember_plan(&self, id: &str, track: &Track, plan: &Plan) {
+        let mut plans = self.plans.lock().unwrap_or_else(|e| e.into_inner());
+        if plans.len() >= PLAN_CACHE_MAX {
+            plans.retain(|_, (at, _, _)| at.elapsed() < PLAN_TTL);
+            if plans.len() >= PLAN_CACHE_MAX {
+                plans.clear();
+            }
+        }
+        plans.insert(id.to_owned(), (Instant::now(), track.clone(), plan.clone()));
     }
 
     /// Transcodes currently running (for tests and diagnostics).
@@ -501,11 +530,13 @@ fn classify_hint(mime: Option<&str>, codec: Option<&str>) -> Option<Container> {
     }
 }
 
+#[derive(Clone)]
 enum Origin {
     File(PathBuf),
     Http(Remote),
 }
 
+#[derive(Clone)]
 struct Plan {
     origin: Origin,
     ffmpeg: PathBuf,
@@ -549,7 +580,67 @@ fn resolution_error(
     ))
 }
 
+/// How long a resolved plan is reused. Short: upstream URLs and leases expire.
+const PLAN_TTL: Duration = Duration::from_secs(90);
+const PLAN_CACHE_MAX: usize = 64;
+
 async fn plan_for(
+    service: &Arc<DaemonService>,
+    id: &str,
+    owner: bool,
+) -> Result<(Track, Plan), PlanError> {
+    if let Some(hit) = service.stream.cached_plan(id) {
+        return Ok(hit);
+    }
+    let planned = plan_uncached(service, id, owner).await?;
+    service.stream.remember_plan(id, &planned.0, &planned.1);
+    Ok(planned)
+}
+
+/// What the browser needs before it starts: whether seeking restarts the
+/// stream, the duration and the content type. Resolving it also warms the plan
+/// cache, so the stream request that follows starts without resolving again.
+pub struct StreamProbe {
+    pub transcoded: bool,
+    pub duration: Option<f64>,
+    pub mime_type: &'static str,
+}
+
+pub async fn probe(
+    service: &Arc<DaemonService>,
+    id: &str,
+    format: Option<&str>,
+    owner: bool,
+) -> Result<StreamProbe, Response<Body>> {
+    let Some(format) = parse_format(format) else {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "format must be auto, source, opus or aac",
+        ));
+    };
+    let (_, plan) = plan_for(service, id, owner)
+        .await
+        .map_err(|PlanError(r)| r)?;
+    let direct = direct_for_format(plan.direct, format);
+    let (transcoded, mime_type) = match direct {
+        Some(container) => (false, container.content_type()),
+        None => (
+            true,
+            match (format, direct) {
+                (Format::Aac, _) => "audio/mp4",
+                _ => "audio/webm",
+            },
+        ),
+    };
+    Ok(StreamProbe {
+        transcoded,
+        duration: plan.duration,
+        mime_type,
+    })
+}
+
+async fn plan_uncached(
     service: &Arc<DaemonService>,
     id: &str,
     owner: bool,

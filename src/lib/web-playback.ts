@@ -9,11 +9,13 @@ export interface SignedStream {
   url: string;
   downloadUrl: string;
   expiresInSeconds: number;
+  /** What a HEAD would report, answered with the signature (saves a round trip). */
+  info?: { transcoded: boolean; duration: number | null; mimeType: string | null };
 }
 
 export interface WebPlaybackDeps {
   stationDetails?(stationId: string): Promise<{ nowPlaying?: RadioTrackMetadata | null }>;
-  signStream(trackId: string): Promise<SignedStream>;
+  signStream(trackId: string, options?: { probe?: boolean; format?: string }): Promise<SignedStream>;
   /** A URL the OS media controls can load for this track's artwork, when any. */
   artworkUrl?(track: Track): Promise<string | null> | string | null;
   /** Safari cannot play Opus in WebM: ask the daemon for AAC instead. */
@@ -563,7 +565,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private async urlsFor(track: Track): Promise<SignedStream> {
     const cached = this.signed.get(track.id);
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
-    const fresh = await this.deps.signStream(track.id);
+    const fresh = await this.deps.signStream(track.id, { probe: true, ...(this.deps.preferAac ? { format: "aac" } : {}) });
     const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
     this.signed.set(track.id, entry);
     return entry;
@@ -602,7 +604,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
         const urls = await this.urlsFor(track);
         if (slot.entryId !== entryId) return false;
         slot.baseUrl = urls.url;
-        slot.info = await this.probe(urls.url);
+        slot.info = urls.info
+          ? { transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }
+          : await this.probe(urls.url);
         return slot.entryId === entryId;
       } catch (failure) {
         if (slot.entryId === entryId) slot.loading = null;

@@ -32,8 +32,9 @@ reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], defau
 axum = { version = "0.8", features = ["ws"] }
 chrono.workspace = true
 futures-util = "0.3"
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio", "service"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server-auto", "http1", "http2"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br"] }
 qrcode = { version = "0.14", default-features = false }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -56,6 +57,7 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [dev-dependencies]
+hyper = { version = "1", features = ["client", "http1", "http2"] }
 burrata-engine = { workspace = true, features = ["test-isolation"] }
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
 tempfile = "3"

@@ -4,6 +4,8 @@ export interface DirectoryBrowserRoot {
   id: string;
   name: string;
   path: string;
+  /** Last folder names of the root (never the full host path); present on every host. */
+  displayPath?: string;
 }
 
 export interface DirectoryBreadcrumb {

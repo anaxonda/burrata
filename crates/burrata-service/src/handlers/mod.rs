@@ -197,15 +197,56 @@ fn task_contexts() -> Vec<&'static TaskContext> {
 }
 
 /// Run a migrated tool. Callers check [`handles`] first.
+/// "limit 500 is above the maximum 200" becomes "list_x: limit 500 is above the maximum 200", so a
+/// toast or a log line says which tool refused which value.
+fn name_the_tool_over_a_maximum(name: &str, mut error: CommandError) -> CommandError {
+    if error.code == crate::ErrorCode::InvalidArgument
+        && error.message.contains(crate::args::ABOVE_MAXIMUM)
+        && !error.message.starts_with(name)
+    {
+        error.message = format!("{name}: {}", error.message);
+    }
+    error
+}
+
+/// Drops top-level arguments sent as JSON null, so every handler reads null
+/// like a missing key (the contract in `null_arguments.rs`). A tool keeps its
+/// nulls only where null means something: the edit tools clear a field with
+/// it, and a schema property that lists the `null` type allows it.
+fn without_null_arguments(name: &str, schema: Option<&Value>, mut arguments: Value) -> Value {
+    if library_edit::NAMES.contains(&name) {
+        return arguments;
+    }
+    if let Some(map) = arguments.as_object_mut() {
+        map.retain(|key, value| {
+            if !value.is_null() {
+                return true;
+            }
+            let kind = schema
+                .and_then(|s| s.get("properties"))
+                .and_then(|p| p.get(key))
+                .and_then(|p| p.get("type"));
+            match kind {
+                Some(Value::String(t)) => t == "null",
+                Some(Value::Array(types)) => types.iter().any(|t| t == "null"),
+                _ => false,
+            }
+        });
+    }
+    arguments
+}
+
 pub async fn call(ctx: &ServiceCtx, name: &str, arguments: Value) -> Result<Value, CommandError> {
-    let secrets = crate::catalog::registry()
-        .lookup(name)
+    let spec = crate::catalog::registry().lookup(name);
+    let arguments = without_null_arguments(name, spec.map(|s| &s.input_schema), arguments);
+    let secrets = spec
         .map(|spec| crate::secrets::secret_values(&spec.input_schema, &arguments))
         .unwrap_or_default();
     match GROUPS.iter().find(|(names, _)| names.contains(&name)) {
         Some((_, call)) => run_off_workers(*call, ctx, name, arguments)
             .await
-            .map_err(|error| crate::secrets::scrub_error(error, &secrets)),
+            .map_err(|error| crate::secrets::scrub_error(error, &secrets))
+            .map_err(|error| name_the_tool_over_a_maximum(name, error)),
         None => Err(CommandError::new(
             crate::ErrorCode::UnknownTool,
             format!("Unknown tool: {name}"),
@@ -294,5 +335,98 @@ mod tests {
         );
         let union: BTreeSet<&str> = migrated_set.union(&app_side).copied().collect();
         assert_eq!(union, registry);
+    }
+}
+
+/// Contract: the cap a handler enforces with `usize_arg` for `limit` or `pageSize` is the `maximum`
+/// written for that property in commands.json (the schema a client reads and the web transport
+/// validates). A handler that stops earlier than its schema turns a valid page size into a toast.
+#[cfg(test)]
+mod page_cap_contract {
+    use std::collections::BTreeMap;
+
+    fn source_files() -> Vec<std::path::PathBuf> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![root.join("notes.rs"), root.join("artist_support.rs")];
+        for entry in std::fs::read_dir(root.join("handlers")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                files.push(path);
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn handler_caps_equal_the_schema_maximum() {
+        let constant = regex::Regex::new(r"const (\w+): usize = ([\d_]+);").unwrap();
+        let call = regex::Regex::new(
+            r#"usize_arg\(\s*&?\w+\s*,\s*"(limit|pageSize|offset)"\s*,\s*([\w:]+?)\s*\)"#,
+        )
+        .unwrap();
+        let arm =
+            regex::Regex::new(r#""([a-z0-9_]+)"((?:\s*\|\s*"[a-z0-9_]+")*)\s*(?:if [^=]*)?=>"#)
+                .unwrap();
+        let name = regex::Regex::new(r#""([a-z0-9_]+)""#).unwrap();
+        let mut constants: BTreeMap<String, usize> = BTreeMap::new();
+        constants.insert("MAX_PAGE".into(), crate::args::MAX_PAGE);
+        let texts: Vec<(String, String)> = source_files()
+            .into_iter()
+            .map(|path| {
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(path).unwrap(),
+                )
+            })
+            .collect();
+        for (_, text) in &texts {
+            for found in constant.captures_iter(text) {
+                if &found[1] != "MAX_PAGE" {
+                    constants.insert(
+                        found[1].to_owned(),
+                        found[2].replace('_', "").parse().unwrap(),
+                    );
+                }
+            }
+        }
+        let registry = crate::catalog::registry();
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for (file, text) in &texts {
+            for found in call.captures_iter(text) {
+                let key = &found[1];
+                let cap = match found[2].replace('_', "").parse::<usize>() {
+                    Ok(number) => number,
+                    Err(_) => match constants.get(&found[2]) {
+                        Some(number) => *number,
+                        None => continue,
+                    },
+                };
+                let start = found.get(0).unwrap().start();
+                let Some(last) = arm.find_iter(&text[..start]).last() else {
+                    continue;
+                };
+                for tool in name.captures_iter(last.as_str()) {
+                    let Some(spec) = registry.lookup(&tool[1]) else {
+                        continue;
+                    };
+                    let maximum = spec.input_schema["properties"][key]["maximum"].as_u64();
+                    if let Some(maximum) = maximum {
+                        checked += 1;
+                        if maximum as usize != cap {
+                            wrong.push(format!(
+                                "{file}: {} {key}: the handler stops at {cap}, commands.json says {maximum}",
+                                &tool[1]
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            checked >= 10,
+            "the scan found only {checked} capped page sizes"
+        );
+        assert_eq!(wrong, Vec::<String>::new());
     }
 }

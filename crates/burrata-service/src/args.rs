@@ -34,8 +34,15 @@ pub fn str_arg(a: &Value, k: &str, max: usize) -> Result<String, CommandError> {
     Ok(s.to_owned())
 }
 
+/// The argument when it is present and not JSON null. Every optional argument goes through this,
+/// so `{"cursor": null}` means exactly what a missing cursor means (the old desktop commands took
+/// `Option<T>`, and the web transport drops nulls).
+pub fn present<'a>(a: &'a Value, k: &str) -> Option<&'a Value> {
+    a.get(k).filter(|value| !value.is_null())
+}
+
 pub fn optional_u32_arg(a: &Value, k: &str) -> Result<Option<u32>, CommandError> {
-    a.get(k)
+    present(a, k)
         .map(|value| {
             value
                 .as_u64()
@@ -68,13 +75,21 @@ pub fn optional_str_arg(a: &Value, k: &str, max: usize) -> Result<Option<String>
     Ok(Some(value.to_owned()))
 }
 
+/// Marks the "above the maximum" message so `handlers::call` can name the tool in front of it.
+pub const ABOVE_MAXIMUM: &str = " is above the maximum ";
+
 pub fn usize_arg(a: &Value, k: &str, max: usize) -> Result<Option<usize>, CommandError> {
-    a.get(k)
+    present(a, k)
         .map(|v| {
-            v.as_u64()
-                .filter(|n| *n <= max as u64)
-                .map(|n| n as usize)
-                .ok_or_else(|| CommandError::invalid_argument(format!("{k} is out of range")))
+            let number = v.as_u64().ok_or_else(|| {
+                CommandError::invalid_argument(format!("{k} must be a whole number of at least 0"))
+            })?;
+            if number > max as u64 {
+                return Err(CommandError::invalid_argument(format!(
+                    "{k} {number}{ABOVE_MAXIMUM}{max}"
+                )));
+            }
+            Ok(number as usize)
         })
         .transpose()
 }
@@ -142,9 +157,7 @@ pub fn release_arg(a: &Value) -> Result<ArtistReleaseRef, CommandError> {
     Ok(release)
 }
 pub fn cursor_arg(a: &Value) -> Result<Option<&str>, CommandError> {
-    // A first page sends `"cursor": null` (the page has no cursor yet); that is the same as no cursor.
-    a.get("cursor")
-        .filter(|value| !value.is_null())
+    present(a, "cursor")
         .map(|value| {
             value.as_str().filter(|s| s.len() <= 100).ok_or_else(|| {
                 CommandError::invalid_argument("cursor must be a string of at most 100 characters")
@@ -181,9 +194,21 @@ mod tests {
             usize_arg(&json!({"limit":101}), "limit", 100)
                 .unwrap_err()
                 .message,
-            "limit is out of range"
+            "limit 101 is above the maximum 100"
+        );
+        assert_eq!(
+            usize_arg(&json!({"limit":-1}), "limit", 100)
+                .unwrap_err()
+                .message,
+            "limit must be a whole number of at least 0"
         );
         assert_eq!(optional_str_arg(&json!({"q":"  "}), "q", 5).unwrap(), None);
+        // JSON null is a missing argument, for every optional helper.
+        let nulls = json!({"cursor":null,"limit":null,"offset":null,"q":null,"n":null});
+        assert_eq!(cursor_arg(&nulls).unwrap(), None);
+        assert_eq!(usize_arg(&nulls, "limit", 10).unwrap(), None);
+        assert_eq!(optional_u32_arg(&nulls, "n").unwrap(), None);
+        assert_eq!(optional_str_arg(&nulls, "q", 5).unwrap(), None);
         assert!(require_no_arguments(&json!({}), "x").is_ok());
         assert_eq!(
             require_no_arguments(&json!({"a":1}), "x")

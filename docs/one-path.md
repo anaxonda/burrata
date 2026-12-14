@@ -8,14 +8,14 @@ Goal: each feature exists once in the shared crates (burrata-service handlers an
 | | Count |
 |---|---|
 | UI commands | 407 |
-| Reach a shared tool over HTTP | 315 (pass-through 268, adapted 47) |
-| Desktop command calls the shared service code | 304 of 315 |
-| Desktop command still has its own copy of the logic | 11 of 315 |
-| Own copy, reason recorded below | 8 |
-| Own copy, no reason recorded | 3 |
+| Reach a shared tool over HTTP | 316 (pass-through 269, adapted 47) |
+| Desktop command calls the shared service code | 316 of 316 |
+| Desktop command still has its own copy of the logic | 0 of 316 |
+| Own copy, reason recorded below | 0 |
+| Own copy, no reason recorded | 0 |
 | Browser-local or empty result | 13 |
 | Desktop-only by nature | 78 |
-| Open (no shared tool yet) | 1 |
+| Open (no shared tool yet) | 0 |
 <!-- one-path-summary:end -->
 
 The table above is generated: run `scripts/dev/one-path-summary.py` after editing rows (`--check` fails when it is stale); never edit the table by hand, and edit only your own rows. Two separate gaps remain and are tracked apart: (1) the open commands, and (2) commands that have a shared tool for HTTP but whose desktop command in src-tauri still holds its own copy of the logic. The script counts a desktop command as calling the shared code when its body contains `service_tool(` or `burrata_service::`; a command that reaches the service through another helper counts as its own copy until it is changed to call it directly. Adapted rows are the lossy reshaping to remove next (nine still reduce a track to its id; the vitest "does not add an adapter that reduces a track to its id" pins that list so it can only shrink).
@@ -483,14 +483,6 @@ Every command whose desktop body does not call the shared service code has a rea
 <!-- own-copy-reasons:begin -->
 | Command | Code | Reason |
 |---|---|---|
-| `create_backup` | DIALOG | Opens a native save dialog to choose the file, then runs the shared backup |
-| `create_share_invite` | STATE | Manages this desktop app's own network-share server (settings window state); the web client is served by that server |
-| `get_managed_provider_session_status` | STATE | Also records the observed provider session into the app's playback state |
-| `get_network_share` | STATE | Reads this desktop app's own network-share server state; the web client is served by that server |
-| `get_release_setup` | STATE | Needs the desktop app handle to find the bundled tools |
-| `youtube_support_check` | STATE | Desktop-owned yt-dlp manager; emits its state event to the window |
-| `youtube_support_set_auto_update` | STATE | Desktop-owned yt-dlp manager; the tool strips the status path the desktop shows |
-| `youtube_support_update` | STATE | Desktop-owned yt-dlp manager; streams update progress events to the window |
 <!-- own-copy-reasons:end -->
 
 ## DIFF rows resolved (enqueue_download, list_tracks_page, poll_radio_station)

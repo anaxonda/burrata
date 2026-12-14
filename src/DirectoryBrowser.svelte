@@ -506,7 +506,7 @@
       {@const duplicate = roots.some(other => other.id !== root.id && other.name === root.name)}
       <button type="button" class="phone-folder-row" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }}>
         <span class="phone-folder-icon" aria-hidden="true">📁</span>
-        <span class="phone-folder-name">{duplicate ? root.path || `${root.name} (${index + 1})` : root.name}</span>
+        <span class="phone-folder-name">{duplicate ? root.displayPath || root.path || `${root.name} (${index + 1})` : root.name}</span>
         <span class="phone-folder-chevron" aria-hidden="true">›</span>
       </button>
     {/each}
@@ -590,7 +590,7 @@
       <select aria-label="Folder root" value={selectedRootId} onchange={event => void selectLocation({ rootId: event.currentTarget.value, relativePath: "" }, true)}>
         {#each roots as root, index (root.id)}
           {@const duplicate = roots.some(other => other.id !== root.id && other.name === root.name)}
-          <option value={root.id}>{duplicate ? root.path || `${root.name} (${index + 1})` : root.name}</option>
+          <option value={root.id}>{duplicate ? root.displayPath || root.path || `${root.name} (${index + 1})` : root.name}</option>
         {/each}
       </select>
     {/if}
