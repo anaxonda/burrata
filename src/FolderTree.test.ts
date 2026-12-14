@@ -98,6 +98,50 @@ describe("FolderTree", () => {
     expect(target.querySelectorAll('[role="treeitem"]')).toHaveLength(1);
   });
 
+  it("retries a transient root lookup failure and restores folders", async () => {
+    let rootCalls = 0;
+    const call = vi.fn(async (command: string) => {
+      if (command !== "list_directory_browser_roots") throw new Error(`Unexpected command ${command}`);
+      rootCalls++;
+      if (rootCalls === 1) throw new Error("private diagnostic /secret/path");
+      return [root];
+    });
+    const target = render({ call });
+    await settle();
+    expect(target.textContent).toContain("Folders could not be loaded.");
+    expect(target.textContent).not.toContain("/secret/path");
+    expect(target.querySelector('[role="treeitem"]')).toBeNull();
+    const retry = target.querySelector<HTMLButtonElement>('button[aria-label="Retry loading folders"]');
+    expect(retry).toBeTruthy();
+    retry!.click();
+    await settle();
+    expect(rootCalls).toBe(2);
+    expect(target.textContent).not.toContain("Folders could not be loaded.");
+    expect(target.querySelector('button[aria-label="Retry loading folders"]')).toBeNull();
+    expect(target.querySelectorAll('[role="treeitem"]')).toHaveLength(1);
+  });
+
+  it("moves keyboard focus into the loaded tree after retry succeeds", async () => {
+    let rootCalls = 0;
+    const call = vi.fn(async (command: string) => {
+      if (command !== "list_directory_browser_roots") throw new Error(`Unexpected command ${command}`);
+      rootCalls++;
+      if (rootCalls === 1) throw new Error("temporary failure");
+      return [root];
+    });
+    const target = render({ call });
+    await settle();
+    const retry = target.querySelector<HTMLButtonElement>('button[aria-label="Retry loading folders"]')!;
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    retry.click();
+    await settle();
+    expect(target.querySelector('button[aria-label="Retry loading folders"]')).toBeNull();
+    const item = target.querySelector<HTMLElement>('[role="treeitem"]');
+    expect(item?.getAttribute("aria-label")).toBe("Music");
+    expect(document.activeElement).toBe(item);
+  });
+
   it("adds and unregisters roots without deleting their files", async () => {
     const roots = [root];
     const call = vi.fn(async (command: string) => {

@@ -358,6 +358,7 @@ pub async fn linked_call(dir: &std::path::Path, tool: &str, args: Value) -> Resu
         tool,
         "download_on_server"
             | "list_download_operations"
+            | "resolve_album_import"
             | "find_server_candidates"
             | "download_server_status"
     ) {
@@ -782,5 +783,27 @@ mod tests {
         mode.forget().unwrap();
         assert_eq!(mode.status_value()["paired"], false);
         assert_eq!(secrets.get(&secret_name("dev1")).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn linked_call_allows_resolve_album_import_and_denies_unrelated_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = json!({
+            "operationId": "00000000-0000-0000-0000-000000000000",
+            "action": "importNow"
+        });
+        let allowed = linked_call(dir.path(), "resolve_album_import", args.clone()).await;
+        assert_eq!(allowed, Err("Pair a download server in Settings.".into()));
+        for tool in [
+            "get_download_operation",
+            "retry_download_operation",
+            "retry_download_import",
+            "download_album",
+            "link_server",
+            "remote_set_enabled",
+        ] {
+            let denied = linked_call(dir.path(), tool, args.clone()).await;
+            assert_eq!(denied, Err("Unsupported download action".into()), "{tool}");
+        }
     }
 }

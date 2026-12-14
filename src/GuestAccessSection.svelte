@@ -59,10 +59,13 @@
     return () => clearInterval(timer);
   });
 
-  function openLink(): void {
-    copied = false;
-    showLink = true;
-  }
+  let draft = $state(minimal());
+  $effect(() => {
+    if (!showLink) {
+      draft = minimal();
+      copied = false;
+    }
+  });
 
   async function copyLink(): Promise<void> {
     if (!link) return;
@@ -93,7 +96,10 @@
 </script>
 
 {#snippet editor(p: Perms, guestId: string | null)}
-  {@const put = (patch: Partial<Perms>) => void save(guestId, change(p, patch))}
+  {@const put = (patch: Partial<Perms>) => {
+    if (guestId) void save(guestId, change(p, patch));
+    else draft = change(draft, patch);
+  }}
   {#snippet reach(label: string, key: "library" | "editPlaylists", options: string)}
     <label class="setting-row"><span>{label}</span>
       <select value={p[key].mode} onchange={(e) => put({ [key]: { mode: e.currentTarget.value, playlists: p[key].playlists } } as Partial<Perms>)}>
@@ -110,18 +116,25 @@
       <input type="checkbox" checked={Boolean(p[key])} onchange={(e) => put({ [key]: e.currentTarget.checked } as Partial<Perms>)} /></label>
   {/snippet}
   <fieldset disabled={saving || busy}>
+  <h4>Library</h4>
   {@render reach("Your library", "library", "Selected playlists")}
   {@render flag("Search online", "searchOnline")}
-  <label class="setting-row"><span>Your playback</span>
-    <select value={p.playback} onchange={(e) => put({ playback: e.currentTarget.value as Perms["playback"] })}>
-      <option value="none">None</option><option value="queue">Add to the queue</option><option value="full">Full control</option>
-    </select></label>
+  {#if guestId && p.playback !== "none"}
+    <h4>Playback</h4>
+    <button type="button" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
+  {/if}
+  <h4>Playlists</h4>
   {@render flag("Own playlists in their browser", "browserPlaylists")}
   {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
   {@render flag("Export playlists", "exportPlaylists")}
   {@render reach("Edit your playlists", "editPlaylists", "Selected playlists")}
+  <h4>Downloads</h4>
   {@render flag("Save songs to their device", "saveToDevice")}
   {@render flag("Download on your server", "downloadOnServer")}
+  <h4>Your sign-ins</h4>
+  {#if p.spotify !== "off" || p.youtube !== "off"}
+    <p>Guests can use what you allow. They never receive your credentials.</p>
+  {/if}
   <label class="setting-row"><span>Your Spotify account</span>
     <select value={p.spotify} onchange={(e) => put({ spotify: e.currentTarget.value as Perms["spotify"] })}>
       <option value="off">Off</option><option value="matching">Use for matching and details</option>
@@ -131,24 +144,12 @@
     <select value={p.youtube} onchange={(e) => put({ youtube: e.currentTarget.value as Perms["youtube"] })}>
       <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
     </select></label>
-  {#if !guestId}
-    <label class="setting-row"><span>Next sharing window</span>
-      <select value={p.duration} onchange={(e) => put({ duration: e.currentTarget.value as Perms["duration"] })}>
-        <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
-      </select></label>
-    {@render flag("Ask guests for a code", "requireCode")}
-  {/if}
   </fieldset>
 {/snippet}
-
-{#if running || ensureSharing}
-  <button type="button" disabled={busy} onclick={openLink}>Guest QR &amp; link</button>
-{/if}
 {#if running && loaded}
   <div class="guest-access" data-testid="guest-access">
     <details class="guest-defaults" data-testid="guest-defaults">
-      <summary>Guest permissions</summary>
-      {@render editor(policy ?? minimal(), null)}
+      <summary>Guest link address</summary>
       <p class="settings-group-hint">Reserve this computer's address in your router to keep the guest link and browser playlists at the same address.</p>
     </details>
     {#if guests.length}
@@ -160,7 +161,11 @@
               <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}</span>
               <span class="guest-actions">
                 <button type="button" data-testid="guest-edit" onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
-                <button type="button" data-testid="guest-keep" disabled={busy} onclick={() => void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.")}>Give lasting access</button>
+                <button type="button" data-testid="guest-keep" disabled={busy} onclick={() => {
+                  if (window.confirm(`Give ${guest.name} lasting access as one of your devices?`)) {
+                    void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");
+                  }
+                }}>Give lasting access</button>
                 <button type="button" data-testid="guest-remove" disabled={busy} onclick={() => void act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest.")}>Remove</button>
               </span>
             </div>
@@ -183,18 +188,26 @@
         void ensureSharing().then((started) => { if (started) showLink = true; });
       }}>Turn on network visibility</button>
     {:else}
+    {#if admission}
     {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
     {#if link}
       <a href={link} target="_blank" rel="noreferrer">{link}</a>
       <button type="button" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
     {:else}<p>Waiting for a browser address.</p>{/if}
-    {#if admission}
       <p>{admission.expiresAt ? `Guests can join until ${new Date(admission.expiresAt * 1000).toLocaleString()}.` : "Guests can join until you stop sharing."}</p>
       {#if admission.code}<p>Guest code <strong>{admission.code}</strong></p>{/if}
       <button type="button" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
     {:else}
-      <p>Guest sharing is closed. This link can be used again when you start sharing.</p>
-      <button type="button" data-testid="guest-start" disabled={busy || saving || !link} onclick={() => void save(null, policy ?? minimal(), "start")}>Start guest sharing</button>
+      <fieldset disabled={busy || saving}>
+        <label class="setting-row"><span>Access</span>
+          <select bind:value={draft.duration}>
+            <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
+          </select>
+        </label>
+        <label class="setting-row"><span>Require a code</span><input type="checkbox" bind:checked={draft.requireCode} /></label>
+        <details><summary>Permissions</summary>{@render editor(draft, null)}</details>
+      </fieldset>
+      <button type="button" data-testid="guest-start" disabled={busy || saving || !loaded || !link} onclick={() => void save(null, draft, "start")}>Create link</button>
     {/if}
     {/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}

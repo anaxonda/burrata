@@ -337,25 +337,12 @@ pub fn gate(
             Err(denied("Guests may not see the host's playback"))
         };
     }
-    if QUEUE_TOOLS.contains(&name) {
-        return if perms.playback >= PlaybackAccess::Queue {
-            Ok(())
-        } else {
-            Err(denied("Guests may not add to the host's queue"))
-        };
-    }
-    if name == "playback_command"
-        && (args["command"]["action"] == "resolve_artist_library"
-            || args["command"]["fromView"]["view"] == "artistLibrary")
-    {
-        return Err(denied("Guests may not browse the host's artist library"));
-    }
-    if FULL_PLAYBACK_TOOLS.contains(&name) {
-        return if perms.playback == PlaybackAccess::Full {
-            Ok(())
-        } else {
-            Err(denied("Guests may not control the host's playback"))
-        };
+    // Persisted playback grants cannot authorize host mutations. Ordinary
+    // guests play locally; Party mutations use the separately gated Party tools.
+    if QUEUE_TOOLS.contains(&name) || FULL_PLAYBACK_TOOLS.contains(&name) {
+        return Err(denied(
+            "Guests may not control the host's playback or queue",
+        ));
     }
     if name == "create_playlist" {
         return if perms.save_playlists_on_server {
@@ -527,13 +514,13 @@ mod tests {
     }
 
     #[test]
-    fn playback_switch_none_queue_full() {
+    fn guest_playback_isolation_stored_grants() {
         let mut p = GuestPermissions::default();
         assert!(!ok(&p, "playback_state", json!({})));
         p.playback = PlaybackAccess::Queue;
         assert!(
             ok(&p, "playback_state", json!({}))
-                && ok(&p, "queue_tracks", json!({"trackIds":["a"]}))
+                && !ok(&p, "queue_tracks", json!({"trackIds":["a"]}))
         );
         for control in [
             "playback_command",
@@ -542,13 +529,14 @@ mod tests {
             "play_tracks",
             "restore_queue",
         ] {
-            assert!(!ok(&p, control, json!({})), "{control} needs full control");
+            assert!(!ok(&p, control, json!({})), "{control} must be denied");
         }
         p.playback = PlaybackAccess::Full;
-        assert!(
-            ok(&p, "playback_command", json!({"command":{}}))
-                && ok(&p, "pause_playback", json!({}))
-        );
+        let p: GuestPermissions = serde_json::from_value(serde_json::to_value(p).unwrap()).unwrap();
+        for &tool in QUEUE_TOOLS.iter().chain(FULL_PLAYBACK_TOOLS) {
+            assert!(!ok(&p, tool, json!({})), "stored full grant: {tool}");
+        }
+        assert!(!ok(&p, "party_add_to_queue", json!({})));
         for action in ["play", "resolve_artist_library"] {
             assert!(!ok(
                 &p,

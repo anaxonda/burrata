@@ -43,18 +43,47 @@ describe("GuestAccessSection", () => {
   });
 
   it("starts minimal only after explicitly opening guest admission", async () => {
+    policy = { searchOnline: true, playback: "full", duration: "untilStopped", requireCode: true };
     await render({ running: true, showLink: true });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("select")?.value).toBe("today");
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+    expect(dialog.querySelector("details")?.open).toBe(false);
+    expect(dialog.querySelector("a")).toBeNull();
     expect(calls.some((c) => c.command === "set_guest_access")).toBe(false);
     byId("guest-start")!.click();
     await settle();
     const set = calls.find((c) => c.command === "set_guest_access");
-    expect(set?.args).toMatchObject({ admission: "start", permissions: { searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
+    expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
+  });
+
+  it("keeps invitation edits local until Create link", async () => {
+    await render({ running: true, showLink: true });
+    const permissions = document.querySelector<HTMLDetailsElement>('[role="dialog"] details')!;
+    permissions.open = true;
+    const search = [...permissions.querySelectorAll("label")].find((label) => label.textContent?.includes("Search online"))!;
+    search.querySelector("input")!.click();
+    await settle();
+    expect(calls.filter((c) => c.command === "set_guest_access")).toEqual([]);
+    byId("guest-start")!.click();
+    await settle();
+    expect(calls.filter((c) => c.command === "set_guest_access")).toMatchObject([
+      { args: { admission: "start", permissions: { searchOnline: true, playback: "none" } } },
+    ]);
   });
 
   it("lists guests with lasting access and remove, and hints at a reserved address", async () => {
     policy = { library: { mode: "none", playlists: [] }, editPlaylists: { mode: "none", playlists: [] }, playback: "none" };
     await render({ running: true });
-    byId("guest-keep")!.click();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("Guest QR"))).toBe(false);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      byId("guest-keep")!.click();
+      expect(calls.some((c) => c.command === "give_guest_lasting_access")).toBe(false);
+      byId("guest-keep")!.click();
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally { confirm.mockRestore(); }
     await settle();
     expect(calls.some((c) => c.command === "give_guest_lasting_access")).toBe(true);
     byId("guest-remove")!.click();

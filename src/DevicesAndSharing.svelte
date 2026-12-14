@@ -18,7 +18,7 @@
   import DeviceAccess from "./DeviceAccess.svelte";
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
-  /** Settings → Devices and Sharing: this computer's share switch, every paired or synced device in one list, one Add a device flow, the party, and Advanced. Same on every platform. */
+  /** Settings → Devices & Sharing: linked devices, guest invitations, and network controls. */
   let { intervalMs = 3000, guestLinkOpen = $bindable(false) }: { intervalMs?: number; guestLinkOpen?: boolean } = $props();
 
   let status = $state<ShareStatus>({ running: false });
@@ -72,6 +72,10 @@
   let remote = $state<RemoteStatus>({ paired: false, enabled: false });
   let download = $state<RemoteStatus>({ paired: false, enabled: false });
   let destination = $state(preferredDestination());
+  let inviteOpen = $state(false);
+  let partySetup = $state(false);
+  const canInvite = $derived(capabilities().guest !== true);
+
   const hasServers = capabilities().remoteServer === true;
   const hasDownloadServer = hasServers && capabilities().tauri === true;
   const servers = $derived<LinkedServer[]>([
@@ -420,18 +424,13 @@
 </script>
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
-  <h2 id="devices-sharing-title">Devices and Sharing</h2>
-  <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
-  {#if !visibilityTools}<div class="setting-row">
-    <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
-    <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
-  </div>{/if}
+  <h2 id="devices-sharing-title">Devices &amp; Sharing</h2>
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
       <h3 id="network-share-confirm-title">What sharing exposes</h3>
       <ul>
         <li>Devices on your network can connect only after you pair them with a code or QR.</li>
-        <li>Paired devices can control playback and the queue and see your library. They cannot change or delete anything.</li>
+        <li>What a connected device can see or change depends on its access.</li>
         <li>Stop sharing here at any time. It also stops when the app closes.</li>
       </ul>
       <button type="button" onclick={() => void apply(true, true)} disabled={busy}>Start sharing</button>
@@ -439,7 +438,11 @@
     </div>
   {/if}
 
-  <h3 class="devices-heading">Your devices</h3>
+  <div class="setting-row">
+    <h3 class="devices-heading">Your devices</h3>
+    <button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>Link a device</button>
+  </div>
+  <p class="settings-group-hint">This computer{ownName ? ` · ${ownName.name}` : ""}</p>
   {#each sync?.incoming ?? [] as request (request.peerId)}
     <div class="devices-request" role="alertdialog" aria-label={`Sync request from ${request.name}`}>
       <strong>{request.name}</strong> wants to sync: {categoriesLabel(request.categories)}.
@@ -505,7 +508,7 @@
             {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
           </div>
           <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
-            <button type="button" aria-label={`More for ${row.name}`} aria-haspopup="true" aria-expanded={menu === row.key} onclick={() => (menu = menu === row.key ? null : row.key)}>⋯</button>
+            <button type="button" aria-label={`Manage ${row.name}`} aria-expanded={menu === row.key} onclick={() => { removing = null; menu = menu === row.key ? null : row.key; }}>Manage</button>
             {#if menu === row.key}
               <div class="devices-menu-list" role="group" aria-label={`Actions for ${row.name}`}>
                 {#if row.server}
@@ -516,7 +519,10 @@
                   {/if}
                 {:else}
                 {#if row.client?.access}
-                  <DeviceAccess name={row.name} access={row.client.access} {busy} onchange={(change, preset) => void setAccess(row, change, preset)} />
+                  <details>
+                    <summary>Permissions</summary>
+                    <DeviceAccess name={row.name} access={row.client.access} {busy} onchange={(change, preset) => void setAccess(row, change, preset)} />
+                  </details>
                 {:else}
                   <label>
                     <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
@@ -544,7 +550,7 @@
         </li>
   {/snippet}
   {#if rows.length === 0}
-    <p class="settings-group-hint" data-testid="no-devices">No devices yet. Use Add a device.</p>
+    <p class="settings-group-hint" data-testid="no-devices">No other devices linked.</p>
   {:else}
     {#if (sync?.conflictLog?.total ?? 0) > 0}
       <details class="sync-conflicts" data-testid="sync-conflicts">
@@ -560,7 +566,7 @@
     {#if syncGroup.length}
       <div class="devices-group" data-testid="sync-group" role="group" aria-label="Syncing together">
         <h4>Syncing together</h4>
-        <p class="settings-group-hint">This computer and these devices keep the same library and connections.</p>
+        <p class="settings-group-hint">These devices have sync links. What syncs depends on each link’s settings.</p>
         <ul class="devices-list" data-testid="device-list">
           {#each syncGroup as row (row.key)}{@render deviceItem(row)}{/each}
         </ul>
@@ -581,10 +587,33 @@
       <button type="button" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
     </div>
   {/if}
-  <div class="setting-row"><button type="button" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button></div>
-
-  <GuestAccessSection running={status.running} {busy} bind:showLink={guestLinkOpen} {ensureSharing} />
-  <PartySection running={status.running} {busy} bind:party {ensureSharing} />
+  <section aria-labelledby="devices-guests-title">
+    <div class="setting-row">
+      <h3 class="devices-heading" id="devices-guests-title">Guests</h3>
+      {#if canInvite}
+        <button type="button" disabled={busy} aria-expanded={inviteOpen} onclick={() => { inviteOpen = !inviteOpen; partySetup = false; }}>Invite…</button>
+      {/if}
+    </div>
+    {#if inviteOpen && canInvite}
+      <div role="group" aria-label="Invite a guest">
+        <button type="button" disabled={busy} onclick={() => { inviteOpen = false; partySetup = false; guestLinkOpen = true; }}>Guest</button>
+        <span>Listens on their own device.</span>
+        <button type="button" disabled={busy} onclick={() => { inviteOpen = false; partySetup = true; }}>Party guest</button>
+        <span>Queues on the host.</span>
+      </div>
+    {/if}
+    <GuestAccessSection running={status.running} {busy} bind:showLink={guestLinkOpen} {ensureSharing} />
+    <!-- Keep the child mounted so it can discover and manage a party started elsewhere. -->
+    <div hidden={!party?.active && !partySetup}>
+      <PartySection running={status.running} {busy} bind:party {ensureSharing} />
+    </div>
+    {#if party?.active}
+      <details>
+        <summary>Party guests and settings</summary>
+        <PartyPanel {party} onchange={(next) => (party = next)} />
+      </details>
+    {/if}
+  </section>
 
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if status.offSavePending}
@@ -597,6 +626,11 @@
 
   <details class="network-share-advanced" data-testid="share-advanced">
     <summary>Advanced</summary>
+    <ServerVisibility onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
+    {#if !visibilityTools}<div class="setting-row">
+      <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
+      <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
+    </div>{/if}
   {#if ownName}
     <div class="setting-row own-name" data-testid="own-device-name-row">
       {#if editingName === null}
@@ -627,7 +661,7 @@
     </div>
     {#if status.running}
       <label class="setting-row network-share-plain" for="network-share-plain-http">
-        <span>Use plain HTTP for guest links <small>(guests' phones need no certificate approval; local network only)</small></span>
+        <span>Use plain HTTP for guest links <small>(no encryption; use only on a trusted local network)</small></span>
         <input type="checkbox" class="setting-switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
       </label>
     {/if}
@@ -640,7 +674,6 @@
       </dl>
     {/if}
     {#if sync?.fingerprint}<small data-testid="own-fingerprint">This device's key fingerprint: <code>{sync.fingerprint}</code></small>{/if}
-    {#if party?.active}<PartyPanel {party} onchange={(next) => (party = next)} />{/if}
     {#if sync?.connections?.length}
       <ul class="devices-outcomes" data-testid="connection-outcomes">
         {#each sync.connections as item (item.provider)}<li>{outcomeLabel(item.provider, item.outcome)}</li>{/each}

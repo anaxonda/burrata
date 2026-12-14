@@ -32,6 +32,7 @@
   let errors = $state<Record<string, string>>({});
   let focusedKey = $state("");
   let rootBusy = $state(false);
+  let rootLoading = $state(false);
   let treeOpen = $state(true);
   export function collapseAll() {
     treeOpen = false;
@@ -65,23 +66,40 @@
       (match.relativePath === node.relativePath || node.root || match.relativePath.startsWith(node.relativePath + "/"))));
   });
 
-  async function refreshRoots() {
-    if (!call) { roots = []; return; }
+  async function refreshRoots(): Promise<boolean> {
+    if (!call) { roots = []; return false; }
     const request = ++rootRequest;
+    rootLoading = true;
     for (const [key, active] of childRequests) childRequests.set(key, active + 1);
     loading = new Set();
     try {
       const next = await call<DirectoryBrowserRoot[]>("list_directory_browser_roots");
-      if (destroyed || request !== rootRequest || !Array.isArray(next)) return;
+      if (destroyed || request !== rootRequest || !Array.isArray(next)) return false;
       roots = next;
       const known = new Set(next.map(root => root.id));
       expanded = new Set([...expanded].filter(key => known.has(key.split("\u0000", 1)[0]!)));
       childrenByKey = Object.fromEntries(Object.entries(childrenByKey).filter(([key]) => known.has(key.split("\u0000", 1)[0]!)));
       errors = Object.fromEntries(Object.entries(errors).filter(([key]) => known.has(key.split("\u0000", 1)[0]!)));
       focusedKey = visibleNodes[0] ? keyOf(visibleNodes[0].rootId, visibleNodes[0].relativePath) : "";
+      return true;
     } catch {
       if (!destroyed && request === rootRequest) errors = { ...errors, roots: "Folders could not be loaded." };
+      return false;
+    } finally {
+      if (!destroyed && request === rootRequest) rootLoading = false;
     }
+  }
+
+  async function retryRoots(button: HTMLElement) {
+    const section = button.closest("section");
+    const hadFocus = document.activeElement === button;
+    const loaded = await refreshRoots();
+    if (destroyed || !loaded || !hadFocus) return;
+    const active = document.activeElement;
+    if (active !== button && active !== document.body && active !== null) return;
+    const first = visibleNodes[0];
+    if (first) await focusNode(first);
+    else section?.querySelector<HTMLElement>(".folder-tree-title")?.focus();
   }
 
   async function loadChildren(rootId: string, relativePath: string) {
@@ -209,7 +227,12 @@
       <button type="button" aria-label="Add folder" title="Add folder" disabled={rootBusy} onclick={() => void addFolder()}>＋</button>
     </div>
   </div>
-  {#if errors.roots}<p class="folder-tree-error" role="status">{errors.roots}</p>{/if}
+  {#if errors.roots}
+    <div class="folder-tree-error-row">
+      <p class="folder-tree-error" role="status">{errors.roots}</p>
+      <button type="button" class="folder-tree-retry" aria-label="Retry loading folders" disabled={rootLoading} onclick={(event) => void retryRoots(event.currentTarget)}>{rootLoading ? "Retrying…" : "Retry"}</button>
+    </div>
+  {/if}
   {#if (treeOpen || filter.trim()) && roots.length}
     <div class="folder-tree-list" role="tree" aria-label="Registered folders" bind:this={treeElement}>
       {#each visibleNodes as node, index (keyOf(node.rootId, node.relativePath))}
@@ -263,5 +286,10 @@
   .folder-tree-remove { position: absolute; right: 3px; width: 23px; height: 23px; border: 0; border-radius: 5px; background: transparent; color: var(--muted, #9a9da9); cursor: pointer; }
   .folder-tree-remove:hover, .folder-tree-remove:focus-visible { background: var(--surface-hover, #ffffff12); color: var(--text, #fff); }
   .folder-tree-empty, .folder-tree-error { margin: 3px 8px; color: var(--muted, #9a9da9); font-size: .76rem; }
+  .folder-tree-error-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 3px 8px; }
+  .folder-tree-error-row .folder-tree-error { margin: 0; }
   .folder-tree-error { color: var(--danger, #e89a9a); }
+  .folder-tree-retry { border: 1px solid currentColor; background: transparent; color: var(--text, #e5e7eb); border-radius: 5px; padding: 2px 7px; cursor: pointer; font: inherit; font-size: .74rem; }
+  .folder-tree-retry:hover, .folder-tree-retry:focus-visible { background: var(--surface-hover, #ffffff12); }
+  .folder-tree-retry:disabled { opacity: .6; cursor: default; }
 </style>

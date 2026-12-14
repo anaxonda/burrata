@@ -449,7 +449,7 @@
     {#if onSharing}
       {@render moreRow("guest-link-action", "↗", "Guest QR & link", onSharing, false)}
     {/if}
-    <div class="sidebar-tools">
+    <div class="sidebar-tools sticky-toolbar">
       <details use:dismissDetails class="sidebar-filter-dropdown">
         <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>
         <label class="playlist-filter-label">Filter by name or owner<input class="playlist-filter" type="search" bind:value={playlistFilter} placeholder="Name or owner" aria-label="Filter playlists by name or owner" /></label>
@@ -647,7 +647,7 @@
   .library-primary button.active { background: var(--raised); color: var(--accent); }
   .primary-icon { width: 20px; text-align: center; font-size: 20px; line-height: 1; }
   .library-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-  .sidebar-tools { display:flex; align-items:flex-start; gap:5px; margin:0 0 12px; }
+  .sidebar-tools { display:flex; align-items:flex-start; gap:5px; margin:0 0 12px; background:var(--surface); }
   .sidebar-filter-dropdown { flex:1; min-width:0; }
   .collapse-sidebar { display:grid; place-items:center; flex:none; width:34px; min-height:34px; padding:0; color:var(--muted); }
   .sidebar-filter-dropdown > summary { display:flex; align-items:center; gap:8px; padding:4px 8px; cursor:pointer; list-style:none; font-size:11px; }

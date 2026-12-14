@@ -496,10 +496,13 @@ describe("LibrarySidebar provider presets", () => {
     expect(onPlaylist).toHaveBeenCalledWith("favorites-bound");
   });
 
-  it("opens the sidebar filter from its dropdown directly below main navigation", async () => {
+  it("keeps the sidebar filter in a sticky toolbar within the sources scroll area", async () => {
     const target = render({ collections: [{ id: "mix", name: "Night Drive", trackCount: 4 }] });
     await settle();
     const dropdown = target.querySelector<HTMLDetailsElement>(".sidebar-filter-dropdown")!;
+    const scrollArea = target.querySelector("#library-sidebar-content");
+    expect(dropdown.closest(".sidebar-tools.sticky-toolbar")?.parentElement).toBe(scrollArea);
+    expect(scrollArea?.querySelector(".drawer-heading")?.closest(".sticky-toolbar")).toBeNull();
     expect(dropdown.open).toBe(false);
     dropdown.querySelector("summary")!.click();
     await settle();

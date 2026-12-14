@@ -64,18 +64,104 @@ describe("Devices and Sharing", () => {
     expect(calls).toContainEqual({ command: "start_device_sync", args: { action: "useConnections", providers: ["spotify", "jellyfin"] } });
   });
 
-  it("replaces three sections with one: this computer, Your devices, Add a device, Party, Advanced", async () => {
+  it("shows device linking and guest invitations, with network controls under Advanced", async () => {
     standard();
     const target = render();
     await settle();
     expect(target.querySelectorAll("h2")).toHaveLength(1);
-    expect(target.querySelector("h2")!.textContent).toBe("Devices and Sharing");
-    expect(text(target.querySelector(".setting-row"))).toContain("Visible on: Local network · on");
+    expect(target.querySelector("h2")!.textContent).toBe("Devices & Sharing");
+    expect(text(target.querySelector(".setting-row"))).toContain("Your devices");
+    expect(target.textContent).toContain("This computer");
+    expect(text(target.querySelector("[data-testid=share-advanced]"))).toContain("Visible on: Local network · on");
     expect(target.querySelector<HTMLInputElement>("#network-share-toggle")!.checked).toBe(true);
-    expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("+ Add a device");
-    expect(target.querySelector("[data-testid=party-start]")).not.toBeNull();
+    expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("Link a device");
+    const start = target.querySelector("[data-testid=party-start]")!;
+    expect(start.closest("[hidden]")).not.toBeNull();
+    click(menuItem(target, "Invite…"));
+    await settle();
+    const chooser = target.querySelector('[aria-label="Invite a guest"]')!;
+    expect(text(chooser)).toContain("Listens on their own device.");
+    click(menuItem(chooser, "Guest"));
+    await settle();
+    expect(target.querySelector("#guest-link-title")).not.toBeNull();
+    expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
     expect(target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!.open).toBe(false);
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
+  });
+
+  it("Invite → Guest waits for explicit admission and Party guest waits for an explicit start", async () => {
+    let admission: { expiresAt: number | null; code: string | null } | null = null;
+    let partyActive = false;
+    const grantCommands = () => calls.filter(({ command }) => command === "set_guest_access" || command === "party_start" || command === "give_guest_lasting_access");
+    standard({
+      get_guest_access: () => ({
+        policy: { library: { mode: "all", playlists: [] }, editPlaylists: { mode: "all", playlists: [] }, playback: "full", searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, exportPlaylists: true, saveToDevice: true, downloadOnServer: true, spotify: "search", youtube: "playlists", duration: "untilStopped", requireCode: true },
+        guests: [], link: "https://burrata.example/#guest", qrSvg: "<svg></svg>", admission,
+      }),
+      list_collections: () => [],
+      set_guest_access: (args) => { if (args?.admission === "start") admission = { expiresAt: null, code: null }; return {}; },
+      get_party: () => ({ active: partyActive, settings: {} }),
+      party_start: () => { partyActive = true; return { active: true, settings: {} }; },
+    });
+    const target = render();
+    await settle();
+    expect(grantCommands()).toEqual([]);
+
+    click(menuItem(target, "Invite…"));
+    await settle();
+    expect(grantCommands()).toEqual([]);
+    click(menuItem(target.querySelector('[aria-label="Invite a guest"]')!, "Guest"));
+    await settle();
+    const opened = target.querySelector('[role="dialog"]')!;
+    expect(opened.querySelector("a")).toBeNull();
+    expect(opened.querySelector("details")?.open).toBe(false);
+    expect(grantCommands()).toEqual([]);
+
+    const beforeAdmission = calls.length;
+    click(opened.querySelector("[data-testid=guest-start]"));
+    await settle();
+    expect(calls.slice(beforeAdmission).filter(({ command }) => command === "set_guest_access")).toEqual([
+      { command: "set_guest_access", args: { permissions: { library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false, spotify: "off", youtube: "off", duration: "today", requireCode: false }, admission: "start" } },
+    ]);
+    expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
+    expect(calls.findIndex(({ command }) => command === "set_guest_access")).toBeGreaterThan(calls.findIndex(({ command }) => command === "get_guest_access"));
+    expect(calls.some(({ command }) => command === "party_start")).toBe(false);
+    click(target.querySelector('[role="dialog"] [aria-label="Close"]'));
+    await settle();
+    expect(target.querySelector('[role="dialog"]')).toBeNull();
+
+    const invite = menuItem(target, "Invite…");
+    click(invite);
+    await settle();
+    expect(invite.getAttribute("aria-expanded")).toBe("true");
+    click(menuItem(target.querySelector('[aria-label="Invite a guest"]')!, "Party guest"));
+    await settle();
+    expect(invite.getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
+    const start = target.querySelector("[data-testid=party-start]")!;
+    expect(start.closest("[hidden]")).toBeNull();
+    expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
+    expect(calls.filter(({ command }) => command === "party_start")).toEqual([]);
+    click(start);
+    await settle();
+    expect(calls.filter(({ command }) => command === "party_start")).toHaveLength(1);
+  });
+
+  it("keeps an active party manageable without opening Invite", async () => {
+    let active = true;
+    standard({
+      get_party: () => ({ active, settings: { skipMode: "off", queueLimit: 3, rateLimitSeconds: 20 }, guests: [] }),
+      party_end: () => { active = false; return {}; },
+    });
+    const target = render();
+    await settle();
+    const end = target.querySelector("[data-testid=party-end]")!;
+    expect(end.closest("[hidden]")).toBeNull();
+    expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
+    click(end);
+    await settle();
+    expect(calls.some(({ command }) => command === "party_end")).toBe(true);
+    expect(target.querySelector("[data-testid=party-end]")).toBeNull();
   });
 
   it("lists paired and synced devices with a status line each (syncing ones first, in their group)", async () => {
@@ -95,14 +181,14 @@ describe("Devices and Sharing", () => {
     standard();
     const target = render();
     await settle();
-    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Tablet"), "Manage"));
     await settle();
     click(menuItem(rowOf(target, "Tablet"), "Allow it to control playback here").querySelector("input"));
     await settle();
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", access: { permissions: { playback: "full" } } });
     // A read-only device cannot be given sync; a control one can be switched off.
     expect(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input")!.disabled).toBe(true);
-    click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Phone"), "Manage"));
     await settle();
     click(menuItem(rowOf(target, "Phone"), "Sync library").querySelector("input"));
     await settle();
@@ -135,7 +221,7 @@ describe("Devices and Sharing", () => {
     standard();
     const target = render();
     await settle();
-    click(rowOf(target, "Phone").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Phone"), "Manage"));
     await settle();
     click(menuItem(rowOf(target, "Phone"), "Rename"));
     await settle();
@@ -151,7 +237,7 @@ describe("Devices and Sharing", () => {
     standard();
     const target = render();
     await settle();
-    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Tablet"), "Manage"));
     await settle();
     click(menuItem(rowOf(target, "Tablet"), "Remove"));
     await settle();
@@ -240,7 +326,13 @@ describe("Devices and Sharing", () => {
     };
     const target = render();
     await settle();
-    click(target.querySelector("[data-testid=party-start]"));
+    click(menuItem(target, "Invite…"));
+    await settle();
+    click(menuItem(target, "Party guest"));
+    await settle();
+    const start = target.querySelector("[data-testid=party-start]")!;
+    expect(start.closest("[hidden]")).toBeNull();
+    click(start);
     await settle();
     const order = calls.map((c) => c.command).filter((c) => c === "set_network_share" || c === "party_start");
     expect(order[0]).toBe("set_network_share");
@@ -255,7 +347,7 @@ describe("Devices and Sharing", () => {
     });
     const target = render();
     await settle();
-    expect(rowOf(target, "Studio").querySelector("[aria-haspopup=true]")).not.toBeNull();
+    expect(menuItem(rowOf(target, "Studio"), "Manage")).not.toBeNull();
     click(target.querySelector("[data-testid=add-device]"));
     await settle();
     const paste = document.querySelector("[data-testid=paste-link]")!;
@@ -334,7 +426,7 @@ describe("Devices and Sharing", () => {
     await settle();
     const inGroupNames = () => [...target.querySelectorAll("[data-testid=sync-group] .devices-name")].map((n) => n.textContent);
     expect(inGroupNames()).not.toContain("Tablet");
-    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Tablet"), "Manage"));
     await settle();
     click(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input"));
     await settle();
@@ -390,7 +482,11 @@ describe("Devices and Sharing", () => {
     const target = render();
     await settle();
     const row = rowOf(target, "Pixel");
-    click(row.querySelector("[aria-haspopup=true]"));
+    click(menuItem(row, "Manage"));
+    await settle();
+    const permissions = row.querySelector<HTMLDetailsElement>("details")!;
+    expect(permissions.open).toBe(false);
+    permissions.open = true;
     await settle();
     const [browse, edit, playback] = row.querySelectorAll<HTMLSelectElement>("[data-testid=device-access] select");
     expect([...browse.options].map(({ value, disabled }) => [value, disabled])).toEqual([
@@ -419,14 +515,15 @@ describe("Devices and Sharing", () => {
     expect(text(rowOf(target, "Pixel").querySelector("[data-testid=device-status]"))).toBe("Full access");
     expect(text(rowOf(target, "Firefox on Android").querySelector("[data-testid=device-status]"))).toBe("Library · Playback");
     expect(target.textContent).not.toMatch(/\b(read|control|manage|admin) tier\b/i);
-    click(rowOf(target, "Pixel").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Pixel"), "Manage"));
     await settle();
     const groups = [...rowOf(target, "Pixel").querySelectorAll("fieldset legend")].map((l) => l.textContent);
     expect(groups).toEqual(["Library", "Playback", "Sync", "Downloads", "Settings and connections", "Deleting"]);
     // A web browser has no Sync group, only a line saying so; the switches write the shared permissions.
-    click(rowOf(target, "Firefox on Android").querySelector("[aria-haspopup=true]"));
+    click(menuItem(rowOf(target, "Firefox on Android"), "Manage"));
     await settle();
     const browserRow = rowOf(target, "Firefox on Android");
+    browserRow.querySelector<HTMLDetailsElement>("details")!.open = true;
     expect([...browserRow.querySelectorAll("fieldset legend")].map((l) => l.textContent)).not.toContain("Sync");
     expect(browserRow.querySelector("[data-testid=access-no-sync]")).not.toBeNull();
     click([...browserRow.querySelectorAll("label")].find((l) => l.textContent?.includes("Delete things"))!.querySelector("input"));

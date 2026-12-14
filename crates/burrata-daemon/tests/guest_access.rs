@@ -407,7 +407,7 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
     let mut permissions = guest["permissions"].clone();
     permissions["saveToDevice"] = json!(true);
     permissions["searchOnline"] = json!(true);
-    permissions["playback"] = json!("queue");
+    permissions["playback"] = json!("full");
     let set = net
         .owner(
             &owner,
@@ -431,7 +431,17 @@ async fn a_permissioned_guest_reaches_only_what_its_switches_allow() {
             json!({"command": {"action": "pause"}}),
         )
         .await;
-    assert!(refused(status, &body), "queue is not full control: {body}");
+    assert!(
+        refused(status, &body),
+        "stored full grant cannot pause: {body}"
+    );
+    let (status, body) = net
+        .cookie_call(&cookie, "queue_tracks", json!({"trackIds": [shared_track]}))
+        .await;
+    assert!(
+        refused(status, &body),
+        "stored full grant cannot queue: {body}"
+    );
     let (status, body) = net
         .cookie_call(
             &cookie,

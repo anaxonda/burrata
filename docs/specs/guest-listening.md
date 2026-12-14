@@ -7,7 +7,7 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 |---|---|---|
 | Your library | None, Selected playlists, All | Browse and play the host's library; Selected shows only the chosen playlists and the tracks in them |
 | Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching (never the host's own accounts); works with the library hidden |
-| Your playback | None, Add to queue, Full control | See what the host is playing; add to the host's queue; pause, seek, play |
+| Your playback | Listen on their own device | Ordinary guests cannot control host playback or add to the host queue, even with a saved playback grant. Party guests use the existing Party routes for host queue interactions. |
 | Playlists in their browser | on/off | The guest keeps playlists in their own browser (no server effect) |
 | Save their playlists on your server | on/off | Slice 2 (tools follow) |
 | Export playlists | on/off | Export a playlist they can see |

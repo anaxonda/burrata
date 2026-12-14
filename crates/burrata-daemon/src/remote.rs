@@ -1126,6 +1126,30 @@ mod tests {
     ];
 
     #[test]
+    fn guest_playback_isolation_legacy_party_and_owner() {
+        let policy = RemotePolicy {
+            remote_manage: false,
+        };
+        let registry = burrata_service::catalog::registry();
+        let mut legacy = device(Tier::Read);
+        legacy.name = format!("{}legacy", crate::tokens::GUEST_PREFIX);
+        let mut party = legacy.clone();
+        party.name = format!("{}test", crate::tokens::PARTY_GUEST_PREFIX);
+        let owner = device(Tier::Manage);
+        for name in ["pause_playback", "queue_tracks"] {
+            let spec = registry.lookup(name).unwrap();
+            assert!(policy.check_device(&legacy, spec).is_err(), "{name}");
+            assert!(policy.check_device(&party, spec).is_err(), "{name}");
+            assert!(policy.check_device(&owner, spec).is_ok(), "{name}");
+        }
+        for name in crate::party::GUEST_TOOLS {
+            let spec = registry.lookup(name).unwrap();
+            assert!(policy.check_device(&legacy, spec).is_err(), "{name}");
+            assert!(policy.check_device(&party, spec).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
     fn party_guest_policy_pins_the_allowed_tool_set() {
         let registry = burrata_service::catalog::registry();
         let party = Device {
