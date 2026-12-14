@@ -199,7 +199,7 @@ async fn live_youtube_read() {
     println!("youtube read: {count} playlists listed");
     let mut editable_count = 0usize;
     let mut owned_count = 0usize;
-    for id in ids.iter().take(30) {
+    for id in ids.iter().take(62) {
         match client.get_playlist(id, None).await {
             Ok(page) => {
                 if page["playlist"]["canEdit"] == true {
@@ -207,6 +207,12 @@ async fn live_youtube_read() {
                 }
                 if page["playlist"]["ownerId"] == session.account_id.as_str() {
                     owned_count += 1;
+                    if let Ok(dir) = std::env::var("BURRATA_OWNED_OUT") {
+                        use std::io::Write;
+                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir) {
+                            let _ = writeln!(f, "{id} {}", page["playlist"]["canEdit"]);
+                        }
+                    }
                 }
             }
             Err(error) => println!(

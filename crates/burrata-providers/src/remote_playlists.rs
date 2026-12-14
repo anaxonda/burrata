@@ -2372,100 +2372,6 @@ impl RemotePlaylistService {
             })
             .collect())
     }
-    /// Inspect one bounded Spotify profile page, without returning contents.
-    pub async fn inspect_spotify_profile_page(
-        &self,
-        request: &SpotifyProfileInspectionRequest,
-    ) -> Result<SpotifyProfileResponseShape> {
-        let owner_id = request.normalized_owner_id()?;
-        let args = if request.summary_mode() {
-            json!({"ownerId":owner_id,"inspectProfileResponse":true,"profileSummary":true,"playlistLimit":request.summary_limit()?})
-        } else {
-            let (offset, limit) = request.page_bounds()?;
-            json!({"ownerId":owner_id,"offset":offset,"limit":limit,"inspectProfileResponse":true})
-        };
-        let account = self
-            .require_account("spotify")
-            .await
-            .map_err(|_| "Spotify account is unavailable for profile inspection".to_owned())?;
-        let page = self
-            .bridge
-            .provider_operation("spotify", "listPlaylists", args)
-            .await
-            .map_err(|_| "Spotify profile inspection failed".to_owned())?;
-        if page.get("accountId").and_then(Value::as_str) != Some(account.id.as_str()) {
-            return Err("Spotify account changed during profile inspection".into());
-        }
-        let shape = parse_spotify_profile_response_shape(&page)?;
-        let expected_mode = if request.summary_mode() {
-            SpotifyProfileResponseMode::Summary
-        } else {
-            SpotifyProfileResponseMode::Paged
-        };
-        let limit = if request.summary_mode() {
-            request.summary_limit()? as usize
-        } else {
-            request.page_bounds()?.1 as usize
-        };
-        if shape.response_mode != expected_mode || usize::from(shape.decoded_rows) > limit {
-            return Err("Spotify profile inspection response did not match the request".into());
-        }
-        Ok(shape)
-    }
-
-    /// Inspect only the first confirmed-account own-library page, without returning content.
-    pub async fn inspect_youtube_library_page(&self) -> Result<YouTubeLibraryInspection> {
-        let account = self
-            .require_account("youtube")
-            .await
-            .map_err(|_| "YouTube account is unavailable for library inspection".to_owned())?;
-        let page = self
-            .bridge
-            .provider_operation(
-                "youtube",
-                "listPlaylists",
-                json!({"limit":50,"inspectLibraryResponseShape":true}),
-            )
-            .await
-            .map_err(|_| "YouTube library inspection failed".to_owned())?;
-        if page.get("accountId").and_then(Value::as_str) != Some(account.id.as_str()) {
-            return Err("YouTube account changed during library inspection".into());
-        }
-        parse_youtube_library_inspection(&page)
-    }
-
-    /// Finite read-only diagnostics, isolated from ordinary playlist DTOs and UI flows.
-    pub async fn inspect_youtube_playlist_page(
-        &self,
-        playlist_id: &str,
-        cursor: Option<&str>,
-    ) -> Result<YouTubePlaylistResponseShape> {
-        YouTubePlaylistInspectionRequest {
-            playlist_id: playlist_id.to_owned(),
-            cursor: cursor.map(str::to_owned),
-        }
-        .validate()?;
-        let account = self
-            .require_account("youtube")
-            .await
-            .map_err(|_| "YouTube account is unavailable for inspection".to_owned())?;
-        let mut args = json!({"playlistId":playlist_id,"limit":REMOTE_BROWSE_PAGE_SIZE,"inspectResponseShape":true});
-        if let Some(cursor) = cursor {
-            args["cursor"] = json!(cursor);
-        }
-        let page = self
-            .bridge
-            .provider_operation("youtube", "getPlaylist", args)
-            .await
-            .map_err(|_| "YouTube playlist inspection failed".to_owned())?;
-        if page.get("accountId").and_then(Value::as_str) != Some(account.id.as_str()) {
-            return Err("YouTube account changed during playlist inspection".into());
-        }
-        if page.pointer("/playlist/id").and_then(Value::as_str) != Some(playlist_id) {
-            return Err("YouTube playlist changed during inspection".into());
-        }
-        parse_youtube_playlist_response_shape(&page, cursor.is_some())
-    }
 
     /// Read one provider playlist page without creating an archive or local collection.
     pub async fn browse_playlist(
@@ -2725,33 +2631,6 @@ impl RemotePlaylistService {
             .spotify_artist_identity(artist_id, &account.id)
             .await?
             .artwork_url)
-    }
-    /// Read one bounded provider-ordered artist track page without persisting it.
-    /// Inspect one authenticated artist-list response; return fixed counts/enums only.
-    pub async fn inspect_spotify_artist_page(
-        &self,
-        request: &SpotifyArtistInspectionRequest,
-    ) -> Result<SpotifyArtistResponseShape> {
-        request.validate()?;
-        let account = self
-            .require_account("spotify")
-            .await
-            .map_err(|_| "Spotify account is unavailable for artist inspection".to_owned())?;
-        let mut args = json!({"artistId":request.artist_id,"limit":30,"inspectResponseShape":true});
-        if let Some(cursor) = &request.cursor {
-            args["cursor"] = json!(cursor);
-        }
-        let page = self
-            .bridge
-            .provider_operation("spotify", "getArtistTracks", args)
-            .await
-            .map_err(|_| "Spotify artist inspection failed".to_owned())?;
-        self.ensure_response_account("spotify", &page, &account.id)
-            .map_err(|_| "Spotify account changed during artist inspection".to_owned())?;
-        if page.get("artistId").and_then(Value::as_str) != Some(request.artist_id.as_str()) {
-            return Err("Spotify artist changed during inspection".into());
-        }
-        parse_spotify_artist_response_shape(&page)
     }
     pub async fn browse_artist_tracks(
         &self,

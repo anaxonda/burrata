@@ -8664,45 +8664,6 @@ mod tests {
         assert!(sanitize_queue_ui_result(bad).is_err());
     }
 
-    #[test]
-    fn spotify_profile_inspection_tool_is_read_only_and_accepts_only_bounded_page_args() {
-        assert_eq!(tool_scope("inspect_spotify_profile_page"), Some("read"));
-        let tool = tool_definitions()
-            .into_iter()
-            .find(|tool| tool["name"] == "inspect_spotify_profile_page")
-            .unwrap();
-        assert_eq!(tool["scope"], "read");
-        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-        assert_eq!(tool["inputSchema"]["required"], json!(["ownerId"]));
-        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
-        assert_eq!(properties.len(), 5);
-        assert_eq!(properties["mode"]["enum"], json!(["paged", "summary"]));
-        assert_eq!(properties["playlistLimit"]["minimum"], 1);
-        assert_eq!(properties["playlistLimit"]["maximum"], 200);
-        assert_eq!(properties["offset"]["minimum"], 0);
-        assert_eq!(properties["offset"]["maximum"], 10_000_000);
-        assert_eq!(properties["offset"]["default"], 0);
-        assert_eq!(properties["limit"]["minimum"], 1);
-        assert_eq!(properties["limit"]["maximum"], 30);
-        assert_eq!(properties["limit"]["default"], 30);
-        assert_eq!(properties["ownerId"]["maxLength"], 2048);
-    }
-
-    #[test]
-    fn youtube_inspection_tool_is_read_only_and_accepts_only_playlist_and_cursor() {
-        assert_eq!(tool_scope("inspect_youtube_playlist_page"), Some("read"));
-        let tool = tool_definitions()
-            .into_iter()
-            .find(|tool| tool["name"] == "inspect_youtube_playlist_page")
-            .unwrap();
-        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
-        assert_eq!(tool["inputSchema"]["required"], json!(["playlistId"]));
-        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
-        assert_eq!(properties.len(), 2);
-        assert_eq!(properties["playlistId"]["maxLength"], 80);
-        assert_eq!(properties["cursor"]["maxLength"], 2048);
-    }
-
     fn playing_snapshot() -> Value {
         json!({"status":"playing","trackId":"track-a","sessionId":"session-a","sourceGeneration":9,"seekSerial":2,"chapterId":"chapter-a"})
     }
@@ -12081,28 +12042,6 @@ mod tests {
         assert_eq!(oversized["queue"].as_array().unwrap().len(), 1);
         assert_eq!(oversized["queueHasMore"], false);
     }
-    #[test]
-    fn spotify_artist_inspector_is_read_scoped_and_rejects_extra_arguments() {
-        assert_eq!(tool_scope("inspect_spotify_artist_page"), Some("read"));
-        assert!(
-            serde_json::from_value::<crate::remote_playlists::SpotifyArtistInspectionRequest>(
-                json!({"artistId":"0123456789ABCDEFGHIJKL","raw":true})
-            )
-            .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn youtube_library_inspector_is_read_only_and_has_no_identifier_arguments() {
-    assert_eq!(tool_scope("inspect_youtube_library_page"), Some("read"));
-    let tools = tool_definitions();
-    let tool = tools
-        .iter()
-        .find(|tool| tool["name"] == "inspect_youtube_library_page")
-        .unwrap();
-    assert_eq!(tool["inputSchema"]["properties"], json!({}));
 }
 
 #[cfg(test)]
