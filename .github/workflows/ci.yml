@@ -388,6 +388,12 @@ jobs:
           runner_temp="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then runner_temp="$(cygpath -m "$runner_temp")"; fi
           fixture_dir="$runner_temp/burrata-native-playback"
+          # macOS's default /var/folders path crosses a symlink. Give test fixtures
+          # a physical root so production no-symlink checks stay enabled.
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            TMPDIR="$(cd "$runner_temp" && pwd -P)" || exit 1
+            export TMPDIR
+          fi
           # The daemon dependency test runs cargo tree --offline --target all.
           cargo fetch --locked
           mkdir -p "$fixture_dir"
