@@ -531,6 +531,27 @@ describe("TrackList", () => {
     expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([tracks[0]]);
   });
 
+  it("offers Share on Soulseek in the row menu and the selection toolbar only for library tracks when sharing is chosen", async () => {
+    const owned = { ...tracks[0]!, localAvailability: "available" };
+    const calls: Array<[string, unknown]> = [];
+    vi.spyOn(api, "call").mockImplementation((async (command: string, args?: unknown) => {
+      calls.push([command, args]);
+      if (command === "get_soulseek_share") return { mode: "chosen", chosen: [], enabled: true };
+      if (command === "set_soulseek_share") return { mode: "chosen", chosen: ["track-1"], enabled: true };
+      throw new Error(`Unexpected ${command}`);
+    }) as never);
+    const target = render({ tracks: [owned, tracks[1]!], onAddSelectedToPlaylist: vi.fn() });
+    target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await tick(); await tick();
+    const labels = () => [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].map(button => button.textContent?.trim());
+    expect(labels()).toContain("Share on Soulseek");
+    [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === "Share on Soulseek")!.click(); await tick(); await tick();
+    expect(calls).toContainEqual(["set_soulseek_share", { addTrackIds: ["track-1"] }]);
+    // A track the library has no file for is never offered.
+    const rows = target.querySelectorAll<HTMLButtonElement>(".more-trigger");
+    rows[1]!.click(); await tick(); await tick();
+    expect(labels().join(" ")).not.toContain("Soulseek");
+  });
+
   it("passes the exact row track to the canonical contextual source action and handles failures safely", async () => {
     const opener = vi.fn().mockResolvedValue(undefined);
     const target = document.createElement("div"); document.body.append(target);

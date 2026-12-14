@@ -12,7 +12,7 @@
   import { trackSource } from "./lib/source-link";
   import type { Track } from "./lib/types";
   import { webDevice } from "./lib/web-device.svelte";
-  let { group = false, track, onClose, onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90, videoDescription }: {
+  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90, videoDescription }: {
     /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
     videoDescription?: string;
     /** Party guests: only the queue actions, no source links, device download or album hints. */
@@ -23,7 +23,7 @@
     catalogAlternatives?: readonly { label: string; title: string; subtitle?: string | null; play: () => void }[];
     albumActionLabel?: "Go to album" | "Find album";
     onPlaylist?: () => void; onFavorite?: () => void; onDownload?: () => void; onLocate?: () => void; onUpgrade?: () => void;
-    onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onAddNote?: () => void; onSelect?: () => void; onArtist?: () => void; onSearchYouTube?: () => void; onOpenSource?: () => void; onRemove?: () => void; onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
+    onDetails?: () => void; onCheckChapters?: () => void; onShowRecordingCredits?: () => void; onAddNote?: () => void; onSelect?: () => void; onShare?: () => void; shareLabel?: string; onArtist?: () => void; onSearchYouTube?: () => void; onOpenSource?: () => void; onRemove?: () => void; onRadio?: () => void; onMoreInfo?: () => void; onOpenMpv?: () => void; onGoToAlbum?: () => void; onGoToAlbumUnavailable?: boolean; radioBusy?: boolean; anchor?: { x: number; y: number } | null; playerHeight?: number;
   } = $props();
   let showCatalogAlternatives = $state(false);
   let showDescription = $state(false);
@@ -75,6 +75,7 @@
   {#if bookmarksContext && bookmarkCount}<button onclick={() => action(() => bookmarksContext.open(track))}><MenuIcon name="bookmark"/><span>Bookmarks ({bookmarkCount})</span></button>{/if}
   {#if description}<button type="button" onclick={() => showDescription = true}><MenuIcon name="info"/><span>Video description</span></button>{/if}
   {#if onShowRecordingCredits}<button onclick={() => action(onShowRecordingCredits!)}><MenuIcon name="info"/><span>Recording credits</span></button>{/if}
+  {#if onShare && !group && !queueOnly}<button type="button" onclick={() => action(onShare!)}><MenuIcon name="external"/><span>{shareLabel}</span></button>{/if}
   {#if onAddNote}<button onclick={() => action(onAddNote!)}><MenuIcon name="info"/><span>Add note…</span></button>{/if}
   {#if onCheckChapters}<button onclick={() => action(onCheckChapters!)}><MenuIcon name="search"/><span>Check for chapters</span></button>{/if}
   {#if onOpenMpv}<button onclick={()=>action(onOpenMpv!)}><MenuIcon name="window"/><span>Open in mpv</span></button>{/if}

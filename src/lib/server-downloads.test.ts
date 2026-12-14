@@ -164,6 +164,22 @@ describe("server download items", () => {
     expect(jobItem(job("completed"), reports)).toMatchObject({ phase: "failed", message: "Lidarr import failed" });
   });
 
+  it("labels where a download went from the recorded destination only", () => {
+    const reports = new Map();
+    // No recorded destination: the job is this device's, never "on the server".
+    expect(jobItem(job("completed"), reports).where).toBe("This device");
+    expect(jobItem(job("completed", { destination: "device" }), reports).where).toBe("This device");
+    expect(jobItem(job("completed", { destination: "server" }), reports).where).toBe("On the server");
+    expect(jobItem(job("completed", { destination: "server", server: "junco" }), reports).where).toBe("On junco");
+    expect(operationItem({ operationId: "o", kind: "album", name: "A", createdAt: "x", state: "completed", counts: {} } as never, reports).where).toBe("This device");
+    expect(operationItem({ operationId: "o", kind: "album", name: "A", createdAt: "x", state: "completed", destination: "server", counts: {} } as never, reports).where).toBe("On the server");
+  });
+
+  it("flags a completed download whose file is gone", () => {
+    expect(jobItem(job("completed", { fileMissing: true }), new Map()).fileMissing).toBe(true);
+    expect(jobItem(job("completed"), new Map()).fileMissing).toBe(false);
+  });
+
   it("joins an album's import status through any of its jobs", () => {
     const operation = {
       operationId: "o1", kind: "album", name: "Album", createdAt: "2026-12-11T10:00:00Z", state: "completed",

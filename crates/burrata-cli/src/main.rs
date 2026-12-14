@@ -990,7 +990,7 @@ data commands (read-only):
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
   downloads [--on-server]     download jobs or linked operations
-  soulseek-share [off|library|chosen [TRACK_ID...]] [--dry-run]   what is shared on Soulseek (hard links; default off)
+  soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]   what is shared on Soulseek (hard links; default off)
   download-server             the linked download server: name, address, reachable
   download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
   settings get [key]          app settings (host paths hidden), or one setting
@@ -2916,17 +2916,27 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
                     None,
                 ));
             };
-            if !matches!(mode.as_str(), "off" | "library" | "chosen")
-                || (mode != "chosen" && !ids.is_empty())
+            let usage = "usage: soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]";
+            let mut args = if matches!(mode.as_str(), "add" | "remove") && !ids.is_empty() {
+                let key = if mode == "add" {
+                    "addTrackIds"
+                } else {
+                    "removeTrackIds"
+                };
+                let mut args = json!({});
+                args[key] = json!(ids);
+                args
+            } else if matches!(mode.as_str(), "off" | "library" | "chosen")
+                && (mode == "chosen" || ids.is_empty())
             {
-                return Err(
-                    "usage: soulseek-share [off|library|chosen [TRACK_ID...]] [--dry-run]".into(),
-                );
-            }
-            let mut args = json!({"mode": mode});
-            if mode == "chosen" && !ids.is_empty() {
-                args["trackIds"] = json!(ids);
-            }
+                let mut args = json!({"mode": mode});
+                if mode == "chosen" && !ids.is_empty() {
+                    args["trackIds"] = json!(ids);
+                }
+                args
+            } else {
+                return Err(usage.into());
+            };
             if opts.has("--dry-run") {
                 args["dryRun"] = json!(true);
             }
@@ -4658,6 +4668,12 @@ mod tests {
         assert_eq!(
             share.args,
             json!({"mode":"chosen","trackIds":["t1","t2"],"dryRun":true})
+        );
+        let added = call_of(&["soulseek-share", "add", "t3"]);
+        assert_eq!(added.args, json!({"addTrackIds":["t3"]}));
+        assert_eq!(
+            call_of(&["soulseek-share", "remove", "t3"]).args,
+            json!({"removeTrackIds":["t3"]})
         );
         assert!(is_mutating(&action_of(&["soulseek-share", "off"])));
         assert!(!is_mutating(&action_of(&["soulseek-share"])));

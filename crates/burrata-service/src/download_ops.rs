@@ -48,6 +48,18 @@ pub const DESTINATION_DEVICE: &str = "device";
 pub const OPERATION_EVENT: &str = "download-operation";
 /// Provenance keys recording where and why a job was queued.
 pub const PROVENANCE_DESTINATION: &str = "downloadDestination";
+/// The host the job ran on, recorded when it was queued.
+pub const PROVENANCE_HOST: &str = "downloadHost";
+
+/// This host's name, as the daemon reports it as its server name.
+pub fn host_name() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty() && host.len() < 64 && !host.contains(char::is_control))
+        .unwrap_or_else(|| "this device".into())
+}
 pub const PROVENANCE_OPERATION: &str = "downloadOperationId";
 
 const MAX_TRACKS: usize = 500;
@@ -2143,6 +2155,7 @@ pub async fn enqueue_job(
     }
     stamp_release_group_id(&mut track);
     track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
+    track.provenance[PROVENANCE_HOST] = json!(host_name());
     if let Some(id) = options.operation_id {
         let op = ctx.downloads.find(id).ok_or("Download operation expired")?;
         let signal = op
@@ -2194,12 +2207,89 @@ pub async fn enqueue_job(
 
 /// A job as a tool returns it, with where it was queued.
 pub fn job_json(job: DownloadJob) -> Value {
+    // Whether a finished download's file is still where it was put.
+    let file_missing = job.state == "completed"
+        && job
+            .output_path
+            .as_deref()
+            .is_some_and(|path| !std::path::Path::new(path).is_file());
     let mut value = safe_job(job);
+    // Only what was recorded: a job with no destination is not claimed by any server.
     let destination = value["track"]["provenance"][PROVENANCE_DESTINATION].clone();
     if !destination.is_null() {
-        value["destination"] = destination;
+        value["destination"] = destination.clone();
+    }
+    let host = value["track"]["provenance"][PROVENANCE_HOST].clone();
+    if !host.is_null() {
+        value["host"] = host.clone();
+        if destination == "server" {
+            value["server"] = host;
+        }
+    }
+    if file_missing {
+        value["fileMissing"] = json!(true);
     }
     value
+}
+
+#[cfg(test)]
+mod job_json_tests {
+    use super::*;
+
+    fn job(state: &str, output: Option<&str>, provenance: Value) -> DownloadJob {
+        let mut job: DownloadJob = serde_json::from_value(json!({
+            "id": "j1", "track": {"id": "t", "provider": "library", "providerId": "t", "sourceUrl": "",
+                "artist": "A", "title": "T", "favorite": false, "provenance": provenance},
+            "candidate": {"id": "c", "provider": "youtube", "url": "https://x.test/v", "title": "T", "formats": [], "permission": "unknown", "confidence": "review", "score": 0.5, "reasons": [], "official": false},
+            "state": state, "progress": 100.0, "error": null, "outputPath": output,
+            "createdAt": "2026-12-13T00:00:00Z", "outputProfile": "source"
+        }))
+        .unwrap();
+        job.output_path = output.map(str::to_owned);
+        job
+    }
+
+    #[test]
+    fn a_job_reports_only_what_was_recorded_and_whether_its_file_is_still_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("a.flac");
+        std::fs::write(&present, b"x").unwrap();
+        // No recorded destination: nothing is claimed for any server.
+        let bare = job_json(job("completed", present.to_str(), json!({})));
+        assert!(bare.get("destination").is_none() && bare.get("server").is_none());
+        assert!(bare.get("fileMissing").is_none());
+        // Recorded on a server: its name and host come back.
+        let on_server = job_json(job(
+            "completed",
+            present.to_str(),
+            json!({"downloadDestination": "server", "downloadHost": "junco"}),
+        ));
+        assert_eq!(
+            (
+                on_server["destination"].clone(),
+                on_server["server"].clone(),
+                on_server["host"].clone()
+            ),
+            (json!("server"), json!("junco"), json!("junco"))
+        );
+        // A device download names its host but no server.
+        let device = job_json(job(
+            "completed",
+            present.to_str(),
+            json!({"downloadDestination": "device", "downloadHost": "phone"}),
+        ));
+        assert!(device.get("server").is_none());
+        assert_eq!(device["host"], "phone");
+        // A completed job whose file is gone is flagged; one still running is not.
+        let gone = dir.path().join("gone.flac");
+        assert_eq!(
+            job_json(job("completed", gone.to_str(), json!({})))["fileMissing"],
+            true
+        );
+        assert!(job_json(job("downloading", gone.to_str(), json!({})))
+            .get("fileMissing")
+            .is_none());
+    }
 }
 
 #[cfg(test)]

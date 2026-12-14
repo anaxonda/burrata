@@ -33,6 +33,7 @@
   import SelectionBar from "./SelectionBar.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS, type TrackActionId } from "./lib/track-actions";
+  import { sharable, soulseekShare } from "./lib/soulseek-share.svelte";
   import { playlistPosition } from "./lib/source-position";
   import { playlistDropIndex } from "./lib/playlist-reorder";
   import { touchGestures } from "./lib/touch-gestures";
@@ -467,6 +468,17 @@
   }
   function endPhoneSel() { phoneSel = null; }
   const phoneSelTracks = $derived((phoneSel ?? []).map(item => item.track));
+  let shareBusy = $state(false), shareError = $state("");
+  /** Share (or stop sharing) tracks on Soulseek; switching from off asks first. */
+  async function runShare(picked: Track[]) {
+    const own = picked.filter(sharable);
+    if (!own.length || shareBusy) return;
+    if (soulseekShare.mode === "off" && soulseekShare.actionFor(own) === "share"
+      && !window.confirm(`Share ${own.length === 1 ? "this track" : `these ${own.length} tracks`} on Soulseek? Other Soulseek users will be able to download ${own.length === 1 ? "it" : "them"}. The rest of your library stays unshared.`)) return;
+    shareBusy = true; shareError = "";
+    try { await soulseekShare.run(own); } catch (error) { shareError = `Could not change sharing: ${String(error)}`; } finally { shareBusy = false; }
+  }
+  $effect(() => { if (menu || phoneSel || selectedPlaylistTracks.length) void soulseekShare.load(); });
   async function phoneSelRun(action: "play" | "queue" | "next" | "playlist" | "download" | "like" | "remove") {
     const picked = phoneSelTracks;
     if (!picked.length || phoneSelBusy) return;
@@ -711,6 +723,7 @@
       {#if onSelectionAction || onAddSelectedToPlaylist}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("playlist")}>Add to playlist</button>{/if}
       {#if onFavorite || onSelectionAction}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("like")}>Like</button>{/if}
       {#if onSelectionAction}<button type="button" disabled={phoneSelBusy} onclick={() => void phoneSelRun("download")}>Download</button>{/if}
+      {#if soulseekShare.available && phoneSelTracks.some(sharable)}<button type="button" disabled={phoneSelBusy || shareBusy} onclick={() => void runShare(phoneSelTracks).then(endPhoneSel)}>{soulseekShare.label(phoneSelTracks.filter(sharable))}</button>{/if}
       {#if onSelectionAction && onSwipeRemove}<button type="button" class="danger" disabled={phoneSelBusy} onclick={() => void phoneSelRun("remove")}>Remove</button>{/if}
     </div>
   </div>
@@ -734,6 +747,7 @@
     onArtist={onArtist ? () => onArtist(selected.track) : undefined} onOpenSource={() => void openTrackSource(selected.track)}
     onSelect={onSelect || onAddSelectedToPlaylist ? () => selectMenuTrack(selected.track, selected.index, selected.event) : undefined}
     onAddNote={showNotes ? () => openNoteEditor({ track: selected.track, playlistId: notesPlaylistId, position: notePosition(selected.track) }) : undefined}
+    onShare={soulseekShare.available && sharable(selected.track) ? () => void runShare([selected.track]) : undefined} shareLabel={soulseekShare.label([selected.track])}
     onGoToAlbum={onAlbum ? () => onAlbum(selected.track) : undefined} onGoToAlbumUnavailable={!onAlbum} videoDescription={videoDescription ?? undefined} />
 {/if}
 
