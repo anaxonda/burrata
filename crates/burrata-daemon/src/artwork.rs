@@ -127,12 +127,19 @@ pub async fn fill(
             return false;
         };
         // A granted-folder file has no filesystem path: read its picture (or a folder image) through the host.
-        let saf_bytes = if asset.path.starts_with(burrata_service::saf_library::PATH_SCHEME) {
+        let saf_bytes = if asset
+            .path
+            .starts_with(burrata_service::saf_library::PATH_SCHEME)
+        {
             let store = store.clone();
             let id = asset.id.clone();
             tokio::task::spawn_blocking(move || {
                 let host = burrata_service::saf_library::host()?;
-                let locator = store.get_asset_locator(&id).ok().flatten().filter(|l| l.kind == "saf")?;
+                let locator = store
+                    .get_asset_locator(&id)
+                    .ok()
+                    .flatten()
+                    .filter(|l| l.kind == "saf")?;
                 burrata_service::saf_library::cover_art(host.as_ref(), &locator.locator)
             })
             .await
@@ -143,7 +150,12 @@ pub async fn fill(
         };
         let bytes = match saf_bytes {
             Some(bytes) => bytes,
-            None if asset.path.starts_with(burrata_service::saf_library::PATH_SCHEME) => return false,
+            None if asset
+                .path
+                .starts_with(burrata_service::saf_library::PATH_SCHEME) =>
+            {
+                return false
+            }
             None => {
                 let Ok(Some(bytes)) =
                     burrata_providers::media::embedded_artwork_for_asset(&asset).await
