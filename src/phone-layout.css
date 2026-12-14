@@ -751,6 +751,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone .album-detail { display: grid; grid-template-columns: minmax(220px, 34%) minmax(0, 1fr); column-gap: 16px; align-items: start; align-content: start; }
   .app-shell.phone .album-detail > .album-hero { grid-column: 1; grid-row: 1 / span 30; position: sticky; top: 0; }
   .app-shell.phone .album-detail > :not(.album-hero) { grid-column: 2; min-width: 0; }
+  /* In the narrow left column the hero stacks (art above the title) instead of squeezing a row into 80px. */
+  .app-shell.phone .album-detail > .album-hero { flex-direction: column; align-items: flex-start; gap: 6px; max-height: calc(100dvh - 24px); overflow-y: auto; }
+  .app-shell.phone .album-detail > .album-hero .portrait { width: min(100%, 36dvh); }
+  .app-shell.phone .album-detail > .album-hero .artist-name { font-size: 16px; line-height: 1.2; overflow-wrap: anywhere; }
+  .app-shell.phone .album-detail > .album-hero .identity { width: 100%; min-width: 0; }
 }
 
 /* Settings: the pinned-tab editor is as tall as its content, and the (i) help button stays round. */
@@ -1009,3 +1014,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Rows below the fold are not laid out or painted until they scroll near (keeps opening a long list quick). */
 .app-shell.phone .shared-track-list > li[data-track-index] { content-visibility: auto; contain-intrinsic-size: auto 56px; }
+
+/* The "200 of 1170 albums · 193 cards" status line repeats the item count above it and costs a row (a third of the landscape screen). */
+.app-shell.phone .library-browser > small { display: none; }

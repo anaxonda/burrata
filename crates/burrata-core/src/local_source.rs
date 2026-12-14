@@ -229,8 +229,21 @@ mod tests {
         assert!(!is_file(Path::new("saf://f1/Artist/a.flac")));
         set_opener(Arc::new(One(file)));
         let (keep, fd_path) = open_for_child(Path::new("saf://f1/doc.bin")).unwrap();
-        let output = std::process::Command::new("cat")
-            .arg(&fd_path)
+        // The input is ffmpeg's descriptor protocol, and the child reads the inherited descriptor itself.
+        let fd = fd_input(&fd_path).expect("an fd: input");
+        assert!(is_fd_input(&fd_path));
+        assert_eq!(local_input_protocols(&fd_path), "file,fd");
+        assert_eq!(local_input_protocols(Path::new("/music/a.flac")), "file");
+        let mut args = Vec::new();
+        push_child_input(&mut args, Some("-i"), &fd_path);
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a: std::ffi::OsString| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["-fd", fd.to_string().as_str(), "-i", "fd:"]);
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("cat <&{fd}"))
             .output()
             .unwrap();
         drop(keep);
