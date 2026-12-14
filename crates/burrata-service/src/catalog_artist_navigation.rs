@@ -603,6 +603,159 @@ fn include_linked_catalogs(
     Ok(())
 }
 
+/// Read a unique directly linked artist. Incoming rows carry the same evidence
+/// as outgoing rows, and stale or name-only links cannot anchor another match.
+fn verified_direct_artist(
+    store: &burrata_store::storage::Store,
+    anchor: &ArtistRef,
+    provider: &str,
+    settings: &str,
+    now: u64,
+    accepts: impl Fn(&ArtistRef, Option<&Proof>) -> bool,
+) -> Result<Option<ArtistRef>, String> {
+    let edges = store.direct_artist_links(anchor, provider)?;
+    let Some((peer, _)) = edges.first() else {
+        return Ok(None);
+    };
+    if edges.iter().any(|(other, _)| other != peer)
+        || store.target_linked_to_different_anchor(anchor, peer)?
+        || store.target_linked_to_different_anchor(peer, anchor)?
+        || store.artist_overrides(anchor)?.unlinks.contains(peer)
+    {
+        return Ok(None);
+    }
+    Ok(edges
+        .iter()
+        .any(|(_, record)| match record {
+            Some(record) => {
+                record.settings_signature == settings
+                    && now.saturating_sub(record.verified_at) < REVERIFY_INTERVAL_SECONDS
+                    && accepts(peer, Some(&record.evidence))
+            }
+            None => accepts(peer, None),
+        })
+        .then(|| peer.clone()))
+}
+
+/// The sole supported two-edge inference is a verified MusicBrainz artist and
+/// its exact official Spotify artist URL paired with a verified YouTube Music
+/// identity. Resolve it on read so unlinking any edge immediately affects it.
+fn official_spotify_youtube_peer(
+    store: &burrata_store::storage::Store,
+    source: &ArtistRef,
+    name: Option<(&str, &[String])>,
+    provider: &str,
+    settings: &str,
+    now: u64,
+) -> Result<Option<Resolution>, String> {
+    if !matches!(
+        (source.provider.as_str(), provider),
+        ("youtube-music", "spotify") | ("spotify", "youtube-music")
+    ) {
+        return Ok(None);
+    }
+    let valid_identity = |artist: &ArtistRef| match artist.provider.as_str() {
+        "spotify" => burrata_core::spotify_catalog_identity::valid_spotify_id(&artist.id),
+        "youtube-music" => burrata_core::youtube_recording_metadata::channel_id(&artist.id),
+        _ => false,
+    };
+    if !valid_identity(source) {
+        return Ok(None);
+    }
+    let strong = |_: &ArtistRef, proof: Option<&Proof>| !matches!(proof, Some(Proof::U { .. }));
+    let Some(mb) = verified_direct_artist(store, source, "musicbrainz", settings, now, strong)?
+        .filter(|artist| uuid::Uuid::parse_str(&artist.id).is_ok())
+    else {
+        return Ok(None);
+    };
+    // The persisted direct proofs already checked provider names. If the
+    // caller has a current name and the cached official profile has one too,
+    // require them to agree before reusing the proofs.
+    let mut official_ids = std::collections::BTreeSet::new();
+    if let Some(profile) = store.get_provider_cache("artists.profile.musicbrainz", &mb.id)? {
+        if profile["id"].as_str() != Some(mb.id.as_str())
+            || name
+                .zip(profile["name"].as_str())
+                .is_some_and(|((name, aliases), official)| {
+                    !corroboration::name_matches(name, aliases, official)
+                })
+        {
+            return Ok(None);
+        }
+        for raw in profile["relations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|relation| relation["url"]["resource"].as_str())
+        {
+            let Ok(url) = url::Url::parse(raw) else {
+                continue;
+            };
+            if url.scheme() != "https"
+                || url.host_str() != Some("open.spotify.com")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.port().is_some()
+            {
+                continue;
+            }
+            if let Some(id) = url
+                .path()
+                .trim_end_matches('/')
+                .strip_prefix("/artist/")
+                .filter(|id| burrata_core::spotify_catalog_identity::valid_spotify_id(id))
+            {
+                official_ids.insert(id.to_owned());
+            }
+        }
+        if official_ids.len() > 1 {
+            return Ok(None);
+        }
+    }
+    let spotify_proof = |spotify: &ArtistRef, proof: Option<&Proof>| {
+        let official = format!("spotify:artist:{}", spotify.id);
+        let matches_cached = official_ids.contains(&spotify.id);
+        (official_ids.is_empty() || matches_cached)
+            && (matches!(proof, Some(Proof::X { sources }) if sources.contains(&official))
+                || (matches_cached && !matches!(proof, Some(Proof::U { .. }))))
+    };
+    let Some(spotify) =
+        verified_direct_artist(store, &mb, "spotify", settings, now, spotify_proof)?
+            .filter(valid_identity)
+    else {
+        return Ok(None);
+    };
+    let Some(youtube) = verified_direct_artist(store, &mb, "youtube-music", settings, now, strong)?
+        .filter(valid_identity)
+    else {
+        return Ok(None);
+    };
+    let candidate = if source == &spotify {
+        &youtube
+    } else if source == &youtube {
+        &spotify
+    } else {
+        return Ok(None);
+    };
+    if store.artist_overrides(source)?.unlinks.contains(candidate) {
+        return Ok(Some(Resolution::ManuallyUnlinked));
+    }
+    if store.target_linked_to_different_anchor(source, candidate)?
+        || store.target_linked_to_different_anchor(candidate, source)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(Resolution::Linked {
+        artist: candidate.clone(),
+        evidence: Proof::X {
+            sources: vec![
+                format!("spotify:artist:{}", spotify.id),
+                format!("musicbrainz:artist:{}", mb.id),
+            ],
+        },
+    }))
+}
+
 pub async fn resolve(
     state: &ServiceCtx,
     seed: Seed,
@@ -661,6 +814,17 @@ async fn resolve_with_policy(
                 evidence: record.evidence.clone(),
             });
         }
+    }
+
+    if let Some(result) = official_spotify_youtube_peer(
+        state.store,
+        &seed.artist,
+        Some((&seed.name, &seed.aliases)),
+        &provider,
+        &settings_sig,
+        now_epoch,
+    )? {
+        return Ok(result);
     }
 
     if !seed.catalog.readable() {
@@ -966,6 +1130,155 @@ mod tests {
     use burrata_providers::catalog_artist_corroboration::Proof;
     use burrata_store::storage::artist_links::Decision;
 
+    fn artist_bridge_fixture() -> (
+        tempfile::TempDir,
+        burrata_store::storage::Store,
+        ArtistRef,
+        ArtistRef,
+        ArtistRef,
+        String,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&dir.path().join("library.sqlite")).unwrap();
+        let mb = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "11111111-1111-4111-8111-111111111111".into(),
+        };
+        let spotify = ArtistRef {
+            provider: "spotify".into(),
+            id: "1234567890123456789012".into(),
+        };
+        let youtube = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC1234567890123456789012".into(),
+        };
+        let settings = store.settings().unwrap().artist_linking.cache_signature();
+        let official = Proof::X {
+            sources: vec![format!("spotify:artist:{}", spotify.id)],
+        };
+        let releases = Proof::R2 {
+            releases: vec!["Distinct Release".into(), "Another Release".into()],
+        };
+        assert!(store
+            .save_auto_artist_link(&mb, &spotify, &official, &settings)
+            .unwrap());
+        assert!(store
+            .save_auto_artist_link(&mb, &youtube, &releases, &settings)
+            .unwrap());
+        (dir, store, mb, spotify, youtube, settings)
+    }
+
+    fn bridge_result(
+        store: &burrata_store::storage::Store,
+        artist: &ArtistRef,
+        provider: &str,
+        settings: &str,
+        now: u64,
+    ) -> Option<Resolution> {
+        official_spotify_youtube_peer(
+            store,
+            artist,
+            Some(("Fixture Artist", &[])),
+            provider,
+            settings,
+            now,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn musicbrainz_official_spotify_and_incoming_r2_resolve_both_directions() {
+        let (_dir, store, _mb, spotify, youtube, settings) = artist_bridge_fixture();
+        let now = chrono::Utc::now().timestamp() as u64;
+        for (source, target) in [(&spotify, &youtube), (&youtube, &spotify)] {
+            let result = bridge_result(&store, source, &target.provider, &settings, now);
+            assert!(
+                matches!(result, Some(Resolution::Linked { artist, evidence: Proof::X { .. } }) if artist == *target)
+            );
+            assert!(store
+                .artist_overrides(source)
+                .unwrap()
+                .auto_links
+                .is_empty());
+        }
+        store
+            .set_artist_override(&spotify, &youtube, Decision::Unlink)
+            .unwrap();
+        assert_eq!(
+            bridge_result(&store, &youtube, "spotify", &settings, now),
+            Some(Resolution::ManuallyUnlinked)
+        );
+    }
+
+    #[test]
+    fn official_spotify_bridge_rechecks_settings_name_and_ambiguity() {
+        let (_dir, store, mb, spotify, youtube, settings) = artist_bridge_fixture();
+        let now = chrono::Utc::now().timestamp() as u64;
+        let seed = &youtube;
+        assert!(bridge_result(&store, seed, "spotify", "different rules", now).is_none());
+        assert!(bridge_result(
+            &store,
+            seed,
+            "spotify",
+            &settings,
+            now + REVERIFY_INTERVAL_SECONDS
+        )
+        .is_none());
+        store
+            .set_provider_cache(
+                "artists.profile.musicbrainz",
+                &mb.id,
+                &json!({"id": mb.id, "name": "Another Artist"}),
+                DAY,
+            )
+            .unwrap();
+        assert!(bridge_result(&store, seed, "spotify", &settings, now).is_none());
+        store
+            .set_provider_cache(
+                "artists.profile.musicbrainz",
+                &mb.id,
+                &json!({"id": mb.id, "name": "Fixture Artist"}),
+                DAY,
+            )
+            .unwrap();
+        let competing_mb = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "22222222-2222-4222-8222-222222222222".into(),
+        };
+        store
+            .set_artist_override(&spotify, &competing_mb, Decision::Link)
+            .unwrap();
+        assert!(bridge_result(&store, seed, "spotify", &settings, now).is_none());
+    }
+
+    #[test]
+    fn official_spotify_bridge_does_not_reuse_other_cross_references_or_name_only_links() {
+        let (_dir, store, mb, spotify, youtube, settings) = artist_bridge_fixture();
+        let now = chrono::Utc::now().timestamp() as u64;
+        let seed = &youtube;
+        let unrelated = Proof::X {
+            sources: vec!["https://example.test/artist".into()],
+        };
+        assert!(store
+            .save_auto_artist_link(&mb, &spotify, &unrelated, &settings)
+            .unwrap());
+        assert!(bridge_result(&store, seed, "spotify", &settings, now).is_none());
+        let official = Proof::X {
+            sources: vec![format!("spotify:artist:{}", spotify.id)],
+        };
+        assert!(store
+            .save_auto_artist_link(&mb, &spotify, &official, &settings)
+            .unwrap());
+        let by_name = Proof::U {
+            reason: "unique name".into(),
+        };
+        assert!(store
+            .save_auto_artist_link(&mb, &youtube, &by_name, &settings)
+            .unwrap());
+        assert!(bridge_result(&store, seed, "spotify", &settings, now).is_none());
+    }
+
     #[test]
     fn reverse_page_discards_a_cached_link_after_manual_unlink() {
         let dir = tempfile::tempdir().unwrap();
@@ -1221,6 +1534,23 @@ pub async fn corroborate(
 ) -> Result<Resolution, String> {
     if !PROVIDERS.contains(&provider.as_str()) || artist.provider == provider {
         return Err("Invalid target provider".into());
+    }
+    // Host-independent callers do not send a trusted profile. Use the two
+    // current persisted proofs before acquiring a profile or provider session.
+    let overrides = ctx.store.artist_overrides(&artist)?;
+    if !overrides.links.iter().any(|link| link.provider == provider)
+        && !overrides
+            .auto_links
+            .iter()
+            .any(|link| link.artist.provider == provider)
+    {
+        let settings = ctx.store.settings()?.artist_linking.cache_signature();
+        let now = chrono::Utc::now().timestamp().max(0) as u64;
+        if let Some(result) =
+            official_spotify_youtube_peer(&ctx.store, &artist, None, &provider, &settings, now)?
+        {
+            return Ok(result);
+        }
     }
     let seed = anchor_seed(&NavigationSources::from(ctx), artist).await?;
     resolve_with_policy(ctx, seed, provider, false).await

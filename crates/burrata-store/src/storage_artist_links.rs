@@ -201,6 +201,53 @@ impl Store {
         })
     }
 
+    /// Direct edges in either direction, with the original proof on each edge.
+    /// The caller decides which proofs are valid for its particular inference.
+    pub fn direct_artist_links(
+        &self,
+        artist: &ArtistRef,
+        provider: &str,
+    ) -> Result<Vec<(ArtistRef, Option<AutoArtistLinkRecord>)>> {
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT target_id,automatic_evidence,1 FROM artist_manual_links
+             WHERE source_provider=?1 AND source_id=?2 AND target_provider=?3
+             UNION ALL
+             SELECT source_id,automatic_evidence,0 FROM artist_manual_links
+             WHERE target_provider=?1 AND target_id=?2 AND source_provider=?3 LIMIT 16",
+            )
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![artist.provider, artist.id, provider], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(err)?;
+        rows.map(|row| {
+            let (id, raw, outgoing) = row.map_err(err)?;
+            let peer = ArtistRef {
+                provider: provider.to_owned(),
+                id,
+            };
+            let record: Option<AutoArtistLinkRecord> = raw
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(err)?;
+            if record
+                .as_ref()
+                .is_some_and(|record| &record.artist != if outgoing { &peer } else { artist })
+            {
+                return Err("Artist link evidence names a different target".into());
+            }
+            Ok((peer, record))
+        })
+        .collect()
+    }
+
     pub fn set_artist_override(
         &self,
         source: &ArtistRef,
