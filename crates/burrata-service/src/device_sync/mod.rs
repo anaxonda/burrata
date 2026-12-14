@@ -7,7 +7,8 @@ pub mod seal;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED,
+    kind_allowed, known_caps, with_caps, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS,
+    KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, KIND_STREAM_LOUDNESS, MAX_CAP_CATCH_UP, OWN_CAPS,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -143,6 +144,29 @@ impl SecretStore for MemorySecrets {
     }
 }
 
+/// Add every record of the capability-gated kinds the peer can take that its
+/// version vector would skip (it just gained the capability).
+fn append_catch_up(
+    s: &Store,
+    categories: &[String],
+    out: &mut Vec<burrata_store::storage::device_sync::SyncOp>,
+) -> Result<(), String> {
+    if !kind_allowed(KIND_STREAM_LOUDNESS, categories) {
+        return Ok(());
+    }
+    let have: std::collections::BTreeSet<String> = out
+        .iter()
+        .filter(|o| o.kind == KIND_STREAM_LOUDNESS)
+        .map(|o| o.key.clone())
+        .collect();
+    for op in s.sync_ops_of_kind(KIND_STREAM_LOUDNESS, MAX_CAP_CATCH_UP)? {
+        if !have.contains(&op.key) {
+            out.push(op);
+        }
+    }
+    Ok(())
+}
+
 struct Incoming {
     peer_id: String,
     name: String,
@@ -215,6 +239,8 @@ pub struct DeviceSyncService {
     progress: Mutex<BTreeMap<String, Progress>>,
     /// How long confirming a link waits for its first sync (milliseconds).
     first_sync_wait_ms: std::sync::atomic::AtomicU64,
+    /// Behave as a build from before capabilities existed (tests of mixed-version links).
+    legacy_protocol: std::sync::atomic::AtomicBool,
     /// Wakes the background loop (a sync that outlasted the wait for it).
     wake: tokio::sync::Notify,
     /// One exchange at a time per process keeps merge and materialise atomic.
@@ -430,6 +456,24 @@ fn intersect(a: &[String], b: &[String]) -> Vec<String> {
 }
 
 impl DeviceSyncService {
+    /// Make this service speak the protocol of a build without capabilities: it
+    /// refuses a `caps` field, advertises nothing and rejects capability-gated kinds.
+    pub fn simulate_legacy_protocol(&self, legacy: bool) {
+        self.legacy_protocol
+            .store(legacy, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn own_caps(&self) -> Vec<String> {
+        if self
+            .legacy_protocol
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            Vec::new()
+        } else {
+            OWN_CAPS.map(String::from).to_vec()
+        }
+    }
+
     pub fn new(
         store: Arc<Store>,
         peers: Arc<dyn PeerDirectory>,
@@ -464,6 +508,7 @@ impl DeviceSyncService {
             progress: Mutex::new(BTreeMap::new()),
             wake: tokio::sync::Notify::new(),
             first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
+            legacy_protocol: std::sync::atomic::AtomicBool::new(false),
             gate: tokio::sync::Mutex::new(()),
         })
     }
@@ -1636,7 +1681,14 @@ impl DeviceSyncService {
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
         let _gate = self.gate.lock().await;
-        let categories = link.categories.clone();
+        // What the initiator can take beyond the base protocol; absent from an older build.
+        if self.own_caps().is_empty() && a.get("caps").is_some() {
+            return Err(CommandError::invalid_argument("unknown field: caps"));
+        }
+        let their_caps: Vec<String> = serde_json::from_value(a["caps"].clone()).unwrap_or_default();
+        let caps_changed = self.note_peer_caps(&id, &their_caps);
+        // This build understands every capability it has, whatever the sender knows.
+        let categories = with_caps(&link.categories, &self.own_caps());
         let outcome = on_store(&self.store, move |s| {
             s.sync_apply_with(&ops, &categories, first)
         })
@@ -1654,14 +1706,18 @@ impl DeviceSyncService {
             let _ = self.publish_device();
             on_store(&self.store, |s| s.sync_collect()).await?;
         }
-        let categories = link.categories.clone();
+        let categories = with_caps(&link.categories, &known_caps(&their_caps));
+        let catch_up = caps_changed && first;
         let (out, more, vv) = on_store(&self.store, move |s| {
-            let (out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
+            let (mut out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
+            if catch_up {
+                append_catch_up(s, &categories, &mut out)?;
+            }
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
         .await?;
         self.note_progress(&id, ops_in, out.len(), None);
-        Ok(json!({"vv": vv, "ops": out, "more": more}))
+        Ok(json!({"vv": vv, "ops": out, "more": more, "caps": self.own_caps()}))
     }
 
     // -------------------------------------------------------- initiator side
@@ -2120,18 +2176,26 @@ impl DeviceSyncService {
         mut peer_vv: BTreeMap<String, String>,
     ) -> Result<(), CommandError> {
         let mut older_peer = false;
+        // Capabilities the peer has told us (learned from its reply); none until it does.
+        let mut peer_caps: Vec<String> = self.stored_peer_caps(&link.peer_id);
+        let mut no_caps_field = false;
+        let mut catch_up_due = false;
         for round in 0..200 {
             let first = round == 0;
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
                 let _gate = self.gate.lock().await;
-                let (pv, categories) = (peer_vv.clone(), link.categories.clone());
+                let (pv, categories) = (peer_vv.clone(), with_caps(&link.categories, &peer_caps));
+                let catch_up = std::mem::take(&mut catch_up_due);
                 on_store(&self.store, move |s| {
                     if first {
                         s.sync_collect()?;
                     }
-                    let (ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
+                    let (mut ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
+                    if catch_up {
+                        append_catch_up(s, &categories, &mut ops)?;
+                    }
                     Ok::<_, String>((ops, more, s.sync_vv()?))
                 })
                 .await?
@@ -2141,7 +2205,20 @@ impl DeviceSyncService {
             if round > 0 && !older_peer {
                 message["continue"] = json!(true);
             }
+            if !no_caps_field && !self.own_caps().is_empty() {
+                message["caps"] = json!(self.own_caps());
+            }
             let reply = match client.call_tool("device_sync_peer", message.clone()).await {
+                // A peer from before `caps` refuses the unknown field: it has no capability, so
+                // repeat without it and send it only what every build understands.
+                Err(error) if !no_caps_field && error.to_string().contains("caps") => {
+                    no_caps_field = true;
+                    message.as_object_mut().map(|m| m.remove("caps"));
+                    client
+                        .call_tool("device_sync_peer", message)
+                        .await
+                        .map_err(remote_error)?
+                }
                 // A peer from before `continue` refuses the unknown field: repeat without it.
                 Err(error)
                     if round > 0 && !older_peer && error.to_string().contains("continue") =>
@@ -2157,10 +2234,16 @@ impl DeviceSyncService {
             };
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
+            let reply_caps: Vec<String> =
+                serde_json::from_value(reply["caps"].clone()).unwrap_or_default();
+            if self.note_peer_caps(&link.peer_id, &reply_caps) {
+                catch_up_due = true;
+            }
+            peer_caps = known_caps(&reply_caps);
             self.note_progress(&link.peer_id, incoming.len(), ops_sent, None);
             let outcome = {
                 let _gate = self.gate.lock().await;
-                let categories = link.categories.clone();
+                let categories = with_caps(&link.categories, &self.own_caps());
                 on_store(&self.store, move |s| {
                     s.sync_apply_with(&incoming, &categories, false)
                 })
@@ -2180,6 +2263,35 @@ impl DeviceSyncService {
             }
         }
         Ok(())
+    }
+
+    /// Capabilities a linked device last advertised (none for an older build).
+    fn stored_peer_caps(&self, peer_id: &str) -> Vec<String> {
+        self.store
+            .sync_meta(&format!("peer-caps:{peer_id}"))
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(|c: Vec<String>| known_caps(&c))
+            .unwrap_or_default()
+    }
+
+    /// Store what a peer advertises; true when it gained a capability since
+    /// the last exchange (its version vector is past records it never got).
+    fn note_peer_caps(&self, peer_id: &str, advertised: &[String]) -> bool {
+        let before = self.stored_peer_caps(peer_id);
+        let now = known_caps(advertised);
+        if before == now {
+            return false;
+        }
+        let key = format!("peer-caps:{peer_id}");
+        let _ = if now.is_empty() {
+            self.store.sync_delete_meta(&key)
+        } else {
+            self.store
+                .sync_set_meta(&key, &serde_json::to_string(&now).unwrap_or_default())
+        };
+        now.iter().any(|c| !before.contains(c))
     }
 
     /// Remember (or forget) that this link's clocks are far apart. It is a

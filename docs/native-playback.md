@@ -128,5 +128,5 @@ Streams (YouTube, SoundCloud, Bandcamp, Monochrome, Jellyfin and Subsonic) are l
 - **Track info.** `loudnessNormalization.stream` in the playback snapshot (`state`: `measured`, `estimated`, `notYetMeasured`, plus `lufs`, `truePeakDbtp`, `estimateOrigin`) is shown whatever the mode, so a user with normalization off can see what a stream measured.
 - **Plain browser player.** `burrata-daemon` `/stream` applies a stored measurement or hint (as Track mode, like stored local-file values); the browser never measures.
 - **Cost.** About 0.5-0.75 % of one core and no measurable memory while a stream plays (`docs/performance-results/2026-12-13-stream-loudness/README.md`).
-- **Not done.** Sync of measured stream loudness between devices (a new sync kind would be rejected by older peers); see `docs/api-improvements.md`.
+- **Sync.** Measured records sync between linked devices as kind `stream_loudness` in the `sources` category, only to peers that advertise the `stream-loudness-v1` capability (see `docs/specs/device-sync.md`). The yt-dlp path has no first-play estimate: `yt-dlp -J` exposes no loudness field.
 

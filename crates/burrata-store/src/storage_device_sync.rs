@@ -29,6 +29,19 @@ pub const KIND_SAVED_TRACK: &str = "saved_track";
 /// A confirmed source match for a saved track (the verified playback source cache). Advisory: a
 /// receiving device re-checks the evidence before it plays from the source.
 pub const KIND_PLAYBACK_SOURCE: &str = "playback_source";
+/// Passively measured loudness of a streamed source (provider + source id). Only
+/// peers that advertise [`CAP_STREAM_LOUDNESS`] receive it: an older build
+/// rejects an unknown kind, so the sender must know first.
+pub const KIND_STREAM_LOUDNESS: &str = "stream_loudness";
+/// Wire name of the capability, exchanged in the `caps` field of an exchange.
+pub const CAP_STREAM_LOUDNESS: &str = "stream-loudness-v1";
+/// Everything this build understands beyond the base protocol.
+pub const OWN_CAPS: [&str; 1] = [CAP_STREAM_LOUDNESS];
+const CAP_TOKEN_PREFIX: &str = "cap:";
+/// Namespace of the stream loudness records in the analysis cache.
+pub const STREAM_LOUDNESS_NAMESPACE: &str = "stream-loudness-v1";
+/// Most records one capability catch-up sends in a single exchange.
+pub const MAX_CAP_CATCH_UP: usize = 2000;
 /// Grant of a link to a hub for a new member (sealed to that member).
 pub const KIND_GRANT: &str = "link_grant";
 /// A device's public record: name, sync public key, hub flag, whether it wants connections.
@@ -321,6 +334,7 @@ fn valid_kind(kind: &str) -> bool {
     }
     LIBRARY_KINDS.contains(&kind)
         || kind == KIND_PLAYBACK_SOURCE
+        || kind == KIND_STREAM_LOUDNESS
         || kind == KIND_DEVICE
         || kind == KIND_SEALED
         || kind == KIND_GRANT
@@ -350,9 +364,34 @@ pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
         KIND_HISTORY => has(CATEGORY_HISTORY),
         KIND_SEALED => has(CATEGORY_CONNECTIONS),
         KIND_PLAYBACK_SOURCE => has(CATEGORY_SOURCES),
+        KIND_STREAM_LOUDNESS => {
+            has(CATEGORY_SOURCES) && has(&format!("{CAP_TOKEN_PREFIX}{CAP_STREAM_LOUDNESS}"))
+        }
         KIND_SETTING => has(CATEGORY_SETTINGS),
         _ => has(CATEGORY_LIBRARY),
     }
+}
+
+/// Keep only the capabilities this build knows, in a stable order.
+pub fn known_caps(caps: &[String]) -> Vec<String> {
+    OWN_CAPS
+        .iter()
+        .filter(|own| caps.iter().any(|c| c == *own))
+        .map(|c| (*c).to_owned())
+        .collect()
+}
+
+/// `categories` plus one internal token per capability the peer is known to
+/// have. The tokens never travel or persist; they let `kind_allowed` decide
+/// per link whether a capability-gated kind may be sent.
+pub fn with_caps(categories: &[String], caps: &[String]) -> Vec<String> {
+    let mut all = categories.to_vec();
+    all.extend(
+        known_caps(caps)
+            .into_iter()
+            .map(|cap| format!("{CAP_TOKEN_PREFIX}{cap}")),
+    );
+    all
 }
 
 /// Validation applied to every incoming op before it touches anything.
@@ -1407,6 +1446,34 @@ fn device_name_in(conn: &Connection, device: &str) -> Result<String> {
         .unwrap_or_else(|| "another device".into()))
 }
 
+/// The shape `stream_loudness::StreamLoudnessRecord` validates, restated here
+/// because the store sits below the engine: a peer must not be able to plant
+/// out-of-range values or a record under another source's key.
+fn stream_loudness_payload_ok(key: &str, p: &Value) -> bool {
+    let number = |name: &str| p[name].as_f64().filter(|v| v.is_finite());
+    key.len() == 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && p["schemaVersion"].as_u64() == Some(1)
+        && p["sourceIdentitySha256"].as_str() == Some(key)
+        && matches!(
+            p["provider"].as_str(),
+            Some("youtube" | "soundcloud" | "bandcamp" | "monochrome" | "jellyfin" | "subsonic")
+        )
+        && p["analyzerVersion"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty() && v.len() <= 128)
+        && p["recordingId"].as_str().is_some_and(|v| v.len() <= 512)
+        && p["measuredAt"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty() && v.len() <= 64)
+        && number("integratedLufs").is_some_and(|v| (-70.0..=0.0).contains(&v))
+        && number("truePeakDbtp").is_some_and(|v| (-30.0..=12.0).contains(&v))
+        && number("heardSeconds").is_some_and(|v| v >= 30.0)
+        && number("durationSeconds").is_some_and(|v| v >= 0.0)
+}
+
 fn sync_device_id_in(conn: &Connection) -> Result<String> {
     if let Some(id) = meta_get(conn, "device_id")? {
         return Ok(id);
@@ -1550,6 +1617,12 @@ impl Store {
         snap.kinds.insert(KIND_PLAYBACK_SOURCE);
         for (key, payload) in self.playback_source_records()? {
             snap.put(KIND_PLAYBACK_SOURCE, key, payload);
+        }
+        snap.kinds.insert(KIND_STREAM_LOUDNESS);
+        for (key, payload) in self.list_analysis_cache_records(STREAM_LOUDNESS_NAMESPACE, 32_768)? {
+            if stream_loudness_payload_ok(&key, &payload) {
+                snap.put(KIND_STREAM_LOUDNESS, key, payload);
+            }
         }
         // domains owned by higher layers (play history)
         let domains: Vec<Arc<dyn SyncDomain>> = self.sync_domains.lock().map_err(err)?.clone();
@@ -1759,6 +1832,13 @@ impl Store {
                 KIND_SAVED_TRACK,
                 key,
                 self.apply_saved_track(key, *dead, payload).is_ok(),
+            );
+        }
+        for (_, key, dead, payload) in of(KIND_STREAM_LOUDNESS) {
+            note(
+                KIND_STREAM_LOUDNESS,
+                key,
+                self.apply_stream_loudness(key, *dead, payload).is_ok(),
             );
         }
         for (_, key, dead, payload) in of(KIND_PLAYBACK_SOURCE) {
@@ -2016,6 +2096,44 @@ impl Store {
             ));
         }
         Ok(out)
+    }
+
+    /// A measurement is a regenerable cache entry: a deletion (LRU eviction on
+    /// the sender) never removes one here, and an invalid payload is ignored.
+    fn apply_stream_loudness(&self, key: &str, dead: bool, p: &Value) -> Result<()> {
+        if dead || !stream_loudness_payload_ok(key, p) {
+            return Ok(());
+        }
+        self.write_analysis_cache_record(
+            STREAM_LOUDNESS_NAMESPACE,
+            key,
+            p,
+            p["recordingId"].as_str(),
+        )
+    }
+
+    /// Every live record of one kind, newest first, for a capability catch-up:
+    /// a peer that just gained a capability has a version vector that is already
+    /// past records it was never sent.
+    pub fn sync_ops_of_kind(&self, kind: &str, limit: usize) -> Result<Vec<SyncOp>> {
+        let conn = self.lock_connection()?;
+        let mut stmt = conn
+            .prepare("SELECT kind,key,hlc,origin,deleted,payload FROM sync_records WHERE kind=?1 AND deleted=0 ORDER BY hlc DESC LIMIT ?2")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![kind, limit as i64], |r| {
+                Ok(SyncOp {
+                    kind: r.get(0)?,
+                    key: r.get(1)?,
+                    hlc: r.get(2)?,
+                    origin: r.get(3)?,
+                    deleted: r.get::<_, i64>(4)? != 0,
+                    payload: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(Value::Null),
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
     }
 
     fn apply_playback_source(&self, key: &str, dead: bool, p: &Value) -> Result<()> {

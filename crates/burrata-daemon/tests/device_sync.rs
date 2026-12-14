@@ -2205,3 +2205,99 @@ async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
         started.elapsed()
     );
 }
+
+fn loudness_record(key: &str, lufs: f64) -> Value {
+    json!({"schemaVersion":1,"analyzerVersion":"r128-observed-v1","provider":"youtube",
+        "sourceIdentitySha256":key,"recordingId":"rec","integratedLufs":lufs,"truePeakDbtp":-1.0,
+        "sampleRate":44100,"heardSeconds":200.0,"durationSeconds":210.0,"discontinuities":0,
+        "measuredAt":"2026-12-13T10:00:00Z"})
+}
+
+fn loudness_of(node: &Node, key: &str) -> Option<f64> {
+    node.store()
+        .read_analysis_cache_record("stream-loudness-v1", key)
+        .unwrap()
+        .and_then(|p| p["integratedLufs"].as_f64())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stream_loudness_syncs_only_to_peers_that_advertise_it() {
+    let (desktop, phone, old) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("OldBuild", false).await,
+    );
+    old.sync().simulate_legacy_protocol(true);
+    desktop.pair_to(&phone, Tier::Manage);
+    desktop.pair_to(&old, Tier::Manage);
+    join(&desktop, &phone, all()).await;
+    join(&desktop, &old, all()).await;
+    let key = "c1".repeat(32);
+    desktop
+        .store()
+        .write_analysis_cache_record(
+            "stream-loudness-v1",
+            &key,
+            &loudness_record(&key, -9.8),
+            None,
+        )
+        .unwrap();
+    sync_all(&[&desktop, &phone, &old]).await;
+    assert_eq!(
+        loudness_of(&phone, &key),
+        Some(-9.8),
+        "a peer with the capability gets it"
+    );
+    assert_eq!(
+        loudness_of(&old, &key),
+        None,
+        "an older peer is never sent the new kind"
+    );
+    // The older peer still syncs everything else with the desktop.
+    assert_eq!(peer_state(&desktop, "OldBuild"), "active");
+    let track = desktop.track("still-syncs");
+    desktop
+        .store()
+        .save_library_tracks(&[track.clone()])
+        .unwrap();
+    sync_all(&[&desktop, &phone, &old]).await;
+    assert!(old.store().get_track(&track.id).unwrap().is_some());
+    // A record measured on the phone flows back; a record on the old build stays local.
+    let back = "d2".repeat(32);
+    phone
+        .store()
+        .write_analysis_cache_record(
+            "stream-loudness-v1",
+            &back,
+            &loudness_record(&back, -12.5),
+            None,
+        )
+        .unwrap();
+    sync_all(&[&desktop, &phone, &old]).await;
+    assert_eq!(loudness_of(&desktop, &back), Some(-12.5));
+    assert_eq!(loudness_of(&old, &back), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_gains_the_capability_catches_up_on_earlier_records() {
+    let (desktop, other) = (node("Desktop", false).await, node("Other", false).await);
+    other.sync().simulate_legacy_protocol(true);
+    desktop.pair_to(&other, Tier::Manage);
+    join(&desktop, &other, all()).await;
+    let key = "e3".repeat(32);
+    desktop
+        .store()
+        .write_analysis_cache_record(
+            "stream-loudness-v1",
+            &key,
+            &loudness_record(&key, -7.0),
+            None,
+        )
+        .unwrap();
+    sync_all(&[&desktop, &other]).await;
+    assert_eq!(loudness_of(&other, &key), None);
+    // The other device is updated: it advertises the capability from now on.
+    other.sync().simulate_legacy_protocol(false);
+    sync_all(&[&desktop, &other]).await;
+    assert_eq!(loudness_of(&other, &key), Some(-7.0));
+}

@@ -51,6 +51,12 @@ never used.
 | `connections` | sealed connection secrets | section 7; YouTube included |
 | `sources` | confirmed source matches of saved provider tracks (the verified playback source cache: recording, fingerprint, provider, provider id, permanent URL, expiry, match evidence) | advisory: the receiving device re-checks the evidence before it plays from a source; the evidence keeps only its known fields (no secrets, no file paths); an expired match or one for a track the receiver does not have is not applied (kept and retried when the track arrives) |
 
+### Capabilities
+
+A kind added after the first release must not reach a build that rejects unknown kinds. Each `exchange` message carries `caps` (the capabilities the sender understands); the reply carries the responder's. A build from before capabilities refuses the unknown field, so the initiator repeats the call without it and treats the peer as having none. Capability-gated records are sent to a link only once its peer has advertised the capability, and a peer that newly advertises one receives the existing records of that kind in the same exchange (its version vector is already past them). Incoming ops are always accepted for every capability the receiving build has.
+
+- `stream-loudness-v1`: kind `stream_loudness`, category `sources`. One record per source identity digest (the analysis cache key of `stream-loudness-v1`). Advisory and regenerable: the receiver validates the shape and ranges, ignores deletions (an LRU eviction on the sender must not erase a measurement elsewhere) and stores it in its own analysis cache.
+
 A link carries the **intersection** of what both owners kept on: the requester proposes, the accepting
 device may narrow (`accept` with `categories`). A device never receives categories it switched off,
 and ops of an unagreed category are dropped on receipt. Device records (public key, name, hub flag)
