@@ -79,6 +79,8 @@ jobs:
         run: |
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Test APK inventory checks
+        run: python3 -m unittest discover -s scripts/android -p test_check_apk_inventory.py
       - run: npm ci
       - run: npm run build
       # Native helpers are not in git: build once, cache by recipe and source.
