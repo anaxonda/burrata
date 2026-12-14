@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "provider": "beatport",
+  "kind": "chart",
+  "title": "Night Drive",
+  "sourceUrl": "https://www.beatport.com/track/night-drive/456",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 1,
+  "warnings": [
+    "Captured 1 of 1 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "456",
+      "sourceUrl": "https://www.beatport.com/track/night-drive/456",
+      "artist": "DJ North",
+      "title": "Night Drive",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrls": [],
+        "remixers": []
+      },
+      "artistCredits": [
+        {
+          "name": "DJ North",
+          "role": "artist",
+          "providerId": null,
+          "joinPhrase": "",
+          "provenance": "beatportRenderedArtistLink"
+        }
+      ]
+    }
+  ]
+}

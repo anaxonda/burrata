@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Burrata Browser Companion",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "description": "Import public music pages and optionally connect your browser session to the local Burrata desktop app.",
   "permissions": [
     "activeTab",
@@ -12,6 +12,8 @@
     "alarms"
   ],
   "optional_host_permissions": [
+    "http://127.0.0.1/*",
+    "https://*/*",
     "https://www.beatport.com/*",
     "https://www.traxsource.com/*",
     "https://open.spotify.com/*",
@@ -63,10 +65,14 @@
   "background": {
     "scripts": [
       "spotify-auth.js",
+      "daemon-transport.js",
       "background.js"
     ]
   },
   "browser_specific_settings": {
+    "gecko_android": {
+      "strict_min_version": "128.0"
+    },
     "gecko": {
       "id": "burrata-browser@burrata.local",
       "strict_min_version": "128.0",

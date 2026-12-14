@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "provider": "youtube",
+  "kind": "playlist",
+  "title": "Artist Channel — Song Title",
+  "sourceUrl": "https://www.youtube.com/watch?v=abcdefghijk",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": true,
+  "expectedTotal": 1,
+  "warnings": [],
+  "entries": [
+    {
+      "providerId": "abcdefghijk",
+      "sourceUrl": "https://www.youtube.com/watch?v=abcdefghijk",
+      "artist": "",
+      "title": "Song Title",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": 192,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg",
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "videoTitle": "Song Title",
+        "channelName": "Artist Channel",
+        "channelUrl": "https://www.youtube.com/@Artist",
+        "availability": "available"
+      }
+    }
+  ]
+}

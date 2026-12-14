@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "provider": "spotify",
+  "kind": "album",
+  "title": "Night Drive",
+  "sourceUrl": "https://open.spotify.com/album/0123456789ABCDEFGHIJKN",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": true,
+  "expectedTotal": 2,
+  "warnings": [],
+  "entries": [
+    {
+      "providerId": "0123456789ABCDEFGHIJKL",
+      "sourceUrl": "https://open.spotify.com/track/0123456789ABCDEFGHIJKL",
+      "artist": "Artist",
+      "title": "Song 1",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": "Night Drive",
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": "https://i.scdn.co/image/cover",
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrls": [
+          "https://open.spotify.com/artist/0123456789ABCDEFGHIJKM"
+        ],
+        "albumUrl": "https://open.spotify.com/album/0123456789ABCDEFGHIJKN",
+        "labelUrl": null,
+        "remixers": [],
+        "availability": "available"
+      },
+      "artistCredits": [
+        {
+          "name": "Artist",
+          "role": "artist",
+          "providerId": "0123456789ABCDEFGHIJKM",
+          "joinPhrase": "",
+          "provenance": "spotifyRenderedArtistLink"
+        }
+      ]
+    },
+    {
+      "providerId": "0123456789ABCDEFGHIJKO",
+      "sourceUrl": "https://open.spotify.com/track/0123456789ABCDEFGHIJKO",
+      "artist": "Artist",
+      "title": "Song 2",
+      "position": 2,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": "Night Drive",
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": "https://i.scdn.co/image/cover",
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrls": [
+          "https://open.spotify.com/artist/0123456789ABCDEFGHIJKM"
+        ],
+        "albumUrl": "https://open.spotify.com/album/0123456789ABCDEFGHIJKN",
+        "labelUrl": null,
+        "remixers": [],
+        "availability": "available"
+      },
+      "artistCredits": [
+        {
+          "name": "Artist",
+          "role": "artist",
+          "providerId": "0123456789ABCDEFGHIJKM",
+          "joinPhrase": "",
+          "provenance": "spotifyRenderedArtistLink"
+        }
+      ]
+    }
+  ]
+}

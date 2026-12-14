@@ -155,9 +155,12 @@ async fn start_daemon(
     // device. Devices paired over the network never manage it (the share listener has its own policy).
     config.remote_manage = true;
     config.share_toggle = true;
-    if cfg!(debug_assertions) {
-        // Fixed port so `scripts/dev/android-run forward` / `dev` can reach it over adb.
-        config.listen = "127.0.0.1:7438".parse().expect("listen address");
+    // A fixed loopback port: `scripts/dev/android-run forward` / `dev` reach it over adb, and the Burrata
+    // browser companion in Firefox for Android links to it (127.0.0.1:7438, paired with a one-time code).
+    // When another app holds the port, fall back to an ephemeral one (the companion then needs that port).
+    let preferred: std::net::SocketAddr = "127.0.0.1:7438".parse().expect("listen address");
+    if std::net::TcpListener::bind(preferred).is_ok() {
+        config.listen = preferred;
     }
     config.web_ui = Some(ui_dir);
     // Native engine (rodio -> cpal -> AAudio) in this process; the UI starts on these "speakers".

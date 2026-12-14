@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "provider": "youtube",
+  "kind": "playlist",
+  "title": "Public Mix",
+  "sourceUrl": "https://www.youtube.com/playlist?list=PLabcdefghijklmnop",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": true,
+  "expectedTotal": 2,
+  "warnings": [],
+  "entries": [
+    {
+      "providerId": "abcdefghijk",
+      "sourceUrl": "https://www.youtube.com/watch?v=abcdefghijk",
+      "artist": "",
+      "title": "First Song",
+      "position": 1,
+      "rank": null,
+      "version": null,
+      "durationSeconds": 192,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "videoTitle": "First Song",
+        "channelName": "First Artist",
+        "channelUrl": null,
+        "availability": "available"
+      }
+    },
+    {
+      "providerId": "BCDEFGHIJKL",
+      "sourceUrl": "https://www.youtube.com/watch?v=BCDEFGHIJKL",
+      "artist": "",
+      "title": "Second Song",
+      "position": 2,
+      "rank": null,
+      "version": null,
+      "durationSeconds": null,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "videoTitle": "Second Song",
+        "channelName": "Second Artist",
+        "channelUrl": null,
+        "availability": "available"
+      }
+    }
+  ]
+}

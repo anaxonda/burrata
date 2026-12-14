@@ -15,7 +15,7 @@ manifest.host_permissions = [...new Set([...(manifest.host_permissions || []), .
 manifest.optional_host_permissions = (manifest.optional_host_permissions || []).filter((host) => !managedSites.includes(host));
 await copyFile(path.join(source, 'manifest.chromium.json'), path.join(target, 'manifest.chromium.json'));
 await writeFile(path.join(target, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-for (const name of ['background.js', 'content.js', 'parsers.js', 'popup.html', 'popup.js', 'spotify-auth.js', 'provider-operations.js']) {
+for (const name of ['background.js', 'content.js', 'parsers.js', 'popup.html', 'popup.js', 'spotify-auth.js', 'provider-operations.js', 'daemon-transport.js']) {
   await copyFile(path.join(source, name), path.join(target, name));
 }
 await cp(path.join(source, 'icons'), path.join(target, 'icons'), { recursive: true });
