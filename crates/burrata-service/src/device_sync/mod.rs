@@ -1766,9 +1766,11 @@ impl DeviceSyncService {
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
             let attempt = if tailnet {
-                burrata_remote::RemoteClient::pair_tailnet(&address, fingerprint, &self.own_name()).await
+                burrata_remote::RemoteClient::pair_tailnet(&address, fingerprint, &self.own_name())
+                    .await
             } else {
-                burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.own_name()).await
+                burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.own_name())
+                    .await
             };
             match attempt {
                 Ok(device) => {
