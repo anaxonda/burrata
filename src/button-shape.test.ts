@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import styleCss from "./style.css?raw";
-import phoneCss from "./phone-layout.css?raw";
-import desktopCss from "./desktop-layout.css?raw";
+import { readFileSync } from "node:fs";
+
+const css = (name: string) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
+const styleCss = css("style.css"), phoneCss = css("phone-layout.css"), desktopCss = css("desktop-layout.css");
 
 /** Buttons keep one shape at every width: the phone layout may change size and hit area, never the radius. */
 const markup = `

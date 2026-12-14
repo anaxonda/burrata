@@ -277,6 +277,25 @@ try {
     await sleep(1000);
     await D.shot(`desktop-${width}x${height}`);
   }
+  // The sharing indicator never changes the playback bar's height: with it, in its widest (party) form, and without it.
+  for (const width of [412, 570, 1280]) {
+    await D.emulate({ width, height: 900, touch: false });
+    await D.goto(`${BASE}/#pair=${pairCode()}`);
+    await D.waitFor("!!window.__burrataWebPlayer", "player for the playbar height check");
+    await D.waitFor(`!!document.querySelector('footer.player .share-indicator-button')`, "share indicator", 15000).catch(() => {});
+    await sleep(800);
+    const measure = () => D.eval(`Math.round(document.querySelector('footer.player').getBoundingClientRect().height*10)/10`);
+    const withIcon = await measure();
+    const present = await D.eval(`!!document.querySelector('footer.player .share-indicator-button')`);
+    await D.eval(`(()=>{const b=document.querySelector('footer.player .share-indicator-button');if(b){b.dataset.state='party';b.insertAdjacentHTML('beforeend','<span>Party</span><span>12</span>')}})()`);
+    await sleep(200);
+    const party = await measure();
+    await D.eval(`document.querySelector('footer.player .share-indicator-button')?.remove()`);
+    await sleep(200);
+    const without = await measure();
+    check(`playback bar height is the same with sharing on and off at ${width}px`, present && withIcon === without && party === without, `with ${withIcon}, party ${party}, without ${without}, indicator ${present}`);
+    await D.shot(`playbar-share-${width}`);
+  }
 } catch (e) {
   console.error(e.stack || e);
   console.error("--- daemon log ---\n" + fs.readFileSync(path.join(W, "daemon.log"), "utf8").slice(-1500));
