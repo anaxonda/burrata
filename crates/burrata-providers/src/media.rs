@@ -1264,7 +1264,7 @@ pub(crate) async fn same_audio(a: &Path, b: &Path, settings: &Settings) -> Resul
 }
 
 async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
-    let run = |legacy_fd: bool| {
+    let run = |legacy_fd: bool, proc_fd: bool| {
         let mut command = Command::new(crate::tools::executable(&settings.ffprobe_path, "ffprobe"));
         crate::tools::configure_no_console_tokio(&mut command);
         command
@@ -1288,6 +1288,11 @@ async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
             Some(_) if legacy_fd => {
                 command.arg(path);
             }
+            // An ffmpeg with no `fd:` protocol at all (Ubuntu 22.04's 4.4): off Android the inherited
+            // descriptor can be reopened through /proc (an Android picker document cannot).
+            Some(fd) if proc_fd => {
+                command.arg(format!("/proc/self/fd/{fd}"));
+            }
             _ => {
                 let mut input = Vec::new();
                 burrata_core::local_source::push_child_input(&mut input, None, path);
@@ -1301,12 +1306,17 @@ async fn probe(path: &Path, settings: &Settings) -> Result<MediaInfo, String> {
                 .map_err(|e| format!("Cannot run ffprobe: {e}"))
         }
     };
-    let mut output = run(false).await?;
-    if !output.status.success()
-        && burrata_core::local_source::is_fd_input(path)
-        && String::from_utf8_lossy(&output.stderr).contains("Option not found")
-    {
-        output = run(true).await?;
+    let mut output = run(false, false).await?;
+    if !output.status.success() && burrata_core::local_source::is_fd_input(path) {
+        if String::from_utf8_lossy(&output.stderr).contains("Option not found") {
+            output = run(true, false).await?;
+        }
+        if !output.status.success()
+            && !cfg!(target_os = "android")
+            && String::from_utf8_lossy(&output.stderr).contains("Protocol not found")
+        {
+            output = run(false, true).await?;
+        }
     }
     if !output.status.success() {
         return Err(format!(
