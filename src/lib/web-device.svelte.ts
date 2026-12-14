@@ -1,4 +1,5 @@
 import { downloadToThisDevice } from "./guest-store";
+import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from "./my-permissions";
 import { offerRemaining } from "./handoff";
 import type { HttpTransport } from "./http-transport";
 import type { SavedClientSession } from "./playback-backend";
@@ -26,6 +27,9 @@ class WebDevice {
   active = $state<{ player: WebPlayer; http: HttpTransport; guest: boolean } | null>(null);
   /** Another device's saved session this device can take over, or null. */
   other = $state<SavedClientSession | null>(null);
+  /** What the host lets this browser guest do (everything for owners and paired devices). */
+  me = $state<MyPermissions | null>(null);
+  get allowed(): Allowed { return allowedFrom(this.me); }
   /** The last failed action, for the shell to show once. */
   error = $state("");
   private dismissed = readDismissals();
@@ -38,6 +42,8 @@ class WebDevice {
     this.active = { player, http, guest };
     const refresh = () => { if (!document.hidden) void this.refreshOther(); };
     void this.refreshOther();
+    this.me = null;
+    if (guest) void loadMyPermissions((tool, args) => http.callTool(tool, args as Record<string, unknown>)).then((me) => { if (this.active?.http === http) this.me = me; });
     document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, 15_000);
     this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); };

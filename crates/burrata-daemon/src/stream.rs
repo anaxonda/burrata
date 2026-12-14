@@ -659,6 +659,24 @@ async fn plan_for(
         }
     }
 
+    // A streamed (not locally stored) source: apply a stored passive
+    // measurement or the provider's loudness hint, same policy as the engine.
+    if gain_db.is_none() && range.is_none() && asset_id.is_none() && resolved.station.is_none() {
+        let store = ctx.store.clone();
+        let lookup_track = track.clone();
+        let candidate = resolved.candidate.clone();
+        gain_db = tokio::task::spawn_blocking(move || {
+            burrata_engine::stream_loudness::browser_gain_db(
+                &store,
+                &lookup_track,
+                candidate.as_ref(),
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+    }
+
     let (origin, direct) = if source.is_http() {
         let direct = classify_hint(hint.and_then(|h| h.mime_type.as_deref()), codec.as_deref());
         let remote = if resolved.origin
@@ -829,6 +847,22 @@ async fn serve(
             "TOKEN_SCOPE_DENIED",
             "party guests can stream tracks in the party queue only",
         );
+    }
+    // A guest with permission switches streams (and keeps a copy of) only what they allow.
+    if let Some(device) = caller
+        .device
+        .as_ref()
+        .filter(|device| device.is_guest() && !device.is_party_guest())
+    {
+        if let Some(perms) = state.signer.devices.guest_permissions(&device.id) {
+            if !crate::guest_access::may_stream(&perms, &state.service.ctx, &id, download) {
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "TOKEN_SCOPE_DENIED",
+                    "the host has not allowed guests to play or keep this track",
+                );
+            }
+        }
     }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();

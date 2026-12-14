@@ -132,7 +132,7 @@ pub fn check_guest_search_source(
     };
     for id in ids {
         match id.as_str() {
-            Some("library") if settings.share_library => {}
+            Some("library") if library_shared(settings) => {}
             Some("library") => return denied(
                 "The host has not shared their library with party guests; search online instead",
             ),
@@ -190,12 +190,20 @@ pub fn is_library_read_tool(name: &str) -> bool {
 
 /// The server-side library restriction: a party guest is refused a library
 /// read tool unless the host shares the library. Other callers are unaffected.
+/// Whether the party opens the host's whole library to guests. The party is a preset of the guest
+/// permission records (`GuestPermissions::party_preset`); this reads its library switch.
+pub fn library_shared(settings: &PartySettings) -> bool {
+    crate::guest_access::GuestPermissions::party_preset(settings.share_library)
+        .library
+        .covers("")
+}
+
 pub fn check_library_access(
     settings: &PartySettings,
     is_party_guest: bool,
     tool: &str,
 ) -> Result<(), CommandError> {
-    if is_party_guest && !settings.share_library && is_library_read_tool(tool) {
+    if is_party_guest && !library_shared(settings) && is_library_read_tool(tool) {
         return Err(CommandError::new(
             ErrorCode::TokenScopeDenied,
             "The host has not shared their library with party guests; search online instead",
@@ -208,7 +216,7 @@ pub fn check_library_access(
 /// track in the party queue, or any track while the host shares the library.
 /// Everything else in the host's library stays unreachable by id.
 pub fn guest_may_stream(ctx: &ServiceCtx, track_id: &str) -> bool {
-    current_settings(ctx).share_library
+    library_shared(&current_settings(ctx))
         || ctx
             .playback
             .as_ref()
@@ -323,16 +331,16 @@ impl PartySettings {
     }
 
     /// The name to show: the host's own, else from the machine name.
-    pub fn display_name(&self) -> String {
+    pub fn display_name(&self, device: &str) -> String {
         if self.host_name.is_empty() {
-            format!("{}'s party", crate::playback::server_name())
+            format!("{device}'s party")
         } else {
             self.host_name.clone()
         }
     }
 
     /// What a guest may see of the settings.
-    pub fn guest_view(&self, needed: usize) -> Value {
+    pub fn guest_view(&self, needed: usize, device: &str) -> Value {
         json!({
             "allowPlayNext": self.allow_play_next,
             "skipMode": self.skip_mode,
@@ -341,7 +349,7 @@ impl PartySettings {
             "rateLimitSeconds": self.rate_limit_seconds,
             "explicitFilter": self.explicit_filter,
             "shareLibrary": self.share_library,
-            "hostName": self.display_name(),
+            "hostName": self.display_name(device),
         })
     }
 }
@@ -559,8 +567,8 @@ struct Active {
     recent: VecDeque<Added>,
     seq: u64,
     /// Every track played or added, in order, for "the party remembers".
-    log: Vec<Logged>,
-    logged: HashSet<String>,
+    /// Shared with the engine watcher, which records each track that starts.
+    log: Arc<Mutex<LogState>>,
 }
 
 /// One remembered track: what it was and who added it (None: the host).
@@ -580,15 +588,30 @@ impl Logged {
 
 const LOG_LIMIT: usize = 500;
 
-impl Active {
-    /// Remember a queue entry once; later sightings of it change nothing.
+#[derive(Default)]
+struct LogState {
+    log: Vec<Logged>,
+    /// Queue occurrence id -> index in `log`.
+    index: HashMap<String, usize>,
+}
+
+impl LogState {
+    /// Remember a queue entry once. A later sighting only fills in who added
+    /// it (a guest's add can be recorded after playback already saw it).
     fn remember(&mut self, entry_id: &str, track: &Value, added_by: Option<String>) {
+        if let Some(&at) = self.index.get(entry_id) {
+            if self.log[at].added_by.is_none() {
+                self.log[at].added_by = added_by;
+            }
+            return;
+        }
         let Some(track_id) = track["id"].as_str() else {
             return;
         };
-        if self.log.len() >= LOG_LIMIT || !self.logged.insert(entry_id.to_owned()) {
+        if self.log.len() >= LOG_LIMIT {
             return;
         }
+        self.index.insert(entry_id.to_owned(), self.log.len());
         self.log.push(Logged {
             track_id: track_id.to_owned(),
             title: track["title"].as_str().unwrap_or("Unknown").to_owned(),
@@ -597,18 +620,68 @@ impl Active {
         });
     }
 
-    /// Remember the track playing now (added by the host unless a guest queued it).
-    fn remember_playing(&mut self, view: &Value) {
-        let playing = &view["nowPlaying"];
-        if let Some(entry) = playing["entryId"].as_str() {
-            let by = playing["addedBy"].as_str().map(str::to_owned);
-            self.remember(entry, &playing["track"], by);
+    fn history(&self) -> Vec<Value> {
+        self.log.iter().map(Logged::view).collect()
+    }
+}
+
+impl Active {
+    fn remember(&self, entry_id: &str, track: &Value, added_by: Option<String>) {
+        if let Ok(mut log) = self.log.lock() {
+            log.remember(entry_id, track, added_by);
         }
     }
 
     fn history(&self) -> Vec<Value> {
-        self.log.iter().map(Logged::view).collect()
+        self.log.lock().map(|log| log.history()).unwrap_or_default()
     }
+}
+
+/// Record the track the engine is playing now (a host-added one has no adder).
+fn observe_playing(engine: &burrata_engine::playback::PlaybackService, log: &Mutex<LogState>) {
+    let (entries, index, status) = engine.queue_position();
+    if entries.is_empty() || status == "idle" {
+        return;
+    }
+    if let (Some(entry), Ok(state)) = (entries.get(index), log.lock()) {
+        if state.index.contains_key(entry) {
+            return;
+        }
+    }
+    let mut snapshot = engine.snapshot_page(index, 1);
+    burrata_service::tracks::strip_native_playback_fields(&mut snapshot);
+    let (Some(track), Some(entry)) = (
+        snapshot["queue"].get(0),
+        snapshot["queueEntryIds"][0].as_str(),
+    ) else {
+        return;
+    };
+    if let Ok(mut state) = log.lock() {
+        state.remember(entry, &compact_track(track), None);
+    }
+}
+
+/// Watch the playback engine for the life of the party: every track that
+/// starts playing is logged server-side, whoever queued it.
+fn watch_playback(
+    engine: Arc<burrata_engine::playback::PlaybackService>,
+    log: &Arc<Mutex<LogState>>,
+) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let log = Arc::downgrade(log);
+    let mut changes = engine.subscribe();
+    runtime.spawn(async move {
+        loop {
+            let Some(log) = log.upgrade() else { return };
+            observe_playing(&engine, &log);
+            drop(log);
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    });
 }
 
 /// "2026-12-13" for a unix time (UTC).
@@ -648,6 +721,15 @@ fn engine(
             "Party mode needs the native playback engine",
         )
     })
+}
+
+/// This device's friendly name (the one Devices and Sharing shows), else the machine name.
+fn device_label(ctx: &ServiceCtx) -> String {
+    ctx.device_sync
+        .as_ref()
+        .map(|sync| sync.device_name())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(crate::playback::server_name)
 }
 
 fn load_settings(ctx: &ServiceCtx) -> Result<PartySettings, CommandError> {
@@ -1074,6 +1156,7 @@ impl Party {
         };
         let result = self.active_host_view(ctx, &mut active, settings);
         if result.is_ok() {
+            watch_playback(engine(ctx)?.clone(), &active.log);
             *state = Some(active);
         } else {
             bound.web.invites.revoke_role(Role::Party);
@@ -1085,10 +1168,19 @@ impl Party {
     /// entry's note saying who added it. Failures leave the party ended.
     fn save_playlist(ctx: &ServiceCtx, active: &Active) -> Result<Value, CommandError> {
         let settings = load_settings(ctx)?;
-        let name = format!("{} {}", settings.display_name(), date_text(now_unix()));
+        let name = format!(
+            "{} {}",
+            settings.display_name(&device_label(ctx)),
+            date_text(now_unix())
+        );
         let mut tracks = Vec::new();
         let mut who = Vec::new();
-        for logged in &active.log {
+        let logged_tracks = active
+            .log
+            .lock()
+            .map(|log| log.log.clone())
+            .unwrap_or_default();
+        for logged in &logged_tracks {
             if let Some(track) = ctx
                 .store
                 .get_track(&logged.track_id)
@@ -1134,7 +1226,7 @@ impl Party {
         let Some(active) = state.take() else {
             return Ok(json!({"active": false, "ended": false, "revoked": 0}));
         };
-        let playlist = if let (true, false, Some(ctx)) = (save, active.log.is_empty(), ctx) {
+        let playlist = if let (true, false, Some(ctx)) = (save, active.history().is_empty(), ctx) {
             Some(
                 Self::save_playlist(ctx, &active)
                     .unwrap_or_else(|e| json!({"saved": false, "error": e.to_string()})),
@@ -1192,7 +1284,6 @@ impl Party {
         let connected = active.guests.len();
         let (entries, index, status) = engine(ctx)?.queue_position();
         let view = self.queue_view(ctx, active, true)?;
-        active.remember_playing(&view);
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
         let needed = votes_needed(&settings, connected);
         let mut guests: Vec<Value> = active
@@ -1220,7 +1311,7 @@ impl Party {
             "partyId": active.id,
             "startedAt": active.started_at,
             "settings": settings,
-            "partyName": settings.display_name(),
+            "partyName": settings.display_name(&device_label(ctx)),
             "link": link,
             "guests": guests,
             "connected": connected,
@@ -1245,14 +1336,13 @@ impl Party {
         };
         let (entries, index, status) = engine(ctx)?.queue_position();
         let view = self.queue_view(ctx, active, false)?;
-        active.remember_playing(&view);
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
         self.prune(active);
         let connected = active.guests.len();
         let needed = votes_needed(&settings, connected);
         let mut out = json!({
             "active": true,
-            "settings": settings.guest_view(needed),
+            "settings": settings.guest_view(needed, &device_label(ctx)),
             "guests": active.guests.len(),
             "connected": connected,
             "status": view["status"],
@@ -1261,7 +1351,7 @@ impl Party {
             "queueTotal": view["queueTotal"],
             "skip": {"mode": settings.skip_mode, "votes": active.votes.len(), "needed": needed},
             "history": active.history(),
-            "partyName": settings.display_name(),
+            "partyName": settings.display_name(&device_label(ctx)),
         });
         if let Some(device) = caller.filter(Device::is_party_guest) {
             if let Some(guest) = active.guests.get(&device.id) {
@@ -1835,30 +1925,29 @@ mod tests {
 
     #[test]
     fn the_party_remembers_each_entry_once_with_who_added_it() {
-        let mut active = Active::default();
+        let mut log = LogState::default();
         let track = json!({"id": "t1", "title": "Song", "artist": "Band"});
-        active.remember("e1", &track, Some("Maria".into()));
-        active.remember("e1", &track, None);
-        active.remember("e2", &json!({"id": "t2", "title": "Other"}), None);
-        active.remember("e3", &json!({"title": "no id"}), None);
-        let history = active.history();
+        // Playback saw the host-side entry first; the guest's add names the adder.
+        log.remember("e1", &track, None);
+        log.remember("e1", &track, Some("Maria".into()));
+        log.remember("e1", &track, Some("Other".into()));
+        log.remember("e2", &json!({"id": "t2", "title": "Other"}), None);
+        log.remember("e3", &json!({"title": "no id"}), None);
+        let history = log.history();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0]["addedBy"], "Maria");
         assert!(history[1]["addedBy"].is_null());
-        let playing = json!({"nowPlaying": {"entryId": "e4", "track": {"id": "t4", "title": "Now"}, "addedBy": null}});
-        active.remember_playing(&playing);
-        assert_eq!(active.history().len(), 3);
         assert_eq!(date_text(0), "1970-01-01");
     }
 
     #[test]
     fn host_name_is_trimmed_bounded_and_defaults_from_the_machine() {
         let mut s = settings();
-        assert!(s.display_name().ends_with("'s party"));
+        assert_eq!(s.display_name("Studio"), "Studio's party");
         let patch = json!({"hostName": "  Lena's party "});
         s.apply(patch.as_object().unwrap()).unwrap();
-        assert_eq!(s.display_name(), "Lena's party");
-        assert_eq!(s.guest_view(2)["hostName"], "Lena's party");
+        assert_eq!(s.display_name("Studio"), "Lena's party");
+        assert_eq!(s.guest_view(2, "Studio")["hostName"], "Lena's party");
         let long = json!({"hostName": "x".repeat(41)});
         assert!(s.apply(long.as_object().unwrap()).is_err());
         let bad = json!({"hostName": 5});
@@ -2051,5 +2140,51 @@ mod tests {
     fn tool_names_are_pinned() {
         assert!(TOOLS.iter().all(|name| name.contains("party")));
         assert!(GUEST_TOOLS.iter().all(|name| TOOLS.contains(name)));
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    /// The party gate before it read the preset: the same answers for every registered tool.
+    fn legacy(settings: &PartySettings, tool: &str) -> bool {
+        !(is_library_read_tool(tool) && !settings.share_library)
+    }
+
+    #[test]
+    fn the_party_preset_leaves_every_tool_allowed_or_denied_as_before() {
+        for share in [false, true] {
+            let settings = PartySettings {
+                share_library: share,
+                ..PartySettings::default()
+            };
+            assert_eq!(library_shared(&settings), share);
+            for spec in burrata_service::catalog::registry().list() {
+                assert_eq!(
+                    check_library_access(&settings, true, &spec.name).is_ok(),
+                    legacy(&settings, &spec.name),
+                    "{} (share_library {share})",
+                    spec.name
+                );
+            }
+            for sources in [
+                vec!["library"],
+                vec!["deezer"],
+                vec!["spotify"],
+                vec!["library", "itunes"],
+            ] {
+                let args = json!({"sourceIds": sources});
+                let old = sources.iter().all(|id| match *id {
+                    "library" => share,
+                    other => GUEST_SEARCH_SOURCES.contains(&other),
+                });
+                assert_eq!(
+                    check_guest_search_source(&settings, &args).is_ok(),
+                    old,
+                    "{sources:?}"
+                );
+            }
+        }
     }
 }

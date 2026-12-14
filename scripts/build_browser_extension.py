@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parents[1]
 source = root / 'extension'
 destination = root / '.cache' / 'browser-companion-chromium'
 destination.mkdir(parents=True, exist_ok=True)
-for name in ('background.js', 'content.js', 'parsers.js', 'popup.js', 'popup.html', 'spotify-auth.js', 'provider-operations.js'):
+for name in ('background.js', 'content.js', 'parsers.js', 'popup.js', 'popup.html', 'spotify-auth.js', 'provider-operations.js', 'daemon-transport.js'):
     shutil.copyfile(source / name, destination / name)
 shutil.copytree(source / 'icons', destination / 'icons', dirs_exist_ok=True)
 manifest = json.loads((source / 'manifest.chromium.json').read_text())

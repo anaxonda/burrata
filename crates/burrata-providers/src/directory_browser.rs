@@ -1061,16 +1061,22 @@ impl DirectoryBrowser {
         if asset.track.provenance.get("directoryBrowserFingerprint") == Some(&before) {
             return true;
         }
-        let (_cancel_tx, cancel) = watch::channel(false);
-        self.reuse_existing_asset(
-            root,
-            relative,
-            &before,
-            asset.clone(),
-            &cancel,
-            media::hash_file,
-        )
-        .is_ok()
+        // Browsing never hashes file contents (that made first paint seconds long). A legacy asset without a
+        // current fingerprint shows names only, and is verified and stamped in the background for the next visit.
+        let this = self.clone();
+        let (root, relative, asset) = (root.clone(), relative.to_string(), asset.clone());
+        std::thread::spawn(move || {
+            let (_cancel_tx, cancel) = watch::channel(false);
+            let _ = this.reuse_existing_asset(
+                &root,
+                &relative,
+                &before,
+                asset,
+                &cancel,
+                media::hash_file,
+            );
+        });
+        false
     }
     fn commit_inspection(
         &self,
@@ -1142,13 +1148,10 @@ impl DirectoryBrowser {
 }
 // These names are created by crates/burrata-providers/src/media.rs; ordinary hidden audio remains visible.
 fn burrata_working_artifact(path: &Path) -> bool {
+    // Dot-entries (".burrata-excerpts", ".burrata-retag-*" temp files, ".git", hidden files) are never browsable.
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            name == ".burrata-staging"
-                || name.starts_with(".burrata-retag-")
-                || name.starts_with(".burrata-autotag-")
-        })
+        .is_some_and(|name| name.starts_with('.') && name != "." && name != "..")
 }
 /// A request-owned relation: no cached metadata can outlive filesystem freshness checks.
 /// Shared SQL functions keep dates, musical keys, counts and Unicode ordering consistent.
@@ -1986,7 +1989,7 @@ mod tests {
                 .iter()
                 .map(|dir| dir.name.as_str())
                 .collect::<Vec<_>>(),
-            vec![".personal", "a", "z"]
+            vec!["a", "z"]
         );
         let nested = manager.children(&root.id, "a").unwrap();
         assert_eq!(nested.relative_path, "a");
@@ -2027,7 +2030,7 @@ mod tests {
         assert!(manager.children(&root.id, "linked").is_err());
     }
     #[test]
-    fn working_artifacts_are_excluded_without_hiding_ordinary_hidden_audio() {
+    fn dot_entries_and_working_artifacts_are_excluded() {
         let (_temp, manager, root) = fixture();
         let base = Path::new(&root.path);
         fs::create_dir(base.join(".burrata-staging")).unwrap();
@@ -2048,16 +2051,17 @@ mod tests {
                 .iter()
                 .map(|file| file.name.as_str())
                 .collect::<Vec<_>>(),
-            vec![".hidden.mp3", "ordinary.wav"]
+            vec!["ordinary.wav"]
         );
-        assert_eq!(page.directories.len(), 1);
-        assert_eq!(page.directories[0].name, ".personal");
+        assert!(page.directories.is_empty());
         assert!(manager.browse(&root.id, ".burrata-staging", 0, 30).is_err());
         let (_, cancel) = watch::channel(false);
         let files = collect_audio(&root, &cancel).unwrap();
-        assert_eq!(files.len(), 3);
+        assert_eq!(files.len(), 1);
         assert!(files.iter().all(|path| {
             !path
+                .strip_prefix(base)
+                .unwrap()
                 .components()
                 .any(|part| burrata_working_artifact(Path::new(part.as_os_str())))
         }));
@@ -2403,9 +2407,58 @@ mod tests {
             .is_none());
     }
     #[test]
+    fn dot_entries_are_never_listed_and_a_large_folder_browses_fast() {
+        let (_temp, manager, root) = fixture();
+        let base = Path::new(&root.path);
+        fs::create_dir(base.join(".burrata-excerpts")).unwrap();
+        fs::create_dir(base.join("Album")).unwrap();
+        fs::write(base.join(".burrata-retag-1.flac"), b"x").unwrap();
+        fs::write(base.join(".hidden.mp3"), b"x").unwrap();
+        for i in 0..2000 {
+            fs::write(base.join(format!("track {i:04}.mp3")), b"x").unwrap();
+        }
+        let started = std::time::Instant::now();
+        let page = manager.browse(&root.id, "", 0, 200).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!("browse of 2000 files: {elapsed:?}");
+        assert_eq!(page.total, 2000);
+        assert_eq!(
+            page.directories
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Album"]
+        );
+        assert!(page.files.iter().all(|f| !f.name.starts_with('.')));
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        assert!(manager
+            .browse(&root.id, ".burrata-excerpts", 0, 30)
+            .is_err());
+    }
+    #[test]
     fn legacy_asset_verifies_hash_on_first_browse_then_reuses_metadata_and_exact_asset() {
         let (_temp, manager, root) = fixture();
         let (path, legacy) = legacy_download(&manager, &root, "existing.wav");
+        // First paint never hashes: names only, while the background check stamps the asset.
+        let first_page = manager.browse(&root.id, "", 0, 30).unwrap();
+        assert!(first_page.files[0].track.is_none());
+        for _ in 0..200 {
+            let stamped = manager
+                .inner
+                .store
+                .get_asset_by_path(path.to_str().unwrap())
+                .unwrap()
+                .unwrap();
+            if stamped
+                .track
+                .provenance
+                .get("directoryBrowserFingerprint")
+                .is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         let first_page = manager.browse(&root.id, "", 0, 30).unwrap();
         assert_eq!(
             first_page.files[0].track.as_ref().unwrap().title,
@@ -2463,6 +2516,16 @@ mod tests {
             )
             .unwrap();
 
+        manager.browse(&root.id, "", 0, 30).unwrap();
+        for _ in 0..200 {
+            if manager.browse(&root.id, "", 0, 30).unwrap().files[0]
+                .asset_id
+                .is_some()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         let page = manager.browse(&root.id, "", 0, 30).unwrap();
         assert_eq!(page.files[0].asset_id.as_deref(), Some(legacy.id.as_str()));
         let known = manager

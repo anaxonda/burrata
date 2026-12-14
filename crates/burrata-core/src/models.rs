@@ -767,6 +767,9 @@ pub struct Settings {
     /// Show the compact playback bar in the main application shell (on by default).
     #[serde(default = "default_true")]
     pub compact_playback_bar: bool,
+    /// Id of the granted folder (Android) that receives copies of the managed playlist files; empty when none.
+    #[serde(default)]
+    pub playlist_folder_id: String,
     /// Version of the compact-bar default. Rows without it (0) predate the
     /// on-by-default decision; the store turns the bar on for them once.
     #[serde(default)]
@@ -1073,6 +1076,7 @@ impl Default for Settings {
             dj_xml_target_music_root: String::new(),
             compact_playback_bar: true,
             compact_playback_bar_version: COMPACT_PLAYBACK_BAR_VERSION,
+            playlist_folder_id: String::new(),
             artist_linking: Default::default(),
         }
     }

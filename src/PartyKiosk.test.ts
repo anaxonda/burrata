@@ -100,6 +100,23 @@ describe("PartyKiosk", () => {
     expect(h.calls).toContainEqual(["playback_command", { command: { action: "pause" } }]);
     destroy!(); document.body.innerHTML = "";
 
+    // Wired to the main player: its own handlers run and nothing bypasses them.
+    h.calls = [];
+    const onplaypause = vi.fn(), onnext = vi.fn();
+    h.state = full();
+    const t2 = document.createElement("div"); document.body.append(t2);
+    const inst = mount(PartyKiosk, { target: t2, props: { onclose: vi.fn(), intervalMs: 60_000, onplaypause, onnext, paused: true } });
+    destroy = () => unmount(inst);
+    await settle();
+    (t2.querySelector(".kiosk") as HTMLElement).click(); await tick();
+    expect(q(t2, "kiosk-playpause")!.textContent).toBe("Play");
+    (q(t2, "kiosk-playpause") as HTMLElement).click();
+    (q(t2, "kiosk-skip") as HTMLElement).click();
+    expect(onplaypause).toHaveBeenCalledTimes(1);
+    expect(onnext).toHaveBeenCalledTimes(1);
+    expect(h.calls.some(([tool]) => tool === "playback_command")).toBe(false);
+    destroy!(); document.body.innerHTML = "";
+
     h.caps = { web: true, guest: true };
     ({ target } = await open(full(), [1920, 1080]));
     (target.querySelector(".kiosk") as HTMLElement).click();

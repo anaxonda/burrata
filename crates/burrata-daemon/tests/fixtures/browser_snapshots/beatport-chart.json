@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "provider": "beatport",
+  "kind": "chart",
+  "title": "Afro House",
+  "sourceUrl": "https://www.beatport.com/genre/afro-house/89/top-100",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 100,
+  "warnings": [
+    "Captured 1 of 100 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "22357262",
+      "sourceUrl": "https://www.beatport.com/track/jamaican-bam-bam/22357262",
+      "artist": "HUGEL, SOLTO (FR)",
+      "title": "Jamaican (Bam Bam)",
+      "position": 1,
+      "rank": 1,
+      "version": "Extended Mix",
+      "durationSeconds": null,
+      "bpm": 122,
+      "key": "A Major",
+      "album": null,
+      "label": "MoBlack Records",
+      "genre": null,
+      "releaseDate": "2025-11-07",
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrls": [
+          "https://www.beatport.com/artist/hugel/484708",
+          "https://www.beatport.com/artist/solto-fr/1438440"
+        ],
+        "albumUrl": "https://www.beatport.com/release/jamaican-bam-bam/5542625",
+        "labelUrl": "https://www.beatport.com/label/moblack-records/37162",
+        "remixers": []
+      },
+      "artistCredits": [
+        {
+          "name": "HUGEL",
+          "role": "artist",
+          "providerId": "484708",
+          "joinPhrase": ", ",
+          "provenance": "beatportRenderedArtistLink"
+        },
+        {
+          "name": "SOLTO (FR)",
+          "role": "artist",
+          "providerId": "1438440",
+          "joinPhrase": "",
+          "provenance": "beatportRenderedArtistLink"
+        }
+      ]
+    }
+  ]
+}

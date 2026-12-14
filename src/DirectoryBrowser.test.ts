@@ -176,6 +176,17 @@ describe("DirectoryBrowser", () => {
     expect(call).not.toHaveBeenCalledWith("start_directory_browser_sort_availability", expect.anything());
   });
 
+  it("lists sub-folders above the files and words the empty state by what is missing", async () => {
+    const call=vi.fn(async(command:string)=>{
+      if(command==="list_directory_browser_roots")return [root];
+      if(command==="browse_directory_browser")return browse({files:[],total:0,directories:[{name:"Album",relativePath:"Album"}]});
+      throw Error(`Unexpected ${command}`);
+    });
+    const {target}=render(call); await settle();
+    expect(target.querySelector('[aria-label="Folders"]')?.textContent).toContain("Album");
+    expect(target.textContent).toContain("No audio files directly in this folder.");
+    expect(target.textContent).not.toContain("match these filters");
+  });
   it("keeps sort options enabled and reports a failed summary instead of treating it as unavailable", async () => {
     const call=vi.fn(async(command:string)=>{
       if(command==="list_directory_browser_roots")return [root];

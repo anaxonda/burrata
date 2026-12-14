@@ -20,6 +20,44 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Whether this process accepts connections from other devices: 0 unknown (always, for a server),
+/// 1 listening, 2 not. The desktop's sharing switch sets it; a paired device that dials in
+/// (a "responder" link here) cannot reach a computer that is not listening.
+static LISTENING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_listening(listening: bool) {
+    LISTENING.store(
+        if listening { 1 } else { 2 },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+fn not_listening() -> bool {
+    LISTENING.load(std::sync::atomic::Ordering::Relaxed) == 2
+}
+
+/// Why a link is not moving, in words a person can act on; `None` when nothing blocks it.
+/// A responder link only ever receives, so a computer that is not visible on the network is
+/// silently unreachable: the state stays "active" with no error, which hid the problem.
+fn blocked_reason(
+    role: &str,
+    state: &str,
+    last_error: Option<&str>,
+    listening_off: bool,
+) -> Option<(&'static str, Option<&'static str>)> {
+    if state == "stopped" {
+        return None;
+    }
+    if role == "responder" && listening_off {
+        return Some((
+            "This computer isn't visible on your network, so the other device can't reach it",
+            Some("turnOnSharing"),
+        ));
+    }
+    let _ = last_error;
+    None
+}
+
 pub const PROTOCOL: u32 = 1;
 const BATCH: usize = 500;
 const CODE_TTL: Duration = Duration::from_secs(600);
@@ -163,6 +201,9 @@ const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A first sync that outlasts this wait carries on in the background loop.
 const FIRST_SYNC_WAIT_MS: u64 = 20_000;
+
+/// Store preference holding the owner's chosen name for this device.
+const DEVICE_NAME_KEY: &str = "deviceName";
 
 pub struct DeviceSyncService {
     store: Arc<Store>,
@@ -664,7 +705,6 @@ impl DeviceSyncService {
         if !self.is_hub(&id) {
             return Err(fail("that device was not linked here as a hub"));
         }
-        let providers: Vec<String> = providers.into_iter().filter(|p| p != "youtube").collect();
         self.store
             .sync_set_meta(
                 &format!("hubgrant:{id}"),
@@ -1046,7 +1086,7 @@ impl DeviceSyncService {
                     .collect::<String>();
                 let seq = self.my_seq();
                 Ok(json!({
-                    "deviceId": id, "name": self.name, "protocol": PROTOCOL, "hub": self.hub, "seq": seq,
+                    "deviceId": id, "name": self.own_name(), "protocol": PROTOCOL, "hub": self.hub, "seq": seq,
                     "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
                     "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
                     "proof": keys.sign(&hello_message(&challenge, &id, self.hub, seq)),
@@ -1160,7 +1200,7 @@ impl DeviceSyncService {
         self.store
             .sync_set_meta("admit_pending", &Value::Array(pending).to_string())
             .map_err(fail)?;
-        Ok(json!({"hubId": self.device_id()?, "hubName": self.name, "token": token}))
+        Ok(json!({"hubId": self.device_id()?, "hubName": self.own_name(), "token": token}))
     }
 
     /// Member side: hubs this device could hand to a new member, minted now.
@@ -1570,7 +1610,7 @@ impl DeviceSyncService {
             .sync_set_meta(&format!("link:{}", req.peer_id), &req.token_device)
             .map_err(fail)?;
         Ok(
-            json!({"ok": true, "name": self.name, "deviceId": self.device_id()?, "categories": categories, "groupId": group,
+            json!({"ok": true, "name": self.own_name(), "deviceId": self.device_id()?, "categories": categories, "groupId": group,
                 "endorsement": endorsement, "endorser": my_id}),
         )
     }
@@ -1698,7 +1738,8 @@ impl DeviceSyncService {
         let mut last = "Enter the other device's address.".to_owned();
         for address in addresses {
             let address = burrata_remote::pairing::normalize_address(address)?;
-            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.name).await
+            match burrata_remote::RemoteClient::pair(&address, fingerprint, &code, &self.own_name())
+                .await
             {
                 Ok(device) => {
                     let id = self.peers.add(
@@ -1787,12 +1828,14 @@ impl DeviceSyncService {
         let keys = self.keys()?;
         let id = self.device_id()?;
         let seq = self.my_seq();
-        Ok(json!({"op":"request","deviceId": id,"name": self.name,
+        Ok(
+            json!({"op":"request","deviceId": id,"name": self.own_name(),
             "categories": categories,"nonce": nonce,
             "pubkey": keys.public_hex(), "sigkey": keys.sign_public_hex(),
             "hub": self.hub, "seq": seq,
             "rolesig": keys.sign(&hello_message(nonce, &id, self.hub, seq)),
-            "groupId": self.store.sync_group_id_if_any().map_err(fail)?}))
+            "groupId": self.store.sync_group_id_if_any().map_err(fail)?}),
+        )
     }
 
     pub async fn start(
@@ -2178,7 +2221,7 @@ impl DeviceSyncService {
         if self.store.sync_device_removed(&id).map_err(fail)? {
             return Ok(()); // a removed device does not publish itself back in
         }
-        let mut record = json!({"name": self.name, "pubkey": keys.public_hex(),
+        let mut record = json!({"name": self.own_name(), "pubkey": keys.public_hex(),
             "sigkey": keys.sign_public_hex(), "hub": self.hub,
             "receivesConnections": self.receives_connections(),
             "connectionProviders": self.connection_providers(),
@@ -2250,9 +2293,6 @@ impl DeviceSyncService {
             let allowed = member.providers.clone();
             let pubkey = member.pubkey.as_str();
             for item in &items {
-                if item.provider == "youtube" {
-                    continue; // never copied
-                }
                 if allowed
                     .as_ref()
                     .is_some_and(|l| !l.contains(&item.provider))
@@ -2326,7 +2366,7 @@ impl DeviceSyncService {
                     .and_then(|plain| ConnItem::from_plain_json(&plain))
                 {
                     // Never overwrites a sign-in this device already has.
-                    Ok(item) => self.connections.import(item, &self.name, false).await,
+                    Ok(item) => self.connections.import(item, &self.own_name(), false).await,
                     Err(_) => "unreadable".to_owned(),
                 }
             };
@@ -2377,6 +2417,42 @@ impl DeviceSyncService {
         Ok(json!({"state": "stopped", "peerId": link.peer_id, "deleted": 0}))
     }
 
+    /// This device's own name, as other devices and Devices and Sharing see it:
+    /// the one the owner chose, else the host's default.
+    pub fn device_name(&self) -> String {
+        self.own_name()
+    }
+
+    fn own_name(&self) -> String {
+        self.store
+            .get_json_preference(DEVICE_NAME_KEY)
+            .ok()
+            .flatten()
+            .and_then(|value| value.as_str().map(str::trim).map(str::to_owned))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.name.clone())
+    }
+
+    /// `get_device_name`: the name in use, the default, and whether it is custom.
+    pub fn device_name_view(&self) -> Value {
+        let name = self.own_name();
+        json!({"name": name, "default": self.name, "custom": name != self.name})
+    }
+
+    /// `set_device_name`: an empty name goes back to the default.
+    pub fn set_device_name(&self, name: &str) -> Result<Value, CommandError> {
+        let name = name.trim();
+        if name.chars().count() > 64 || name.contains(char::is_control) {
+            return Err(CommandError::invalid_argument(
+                "name must be text of at most 64 characters",
+            ));
+        }
+        self.store
+            .set_json_preference(DEVICE_NAME_KEY, &json!(name))
+            .map_err(CommandError::failed)?;
+        Ok(self.device_name_view())
+    }
+
     /// Status for `get_device_sync_status`. Never carries secrets.
     pub fn status(&self) -> Result<Value, CommandError> {
         self.status_for(true)
@@ -2410,8 +2486,11 @@ impl DeviceSyncService {
                 .ok()
                 .flatten()
                 .map(|_| CLOCK_MESSAGE);
+            let blocked =
+                blocked_reason(&p.role, &p.state, p.last_error.as_deref(), not_listening());
             let state = match (p.state.as_str(), &p.last_error) {
                 ("active", Some(_)) => "offline",
+                ("active", None) if blocked.is_some() => "paused",
                 (s, _) => s,
             };
             peers.push(json!({
@@ -2419,6 +2498,10 @@ impl DeviceSyncService {
                 "role": p.role, "hub": hub, "lastSyncAt": p.last_sync_at,
                 "pendingLocal": self.store.sync_pending_for(&p.peer_id).map_err(fail)?,
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
+                // When this link last moved changes, and why it is not moving right now.
+                "lastAttemptAt": p.last_sync_at,
+                "blockedReason": blocked.map(|(reason, _)| reason).or(p.last_error.as_deref().filter(|_| p.state == "active")),
+                "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "syncing": self.progress_of(&p.peer_id),
                 "introducedBy": self.store.sync_meta(&format!("introduced:{}", p.peer_id)).ok().flatten()
@@ -2435,8 +2518,9 @@ impl DeviceSyncService {
                         d["sigkey"].as_str().unwrap_or_default())})
             })
             .collect();
+        let (conflict_total, conflict_items) = self.store.sync_conflict_log(20).map_err(fail)?;
         Ok(json!({
-            "deviceId": self.device_id()?, "name": self.name, "hub": self.hub,
+            "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
             "knownDevices": known,
             "pendingApproval": self.device_trust().map(|(_, p)| p).unwrap_or_default().iter()
@@ -2445,6 +2529,7 @@ impl DeviceSyncService {
             "unappliedRecords": self.store.sync_unmaterialized().map(|v| v.len()).unwrap_or(0),
             "groupId": self.store.sync_group_id_if_any().map_err(fail)?,
             "trash": self.store.sync_trash().map_err(fail)?,
+            "conflictLog": {"total": conflict_total, "items": conflict_items},
             "connectionProviders": self.connection_providers(),
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
@@ -2536,5 +2621,29 @@ pub fn explain_pin_mismatch(error: String) -> String {
         )
     } else {
         error
+    }
+}
+
+#[cfg(test)]
+mod blocked_tests {
+    use super::*;
+
+    #[test]
+    fn a_responder_link_is_paused_while_this_computer_is_not_listening() {
+        let blocked = blocked_reason("responder", "active", None, true).unwrap();
+        assert!(blocked.0.contains("isn't visible on your network"));
+        assert_eq!(blocked.1, Some("turnOnSharing"));
+        assert!(
+            blocked_reason("responder", "active", None, false).is_none(),
+            "visible: nothing blocks it"
+        );
+        assert!(
+            blocked_reason("initiator", "active", None, true).is_none(),
+            "an initiator dials out"
+        );
+        assert!(
+            blocked_reason("responder", "stopped", None, true).is_none(),
+            "a stopped link is not blocked"
+        );
     }
 }

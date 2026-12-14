@@ -63,7 +63,7 @@ impl ConnItem {
 /// Source and sink of a device's connections. The desktop and Android hosts
 /// add Jellyfin, Navidrome and Spotify sign-ins through [`SignInHost`].
 pub trait ConnectionsHost: Send + Sync {
-    /// Everything this device can hand to another one (never YouTube).
+    /// Everything this device can hand to another one (including a YouTube session when the app holds one).
     fn export(&self) -> BoxFuture<'_, Vec<ConnItem>>;
     /// Store an item on this device; returns the outcome word, never the secret.
     fn import(&self, item: ConnItem, device_name: &str, force: bool) -> BoxFuture<'_, String>;
@@ -81,8 +81,8 @@ impl ConnectionsHost for NoConnections {
     }
 }
 
-/// Server sign-ins owned by the app (Jellyfin, Navidrome, Spotify). YouTube is
-/// deliberately not part of this interface.
+/// Sign-ins owned by the app (Jellyfin, Navidrome, Spotify, YouTube). A YouTube item
+/// carries the whole stored session; the receiving device verifies it before keeping it.
 pub trait SignInHost: Send + Sync {
     fn export(&self) -> Vec<ConnItem>;
     fn has(&self, provider: &str) -> bool;
@@ -196,11 +196,7 @@ impl ConnectionsHost for BuiltinConnections {
                 });
             }
             if let Some(host) = &self.sign_ins {
-                out.extend(
-                    host.export()
-                        .into_iter()
-                        .filter(|i| i.provider != "youtube"),
-                );
+                out.extend(host.export());
             }
             out
         })
@@ -209,9 +205,6 @@ impl ConnectionsHost for BuiltinConnections {
     fn import(&self, item: ConnItem, device_name: &str, force: bool) -> BoxFuture<'_, String> {
         let device = device_name.to_owned();
         Box::pin(async move {
-            if item.provider == "youtube" {
-                return "sign-in-needed".into();
-            }
             match item.provider.as_str() {
                 p @ ("slskd" | "discogs" | "lastfm" | "acoustid" | "lidarr") => {
                     if self.credential(p).is_some() && !force {
@@ -248,7 +241,7 @@ impl ConnectionsHost for BuiltinConnections {
                     }
                     "copied".into()
                 }
-                "jellyfin" | "navidrome" | "spotify" => {
+                "jellyfin" | "navidrome" | "spotify" | "youtube" => {
                     let Some(host) = &self.sign_ins else {
                         return "unsupported".into();
                     };

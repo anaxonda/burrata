@@ -65,6 +65,39 @@ Registration explicitly covers Firefox, Chrome, Chromium and Edge. Other browser
 variants and Snap/Flatpak browser packages are not qualified. See
 [system-specific troubleshooting](../docs/install.md#updates-and-common-problems).
 
+### Firefox for Android (Burrata Android app)
+
+Firefox for Android has no native messaging, so the companion links straight to the
+Burrata app's loopback server on the same phone (`127.0.0.1:7438`). This path
+needs the app to answer the collection-import tools (see "Known limit" below).
+
+1. Install Firefox (release, Beta or Nightly) from Google Play. Install the
+   signed `firefox-extension-<version>.xpi` from the release assets: open the
+   downloaded file from Firefox, or use a custom add-on collection
+   (Settings, About Firefox, tap the logo five times, Custom Add-on collection).
+   Developers: `npx web-ext run --target=firefox-android --android-device <serial>
+   --firefox-apk org.mozilla.firefox -s extension` (USB debugging on, and Firefox
+   remote debugging enabled in its Settings).
+2. Open Burrata, go to Share on network, turn it on, and choose Add a device to
+   show a one-time numeric code (valid five minutes).
+3. In Firefox open the menu, Add-ons, Burrata, or the extension entry in the
+   main menu, then Connections, and in "Burrata app on this device" keep
+   `127.0.0.1:7438`, type the code and tap Link this browser. Accept the
+   permission prompt for 127.0.0.1.
+4. Open a supported public page (Beatport, Bandcamp, Last.fm and so on) and run
+   Import current page from the extension menu.
+
+Notes. The app listens on 7438 when that port is free, otherwise on a random
+port; if linking fails with "not reachable", close other apps that use it and
+restart Burrata. The token is stored in the extension's private storage and can
+be revoked from the app's device list or with Unlink. Context menus,
+browser-assisted access, queued imports and the YouTube session handoff need the
+desktop browser host and are unavailable here.
+
+Known limit: the Android app's daemon has no collection-import host yet, so
+Import current page reports "Collection imports are unavailable on this host"
+until that adapter is shared with the daemon (see docs/api-improvements.md).
+
 ### Open Spotify links in Burrata
 
 Right-click a Spotify track, album, artist, or playlist page or link and choose

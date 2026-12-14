@@ -198,7 +198,9 @@ async fn the_network_listener_is_https_only_and_pinned() {
         .send()
         .await
         .unwrap();
-    assert_eq!(local.status(), 401);
+    // A paired device's bearer also works on the loopback listener (the browser companion on the
+    // same phone uses it); its tier still limits what it may call.
+    assert_eq!(local.status(), 200);
     let local_ok = reqwest::Client::new()
         .get(format!("http://{}/v1/tools", net.daemon.addr))
         .bearer_auth(&net.daemon.tokens.full)

@@ -715,7 +715,7 @@
     : selectedSourceNames[0]);
   function portalSourcePicker(node: HTMLDivElement) {
     const theme = sourceButton && getComputedStyle(sourceButton);
-    for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent",
+    for (const property of ["--line", "--surface", "--raised", "--base", "--text", "--muted", "--accent", "--accent-ink",
       "--button-min-height", "--button-radius", "--button-fill", "--button-edge", "--button-hover", "--button-down"]) {
       const value = theme?.getPropertyValue(property);
       if (value) node.style.setProperty(property, value);

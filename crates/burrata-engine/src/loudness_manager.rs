@@ -818,6 +818,10 @@ pub struct LoudnessStatus {
     pub measurement_source: Option<MeasurementProvenance>,
     pub reason: Option<String>,
     pub source_resource_key: Option<String>,
+    /// For streamed sources: what Track info says about the measurement
+    /// (measured / estimated / not yet measured). Independent of the mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<crate::stream_loudness::StreamLoudnessInfo>,
 }
 
 impl LoudnessStatus {
@@ -829,6 +833,7 @@ impl LoudnessStatus {
             measurement_source: None,
             reason: None,
             source_resource_key: None,
+            stream: None,
         }
     }
 
@@ -844,6 +849,7 @@ impl LoudnessStatus {
             measurement_source: None,
             reason: Some(reason.into()),
             source_resource_key,
+            stream: None,
         }
     }
 }
@@ -902,7 +908,7 @@ impl NativeNormalizationGainPlan {
     }
 
     pub fn pending_status(&self) -> LoudnessStatus {
-        if self.source_route.mode == NormalizationMode::Off {
+        let mut status = if self.source_route.mode == NormalizationMode::Off {
             LoudnessStatus::off()
         } else {
             LoudnessStatus::unavailable(
@@ -910,7 +916,9 @@ impl NativeNormalizationGainPlan {
                 "Selecting normalization for the native audio output",
                 self.source_route.source_resource_key.clone(),
             )
-        }
+        };
+        status.stream = self.source_route.stream.clone();
+        status
     }
 }
 
@@ -1132,6 +1140,7 @@ pub fn decide_for_measurements(
                     (false, false) => None,
                 },
                 source_resource_key: resource_key,
+                stream: None,
             }
         }
         GainDecision::Disabled => LoudnessStatus::off(),
@@ -1406,6 +1415,7 @@ mod tests {
             measurement_source: Some(MeasurementProvenance::FfmpegAnalysis),
             reason: None,
             source_resource_key: Some("mono-resource".into()),
+            stream: None,
         };
         let stereo = LoudnessStatus {
             applied_gain_db: -4.33,

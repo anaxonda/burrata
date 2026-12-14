@@ -123,6 +123,18 @@ fn cookie_session(remote: &RemoteState, headers: &HeaderMap) -> Option<crate::to
     remote.device(headers)
 }
 
+/// A paired device on the loopback listener: its web cookie session, or its
+/// device token as a bearer (`/v1/pair/device`), which a client such as the
+/// browser companion on the same phone holds. A bearer is explicit, so it
+/// needs no `Origin` check (an extension page's origin is not a loopback
+/// one); the device's tier and the remote policy still gate every call.
+fn device_credential(remote: &RemoteState, headers: &HeaderMap) -> bool {
+    if headers.contains_key(axum::http::header::AUTHORIZATION) {
+        return remote.device(headers).is_some();
+    }
+    cookie_session(remote, headers).is_some()
+}
+
 fn unauthorized_list() -> (StatusCode, Json<Value>) {
     (
         StatusCode::UNAUTHORIZED,
@@ -132,7 +144,7 @@ fn unauthorized_list() -> (StatusCode, Json<Value>) {
 
 async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
-        if cookie_session(&state.remote, &headers).is_some() {
+        if device_credential(&state.remote, &headers) {
             return remote_http::listing_response(&state.remote, &headers, false);
         }
         return unauthorized_list();
@@ -148,7 +160,7 @@ async fn list_tools(State(state): State<HttpState>, headers: HeaderMap) -> impl 
 
 async fn list_commands(State(state): State<HttpState>, headers: HeaderMap) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
-        if cookie_session(&state.remote, &headers).is_some() {
+        if device_credential(&state.remote, &headers) {
             return remote_http::listing_response(&state.remote, &headers, true);
         }
         return unauthorized_list();
@@ -168,7 +180,7 @@ async fn call_tool(
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
-        if cookie_session(&state.remote, &headers).is_some() {
+        if device_credential(&state.remote, &headers) {
             return remote_http::call_response(&state.remote, &headers, call).await;
         }
         return (

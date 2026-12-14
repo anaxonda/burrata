@@ -516,6 +516,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_device_name": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_device_sync_status": {
       "reason": "",
       "status": "supported"
@@ -1212,10 +1216,6 @@
       "reason": "",
       "status": "supported"
     },
-    "preview_orphaned_retag_temps": {
-      "reason": "",
-      "status": "supported"
-    },
     "preview_portable_playlist_export": {
       "reason": "",
       "status": "supported"
@@ -1325,10 +1325,6 @@
       "status": "supported"
     },
     "remove_missing_track_file_record": {
-      "reason": "",
-      "status": "supported"
-    },
-    "remove_orphaned_retag_temps": {
       "reason": "",
       "status": "supported"
     },
@@ -1616,6 +1612,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "set_device_name": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_device_sync_access": {
       "reason": "",
       "status": "supported"
@@ -1873,6 +1873,26 @@
       "status": "supported"
     },
     "youtube_upload_dates": {
+      "reason": "",
+      "status": "supported"
+    },
+    "play_on_device": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "get_my_permissions": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_guest_access": {
+      "reason": "",
+      "status": "supported"
+    },
+    "give_guest_lasting_access": {
       "reason": "",
       "status": "supported"
     }

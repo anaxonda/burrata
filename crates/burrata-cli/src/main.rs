@@ -2328,15 +2328,12 @@ fn parse_roots(rest: &[String]) -> Result<Action, String> {
 /// relocate|undo-relocate|remove-missing-downloads` (mutating, `--dry-run`).
 fn parse_files(rest: &[String]) -> Result<Action, String> {
     let (verb, tail) = rest.split_first().ok_or(
-        "files needs check, leftovers, remove-leftovers, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
+        "files needs check, locate, forget, relocate-preview, relocate, undo-relocate, undo-info or remove-missing-downloads",
     )?;
-    let o = parse_opts(tail, &[], &["--dry-run", "--include-unmatched"])?;
+    let o = parse_opts(tail, &[], &["--dry-run"])?;
     let mut m = Map::new();
     if o.has("--dry-run") {
         m.insert("dryRun".into(), json!(true));
-    }
-    if o.has("--include-unmatched") {
-        m.insert("includeUnmatched".into(), json!(true));
     }
     let need = |n: usize, usage: &str| -> Result<(), String> {
         if o.pos.len() == n {
@@ -2365,24 +2362,6 @@ fn parse_files(rest: &[String]) -> Result<Action, String> {
                 true,
                 None,
             ))
-        }
-        "leftovers" => {
-            need(0, "")?;
-            let mut q = Map::new();
-            if o.has("--include-unmatched") {
-                q.insert("includeUnmatched".into(), json!(true));
-            }
-            Ok(query(
-                "preview_orphaned_retag_temps",
-                q,
-                Shape::Record,
-                true,
-                None,
-            ))
-        }
-        "remove-leftovers" => {
-            need(0, "")?;
-            Ok(mutating("remove_orphaned_retag_temps", Value::Object(m)))
         }
         "undo-info" => {
             need(0, "")?;
@@ -3423,7 +3402,6 @@ const PURE_READ_TOOLS: &[&str] = &[
     "catalog_search_verified_playback_links",
     "check_dependencies",
     "check_library_files",
-    "preview_orphaned_retag_temps",
     "check_youtube_support_update",
     "count_assets",
     "diagnose_youtube_support",
@@ -3448,6 +3426,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_backup_schedule",
     "get_cached_track_album",
     "get_capabilities",
+    "get_device_name",
     "get_catalog_release_download_status",
     "get_changes",
     "get_chart_memberships",
@@ -3503,6 +3482,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_remote_track",
     "get_selected_analysis",
     "get_settings",
+    "get_my_permissions",
     "get_server_link_status",
     "get_sidebar_layout",
     "get_slskd_search",

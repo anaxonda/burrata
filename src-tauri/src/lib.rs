@@ -324,30 +324,6 @@ fn set_radio_recognition(state: State<'_, AppState>, enabled: bool) -> Result<()
     burrata_service::ui_gaps::set_radio_recognition(&state.store, enabled)
 }
 #[tauri::command]
-async fn preview_orphaned_retag_temps(
-    state: State<'_, AppState>,
-    include_unmatched: Option<bool>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "preview_orphaned_retag_temps",
-        serde_json::json!({"includeUnmatched": include_unmatched.unwrap_or(false)}),
-    )
-    .await
-}
-#[tauri::command]
-async fn remove_orphaned_retag_temps(
-    state: State<'_, AppState>,
-    include_unmatched: Option<bool>,
-) -> Result<serde_json::Value> {
-    service_tool(
-        &state,
-        "remove_orphaned_retag_temps",
-        serde_json::json!({"includeUnmatched": include_unmatched.unwrap_or(false)}),
-    )
-    .await
-}
-#[tauri::command]
 async fn check_library_files(state: State<'_, AppState>) -> Result<serde_json::Value> {
     service_tool(&state, "check_library_files", serde_json::json!({})).await
 }
@@ -4570,116 +4546,12 @@ async fn request_browser_import(state: State<'_, AppState>, url: String) -> Resu
     .await
 }
 
-fn beatport_browser_artist_credits(
-    track: &models::Track,
-) -> Option<Vec<browser_bridge::BrowserArtistCredit>> {
-    let artists = track.provenance["raw"]["artists"].as_array()?;
-    if artists.is_empty() || artists.len() > 32 {
-        return None;
-    }
-    let mut credits = Vec::with_capacity(artists.len());
-    for (index, row) in artists.iter().enumerate() {
-        let identity = row.get("artist").unwrap_or(row);
-        let name = row["name"]
-            .as_str()
-            .or(identity["name"].as_str())
-            .or(identity["artist_name"].as_str())?
-            .trim();
-        if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
-            return None;
-        }
-        let role = row["role"]["name"]
-            .as_str()
-            .or(row["role"].as_str())
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("artist");
-        let provider_id = row["id"]
-            .as_str()
-            .or(identity["id"].as_str())
-            .map(str::to_owned);
-        credits.push(browser_bridge::BrowserArtistCredit {
-            name: name.to_owned(),
-            role: Some(role.to_owned()),
-            provider_id,
-            join_phrase: Some(if index + 1 < artists.len() {
-                ", ".to_owned()
-            } else {
-                String::new()
-            }),
-            provenance: Some("beatportCatalogArtistRow".into()),
-        });
-    }
-    Some(credits)
-}
-
-pub(crate) async fn read_collection_snapshot(
-    url: &str,
-    connections: &connections::ConnectionManager,
-) -> Result<browser_bridge::BrowserSnapshot> {
-    let provider = browser_bridge::provider_from_url(&url)?;
-    let snapshot = if matches!(provider, "beatport" | "traxsource") {
-        let source = providers::provider(provider)?.get_chart(&url).await?;
-        let entries = source
-            .tracks
-            .into_iter()
-            .enumerate()
-            .map(|(index, t)| browser_bridge::BrowserEntry {
-                metadata: serde_json::json!({"remixers":t.remixers.clone().map(serde_json::to_value).and_then(std::result::Result::ok).unwrap_or_else(||t.provenance["remixers"].clone())}),
-                artist_credits: beatport_browser_artist_credits(&t),
-                provider_id: Some(t.provider_id),
-                source_url: Some(t.source_url),
-                artist: t.artist,
-                title: t.title,
-                version: t.version,
-                position: (index + 1) as u32,
-                rank: t.rank,
-                duration_seconds: t.duration_seconds,
-                bpm: t.bpm,
-                key: t.key,
-                album: t.album,
-                label: t.label,
-                genre: t.genre,
-                release_date: t.release_date,
-                artwork_url: t.artwork_url,
-                isrc: t.isrc,
-                catalog_number: t.catalog_number,
-            })
-            .collect::<Vec<_>>();
-        let top100 = url.ends_with("/top-100") || url.ends_with("/top");
-        browser_bridge::BrowserSnapshot {
-            failed_sources: vec![],
-            album_urls: vec![],
-            schema_version: 1,
-            provider: provider.into(),
-            kind: "chart".into(),
-            title: source.title,
-            raw_page_title: None,
-            source_url: source.source_url,
-            captured_at: chrono::Utc::now().to_rfc3339(),
-            complete: top100 && entries.len() == 100,
-            expected_total: top100.then_some(100),
-            warnings: if top100 {
-                vec![]
-            } else {
-                vec![
-                    "Direct page capture has no verified total; retained as a partial import."
-                        .into(),
-                ]
-            },
-            entries,
-        }
-    } else {
-        collection_sources::import_source(&url, connections).await?
-    };
-    Ok(snapshot)
-}
-
 #[tauri::command]
 async fn import_collection_url(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<browser_bridge::BrowserImportResult> {
-    let snapshot = read_collection_snapshot(&url, &state.connections).await?;
+    let snapshot = collection_imports::read_collection_snapshot(&url, &state.connections).await?;
     let mut chart = browser_bridge::validate_snapshot(&snapshot)?;
     for track in &mut chart.tracks {
         track.provenance["browserImport"] = serde_json::json!(false);
@@ -10251,6 +10123,7 @@ pub fn run() {
             let subsonic = subsonic::Service::new(store.clone(), &dir, media_secrets.clone());
             let jellyfin = subsonic::Service::new_for(store.clone(), &dir, subsonic::Protocol::Jellyfin, media_secrets);
             subsonic::register_with(&acquisition, &subsonic, &jellyfin);
+            let youtube_sync_session: Arc<std::sync::OnceLock<Arc<managed_provider_session::ManagedProviderSession>>> = Arc::default();
             {
                 let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(history.clone())));
                 // Device sync: the same service as the headless server. Only the
@@ -10264,7 +10137,7 @@ pub fn run() {
                     Arc::new(burrata_service::device_sync::connections::BuiltinConnections {
                         store: store.clone(),
                         manager: connections.clone(),
-                        sign_ins: Some(Arc::new(subsonic::MediaServerSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() })),
+                        sign_ins: Some(Arc::new(managed_provider_session::DesktopSignIns { servers: subsonic::MediaServerSignIns { subsonic: subsonic.clone(), jellyfin: jellyfin.clone() }, session: youtube_sync_session.clone() })),
                     }),
                     sync_name,
                     false,
@@ -10300,6 +10173,7 @@ pub fn run() {
             let browser = browser_bridge::BrowserBridge::start(app.handle().clone(), store.clone(), dir.clone(), token, router).map_err(std::io::Error::other)?;
             startup_mark("browser_bridge.end");
             let managed_provider_session = managed_provider_session::ManagedProviderSession::new(app.handle().clone(), browser.clone(), dir.clone());
+            let _ = youtube_sync_session.set(managed_provider_session.clone());
             let playback_resolution = Arc::new(std::sync::Mutex::new(PlaybackResolutionGate::default()));
             let startup_readiness = Arc::new(std::sync::atomic::AtomicBool::new(false));
             {
@@ -10638,11 +10512,11 @@ pub fn run() {
             submit_backup_checkpoint,
             inspect_backup_settings,
             apply_backup_settings,
-            list_track_files,list_track_info_files,preview_orphaned_retag_temps,remove_orphaned_retag_temps,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
+            list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,
-            remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_download, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
+            automation::call_shared_tool, remote_mode::remote_parse_pairing, remote_mode::remote_probe_fingerprint, remote_mode::remote_download, remote_mode::discover_pairing_host, remote_mode::remote_pair, remote_mode::remote_status, remote_mode::remote_set_enabled, remote_mode::remote_forget, remote_mode::remote_http, remote_mode::remote_events_open, remote_mode::remote_events_close, remote_mode::remote_audio_load, remote_mode::remote_audio_preload, remote_mode::remote_audio_control, remote_mode::remote_proxy_base, network_share::get_network_share, network_share::set_network_share, network_share::create_share_invite, network_share::party_start, network_share::party_end, network_share::get_party, network_share::set_party_settings, network_share::party_block_guest, network_share::party_remove_queue_item,
              register_browser_host, unregister_browser_host,
             get_subsonic_status, connect_subsonic, disconnect_subsonic, set_subsonic_preferences,
             browse_subsonic, get_subsonic_track_artwork, refresh_subsonic, seed_subsonic,

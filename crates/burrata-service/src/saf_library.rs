@@ -31,6 +31,16 @@ pub trait SafLibraryHost: Send + Sync {
     fn remove(&self, folder_id: &str) -> Result<(), String>;
     /// Delete a document of a granted folder (the host refuses anything outside the granted folders).
     fn delete(&self, locator: &str) -> Result<(), String>;
+    /// Write (create or replace) a file at a `/`-separated path below a granted folder from a local file. Only
+    /// hosts that can write to the grant implement this.
+    fn write(
+        &self,
+        _folder_id: &str,
+        _relative_path: &str,
+        _source: &std::path::Path,
+    ) -> Result<(), String> {
+        Err("This device cannot write to a granted folder".into())
+    }
     /// Open a document for reading. The returned file owns a descriptor from the content resolver.
     fn open(&self, locator: &str) -> Result<std::fs::File, String>;
 }
@@ -359,6 +369,76 @@ pub fn start_index(
         update_job(&id, |j| j.state = "completed");
     });
     job
+}
+
+/// Copy the managed playlist files (`.m3u`/`.m3u8`, any depth) of `mirrors_dir` into a granted folder, one way.
+/// Files unchanged since the last copy (same size and modification time) are skipped. Returns how many were written.
+pub fn copy_playlist_files(
+    host: &dyn SafLibraryHost,
+    folder_id: &str,
+    mirrors_dir: &std::path::Path,
+) -> Result<usize, String> {
+    static COPIED: std::sync::Mutex<
+        Option<std::collections::HashMap<String, (u64, std::time::SystemTime)>>,
+    > = std::sync::Mutex::new(None);
+    let mut written = 0usize;
+    let mut stack = vec![(mirrors_dir.to_path_buf(), String::new())];
+    let mut first_error: Option<String> = None;
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name.contains('\t') || name.contains('\n') {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if kind.is_dir() {
+                stack.push((entry.path(), rel));
+                continue;
+            }
+            let lower = name.to_lowercase();
+            if !(lower.ends_with(".m3u8") || lower.ends_with(".m3u")) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            let stamp = (meta.len(), meta.modified().unwrap_or(std::time::UNIX_EPOCH));
+            let key = format!("{folder_id}/{rel}");
+            let unchanged = COPIED
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|m| m.get(&key).copied()))
+                == Some(stamp);
+            if unchanged {
+                continue;
+            }
+            match host.write(folder_id, &rel, &entry.path()) {
+                Ok(()) => {
+                    written += 1;
+                    if let Ok(mut guard) = COPIED.lock() {
+                        guard
+                            .get_or_insert_with(Default::default)
+                            .insert(key, stamp);
+                    }
+                }
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(error) if written == 0 => Err(error),
+        _ => Ok(written),
+    }
 }
 
 /// Result of one import batch.
@@ -742,6 +822,91 @@ mod tests {
         assert!(browse_page(&store, &folder, &audio, "../x", 0, 50, None).is_err());
         assert_eq!(folder_id_of_root("saf:f1"), Some("f1"));
         assert_eq!(folder_id_of_root("abc"), None);
+    }
+
+    struct RecordingHost {
+        writes: std::sync::Mutex<Vec<(String, String, Vec<u8>)>>,
+        fail: bool,
+    }
+    impl SafLibraryHost for RecordingHost {
+        fn folders(&self) -> Result<Vec<SafFolder>, String> {
+            Ok(Vec::new())
+        }
+        fn scan(&self, _: &str) -> Result<Vec<SafAudio>, String> {
+            Ok(Vec::new())
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&self, _: &str) -> Result<std::fs::File, String> {
+            Err("unused".into())
+        }
+        fn write(&self, folder: &str, rel: &str, source: &std::path::Path) -> Result<(), String> {
+            if self.fail {
+                return Err("read-only grant".into());
+            }
+            self.writes.lock().unwrap().push((
+                folder.into(),
+                rel.into(),
+                std::fs::read(source).unwrap(),
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn playlist_files_are_copied_one_way_and_unchanged_ones_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Road Trip.m3u8"), "#EXTM3U\n").unwrap();
+        std::fs::create_dir(dir.path().join("Folder")).unwrap();
+        std::fs::write(dir.path().join("Folder/Inner.m3u"), "x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "ignored").unwrap();
+        std::fs::write(dir.path().join(".hidden.m3u8"), "ignored").unwrap();
+        let host = RecordingHost {
+            writes: Default::default(),
+            fail: false,
+        };
+        assert_eq!(
+            copy_playlist_files(&host, "copy-test", dir.path()).unwrap(),
+            2
+        );
+        let mut names: Vec<String> = host
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|w| w.1.clone())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Folder/Inner.m3u", "Road Trip.m3u8"]);
+        // Nothing changed: nothing is rewritten.
+        assert_eq!(
+            copy_playlist_files(&host, "copy-test", dir.path()).unwrap(),
+            0
+        );
+        // A changed file is written again.
+        std::fs::write(dir.path().join("Road Trip.m3u8"), "#EXTM3U\n#EXTINF:1,a\n").unwrap();
+        assert_eq!(
+            copy_playlist_files(&host, "copy-test", dir.path()).unwrap(),
+            1
+        );
+        // A host that refuses the write reports why when nothing could be copied.
+        let failing = RecordingHost {
+            writes: Default::default(),
+            fail: true,
+        };
+        assert_eq!(
+            copy_playlist_files(&failing, "copy-test-2", dir.path()).unwrap_err(),
+            "read-only grant"
+        );
+        // A host that cannot write at all (the default) is an error too.
+        let default_host = FakeHost {
+            dir: dir.path().to_path_buf(),
+        };
+        assert!(copy_playlist_files(&default_host, "copy-test-3", dir.path()).is_err());
     }
 
     #[test]

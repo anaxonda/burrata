@@ -8,7 +8,7 @@ Layout, top to bottom:
 
 1. **This computer · Visible on your network** with the share switch (`get_network_share`, `set_network_share`). The first
    time, a short alert explains what sharing exposes.
-2. **Your devices**: every paired device (`get_network_share` clients, never guests) and every device-sync link
+2. **Your devices**: syncing devices form one "Syncing together" group (hub marked, last sync, paused reason); the rest are "Paired only". Every paired device (`get_network_share` clients, never guests) and every device-sync link
    (`get_device_sync_status` peers), merged by name into one row each. Status reads "Syncing · Can control this",
    "Paired", "Offline", or, for a link with no pairing record on this computer, "Remote · Syncing" / "Remote · Offline".
    The row menu holds:
@@ -19,7 +19,7 @@ Layout, top to bottom:
    Incoming and outgoing sync requests, group approvals and the hub suggestion appear above or below the list.
 3. **+ Add a device**: turns sharing on first, then shows the QR and the number together (`create_share_invite`) and a field
    for a number typed from another device (`start_device_sync` `pairPeer` with `code`). When a new device appears, one short
-   question follows (sync library and connections, allow control; both on by default) and applies the answers.
+   question follows (sync library and connections, allow control; control on and sync off by default: sync is always opt-in) and applies the answers.
 4. **Party**: Start a party (turns sharing on first) / Guest QR and link / Show party screen (QR and now playing, for a TV) / End party.
 5. **Advanced** (collapsed): port, plain-HTTP guest links, address, fingerprint, status, guest limits and share library
    (party), connection results, sync trash, and adding by address.

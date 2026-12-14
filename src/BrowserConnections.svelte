@@ -294,7 +294,6 @@
   .remote-account-identity { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .remote-account-actions { display:flex; flex-wrap:wrap; gap:6px; }
   .remote-account-actions button { min-height:30px; font-size:11px; }
-  .remote-account-actions .primary { color:var(--text); }
   .remote-account-actions .quiet { background:transparent; }
   .playlist-sync-options summary { cursor:pointer; font-size:12px; color:var(--muted); }
   .write-sync-setting { display:flex; flex-direction:row; gap:8px; align-items:flex-start; font-size:12px; line-height:1.4; }

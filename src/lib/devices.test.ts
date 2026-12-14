@@ -33,4 +33,12 @@ describe("buildDeviceRows", () => {
     expect(manage.control).toBe(true);
     expect(downloads.syncSwitchable).toBe(false);
   });
+
+  it("a paused link says why, when it was last seen, and offers the one-tap fix", () => {
+    const rows = buildDeviceRows([], sync([{ peerId: "p1", name: "Android phone", state: "paused", categories: ["library"], role: "responder", lastAttemptAt: "2026-12-13T09:14:00", blockedReason: "This computer isn't visible on your network, so the other device can't reach it", blockedFix: "turnOnSharing" }]));
+    expect(rows[0].status).toBe("Remote · Paused");
+    expect(rows[0].syncing).toBe(false);
+    expect(rows[0].blocked?.fix).toBe("turnOnSharing");
+    expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone \(last seen /);
+  });
 });

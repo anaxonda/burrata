@@ -76,6 +76,11 @@
 {/if}
 
 <style>
+  /* On desktop the icon sits outside the footer grid, at the bar's far left, in every state (faint when off). */
+  :global(.app-shell:not(.phone) footer.player) { position: relative; }
+  :global(.app-shell:not(.phone) footer.player.has-share-indicator) { padding-left: 52px; }
+  :global(.app-shell:not(.phone) footer.player.has-share-indicator.share-party) { padding-left: 104px; }
+  :global(.app-shell:not(.phone) footer.player > .share-indicator-button) { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 3; }
   .share-indicator-button { --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
   .share-indicator-button[data-state="off"] { --share-colour: var(--muted, #8a8a8a); border-color: transparent; opacity: 0.7; }
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }

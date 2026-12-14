@@ -138,3 +138,27 @@ The stored data does not change shape:
 - Whether `extension/provider-operations.js` should also be generated from, or checked against, the Rust operation table to keep the browser companion honest.
 - Whether the daemon needs its own encrypted-file store from batch 1 or can wait for batch 6.
 - Whether Android YouTube sign-in works on the real phone (the Android agent will verify and report).
+
+## Sign-in subset for Android and headless (staged, ahead of the full operation set)
+
+Goal (release gate: Android full parity): Android and the headless server can sign in to Spotify and
+YouTube, verify the session, keep it, send it to another of the owner's devices and receive one
+(see `docs/specs/device-sync.md`, connections). The full operation set (batches 2 to 4) stays as
+planned; this subset needs only identity checks.
+
+One type, `SessionKeeper` in `burrata-provider-session`, built from the three platform traits
+(`CredentialStore`, `SessionStateStore`, `LoginSurface`) plus an HTTP client:
+
+- `sign_in(provider)`: `LoginSurface::sign_in`, then `verify`, then keep. Desktop keeps its own controller until batch 5.
+- `verify(provider, credential) -> AccountId`: Spotify: exchange the cookie header for a web-player access token and read the profile id (the same two calls `spotify-auth.js` makes). YouTube: one SAPISIDHASH-authorised InnerTube account call returning the channel id. Hosts, paths and bounds come from the existing allow-lists; no result carries a cookie or token.
+- `keep(provider, credential, account)`: `CredentialStore::save` under `spotify:<accountId>` / `youtube:<sessionId>` (key names unchanged), then the persisted session state (accounts, revisions) through `SessionStateStore`.
+- `export_for_sync(provider)` and `import_from_sync(provider, credential)`: the second runs `verify` and keeps only on success; a rejected session leaves the existing one untouched and the receiver shows "Sign in to <Provider> on this device". The `SignInHost` implementation for Android and the daemon is a thin adapter over these two.
+
+Staged branches (each green in CI and mergeable on its own):
+
+1. Keeper core in the crate: traits wired, `verify` for both providers against recorded fixtures, `keep`, `export_for_sync`/`import_from_sync`, redaction and bounds tests. No platform code.
+2. Headless: encrypted-file `CredentialStore` (kind `encrypted-file`, or the keyring when present), the daemon's `SignInHost` over the keeper, a manage-tier tool that stores a captured login. Daemon test: two in-process daemons sync a fixture session end to end; a rejected session is refused.
+3. Android shell host: `AndroidLoginSurface` (WebView with the navigation allow-list, cookie merge across the agreed origins, jar cleared before and after), Keystore-wrapped `CredentialStore`, the JNI callback `onLoginResult`, and the Android `SignInHost`. CI APK job is the build check; the phone check (including whether Google allows WebView sign-in) is scheduled by the coordinator.
+4. UI: the same Connections rows on Android (sign in, reconnect, "Sign in again" when a sync receive is rejected).
+
+Risks: Google may refuse sign-in in an embedded WebView (best effort, as agreed); providers may rotate or revoke cookies when a session appears on a second device or address, in which case `verify` fails and the receiver asks the owner to sign in there.

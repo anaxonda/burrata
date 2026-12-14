@@ -768,7 +768,7 @@ async fn mock_jellyfin(admin: bool) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
+async fn youtube_travels_like_spotify_and_jellyfin_gets_a_new_device_key() {
     let n = node("Phone", false).await;
     let host = Arc::new(FakeSignIns {
         stored: Mutex::new(Vec::new()),
@@ -781,8 +781,8 @@ async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
     let exported = builtin.export().await;
     assert!(exported.iter().any(|i| i.provider == "spotify"));
     assert!(
-        !exported.iter().any(|i| i.provider == "youtube"),
-        "YouTube is never copied"
+        exported.iter().any(|i| i.provider == "youtube"),
+        "YouTube is offered like any other sign-in"
     );
     assert_eq!(
         builtin
@@ -796,7 +796,11 @@ async fn youtube_is_excluded_and_jellyfin_gets_a_new_device_key() {
                 true
             )
             .await,
-        "sign-in-needed"
+        "copied"
+    );
+    assert_eq!(
+        host.stored.lock().unwrap().last().unwrap().provider,
+        "youtube"
     );
     // Admin: a new key named for this device replaces the copied token.
     let endpoint = mock_jellyfin(true).await;
@@ -1393,13 +1397,13 @@ async fn a_hub_cannot_flip_its_role_opt_itself_in_or_endorse_a_device() {
         .sync()
         .allow_hub("evil3", vec!["slskd".into()])
         .is_err());
-    desktop
+    let granted = desktop
         .sync()
         .allow_hub(&hub_id, vec!["slskd".into(), "youtube".into()])
         .unwrap();
+    assert_eq!(granted["providers"], json!(["slskd", "youtube"]));
     desktop.sync().reseal(true).await.unwrap();
     assert!(sealed_for(&desktop, "slskd", &hub_id));
-    assert!(!sealed_for(&desktop, "youtube", &hub_id));
 }
 
 /// R3-2: a bare tombstone, or a removal certificate from a hub or a stranger,
@@ -2200,4 +2204,28 @@ async fn a_first_sync_that_outlasts_the_wait_continues_in_the_background() {
         "the first sync finished in the background after {:?}",
         started.elapsed()
     );
+}
+
+/// The owner's device name replaces the host default for peers and the party,
+/// and an empty name restores the default.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_device_name_can_be_chosen_and_reset() {
+    let n = node("Solo", false).await;
+    let svc = DeviceSyncService::new(
+        n.store(),
+        Arc::new(StoredPeerDirectory::new(n.dir.path(), n.keyring.clone())),
+        Arc::new(burrata_daemon::sync_peers::CredentialSecrets(
+            n.keyring.clone(),
+        )),
+        Arc::new(burrata_service::device_sync::connections::NoConnections),
+        "host-default",
+        false,
+    );
+    assert_eq!(svc.device_name(), "host-default");
+    let view = svc.set_device_name("  Lena's laptop ").unwrap();
+    assert_eq!(view["name"], "Lena's laptop");
+    assert_eq!(view["custom"], true);
+    assert_eq!(svc.device_name_view()["default"], "host-default");
+    assert!(svc.set_device_name(&"x".repeat(65)).is_err());
+    assert_eq!(svc.set_device_name("").unwrap()["name"], "host-default");
 }

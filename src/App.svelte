@@ -153,6 +153,7 @@
   import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
+  import GuestPlaylistsPanel from "./GuestPlaylistsPanel.svelte";
   import {
     applyBackupFrontendPreferences,
     type BackupFrontendPreferenceAck,
@@ -440,6 +441,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import ConnectionsSetup from "./ConnectionsSetup.svelte";
   import LocalPlaylistFiles from "./LocalPlaylistFiles.svelte";
   import MusicFolders from "./MusicFolders.svelte";
+  import PlaylistFolderSetting from "./PlaylistFolderSetting.svelte";
   import MetadataReview from "./MetadataReview.svelte";
   import type { ArtistCreditDraft } from "./ArtistCreditEditor.svelte";
 
@@ -956,6 +958,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     soulseekWaitForSource: false, autoPickDownloadSource: false,
     soulseekLosslessUpgrades: false,
     playlistMirroringEnabled: true,
+    playlistFolderId: "",
     compactPlaybackBar: true,
     ytDlpPath: "yt-dlp",
     ffmpegPath: "ffmpeg",
@@ -1158,7 +1161,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
     add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
-    if (webDevice.active && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
+    if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && playingBookmarks.length) {
       const here = playerPosition;
       const previous = [...playingBookmarks].reverse().find(item => item.positionSeconds < here - 2);
@@ -4263,7 +4266,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await navigate("library", false);
   }
   async function syncMirrors() {
-    if (!desktop()) return;
+    if (!desktop() && !untrack(() => settings.playlistFolderId)) return;
     try {
       const result = await call<{ synchronized: number; repairedTrackMetadata?: number; warnings: string[]; mirrorsDirectory?: string; pausedMirrors?: string[]; sources?: {collectionId?: string | null}[] }>("sync_playlists");
       mirrorStatus = result.warnings?.join(" · ") ?? "";
@@ -6220,21 +6223,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (root) saveMissingRootDismissals(localStorage, recordMissingRootDismissal(
       root.root, root, loadMissingRootDismissals(localStorage)));
   });
-  type LeftoverCopies = { count: number; bytes: number };
-  let leftoverCopies = $state<LeftoverCopies | null>(null);
-  let leftoverConfirming = $state(false);
-  function leftoverSize(bytes: number) {
-    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`;
-  }
-  async function removeLeftoverCopies() {
-    if (!leftoverConfirming) { leftoverConfirming = true; return; }
-    leftoverConfirming = false;
-    await run(async () => {
-      const result = await call<{ removedCount: number; freedBytes: number; stagingRemovedCount: number; stagingFreedBytes: number }>("remove_orphaned_retag_temps", {});
-      leftoverCopies = null;
-      setNotice(`Removed ${result.removedCount + result.stagingRemovedCount} leftover temporary files (${leftoverSize(result.freedBytes + result.stagingFreedBytes)}).`);
-    });
-  }
   let relocatePreview = $state<RelocateAssetsPreview | null>(null);
   let relocateUndoSummary = $state<RelocateUndoSummary | null>(null);
   let relocateUndoBanner = $state<RelocateAssetsResult | null>(null);
@@ -9420,7 +9408,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       await call("save_settings",{settings:{...fresh,...changes}});
       if (keys.includes("matchingLevel") || keys.includes("flexibleMatching")) invalidateLegacyArtistAssets();
       if(keys.includes("musicDirectory")) persistedMusicDirectory=changes.musicDirectory as string;
-      if(keys.includes("playlistDirectories")) void syncMirrors();
+      if(keys.includes("playlistDirectories") || keys.includes("playlistFolderId")) void syncMirrors();
       if(keys.includes("playlistMirroringEnabled") && changes.playlistMirroringEnabled !== false) void syncMirrors();
       if (keys.includes("djXmlTargetMusicRoot") || keys.includes("musicDirectory")) void syncMirrors();
       setNotice(message);
@@ -9554,12 +9542,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               }
               if (remembered !== dismissals) saveMissingRootDismissals(localStorage, remembered);
             }
-          })
-          .catch(() => {});
-        if (supports("preview_orphaned_retag_temps")) void call<{ removableCount: number; removableBytes: number; staging: { removableCount: number; removableBytes: number } }>("preview_orphaned_retag_temps")
-          .then(report => {
-            const count = (report?.removableCount ?? 0) + (report?.staging?.removableCount ?? 0);
-            if (!disposed && report && count > 0) leftoverCopies = { count, bytes: report.removableBytes + report.staging.removableBytes };
           })
           .catch(() => {});
         void call<RelocateUndoSummary | null>("get_relocate_assets_undo")
@@ -10891,7 +10873,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {/if}
 {#snippet notifications(fullscreen: boolean)}
   {@const floatingNotice = notice && !queueUndoInPanel}
-  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner || leftoverCopies}
+  {#if error || playbackQueueSaveError || floatingNotice || deletedPlaylist || showPlaybackError || missingLibraryRoot || relocateUndoBanner}
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
@@ -10957,13 +10939,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onDontRemind={() => dismissMissingLibraryRoot(true)}
         />
       {/if}
-      {#if leftoverCopies}
-        <div class="banner notice leftover-copies-banner" role="status">
-          <span>{leftoverConfirming ? `Delete ${leftoverCopies.count} leftover temporary files (${leftoverSize(leftoverCopies.bytes)})? Library files are not touched.` : `${leftoverCopies.count} leftover temporary files from tag edits and downloads take ${leftoverSize(leftoverCopies.bytes)}.`}</span>
-          <button type="button" disabled={busy > 0} onclick={() => void removeLeftoverCopies()}>{leftoverConfirming ? "Confirm removal" : `Remove ${leftoverCopies.count} leftover temporary files (${leftoverSize(leftoverCopies.bytes)})`}</button>
-          <button type="button" class="notification-close" aria-label="Dismiss leftover files notice" onclick={() => { leftoverCopies = null; leftoverConfirming = false; }}>Dismiss</button>
-        </div>
-      {/if}
       {#if relocateUndoBanner}
         <div class="banner notice relocate-undo-banner" role="status">
           <span>
@@ -11009,7 +10984,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
-        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} />{/if}
+        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused} />{/if}
         {@render collectionTopPlay()}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
@@ -11320,6 +11295,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <section class="settings-group" aria-labelledby="playlist-files-settings-title">
           <h2 id="playlist-files-settings-title">Playlist files</h2>
           <SettingRow label="Keep playlist files (M3U) in sync" hint="Written to Music/Playlists." infoLabel="About playlist files" info="Automatically read and update playlists, Liked Songs, and listening history as M3U8 files in your Music/Playlists folder. Off leaves existing files in place. Manual playlist import and export remain available."><input type="checkbox" class="setting-switch" id="playlist-mirroring-setting" disabled={Boolean(busy)} checked={settings.playlistMirroringEnabled !== false} onchange={(event) => { settings.playlistMirroringEnabled = event.currentTarget.checked; void saveSettingsFields(["playlistMirroringEnabled"], "Playlist mirroring preference saved."); }} /></SettingRow>
+          <PlaylistFolderSetting {call} folderId={settings.playlistFolderId ?? ""} onChange={(id) => { settings.playlistFolderId = id; void saveSettingsFields(["playlistFolderId"], id ? "Playlist folder saved." : "Playlist files are no longer copied."); }} />
           <SettingRow label="Playlists to sync" hint="Per-playlist options for saved files." indent wrap={false}><button onclick={() => playlistMirrorSettingsTarget = { collectionId: null }}>Choose playlists to sync…</button></SettingRow>
           {#if mirrorStatus.includes("DJ XML")}<p role="status">{mirrorStatus}</p>{/if}
           <PlaylistSettings part="exports" preferences={playlistPreferences} collections={visibleCollections} {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onYtdlpSearchDefaultChange={(enabled)=>includeYtdlpSearchDefault=enabled} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} />
@@ -12459,7 +12435,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   <PhoneTabs tabs={phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
-    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
+    onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections"} onMode={mode => sharing = mode} onOpen={openShareSettings} />{/if}
       {#snippet playingHeart()}
@@ -12631,6 +12607,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onClose={() => { if (busy === 0) relocatePreview = null; }}
   />
 {/if}
+
+{#if webDevice.active?.guest && webDevice.allowed.browserPlaylists}<GuestPlaylistsPanel />{/if}
 
 {#if localAlbumLoudnessReview}
   <LazyView loader={loadLocalAlbumLoudnessReview} label="album loudness review" componentProps={{

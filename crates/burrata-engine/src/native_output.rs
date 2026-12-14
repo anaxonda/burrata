@@ -2821,6 +2821,11 @@ impl QueuedSamples {
             self.normalization_ramp_total = frames;
             self.normalization_ramp_remaining = frames;
         }
+        // Tell the PCM tap what gain this sample carries so a passive loudness
+        // meter can undo it; a ramp in progress marks the batch untrustworthy.
+        self.tap_writer.set_applied_gain(
+            (self.normalization_ramp_remaining == 0).then_some(self.normalization_current_gain),
+        );
         if self.normalization_ramp_remaining > 0 {
             let target = f32::from_bits(self.normalization_seen_target).clamp(0.0, 2.0);
             let progressed = self
@@ -5351,6 +5356,7 @@ mod tests {
             measurement_source: Some(MeasurementProvenance::FfmpegAnalysis),
             reason: None,
             source_resource_key: Some("mono-resource".into()),
+            stream: None,
         };
         let stereo = LoudnessStatus {
             applied_gain_db: -4.33,
@@ -5377,6 +5383,7 @@ mod tests {
             measurement_source: Some(MeasurementProvenance::FfmpegAnalysis),
             reason: None,
             source_resource_key: Some("queued-mono-resource".into()),
+            stream: None,
         };
         let old_plan = crate::loudness_manager::NativeNormalizationGainPlan::mono(
             source.clone(),
@@ -5476,6 +5483,7 @@ mod tests {
             measurement_source: Some(MeasurementProvenance::FfmpegAnalysis),
             reason: None,
             source_resource_key: Some("reconnect-resource".into()),
+            stream: None,
         };
         let plan = crate::loudness_manager::NativeNormalizationGainPlan::fixed(status);
         let mut reconnect = Reconnect {

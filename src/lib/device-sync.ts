@@ -17,6 +17,12 @@ export type SyncPeerRow = {
   syncing?: { received: number; sent: number; rounds: number } | null;
   conflictsResolved?: number;
   lastError?: string | null;
+  /** When this link last moved changes (the last time the other device was seen). */
+  lastAttemptAt?: string | null;
+  /** Why the link is not moving right now, in plain words. */
+  blockedReason?: string | null;
+  /** The one-tap fix: "turnOnSharing" makes this computer visible on the network. */
+  blockedFix?: "turnOnSharing" | string | null;
 };
 
 export type SyncCandidate = { peer: string; name: string; reachable: boolean; hub: boolean };
@@ -46,6 +52,8 @@ export type DeviceSyncStatus = {
   fingerprint?: string;
   unappliedRecords?: number;
   trash?: TrashItem[];
+  /** Notes changed on two devices at once: both texts were kept; newest first. */
+  conflictLog?: { total: number; items: { at: string; kind: string; label: string; otherDevice: string; keptBoth: boolean }[] };
   connections?: { provider: string; outcome: string }[];
 };
 

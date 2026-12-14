@@ -69,7 +69,8 @@
   {/if}
   {#if onLocate}<button type="button" onclick={() => action(onLocate!)}><MenuIcon name="search"/><span>Locate file…</span></button>{/if}
   {#if onDownload}<button onclick={() => action(onDownload!)}><MenuIcon name="download"/><span>{track.localAvailability === "missing" ? "Re-download…" : "Download options…"}</span></button>{/if}
-  {#if webDevice.active && !queueOnly && !group && !inAndroidApp()}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
+  {#if webDevice.active && webDevice.allowed.saveToDevice && !queueOnly && !group && !inAndroidApp()}<button onclick={() => action(() => void webDevice.downloadTrack(track.id))}><MenuIcon name="download"/><span>Download to this device</span></button>{/if}
+  {#if webDevice.active?.guest && webDevice.allowed.browserPlaylists && !queueOnly}<button type="button" data-testid="guest-playlist-menu" onclick={() => action(() => window.dispatchEvent(new CustomEvent("burrata:guest-playlists", { detail: { trackId: track.id } })))}><MenuIcon name="plus"/><span>Add to my playlist (this browser)…</span></button>{/if}
   {#if onDetails}<button onclick={() => action(onDetails!)}><MenuIcon name="info"/><span>Track information</span></button>{/if}
   {#if bookmarksContext && bookmarkCount}<button onclick={() => action(() => bookmarksContext.open(track))}><MenuIcon name="bookmark"/><span>Bookmarks ({bookmarkCount})</span></button>{/if}
   {#if description}<button type="button" onclick={() => showDescription = true}><MenuIcon name="info"/><span>Video description</span></button>{/if}

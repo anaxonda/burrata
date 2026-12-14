@@ -294,17 +294,38 @@ async fn gated_call(
     }
     let spec = catalog::registry().lookup(&call.name);
     let mut preview_needed = false;
+    // A guest with permission switches is held to exactly those (deny by default); an older
+    // guest keeps the read-only guest rule.
+    let guest_perms = (device.is_guest() && !device.is_party_guest())
+        .then(|| state.devices.guest_permissions(&device.id))
+        .flatten();
     if let Some(spec) = spec {
-        let verdict = match state.policy.check_device(device, spec) {
-            // An owner's own browser session (cookie) on a daemon that allows remote management takes the same
-            // two-step as an admin token: preview, then confirm. Bearer tokens and guests keep the plain refusal.
-            Err(error)
-                if error.code == ErrorCode::TokenScopeDenied
-                    && owner_two_step(local, device, spec) =>
-            {
-                Verdict::NeedsConfirmation
+        let verdict = match &guest_perms {
+            Some(perms) => {
+                crate::guest_access::gate(perms, spec, &call.arguments)?;
+                // A guest never deletes: nothing that needs a confirmation is reachable.
+                match state.policy.check(Tier::Control, spec)? {
+                    Verdict::Allow => Verdict::Allow,
+                    _ => {
+                        return Err(CommandError::new(
+                            ErrorCode::TokenScopeDenied,
+                            format!("guests cannot call {}", spec.name),
+                        ))
+                    }
+                }
             }
-            other => other?,
+            None => match state.policy.check_device(device, spec) {
+                // An owner's own browser session (cookie) on a daemon that allows remote management takes the
+                // same two-step as an admin token: preview, then confirm. Bearer tokens and guests keep the
+                // plain refusal.
+                Err(error)
+                    if error.code == ErrorCode::TokenScopeDenied
+                        && owner_two_step(local, device, spec) =>
+                {
+                    Verdict::NeedsConfirmation
+                }
+                other => other?,
+            },
         };
         // A party guest sees the host's library only when the host shares it.
         if device.is_party_guest() && crate::party::is_library_read_tool(&spec.name) {
@@ -322,6 +343,7 @@ async fn gated_call(
         }
         // Suggestions can use signed-in providers. Guests may search only the public catalog.
         if device.is_guest()
+            && guest_perms.is_none()
             && spec.name == "catalog_artist_suggestions"
             && call.arguments["provider"] != "musicbrainz"
         {
@@ -350,7 +372,12 @@ async fn gated_call(
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
         arguments: call.arguments.clone(),
-        principal: principal_for(device, &call.name),
+        principal: match (&guest_perms, spec) {
+            (Some(_), Some(spec)) if crate::guest_access::needs_full_principal(spec) => {
+                Principal::Full
+            }
+            _ => principal_for(device, &call.name),
+        },
         dry_run,
         // Replay caches are keyed per principal class, so scope the key to
         // the device: one device's key never replays another's result.
@@ -410,6 +437,17 @@ async fn gated_call(
         .await?;
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, &mut result);
+    }
+    if let Some(perms) = &guest_perms {
+        if call.name == "create_playlist" && !dry_run {
+            if let Some(id) = result.get("playlistId").and_then(Value::as_str) {
+                // The guest keeps access to the playlist it saved, nothing more.
+                let _ = state
+                    .devices
+                    .set_guest_permissions(&device.id, perms.with_own_playlist(id));
+            }
+        }
+        crate::guest_access::filter_result(perms, &call.name, &mut result);
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {
         if let Some(rows) = result.as_array_mut() {

@@ -245,13 +245,13 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "get_device_name",
     "browse_jellyfin",
     "get_jellyfin_status",
     "get_jellyfin_track_artwork",
     "get_subsonic_status",
     "get_subsonic_track_artwork",
     "browse_subsonic",
-    "preview_orphaned_retag_temps",
     "get_server_link_status",
     "preview_import_tracks",
     "load_browser_import",
@@ -616,6 +616,9 @@ mod tests {
         for name in [
             "set_device_sync_access",
             "update_paired_device",
+            "get_guest_access",
+            "set_guest_access",
+            "give_guest_lasting_access",
             "revoke_paired_device",
             "create_backup",
         ] {
@@ -915,6 +918,7 @@ mod tests {
         "count_assets",
         "discover_music",
         "get_app_status",
+        "get_my_permissions",
         "get_artist_artwork",
         "get_artist_collaborations",
         "get_artist_discography",

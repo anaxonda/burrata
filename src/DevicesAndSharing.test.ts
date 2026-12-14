@@ -67,15 +67,15 @@ describe("Devices and Sharing", () => {
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
   });
 
-  it("lists paired and synced devices in one list with a status line each", async () => {
+  it("lists paired and synced devices with a status line each (syncing ones first, in their group)", async () => {
     standard();
     const target = render();
     await settle();
     const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
     expect(rows).toEqual([
       ["Phone", "Syncing · Can control this"],
-      ["Tablet", "Paired"],
       ["Studio server", "Remote · Syncing"],
+      ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],
     ]);
   });
@@ -96,6 +96,28 @@ describe("Devices and Sharing", () => {
     click(menuItem(rowOf(target, "Phone"), "Sync library").querySelector("input"));
     await settle();
     expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "1", allowed: false });
+  });
+
+  it("renames THIS device inline through set_device_name", async () => {
+    let name = "studio-pc";
+    standard({
+      get_device_name: () => ({ name, default: "studio-pc", custom: name !== "studio-pc" }),
+      set_device_name: (args) => { name = String(args?.name); return {}; },
+    });
+    const target = render();
+    await settle();
+    expect(text(target.querySelector("[data-testid=own-device-name]"))).toBe("studio-pc");
+    click(target.querySelector("[data-testid=own-name-edit]"));
+    await tick();
+    const input = target.querySelector("[data-testid=own-name-input]") as HTMLInputElement;
+    expect(input.placeholder).toBe("studio-pc");
+    input.value = "Lena's laptop";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    (input.closest("form") as HTMLFormElement).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(calls).toContainEqual({ command: "set_device_name", args: { name: "Lena's laptop" } });
+    expect(text(target.querySelector("[data-testid=own-device-name]"))).toBe("Lena's laptop");
+    expect(target.querySelector("[data-testid=own-name-input]")).toBeNull();
   });
 
   it("renames a device through the shared tool", async () => {
@@ -151,7 +173,7 @@ describe("Devices and Sharing", () => {
     expect(document.querySelector("input[inputmode=numeric]")).not.toBeNull();
   });
 
-  it("a device that joins gets one short question with sync and control on, then applies the answers", async () => {
+  it("a device that joins gets one short question with sync off (opt-in) and control on, then applies the answers", async () => {
     let clients: unknown[] = [];
     standard({
       get_network_share: () => ({ ...base, clients }),
@@ -167,11 +189,12 @@ describe("Devices and Sharing", () => {
     const question = document.querySelector("[data-testid=device-added]")!;
     expect(question).not.toBeNull();
     const [sync, control] = [...question.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
-    expect([sync.checked, control.checked]).toEqual([true, true]);
+    expect([sync.checked, control.checked]).toEqual([false, true]);
     click(question.querySelector("button"));
     await settle();
-    // Control defaults to on: the read-only device is switched to control.
+    // Control defaults to on: the read-only device is switched to control. Sync stays off unless chosen.
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "9", control: true });
+    expect(calls.some((c) => c.command === "set_device_sync_access")).toBe(false);
   });
 
   it("after pairing, Add another device shows a fresh code", async () => {
@@ -237,5 +260,75 @@ describe("Devices and Sharing", () => {
     click([...document.querySelectorAll("button")].find((b) => b.textContent === "Connect")!);
     await settle();
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" });
+  });
+
+  it("a paused sync device explains why and Turn on visibility starts sharing", async () => {
+    let on = false;
+    handlers = {
+      get_network_share: () => (on ? { ...base, clients: [] } : { running: false, enabled: false, acknowledged: true }),
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Android phone", state: on ? "active" : "paused", role: "responder", categories: ["library"], blockedReason: on ? null : "This computer isn't visible on your network, so the other device can't reach it", blockedFix: on ? null : "turnOnSharing", lastAttemptAt: "2026-12-13T09:14:00" }], incoming: [], outgoing: [] }),
+      get_party: () => ({ active: false, settings: {} }),
+      set_network_share: () => { on = true; return { ...base, clients: [] }; },
+    };
+    const target = render();
+    await settle();
+    expect(text(target.querySelector("[data-testid=device-blocked]"))).toContain("isn't visible on your network");
+    expect(text(target.querySelector("[data-testid=device-status]"))).toBe("Remote · Paused");
+    click(target.querySelector("[data-testid=device-fix]"));
+    await settle();
+    expect(calls.find((c) => c.command === "set_network_share")!.args).toMatchObject({ enabled: true });
+    expect(target.querySelector("[data-testid=device-blocked]")).toBeNull();
+  });
+
+  it("devices that sync together are one group, apart from devices that are only paired", async () => {
+    standard({
+      get_device_sync_status: () => ({ peers: [
+        { peerId: "p1", name: "Studio server", state: "active", categories: ["library"], hub: true, lastSyncAt: "2026-12-13T09:14:00" },
+        { peerId: "p2", name: "Android phone", state: "paused", role: "responder", categories: ["library"], blockedReason: "This computer isn't visible on your network, so the other device can't reach it", blockedFix: "turnOnSharing" },
+      ], incoming: [], outgoing: [] }),
+    });
+    const target = render();
+    await settle();
+    const group = target.querySelector("[data-testid=sync-group]")!;
+    const names = (el: Element) => [...el.querySelectorAll(".devices-name")].map((n) => n.textContent);
+    expect(group.querySelector("h4")!.textContent).toBe("Syncing together");
+    expect(names(group)).toEqual(["Phone", "Studio server", "Android phone"]);
+    expect(group.querySelector("[data-testid=device-hub]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-last-sync]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-blocked]")!.textContent).toContain("isn't visible");
+    const apart = target.querySelector("[data-testid=paired-only]")!;
+    expect(names(apart)).toEqual(["Tablet", "Studio"]);
+    expect(group.contains(apart)).toBe(false);
+  });
+
+  it("shows how many note conflicts were resolved, with details", async () => {
+    standard({
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Studio server", state: "active", categories: ["library"], lastSyncAt: "2026-12-13T09:14:00" }], incoming: [], outgoing: [],
+        conflictLog: { total: 2, items: [{ at: "2026-12-13T09:20:00Z", kind: "note", label: "Fedorova", otherDevice: "Android phone", keptBoth: true }] } }),
+    });
+    const target = render();
+    await settle();
+    const box = target.querySelector("[data-testid=sync-conflicts]")!;
+    expect(box.querySelector("summary")!.textContent).toBe("2 conflicts resolved");
+    expect(box.textContent).toContain("kept the text from Android phone as a second note");
+  });
+
+  it("turning sync on moves a device into the group and off moves it out", async () => {
+    let tabletSync = false;
+    standard({
+      get_network_share: () => ({ ...base, clients: [phone, { ...tablet, tier: "control", syncAllowed: tabletSync }] }),
+      set_device_sync_access: (args) => { tabletSync = Boolean(args?.allowed); return {}; },
+    });
+    const target = render();
+    await settle();
+    const inGroupNames = () => [...target.querySelectorAll("[data-testid=sync-group] .devices-name")].map((n) => n.textContent);
+    expect(inGroupNames()).not.toContain("Tablet");
+    click(rowOf(target, "Tablet").querySelector("[aria-haspopup=true]"));
+    await settle();
+    click(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input"));
+    await settle();
+    await new Promise((r) => setTimeout(r, 3100));
+    await settle();
+    expect(inGroupNames()).toContain("Tablet");
   });
 });

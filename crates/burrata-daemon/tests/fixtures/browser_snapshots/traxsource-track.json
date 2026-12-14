@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "provider": "traxsource",
+  "kind": "chart",
+  "title": "Long Road",
+  "sourceUrl": "https://www.traxsource.com/track/123/long-road",
+  "capturedAt": "2026-12-13T12:00:00Z",
+  "complete": false,
+  "expectedTotal": 1,
+  "warnings": [
+    "Captured 1 of 1 entries; import may be incomplete."
+  ],
+  "entries": [
+    {
+      "providerId": "123",
+      "sourceUrl": "https://www.traxsource.com/track/123/long-road",
+      "artist": "Elena",
+      "title": "Long Road",
+      "position": 1,
+      "rank": null,
+      "version": "Extended Mix",
+      "durationSeconds": 372,
+      "bpm": null,
+      "key": null,
+      "album": null,
+      "label": null,
+      "genre": null,
+      "releaseDate": null,
+      "artworkUrl": null,
+      "isrc": null,
+      "catalogNumber": null,
+      "metadata": {
+        "artistUrls": [],
+        "remixers": []
+      },
+      "artistCredits": [
+        {
+          "name": "Elena",
+          "role": "artist",
+          "providerId": null,
+          "joinPhrase": "",
+          "provenance": "traxsourceRenderedArtistLink"
+        }
+      ]
+    }
+  ]
+}
