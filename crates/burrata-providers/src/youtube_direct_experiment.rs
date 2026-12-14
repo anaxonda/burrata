@@ -1178,7 +1178,8 @@ mod tests {
     fn explicit_adapter_carries_the_player_response_loudness_hint() {
         let now = 1_000_000.;
         let mut response = body();
-        response["playerConfig"] = json!({"audioConfig":{"loudnessDb":4.5,"perceptualLoudnessDb":-9.5}});
+        response["playerConfig"] =
+            json!({"audioConfig":{"loudnessDb":4.5,"perceptualLoudnessDb":-9.5}});
         let direct = select_audio(&response, &request(), now)
             .unwrap()
             .into_explicit_audio();
@@ -1186,7 +1187,11 @@ mod tests {
         assert_eq!(metadata["loudnessDb"], 4.5);
         assert_eq!(metadata["perceptualLoudnessDb"], -9.5);
         // A response without the field, or with nonsense, carries no hint.
-        for audio_config in [json!({}), json!({"loudnessDb":"loud"}), json!({"loudnessDb":900.0})] {
+        for audio_config in [
+            json!({}),
+            json!({"loudnessDb":"loud"}),
+            json!({"loudnessDb":900.0}),
+        ] {
             let mut response = body();
             response["playerConfig"] = json!({"audioConfig": audio_config});
             let metadata = select_audio(&response, &request(), now)
