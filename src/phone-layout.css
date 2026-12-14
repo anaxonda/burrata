@@ -128,7 +128,7 @@
 .app-shell.phone .section-switcher::-webkit-scrollbar { display: none; }
 .app-shell.phone .library-view-tabs > *,
 .app-shell.phone nav.tabs > *,
-.app-shell.phone .section-switcher > * { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; min-height: 44px; border-radius: 22px; padding-inline: 16px; }
+.app-shell.phone .section-switcher > * { flex: 0 0 auto; scroll-snap-align: start; white-space: nowrap; min-height: 44px; border-radius: var(--button-radius); padding-inline: 16px; }
 
 /* ---- Card grids (library albums/artists/playlists, discographies, album search) -----------------------------
    2 columns on a phone, 3 from 560px (landscape), 4 from 840px. Explicit counts, never a minmax(190px) track that
@@ -387,16 +387,16 @@
 /* One row: the field, a search icon and a Filters icon with its count badge. */
 .app-shell.phone .search-content > .search-form { flex-wrap: nowrap; }
 .app-shell.phone .search-content > .search-form .search-input-wrap { order: 1; flex: 1 1 0; min-width: 0; }
-.app-shell.phone .search-content > .search-form > button.icon-submit { order: 2; flex: none; width: 44px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+.app-shell.phone .search-content > .search-form > button.icon-submit { order: 2; flex: none; width: 44px; padding: 0; border-radius: var(--button-radius); display: grid; place-items: center; }
 .app-shell.phone .search-content > .search-form > .phone-cancel { order: 2; flex: none; }
 .app-shell.phone .search-content > .search-form > .phone-filters-open { order: 3; flex: none; position: relative; width: 44px; padding: 0; justify-content: center; background: transparent; border: 0; }
 .app-shell.phone .phone-filters-open .phone-filters-badge { position: absolute; top: 2px; right: 0; min-width: 18px; height: 18px; font-size: 11px; }
 .app-shell.phone .search-panel .source-count { color: var(--muted); }
 .app-shell.phone .catalog-coverage { margin: 0 12px; }
-.app-shell.phone .catalog-coverage > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; font-size: 13px; color: var(--muted); }
+.app-shell.phone .catalog-coverage > summary { display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--button-radius); font-size: 13px; color: var(--muted); }
 .app-shell.phone .search-content > .search-form input { width: 100%; min-height: 44px; padding-inline: 6px; box-sizing: border-box; font-size: 16px; }
 .app-shell.phone .search-content > .search-form > button { min-height: 44px; min-width: 44px; padding: 0 6px; }
-.app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; border-radius: 24px; }
+.app-shell.phone .phone-filters-open { display: inline-flex; align-items: center; gap: 6px; border-radius: var(--button-radius); }
 .app-shell.phone .phone-filters-badge {
   display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
   border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700;
@@ -405,7 +405,7 @@
 .app-shell.phone .phone-recent-searches-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
 .app-shell.phone .phone-recent-searches h3 { margin: 0; font-size: 13px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; color: var(--muted); }
 .app-shell.phone .phone-recent-searches ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.app-shell.phone .phone-recent-chip { min-height: 44px; max-width: 100%; padding: 0 16px; border-radius: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-shell.phone .phone-recent-chip { min-height: 44px; max-width: 100%; padding: 0 16px; border-radius: var(--button-radius); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .search-toolbar.phone-sheet-open .scope-controls,
 .app-shell.phone .search-toolbar.phone-sheet-open .primary-controls-toolbar,
 .app-shell.phone .search-toolbar.phone-sheet-open .track-toolbar,
@@ -449,7 +449,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-swipe-hint button { min-height: 44px; padding: 0 14px; }
 /* Before the first search the page is just the box and the recent searches. */
 .app-shell.phone .search-panel.phone-idle .source-results { display: none; }
-.app-shell.phone .phone-see-all { width: 100%; min-height: 48px; margin: 4px 0 8px; border-radius: 24px; }
+.app-shell.phone .phone-see-all { width: 100%; min-height: 48px; margin: 4px 0 8px; border-radius: var(--button-radius); }
 
 /* ---- Artist and album pages: header image and one compact action row (scrolls with the header) ---- */
 .app-shell.phone .artist-banner.album-hero,
@@ -575,7 +575,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone > .phone-offer, .app-shell.phone > .phone-notice {
   position: fixed; right: 10px; bottom: calc(var(--phone-tabs-height) + var(--player-height) + 6px); z-index: 58;
 }
-.app-shell.phone > .phone-notice { min-height: 44px; border-radius: 24px; background: var(--raised); }
+.app-shell.phone > .phone-notice { min-height: 44px; border-radius: var(--button-radius); background: var(--raised); }
 .app-shell.phone:has(.phone-notice) > .phone-offer { margin-bottom: 44px; }
 .app-shell.phone.phone-np.np-expanded > .phone-offer { display: none; }
 .app-shell.phone.phone-np > .phone-offer { z-index: 60; top: calc(4px + env(safe-area-inset-top, 0px)); bottom: auto; }
@@ -654,7 +654,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .track-list-viewport li .row-actions button { font-size: 20px; border: 2px solid transparent; background-clip: padding-box; padding-inline: 0; }
 .app-shell.phone .entity-card :is(button.primary, button.secondary),
 .app-shell.phone .entity-card .release-menu summary {
-  min-height: 44px; box-sizing: border-box; border: 6px solid transparent; background-clip: padding-box; border-radius: 16px; font-size: 14px; padding-block: 0;
+  min-height: 44px; box-sizing: border-box; border: 6px solid transparent; background-clip: padding-box; border-radius: var(--button-radius); font-size: 14px; padding-block: 0;
 }
 .app-shell.phone .entity-card .release-menu summary { min-width: 44px; padding-inline: 0; }
 .app-shell.phone > main > header .navigation-controls button,
@@ -782,7 +782,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .album-detail .phone-list-tools { padding-inline: 4px; }
 .app-shell.phone :is(.library-browser) .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
-.app-shell.phone .library-browser .phone-list-tools button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; border: 0; border-radius: 50%; }
+.app-shell.phone .library-browser .phone-list-tools button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--button-radius); }
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
 .app-shell.phone .phone-recent-empty { margin: 0; padding: 16px 12px; color: var(--muted); font-size: 14px; }
@@ -894,7 +894,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter-close,
-.app-shell.phone .library-browser .phone-list-tools .list-filter-toggle { width: 44px; border-radius: 50%; }
+.app-shell.phone .library-browser .phone-list-tools .list-filter-toggle { width: 44px; border-radius: var(--button-radius); }
 .app-shell.phone .table-tools.phone-sheet-open .hide-duplicates { justify-content: flex-start; gap: 12px; font-size: 14px; }
 
 /* Settings → Tab bar opens as its own page: nothing else of Settings shows while it is open. */
@@ -1003,7 +1003,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np > footer.player .player-scrubber > .time:last-child { grid-column: 2; justify-self: end; text-align: right; }
 }
 
-.app-shell.phone > main > header button.header-collection-play { min-width: 44px; min-height: 44px; }
 
 /* Phone multi-select (TrackList): the bar sits at the bottom of the scrolling list; selected rows are tinted. */
 .phone-selection-bar { position: sticky; bottom: 0; z-index: 20; display: grid; grid-template-columns: 44px 1fr; align-items: center; gap: 2px 8px; padding: 4px 10px 6px; background: var(--surface-raised, var(--surface)); border-top: 1px solid var(--line, #383d43); box-shadow: 0 -4px 14px rgba(0,0,0,.35); }
@@ -1017,3 +1016,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* The "200 of 1170 albums · 193 cards" status line repeats the item count above it and costs a row (a third of the landscape screen). */
 .app-shell.phone .library-browser > small { display: none; }
+
+/* Buttons: the phone layout changes only the height (and the hit area), never shape or style. */
+.app-shell.phone { --btn-height: 40px; }

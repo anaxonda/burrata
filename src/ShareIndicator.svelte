@@ -68,17 +68,28 @@
     if (!footer) return;
     const place = () => {
       const art = footer.querySelector<HTMLElement>(".now-playing-open .mini-art");
-      if (!art || art.offsetParent === null) {
-        for (const key of ["left", "top", "right", "transform"]) node.style.removeProperty(key);
+      const bar = footer.getBoundingClientRect();
+      if (art && art.offsetParent !== null) {
+        const cover = art.getBoundingClientRect();
+        node.style.left = `${Math.round(cover.right - bar.left + 6)}px`;
+        node.style.top = `${Math.round(cover.top - bar.top + cover.height / 2)}px`;
+        node.style.transform = "translateY(-50%)";
+        footer.style.setProperty("--share-w", `${node.offsetWidth + 6}px`);
+      } else {
+        // Now Playing: no cover in the bar. Sit in the controls row, on the corner of the output button,
+        // never over the lyrics, queue or track info above it.
         footer.style.removeProperty("--share-w");
-        return;
+        const anchor = footer.querySelector<HTMLElement>(".device-chip, .player-transport");
+        if (!anchor || anchor.offsetParent === null) {
+          for (const key of ["left", "top", "right", "transform"]) node.style.removeProperty(key);
+          return;
+        }
+        const box = anchor.getBoundingClientRect();
+        node.style.left = `${Math.round(box.left - bar.left + 2)}px`;
+        node.style.top = `${Math.round(box.top - bar.top + 2)}px`;
+        node.style.transform = "none";
       }
-      const bar = footer.getBoundingClientRect(), cover = art.getBoundingClientRect();
-      node.style.left = `${Math.round(cover.right - bar.left + 6)}px`;
-      node.style.top = `${Math.round(cover.top - bar.top + cover.height / 2)}px`;
       node.style.right = "auto";
-      node.style.transform = "translateY(-50%)";
-      footer.style.setProperty("--share-w", `${node.offsetWidth + 6}px`);
     };
     const resize = new ResizeObserver(place);
     resize.observe(footer); resize.observe(node);
@@ -106,7 +117,8 @@
   /* On desktop the icon sits outside the footer grid, at the bar's far left, in every state (faint when off). */
   :global(.app-shell:not(.phone) footer.player) { position: relative; }
   :global(footer.player.has-share-indicator .now-playing-open > .player-track-copy) { margin-left: var(--share-w, 0px); }
-  :global(.app-shell:not(.phone) footer.player > .share-indicator-button) { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 3; }
+  /* In every layout the icon is out of the bar's grid flow (never its own row) and as wide as its content. */
+  :global(footer.player > .share-indicator-button) { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 3; width: auto; max-width: max-content; justify-self: start; }
   .share-indicator-button { --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
   .share-indicator-button[data-state="off"] { --share-colour: var(--muted, #8a8a8a); border-color: transparent; opacity: 0.7; }
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
