@@ -989,7 +989,7 @@ data commands (read-only):
   servers [status|list [library|downloads|device]] | servers link <library|downloads|device> <link-or-number> | --tailnet <name> [--name N] [--fingerprint SHA256:..] | servers unlink <library|downloads> | servers unlink device <peer> | servers access <peer>   (device: sync with a server; this device only dials out)
   sync status | sync pair <address> [code] [--fingerprint SHA256:..] | sync start <device> [--categories library,history,settings,connections] [--dry-run] | sync accept|decline [device] | sync confirm <device> [code] | sync approve <device-id-or-fingerprint> | sync allow-hub <hub> <provider>... | sync forget-removal <device> | sync now | sync stop <device> | sync remove <device> | sync restore <kind> <key> | sync use-connections <provider>...
   download --on-server [--source S] [--album|--playlist] ID...  use the desktop download link (S: best, slskd, youtube, bandcamp, soundcloud, monochrome)
-  downloads [--on-server]     download jobs or linked operations
+  downloads [--on-server] [--status queued|downloading|completed|failed|cancelled|interrupted|missing] [--source P] [--artist A] [--album A] [--format EXT] [--since RFC3339] [--query TEXT] | downloads clean [--dry-run]   download jobs or linked operations; clean removes the records of failed, cancelled and missing downloads (files are kept)
   soulseek-share [off|library|chosen [TRACK_ID...]|add TRACK_ID...|remove TRACK_ID...] [--dry-run]   what is shared on Soulseek (hard links; default off)
   download-server             the linked download server: name, address, reachable
   download-sources --source S ID   matches the linked server can fetch for a track (S: monochrome, slskd, youtube, soundcloud, bandcamp)
@@ -2956,15 +2956,55 @@ fn parse_command(cmd: &str, rest: &[String], g: &Globals) -> Result<Action, Stri
             true,
             None,
         ),
+        "downloads" if rest.first().map(String::as_str) == Some("retry-import") => {
+            let id = rest
+                .get(1)
+                .filter(|v| !v.starts_with("--"))
+                .ok_or("downloads retry-import needs a job or operation id")?
+                .clone();
+            let opts = parse_opts(&rest[2..], &[], &["--dry-run"])?;
+            let key = if id.len() == 36 && id.matches('-').count() == 4 {
+                "operationId"
+            } else {
+                "jobId"
+            };
+            let mut args = json!({ key: id });
+            if opts.has("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("retry_download_import", args)
+        }
+        "downloads" if rest.first().map(String::as_str) == Some("clean") => {
+            let opts = parse_opts(&rest[1..], &[], &["--dry-run"])?;
+            let mut args = json!({});
+            if opts.has("--dry-run") {
+                args["dryRun"] = json!(true);
+            }
+            mutating("remove_unavailable_downloads", args)
+        }
         "downloads" => {
-            parse_opts(rest, &[], &[])?;
-            query(
-                "download_jobs",
-                page_args(g, DEFAULT_LIMIT, 100),
-                Shape::Jobs,
-                true,
-                None,
-            )
+            let opts = parse_opts(
+                rest,
+                &[
+                    "--status", "--source", "--artist", "--album", "--format", "--since", "--query",
+                ],
+                &[],
+            )?;
+            let mut args = page_args(g, DEFAULT_LIMIT, 100);
+            for (flag, key) in [
+                ("--status", "status"),
+                ("--source", "source"),
+                ("--artist", "artist"),
+                ("--album", "album"),
+                ("--format", "format"),
+                ("--since", "since"),
+                ("--query", "query"),
+            ] {
+                if let Some(value) = opts.val(flag) {
+                    args.insert(key.into(), json!(value));
+                }
+            }
+            query("download_jobs", args, Shape::Jobs, true, None)
         }
         "radio" => parse_radio(rest, g)?,
         "sync" => parse_sync(rest)?,
@@ -3640,10 +3680,6 @@ const PURE_READ_TOOLS: &[&str] = &[
     "inspect_playback_layout",
     "inspect_search_cards",
     "inspect_search_ui",
-    "inspect_spotify_artist_page",
-    "inspect_spotify_profile_page",
-    "inspect_youtube_library_page",
-    "inspect_youtube_playlist_page",
     "library_stats",
     "lidarr_album_status",
     "list_artist_local_assets_page",
@@ -3698,7 +3734,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "preview_artist_links",
     "preview_backup_restore",
     "preview_history_playlist_export",
-    "preview_local_folder_import",
+    "get_folder_index_status",
     "preview_organize_downloads",
     "preview_portable_playlist_export",
     "preview_relocate_assets",
@@ -5437,6 +5473,23 @@ mod tests {
         assert_eq!(p.args["playlistId"], "abc");
         assert_eq!(p.args["snapshotId"], "s1");
         assert_eq!(call_of(&["downloads"]).tool, "download_jobs");
+        assert_eq!(
+            call_of(&["downloads", "--status", "failed"]).args["status"],
+            "failed"
+        );
+        let clean = call_of(&["downloads", "clean", "--dry-run"]);
+        assert_eq!(
+            (clean.tool.as_str(), clean.args["dryRun"].clone()),
+            ("remove_unavailable_downloads", json!(true))
+        );
+        let retry = call_of(&["downloads", "retry-import", "job-9", "--dry-run"]);
+        assert_eq!(
+            (retry.tool.as_str(), retry.args),
+            (
+                "retry_download_import",
+                json!({"jobId":"job-9","dryRun":true})
+            )
+        );
         assert_eq!(call_of(&["track", "t1"]).args, json!({"trackId":"t1"}));
         assert_eq!(call_of(&["radio"]).tool, "list_radio_stations");
         let r = call_of(&["radio", "search", "jazz", "--country", "France"]);

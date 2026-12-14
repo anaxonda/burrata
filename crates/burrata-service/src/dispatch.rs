@@ -587,6 +587,7 @@ mod tests {
                 "set_download_layout",
                 "update_settings",
                 "retry_download",
+                "remove_unavailable_downloads",
                 "delete_note",
                 "update_track_bookmark",
                 "delete_track_bookmark",
@@ -602,6 +603,7 @@ mod tests {
                 "download_album",
                 "download_playlist",
                 "retry_download_operation",
+                "retry_download_import",
                 "add_managed_slskd_share",
                 "remove_managed_slskd_share",
                 "set_soulseek_share",
@@ -650,10 +652,10 @@ mod tests {
                 "set_device_sync_access",
                 "update_paired_device",
                 "set_guest_access",
-                "apply_local_folder_import",
                 "start_device_sync",
                 "remove_unsorted_library_entries",
-                "import_onetagger_discogs"
+                "import_onetagger_discogs",
+                "index_folder"
             ]
         );
         let mock = Mock::default();

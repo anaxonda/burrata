@@ -1634,3 +1634,74 @@ async fn second_file_checkpoint_failure_resumes_one_album_after_three_reopens() 
         1
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_failed_handoff_is_retried_from_the_file_without_a_second_download() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let env = env();
+    let fixed = Arc::new(AtomicBool::new(false));
+    let base = lidarr(vec![("completed", None)]);
+    let failing = lidarr(vec![("failed", Some("no match"))]);
+    let flag = fixed.clone();
+    let responder: Responder = Arc::new(move |seen, index| {
+        let working = flag.load(Ordering::SeqCst);
+        match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET", "/api/v1/album/lookup") => (
+                200,
+                json!([{"id": 0, "title": "Alb", "foreignAlbumId": "rg-1",
+                    "artist": {"artistName": "Art"}}]),
+            ),
+            ("POST", "/api/v1/album") => (201, json!({"id": 9})),
+            ("GET", "/api/v1/rootfolder") => (
+                200,
+                json!([{"path": "/music", "accessible": true, "defaultQualityProfileId": 1,
+                    "defaultMetadataProfileId": 1}]),
+            ),
+            _ if working => base(seen, index),
+            _ => failing(seen, index),
+        }
+    });
+    let (lurl, lseen) = serve(responder).await;
+    let (jurl, jseen) = serve(jellyfin(true)).await;
+    env.configure(Some(&lurl), Some(&jurl), "", "copy").await;
+    let mut event = album_event(&env.dir);
+    event.paths.truncate(1);
+    event.job_ids = vec!["job-1".into()];
+    register(&env, "job-1", "one", &event.paths[0]);
+
+    let connector = env.connector();
+    let first = connector.on_download_finished(event.clone()).await;
+    assert_eq!(first.status, ImportStatus::Failed, "{first:?}");
+    let row = env.store.download_import("job-1").unwrap().unwrap();
+    assert!(row["attempt"].is_string() && row["done"] == false);
+
+    // A preview changes nothing; an unknown download is refused.
+    let jobs = vec!["job-1".to_string()];
+    let preview = connector.plan_retry(&jobs, false).unwrap();
+    assert_eq!(
+        (preview.rerun.clone(), preview.running.len()),
+        (jobs.clone(), 0)
+    );
+    assert!(env.store.download_import("job-1").unwrap().unwrap()["attempt"].is_string());
+    assert!(connector.plan_retry(&["nope".to_string()], false).is_err());
+
+    // Applying forgets the failed attempt; the next handoff scans again from the same file.
+    connector.plan_retry(&jobs, true).unwrap();
+    assert!(env.store.download_import("job-1").unwrap().unwrap()["attempt"].is_null());
+    fixed.store(true, Ordering::SeqCst);
+    let second = connector.on_download_finished(event.clone()).await;
+    let scans = |seen: &Arc<Mutex<Vec<Seen>>>| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.method == "POST" && s.path == "/api/v1/command")
+            .count()
+    };
+    assert_eq!(scans(&lseen), 2, "{second:?}");
+    assert!(
+        !jseen.lock().unwrap().is_empty(),
+        "Jellyfin refreshed after the retried handoff"
+    );
+    assert!(event.paths[0].is_file(), "the file is still the one copy");
+}

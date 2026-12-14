@@ -1,7 +1,7 @@
 // Shared browser case: download on the server through the web UI against a
 // fake slskd (loopback only; never a real Soulseek, Lidarr or Jellyfin).
 // Library connectors are not configured, so a finished download reads
-// "Downloaded" (no import status is ever reported).
+// "Done" (no import status is ever reported).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -44,11 +44,11 @@ export async function serverDownloadCase({ B, check, say, sleep, W, shot, daemon
     await shot("server-download-dialog");
     await B.eval(`[...document.querySelectorAll('dialog.download-sheet footer button')].find(b=>b.textContent.trim()==='Download on the server').click()`);
 
-    // Progress in the download activity panel (the sidebar's Downloads entry; the panel carries the same server list as the downloads view).
+    // Progress in the Downloads list (the sidebar's Downloads entry opens the page; each download is a row with its status).
     await sleep(600);
     await B.eval(`[...document.querySelectorAll('.playlist-card')].find(b=>b.textContent.includes('Downloads')).click()`);
-    await B.waitFor(`!!document.querySelector('.server-download')`, "a server download entry", 15000).catch(async (e) => {
-      await shot("server-download-missing-entry");
+    await B.waitFor(`!!document.querySelector('.download-row')`, "a server download row", 15000).catch(async (e) => {
+      await shot("server-download-missing-row");
       say("page text: " + (await B.eval(`document.body.innerText.slice(0, 600)`)).replace(/\s+/g, " "));
       throw e;
     });
@@ -56,20 +56,20 @@ export async function serverDownloadCase({ B, check, say, sleep, W, shot, daemon
     const end = Date.now() + 60000;
     let phase = "";
     while (Date.now() < end) {
-      phase = await B.eval(`document.querySelector('.server-download')?.dataset.phase||''`);
+      phase = await B.eval(`document.querySelector('.download-row')?.dataset.status||''`);
       if (phase) seen.add(phase);
-      if (phase === "downloaded" || phase === "available" || phase === "failed") break;
+      if (phase === "done" || phase === "failed") break;
       await sleep(300);
     }
     say(`phases seen in the UI: ${[...seen].join(" -> ")}`);
-    if (phase === "failed") say("entry text: " + (await B.eval(`document.querySelector('.server-download')?.innerText||''`)).replace(/\s+/g, " ") + " | notice: " + (await B.eval(`document.querySelector('[role=alert],.notice,.error')?.innerText||''`)));
+    if (phase === "failed") say("entry text: " + (await B.eval(`document.querySelector('.download-row')?.innerText||''`)).replace(/\s+/g, " ") + " | notice: " + (await B.eval(`document.querySelector('[role=alert],.notice,.error')?.innerText||''`)));
     if (phase === "failed") say("failed operations: " + JSON.stringify((await manage("list_download_operations", {})).content?.[0]?.text ?? "").slice(0, 1500));
-    check("server download reaches 'Downloaded' (connectors disabled)", phase === "downloaded", phase);
+    check("server download reaches Done (connectors disabled)", phase === "done", phase);
     check("it showed queued or downloading on the way", seen.has("queued") || seen.has("downloading"), [...seen].join(","));
     check("the file arrived in the server's music folder", fs.readdirSync(musicDir, { recursive: true }).some((f) => /Wanted One/.test(String(f))));
     check("the fake slskd saw one transfer", slskd.state.enqueued === 1, String(slskd.state.enqueued));
     await shot("server-download-done");
-    check("the pill reads Downloaded", await B.eval(`/Downloaded/.test(document.querySelector('.server-download-phase')?.textContent||'')`));
+    check("the row reads Done and names the server", await B.eval(`/Done · On /.test(document.querySelector('.download-row-status')?.textContent||'')`), await B.eval(`document.querySelector('.download-row-status')?.textContent||''`));
   } finally {
     slskd.close();
   }

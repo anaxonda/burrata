@@ -1,6 +1,18 @@
 # Provider sessions in one shared Rust crate
 
-Status: design for review. Nothing here is implemented yet.
+Status (2026-12): implemented. The Node workers (`scripts/provider-session-worker.mjs`,
+`scripts/youtube-session-worker.mjs`), the staged worker snapshot code and the Node-only
+Spotify token refresh are deleted. Every provider operation runs in the shared Rust crate
+(`burrata-provider-session`: `provider_ops.rs` dispatches to `spotify_read.rs`,
+`spotify_catalog.rs`, `spotify_profile.rs` and `youtube_playlists.rs`) behind the same `Http`
+trait, with recorded-answer tests; the desktop, the headless daemon and Android all use it
+(`HttpVerifier`, and `KeeperTransport` for the daemon). The verification playlist is created
+once per account behind a `create_new` marker file and read back. Still to do: the desktop
+moving onto `SessionKeeper` (one credential store, additive keyring migration). The inventory
+and plan below are kept as the design record; "workers" in them means the deleted Node scripts.
+The four `inspect_*` response-shape probes were retired with the workers.
+
+(Original status: design for review.)
 
 Goal: one implementation of the managed provider sessions (Spotify and YouTube Music)
 that the desktop app, the headless daemon and the Android app all use. Today the

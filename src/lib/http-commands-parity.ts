@@ -108,8 +108,6 @@ export const PARITY_EXACT_TOOLS = [
   "retry_autotag",
   "enrich_import_track",
   "set_import_playback_mode",
-  "preview_local_folder_import",
-  "apply_local_folder_import",
   "browse_spotify_track",
   "cached_spotify_artist_ref",
   "catalog_artist_crosswalk",

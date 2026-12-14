@@ -23,10 +23,6 @@ pub(super) const NAMES: &[&str] = &[
     "browse_remote_artist_tracks",
     "browse_youtube_channel_videos",
     "get_remote_album_tracks",
-    "inspect_spotify_profile_page",
-    "inspect_spotify_artist_page",
-    "inspect_youtube_library_page",
-    "inspect_youtube_playlist_page",
     "get_remote_playlist",
     "choose_play_anyway_source",
     "clear_user_chosen_playback_source",
@@ -403,111 +399,6 @@ pub(super) fn call<'a>(
                     .cache_missing_tracks(&page.tracks)
                     .map_err(CommandError::failed)?;
                 serde_json::to_value(page).map_err(|e| CommandError::failed(e.to_string()))?
-            }
-            "inspect_spotify_profile_page" => {
-                let request: burrata_providers::remote_playlists::SpotifyProfileInspectionRequest =
-                    serde_json::from_value(a.clone()).map_err(|_| {
-                        CommandError::invalid_argument(
-                            "Spotify profile inspection request is invalid",
-                        )
-                    })?;
-                request
-                    .normalized_owner_id()
-                    .map_err(CommandError::invalid_argument)?;
-                if request.summary_mode() {
-                    request
-                        .summary_limit()
-                        .map_err(CommandError::invalid_argument)?;
-                } else {
-                    request
-                        .page_bounds()
-                        .map_err(CommandError::invalid_argument)?;
-                }
-                let service = remote_service(ctx)?;
-                let state = ctx
-                    .provider_reads
-                    .clone()
-                    .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
-                let result = state
-                    .run(Some(read_id(&a)?), || async {
-                        service.inspect_spotify_profile_page(&request).await
-                    })
-                    .await
-                    .map_err(CommandError::failed)?;
-                serde_json::to_value(result).map_err(|_| {
-                    CommandError::failed("Spotify profile inspection serialization failed")
-                })?
-            }
-            "inspect_spotify_artist_page" => {
-                let request: burrata_providers::remote_playlists::SpotifyArtistInspectionRequest =
-                    serde_json::from_value(a.clone()).map_err(|_| {
-                        CommandError::invalid_argument(
-                            "Spotify artist inspection request is invalid",
-                        )
-                    })?;
-                request.validate().map_err(CommandError::invalid_argument)?;
-                let service = remote_service(ctx)?;
-                let state = ctx
-                    .provider_reads
-                    .clone()
-                    .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
-                let result = state
-                    .run(Some(read_id(&a)?), || async {
-                        service.inspect_spotify_artist_page(&request).await
-                    })
-                    .await
-                    .map_err(CommandError::failed)?;
-                serde_json::to_value(result).map_err(|_| {
-                    CommandError::failed("Spotify artist inspection serialization failed")
-                })?
-            }
-            "inspect_youtube_library_page" => {
-                if !a.as_object().is_some_and(|object| object.is_empty()) {
-                    return Err(CommandError::invalid_argument(
-                        "YouTube library inspection accepts no arguments",
-                    ));
-                }
-                let service = remote_service(ctx)?;
-                let state = ctx
-                    .provider_reads
-                    .clone()
-                    .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
-                let result = state
-                    .run(Some(read_id(&a)?), || async {
-                        service.inspect_youtube_library_page().await
-                    })
-                    .await
-                    .map_err(CommandError::failed)?;
-                serde_json::to_value(result).map_err(|_| {
-                    CommandError::failed("YouTube library inspection serialization failed")
-                })?
-            }
-            "inspect_youtube_playlist_page" => {
-                let request: burrata_providers::remote_playlists::YouTubePlaylistInspectionRequest =
-                    serde_json::from_value(a.clone()).map_err(|_| {
-                        CommandError::invalid_argument("YouTube inspection request is invalid")
-                    })?;
-                request.validate().map_err(CommandError::invalid_argument)?;
-                let service = remote_service(ctx)?;
-                let state = ctx
-                    .provider_reads
-                    .clone()
-                    .ok_or_else(|| CommandError::failed("Remote read registry is unavailable"))?;
-                // A distinct guard prevents this diagnostic read from sharing cancellation
-                // state with UI navigation or any other provider read.
-                let result = state
-                    .run(Some(read_id(&a)?), || async {
-                        service
-                            .inspect_youtube_playlist_page(
-                                &request.playlist_id,
-                                request.cursor.as_deref(),
-                            )
-                            .await
-                    })
-                    .await
-                    .map_err(CommandError::failed)?;
-                serde_json::to_value(result)
-                    .map_err(|_| CommandError::failed("YouTube inspection serialization failed"))?
             }
             "get_remote_playlist" => {
                 let service = remote_service(ctx)?;

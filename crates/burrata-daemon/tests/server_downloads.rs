@@ -2331,3 +2331,111 @@ async fn retry_with_held_sibling_survives_history_pressure_and_shutdown() {
         .await
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_downloads_list_filters_by_status_and_clears_unavailable_records_without_touching_files(
+) {
+    let h = Harness::start().await;
+    let track = h.save_track(1, "Track One");
+    let present = h.dir.path().join("present.flac");
+    std::fs::write(&present, b"audio").unwrap();
+    let gone = h.dir.path().join("gone.flac");
+    for (id, state, output) in [
+        ("failed", "failed", None),
+        ("cancelled", "cancelled", None),
+        ("present", "completed", Some(present.clone())),
+        ("gone", "completed", Some(gone.clone())),
+        ("running", "downloading", None),
+    ] {
+        let job = serde_json::from_value(json!({
+            "id": id, "state": state, "progress": 10.0, "outputPath": output, "track": track,
+            "createdAt": "2026-12-13T00:00:00Z", "outputProfile": "source",
+            "candidate": burrata_core::models::Candidate::default()
+        }))
+        .unwrap();
+        h.store().save_job(&job).unwrap();
+    }
+    let ids = |value: Value| -> Vec<String> {
+        let mut ids: Vec<String> = value["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|job| job["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    for (status, expected) in [
+        ("failed", vec!["failed"]),
+        ("completed", vec!["present"]),
+        ("missing", vec!["gone"]),
+        ("downloading", vec!["running"]),
+    ] {
+        let page = h
+            .read_only("download_jobs", json!({"status": status}))
+            .await
+            .unwrap();
+        assert_eq!(ids(page.clone()), expected, "{status}");
+        assert_eq!(page["total"], expected.len());
+    }
+    assert_eq!(
+        h.read_only("download_jobs", json!({"status": "bogus"}))
+            .await
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    let all = h.read_only("download_jobs", json!({})).await.unwrap();
+    assert_eq!(all["total"], 5);
+    // The other filters apply to every download before paging; the facets list all choices.
+    let one = h
+        .read_only(
+            "download_jobs",
+            json!({"limit": 1, "artist": track.artist.clone(), "query": "track one", "since": "2026-12-01T00:00:00Z"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (one["total"].clone(), one["items"].as_array().unwrap().len()),
+        (json!(5), 1)
+    );
+    assert_eq!(
+        h.read_only("download_jobs", json!({"since": "2027-01-01T00:00:00Z"}))
+            .await
+            .unwrap()["total"],
+        0
+    );
+    assert_eq!(
+        h.read_only("download_jobs", json!({"artist": "Nobody"}))
+            .await
+            .unwrap()["total"],
+        0
+    );
+    assert_eq!(all["facets"]["artists"], json!([track.artist.clone()]));
+
+    let plan = h
+        .full("remove_unavailable_downloads", json!({"dryRun": true}))
+        .await
+        .unwrap();
+    assert_eq!(plan["planned"]["removed"], 3);
+    assert_eq!(
+        h.store().list_jobs().unwrap().len(),
+        5,
+        "a dry run removes nothing"
+    );
+    let done = h
+        .full("remove_unavailable_downloads", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(done["removed"], 3);
+    let left: Vec<String> = h
+        .store()
+        .list_jobs()
+        .unwrap()
+        .into_iter()
+        .map(|job| job.id)
+        .collect();
+    assert_eq!(left.len(), 2);
+    assert!(left.contains(&"present".to_owned()) && left.contains(&"running".to_owned()));
+    assert!(present.is_file(), "files are never deleted");
+    h.finish().await;
+}

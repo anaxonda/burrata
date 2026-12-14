@@ -353,6 +353,19 @@ impl Store {
             .map_err(err)
     }
 
+    /// Let a finished download whose handoff ended without importing it be handed off again:
+    /// forget the failed attempt so the next handoff starts from the file. Never touches a
+    /// download that was imported (`done`).
+    pub fn reset_download_import(&self, job_id: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "UPDATE download_imports SET attempt=NULL WHERE job_id=?1 AND done=0",
+                params![job_id],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn download_handoff(&self, id: &str) -> Result<String> {
         self.lock_connection()?
             .query_row(

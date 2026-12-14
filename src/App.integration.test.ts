@@ -333,40 +333,6 @@ async function settle() {
     await tick();
   }
 }
-async function openDownloadActivityFromLibrary() {
-  const downloads = [...document.querySelectorAll<HTMLButtonElement>(".built-in-playlists .playlist-card")]
-    .find((button) => button.textContent?.includes("Downloads"));
-  expect(downloads, "Downloads remains available as a library playlist").toBeDefined();
-  downloads!.click();
-  await settle();
-  const activity = document.querySelector<HTMLButtonElement>('[aria-label="Open download activity"]');
-  expect(activity, "The Downloads playlist exposes job activity").not.toBeNull();
-  activity!.click();
-  await settle();
-}
-function observeDownloadActivity(visible: (index: number) => boolean = () => true) {
-  let matches = visible;
-  let notify: IntersectionObserverCallback | undefined;
-  const activityRows = new Set<Element>();
-  const publish = () => notify?.([...activityRows].map((target, index) => ({
-    target, isIntersecting: matches(index),
-  }) as IntersectionObserverEntry), {} as IntersectionObserver);
-  vi.stubGlobal("IntersectionObserver", class {
-    private activity: boolean;
-    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-      this.activity = options?.root instanceof Element && options.root.classList.contains("activity-list");
-      if (this.activity) notify = callback;
-    }
-    observe(node: Element) {
-      if (!this.activity) return;
-      activityRows.add(node);
-      if (activityRows.size === 1) queueMicrotask(publish);
-    }
-    unobserve(node: Element) { if (this.activity) activityRows.delete(node); }
-    disconnect() { if (this.activity) activityRows.clear(); }
-  });
-  return (next: (index: number) => boolean) => { matches = next; publish(); };
-}
 function lastCallOf(command: string) { const calls = mocks.call.mock.calls.filter(([name]) => name === command); return calls[calls.length - 1]; }
 function collectionCard(name = "Saved Collection"): HTMLButtonElement {
   return [...document.querySelectorAll<HTMLButtonElement>(".collection-card, .source-playlists .phone-row-main, .playlist-list .phone-row-main")]
@@ -5960,7 +5926,7 @@ describe("saved recording navigation", () => {
       handler({ event: "automation-ui-navigation", id: 1, payload: { requestId, target } });
       await settle(); await settle();
     };
-    for (const [requestId, view, label] of [["downloads-duration", "downloads", "Download minimum duration"], ["charts-duration", "charts", "Minimum duration"]] as const) {
+    for (const [requestId, view, label] of [["charts-duration", "charts", "Minimum duration"]] as const) {
       await go(requestId, { kind: "view", view });
       const filters = document.querySelector<HTMLButtonElement>(".duration-filter .filter-toggle")!;
       const minimum = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
@@ -5977,318 +5943,6 @@ describe("saved recording navigation", () => {
       expect(minimum.value).toBe("2:00");
       expect(filters.textContent).toContain("1");
     }
-  });
-
-  it("refreshes visible Downloads badges from the current registered file hash", async () => {
-    observeDownloadActivity();
-    const job = { id: "tagging-download", track: savedTrack, candidate: youtubeCandidate(savedTrack),
-      state: "downloading", progress: 37, createdAt: "2026-10-01T12:00:00Z",
-      outputProfile: "source", formatId: null } satisfies DownloadJob;
-    const outputPath = "/music/tagged-download.flac";
-    const asset = { id: "tagging-asset", recordingId: savedTrack.id, path: outputPath, hash: "current-retry",
-      track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete" };
-    const tag = (inputHash: string, status: string) => ({
-      assetId: asset.id, inputHash, status, version: "autotag-v1", candidates: [],
-    });
-    const prior = tag("prior-hash", "applied");
-    let tagging = [prior];
-    let presence = "present";
-    const transferring = { ...job, id: "background-transfer" };
-    downloadJobs = [job, transferring];
-    const original = mocks.call.getMockImplementation()!;
-    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "get_autotag_jobs") return tagging;
-      if (command === "list_asset_presence_for_paths") {
-        return savedAssets.filter(row => (args?.paths as string[]).includes(row.path)).map(row => ({ ...row, presence }));
-      }
-      return original(command, args);
-    });
-    const instance = mount(App, { target: document.body });
-    unmountApp = () => { void unmount(instance); };
-    await settle();
-    await openDownloadActivityFromLibrary();
-    const activity = () => document.querySelector("[aria-label='Download activity']")?.textContent ?? "";
-    expect(activity()).toContain("Saved Recording");
-    expect(activity()).not.toContain("Tagged");
-
-    const published = { ...job, state: "completed", progress: 100, outputPath };
-    savedAssets = [asset];
-    downloadJobs = [published, transferring];
-    eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload: published });
-    await settle();
-    expect(mocks.call).toHaveBeenCalledWith("list_asset_presence_for_paths", { paths: [outputPath] });
-    expect(activity()).not.toContain("Tagged");
-
-    const emitTag = async (hash: string, status: string) => {
-      savedAssets = [{ ...asset, hash }];
-      tagging = [prior, tag(hash, status)];
-      eventHandlers.get("autotag-status")!({ event: "autotag-status", id: 2, payload: tagging[1] });
-      await settle();
-    };
-    await emitTag(asset.hash, "retry");
-    expect(activity()).toContain("Retrying tag lookup");
-    expect(activity()).not.toContain("Tagged");
-
-    await emitTag("applied-hash", "applied");
-    expect(activity()).toContain("Tagged");
-    expect(activity()).not.toContain("Retrying tag lookup");
-
-    await emitTag("recognition-hash", "recognition_applied");
-    expect(activity()).toContain("Recognized tags applied");
-    expect(activity()).not.toContain("Tagged");
-
-    const presenceReads = () => mocks.call.mock.calls.filter(([command]) => command === "list_asset_presence_for_paths").length;
-    const beforeProbe = presenceReads();
-    for (const progress of [71, 83, 99]) {
-      eventHandlers.get("download-progress")!({
-        event: "download-progress", id: 3, payload: { ...transferring, progress },
-      });
-    }
-    eventHandlers.get("download-progress")!({ event: "download-progress", id: 3, payload: { ...published } });
-    await settle();
-    expect(presenceReads()).toBe(beforeProbe);
-
-    document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
-    await settle();
-    expect(presenceReads()).toBe(beforeProbe + 1);
-    expect(activity()).toContain("Recognized tags applied");
-
-    const refresh = async () => {
-      document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
-      await settle();
-    };
-    for (const unconfirmed of ["missing", "unverified"]) {
-      presence = unconfirmed;
-      await refresh();
-      expect(activity()).not.toContain("Recognized tags applied");
-      presence = "present";
-      await refresh();
-      expect(activity()).toContain("Recognized tags applied");
-    }
-    savedAssets = [];
-    await refresh();
-    expect(activity()).not.toContain("Recognized tags applied");
-  });
-
-  it("keeps the latest Download Activity Autotag response for an identical hash", async () => {
-    observeDownloadActivity();
-    const outputPath = "/music/same-hash.flac";
-    const asset = { id: "same-hash-asset", recordingId: savedTrack.id, path: outputPath,
-      hash: "unchanged-hash", track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete" };
-    const tag = (status: string) => ({ assetId: asset.id, inputHash: asset.hash, status, version: "autotag-v1", candidates: [] });
-    savedAssets = [asset];
-    downloadJobs = [{ id: "same-hash-download", track: savedTrack, candidate: youtubeCandidate(savedTrack),
-      state: "completed", progress: 100, outputPath, createdAt: "2026-10-01T12:00:00Z",
-      outputProfile: "source", formatId: null }];
-    let getJobs = async (): Promise<ReturnType<typeof tag>[]> => [];
-    const original = mocks.call.getMockImplementation()!;
-    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "get_autotag_jobs") return getJobs();
-      if (command === "list_asset_presence_for_paths") return [{ ...asset, presence: "present" }];
-      return original(command, args);
-    });
-    const instance = mount(App, { target: document.body });
-    unmountApp = () => { void unmount(instance); };
-    await settle();
-    await openDownloadActivityFromLibrary();
-    const activity = () => document.querySelector("[aria-label='Download activity']")?.textContent ?? "";
-    const emit = (status: string) => eventHandlers.get("autotag-status")!({
-      event: "autotag-status", id: 1, payload: tag(status),
-    });
-    let resolveOld: ((jobs: ReturnType<typeof tag>[]) => void) | undefined;
-    getJobs = () => new Promise(resolve => { resolveOld = resolve; });
-    emit("failed");
-    await settle();
-    expect(resolveOld).toBeDefined();
-    getJobs = async () => [tag("retry")];
-    emit("retry");
-    await settle();
-    expect(activity()).toContain("Retrying tag lookup");
-    resolveOld!([tag("failed")]);
-    await settle();
-    expect(activity()).toContain("Retrying tag lookup");
-    expect(activity()).not.toContain("Tagging failed");
-  });
-
-  it("probes the visible activity window beyond 200 jobs and qualifies both files of one recording", async () => {
-    const setVisible = observeDownloadActivity(index => index < 2);
-    const assets = ["preferred", "other"].map(name => ({
-      id: name, recordingId: savedTrack.id, path: `/music/${name}.flac`, hash: `hash-${name}`,
-      track: savedTrack, sourceCodec: "flac", finalCodec: "flac", processing: "complete", presence: "present",
-    }));
-    const completed = (id: string, outputPath: string): DownloadJob => ({
-      id, track: { ...savedTrack, title: id, assetId: assets[0].id }, candidate: youtubeCandidate(savedTrack),
-      state: "completed", progress: 100, outputPath, createdAt: "2026-10-01T12:00:00Z",
-      outputProfile: "source", formatId: null,
-    });
-    downloadJobs = [
-      ...Array.from({ length: 205 }, (_, index) => completed(`old-window-${index}`, `/music/window-${index}.flac`)),
-      completed("Preferred output", assets[0].path),
-      completed("Nonpreferred output", assets[1].path),
-      completed("Duplicate path", assets[1].path),
-    ];
-    let releaseFirst: ((rows: typeof assets) => void) | undefined;
-    let probeCount = 0;
-    const original = mocks.call.getMockImplementation()!;
-    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "get_autotag_jobs") return assets.map(asset => ({
-        assetId: asset.id, inputHash: asset.hash, status: "applied", version: "autotag-v1", candidates: [],
-      }));
-      if (command === "list_asset_presence_for_paths") {
-        if (++probeCount === 1) return new Promise<typeof assets>(resolve => { releaseFirst = resolve; });
-        return assets.filter(asset => (args?.paths as string[]).includes(asset.path));
-      }
-      return original(command, args);
-    });
-    const instance = mount(App, { target: document.body });
-    unmountApp = () => { void unmount(instance); };
-    await settle();
-    await openDownloadActivityFromLibrary();
-    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: ["/music/window-0.flac", "/music/window-1.flac"] });
-    setVisible(index => index >= 205);
-    await settle();
-    expect(probeCount).toBe(1);
-    releaseFirst!([]);
-    await settle();
-    expect(probeCount).toBe(2);
-    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: assets.map(asset => asset.path).sort() });
-    const rows = [...document.querySelectorAll(".activity-job")];
-    expect(rows[205].textContent).toContain("Tagged");
-    expect(rows[206].textContent).toContain("Tagged");
-    expect(rows[207].textContent).toContain("Tagged");
-    expect(rows[0].textContent).not.toContain("Tagged");
-    expect(mocks.call).not.toHaveBeenCalledWith("check_downloads_page", { trackIds: [savedTrack.id] });
-  });
-
-  it("merges newer download events into a delayed manual activity refresh", async () => {
-    observeDownloadActivity();
-    const job = { id: "download-refresh-race", track: { ...savedTrack, title: "Completing output" },
-      candidate: youtubeCandidate(savedTrack), state: "downloading", progress: 37,
-      createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null } satisfies DownloadJob;
-    downloadJobs = [job];
-    const outputPath = "/music/completed-during-refresh.flac";
-    const file = { id: "published-asset", path: outputPath, hash: "published-hash", presence: "present" };
-    let releaseSnapshot: ((jobs: DownloadJob[]) => void) | undefined;
-    let deferSnapshot = false;
-    const original = mocks.call.getMockImplementation()!;
-    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
-      if (command === "list_jobs" && deferSnapshot) return new Promise<DownloadJob[]>(resolve => { releaseSnapshot = resolve; });
-      if (command === "list_asset_presence_for_paths") return (args?.paths as string[]).includes(outputPath) ? [file] : [];
-      if (command === "get_autotag_jobs") return [{
-        assetId: file.id, inputHash: file.hash, status: "applied", version: "autotag-v1", candidates: [],
-      }];
-      return original(command, args);
-    });
-    const instance = mount(App, { target: document.body });
-    unmountApp = () => { void unmount(instance); };
-    await settle();
-    await openDownloadActivityFromLibrary();
-    deferSnapshot = true;
-    document.querySelector<HTMLButtonElement>('[aria-label="Refresh downloads"]')!.click();
-    await settle();
-    expect(releaseSnapshot).toBeDefined();
-    const emit = (payload: DownloadJob) => eventHandlers.get("download-progress")!({ event: "download-progress", id: 1, payload });
-    emit({ ...job, state: "completed", progress: 100, outputPath });
-    emit({ ...job, id: "arrived-during-refresh", track: { ...job.track, title: "Newly queued output" } });
-    await settle();
-    releaseSnapshot!([job]);
-    await settle();
-    const rows = [...document.querySelectorAll(".activity-job")];
-    expect(rows).toHaveLength(2);
-    expect(rows[0].textContent).toContain("Newly queued output");
-    expect(rows[1].querySelector(".state-label")?.textContent).toBe("Saved to library");
-    expect(rows[1].textContent).toContain("Tagged");
-    expect(rows[1].querySelector(".show-file")).not.toBeNull();
-    expect(lastCallOf("list_asset_presence_for_paths")?.[1]).toEqual({ paths: [outputPath] });
-  });
-
-  it("binds each activity progress description to its visible job status after sorting", async () => {
-    downloadJobs = ([
-      { id: "job done", title: "Zulu synthetic saved", state: "completed", progress: 100 },
-      { id: "job / active", title: "Alpha synthetic retry", state: "downloading", progress: 37 },
-      { id: "another job", title: "Alpha synthetic retry", state: "downloading", progress: 19 },
-    ] as const).map(({ id, title, state, progress }) => {
-      const track = { ...savedTrack, id: `track-${id}`, title };
-      return { id, track, candidate: youtubeCandidate(track), state, progress,
-        createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null } satisfies DownloadJob;
-    });
-    const instance = mount(App, { target: document.body });
-    unmountApp = () => { void unmount(instance); };
-    await settle();
-    await openDownloadActivityFromLibrary();
-    document.querySelector<HTMLButtonElement>('[aria-label="View all downloads"]')!.click();
-    await settle();
-
-    const titles = () => [...document.querySelectorAll(".queue .job strong")].map(node => node.textContent);
-    const descriptions = () => Object.fromEntries(
-      [...document.querySelectorAll<HTMLProgressElement>(".queue .job progress")].map(progress => {
-        const reference = progress.getAttribute("aria-describedby");
-        expect(reference).toBeTruthy();
-        const status = document.getElementById(reference!);
-        expect(status?.closest(".job")).toBe(progress.closest(".job"));
-        expect(status?.tagName).toBe("SMALL");
-        expect(progress.getAttribute("aria-label")).toBe("Alpha synthetic retry download progress");
-        expect(status?.textContent?.replace(/\s*·\s*/g, " · ")).toBe(`Downloading · ${progress.value}%`);
-        return [progress.value, reference];
-      }),
-    );
-    expect(titles()[0]).toBe("Zulu synthetic saved");
-    const before = descriptions();
-    expect(Object.keys(before)).toEqual(["19", "37"]);
-    expect(before[19]).not.toBe(before[37]);
-
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort download jobs"]')!;
-    sort.value = "title";
-    sort.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    expect(titles()).toEqual(["Alpha synthetic retry", "Alpha synthetic retry", "Zulu synthetic saved"]);
-    expect(descriptions()).toEqual(before);
-  });
-
-  it("opens the full download history and virtualizes later job actions with stable identity", async () => {
-    downloadJobs = Array.from({ length: 500 }, (_, index) => {
-      const track = { ...savedTrack, id: `history-track-${index}`, title: `Historical job ${index}` };
-      return {
-        id: `job-${index}`, track, candidate: youtubeCandidate(track),
-        state: index === 250 ? "failed" : "completed", progress: 0,
-        createdAt: `2026-10-${String((index % 28) + 1).padStart(2, "0")}T12:00:00Z`,
-        outputProfile: "source", formatId: null,
-        ...(index === 250 ? { outputPath: "/music/history-250.flac" } : {}),
-      } satisfies DownloadJob;
-    });
-    const instance = mount(App, { target: document.body });
-    unmountApp = () => { void unmount(instance); };
-    await settle();
-
-    await openDownloadActivityFromLibrary();
-    const viewAll = document.querySelector<HTMLButtonElement>('[aria-label="View all downloads"]');
-    expect(viewAll).not.toBeNull();
-    viewAll!.click();
-    await settle();
-
-    const queue = document.querySelector<HTMLElement>(".queue")!;
-    const host = queue.querySelector<HTMLElement>(".virtual-results")!;
-    Object.defineProperty(queue, "clientHeight", { configurable: true, value: 500 });
-    Object.defineProperty(queue, "clientWidth", { configurable: true, value: 700 });
-    Object.defineProperty(host, "clientWidth", { configurable: true, value: 700 });
-    queue.getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 700, width: 700, height: 500, x: 0, y: 0, toJSON() {} });
-    host.getBoundingClientRect = () => ({ top: -queue.scrollTop, bottom: 56_000 - queue.scrollTop, left: 0, right: 700, width: 700, height: 56_000, x: 0, y: -queue.scrollTop, toJSON() {} });
-    await settle();
-    expect(queue.querySelectorAll(".job").length).toBeLessThan(30);
-    expect(queue.querySelector("[data-virtual-index='0'] strong")?.textContent).toBe("Historical job 0");
-
-    queue.scrollTop = 28_000;
-    queue.dispatchEvent(new Event("scroll"));
-    await settle();
-    const laterRow = queue.querySelector<HTMLElement>("[data-virtual-index='250']");
-    expect(laterRow?.querySelector("strong")?.textContent).toBe("Historical job 250");
-    laterRow!.querySelector<HTMLButtonElement>("button")!.click();
-    await settle();
-    expect(mocks.call).toHaveBeenCalledWith("retry_download", { jobId: "job-250" });
-    const refreshedRow = queue.querySelector<HTMLElement>("[data-virtual-index='250']")!;
-    [...refreshedRow.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Show file")!.click();
-    await settle();
-    expect(mocks.call).toHaveBeenCalledWith("open_in_file_manager", { path: "/music/history-250.flac" });
   });
 
   it("exposes explicit transport toggle states, repeat-one badge and stateful tooltips", async () => {
@@ -6441,13 +6095,13 @@ describe("saved recording navigation", () => {
       await settle(); await settle();
     };
     await go("downloads", {kind:"view",view:"downloads"});
-    expect(document.querySelector('[aria-label="Sort download jobs"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Download rows"]')).not.toBeNull();
     await go("settings", {kind:"view",view:"settings"});
     expect(document.querySelector('section.settings[aria-label="Settings"]')).not.toBeNull();
     await go("settings-again", {kind:"view",view:"settings"});
     expect(document.querySelector('section.settings[aria-label="Settings"]')).not.toBeNull();
     await go("back", {kind:"history",historyDirection:"back"});
-    expect(document.querySelector('[aria-label="Sort download jobs"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Download rows"]')).not.toBeNull();
     expect(document.querySelector('section.settings[aria-label="Settings"]')).toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"back",destination:"back",status:"complete"}));
 
@@ -6464,7 +6118,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector("main h1")?.textContent).toBe("Search");
     expect(selectedSearchSource()).toBe("spotify");
     await go("back-to-downloads", {kind:"history",historyDirection:"back"});
-    expect(document.querySelector('[aria-label="Sort download jobs"]')).not.toBeNull();
+    expect(document.querySelector('[aria-label="Download rows"]')).not.toBeNull();
     expect(document.querySelector("main h1")?.textContent).not.toBe("Search");
   });
 
@@ -13477,7 +13131,7 @@ it("opens saved Soulseek searches from Downloads and reviews a saved query in So
   expect(document.querySelector("dialog.wishlist[open]")).toBeNull();
   const navigation=eventHandlers.get("automation-ui-navigation")!;
   navigation({event:"automation-ui-navigation",id:1,payload:{requestId:"wishlist-downloads",target:{kind:"view",view:"downloads"}}});await settle();await settle();
-  [...document.querySelectorAll<HTMLButtonElement>("main .toolbar button")].find(button=>button.textContent?.trim()==="Saved Soulseek searches…")!.click();await settle();
+  [...document.querySelectorAll<HTMLButtonElement>(".downloads-list button")].find(button=>button.textContent?.trim()==="Saved Soulseek searches…")!.click();await settle();
   const panel=document.querySelector<HTMLDialogElement>("dialog.wishlist[open]")!;expect(panel).not.toBeNull();
   const query=panel.querySelector<HTMLInputElement>('[aria-label="Soulseek wishlist query"]')!;query.value="Synthetic wishlist track";query.dispatchEvent(new Event("input",{bubbles:true}));await settle();
   [...panel.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.includes("Save search"))!.click();await settle();
@@ -14184,19 +13838,18 @@ describe("narrow phone navigation", () => {
     } });
     vi.spyOn(downloads, "serverClient").mockReturnValue(http);
     mocks.http = http;
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== "download_jobs") return originalCall(command, args);
+      const items = ["failed", "downloading"].map(state => ({ id: state, state, progress: 50, track: savedTrack, candidate: { id: "c", provider: "youtube", url: "", title: "t", formats: [] }, createdAt: "2026-10-01T12:00:00Z" }));
+      return { items, total: items.length };
+    });
     try {
       await mountPhone();
       expect(homeRow("Downloaded").textContent).toContain("1 running · 1 failed");
       await openHome("Downloaded");
-      expect(document.querySelectorAll(".download-activity .server-download")).toHaveLength(2);
-      expect(document.querySelector(".activity-empty")).toBeNull();
-      document.querySelector<HTMLButtonElement>('[aria-label="Close download activity"]')!.click();
-      await settle();
-      expect(document.querySelector(".phone-library-home")).not.toBeNull();
-      document.querySelector<HTMLButtonElement>(".failed-notice-open")!.click();
-      await settle();
-      expect(document.querySelectorAll(".download-activity .server-download")).toHaveLength(2);
-      expect(document.querySelector(".failed-notice")).toBeNull();
+      expect(document.querySelectorAll(".download-rows .download-row")).toHaveLength(2);
+      expect(document.querySelector(".download-rows")).not.toBeNull();
       expect(calls.filter(call => call.name === "retry_download")).toEqual([]);
       window.dispatchEvent(new Event("focus"));
       await settle();
