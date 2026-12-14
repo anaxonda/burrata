@@ -1,0 +1,22 @@
+{
+  "about": "Recorded shapes of shared-tool results that a client reshapes or reads strictly. The desktop guard (src-tauri/src/typed_decode_guard_tests.rs) decodes the typed ones into the desktop structs; src/lib/recorded-results.test.ts runs the rest through the web transport's result mappers.",
+  "results": {
+    "get_artist_tracks": {
+      "artist": {"provider": "musicbrainz", "id": "5b11f4ce-a62d-471e-81fc-a69a8278c7da", "name": "Nirvana"},
+      "items": [],
+      "nextCursor": null,
+      "source": "musicbrainz",
+      "warnings": [],
+      "catalogSearchAvailable": false
+    },
+    "list_directory_roots": {"items": [{"id": "root-1", "name": "Music"}], "total": 1, "hasMore": false},
+    "browse_directory": {"files": [{"relativePath": "a/b.flac", "name": "b.flac", "size": 10}], "nextCursor": null},
+    "move_playlist_entry": {"playlistId": "pl-1", "moved": true},
+    "search_audio_sources": {"items": [{"id": "c1", "title": "T"}], "total": 1},
+    "find_download_candidates": {"items": [{"candidate": {"id": "c1", "title": "T"}, "rank": 1}]},
+    "inspect_audio_source": {"candidate": {"id": "c1", "title": "T"}},
+    "list_radio_stations": {"stations": [{"id": "main", "name": "Radio Paradise", "streamUrl": "https://example.test/s"}]},
+    "search_radio_stations": {"stations": []},
+    "get_release_tracks": {"tracks": [{"id": "t1", "title": "T"}], "total": 1}
+  }
+}
