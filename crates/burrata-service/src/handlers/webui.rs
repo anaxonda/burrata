@@ -830,8 +830,8 @@ pub(super) fn call<'a>(
                 )
             }
             "list_collections" => {
-                let mut collections = ctx.store.list_collections().map_err(failed)?;
-                collections.retain(|collection| super::visible_playlist(&collection.id));
+                let mut collections = ctx.store.list_collection_views().map_err(failed)?;
+                collections.retain(|view| super::visible_playlist(&view.collection.id));
                 to_json(collections)
             }
             "get_playlist_artwork" => {

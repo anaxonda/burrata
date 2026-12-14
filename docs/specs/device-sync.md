@@ -380,3 +380,9 @@ When two devices changed the same note (or a bookmark's note) at once, the later
 - `resume` restarts a stopped link on both ends (refused for a removed device). "Link again"
   clears an earlier removal on this device (`forgetRemoval`) and then needs a fresh pairing from
   Share on network with the code confirmed.
+
+
+Playlist source grouping travels with Library sync as a separate record keyed by playlist ID. The record contains
+a known source label such as Spotify, YouTube or Local. A device can group a copied playlist before it has any
+browser receipt or mirror binding. Origin URLs, import receipts, file paths, account IDs and write permissions stay
+on the device that owns them. Playlist renames and moves do not change the source group.

@@ -15,6 +15,7 @@ pub const KIND_SETTING: &str = "setting";
 pub const KIND_BOOKMARK: &str = "bookmark";
 pub const KIND_NOTE: &str = "note";
 pub const KIND_PLAYLIST: &str = "playlist";
+const KIND_PLAYLIST_SOURCE: &str = "playlist_source";
 pub const KIND_ENTRY: &str = "playlist_entry";
 pub const KIND_SAVED_ENTITY: &str = "saved_entity";
 pub const KIND_RADIO: &str = "radio_station";
@@ -62,13 +63,14 @@ pub const ALL_CATEGORIES: [&str; 5] = [
 ];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
-pub const LIBRARY_KINDS: [&str; 10] = [
+pub const LIBRARY_KINDS: [&str; 11] = [
     KIND_PLAYLIST_ORGANIZATION,
     KIND_SIDEBAR,
     KIND_SETTING,
     KIND_BOOKMARK,
     KIND_NOTE,
     KIND_PLAYLIST,
+    KIND_PLAYLIST_SOURCE,
     KIND_ENTRY,
     KIND_SAVED_ENTITY,
     KIND_RADIO,
@@ -363,6 +365,65 @@ pub fn kind_allowed(kind: &str, categories: &[String]) -> bool {
     }
 }
 
+fn playlist_source(value: &str) -> Option<&str> {
+    matches!(
+        value,
+        "local"
+            | "beatport"
+            | "traxsource"
+            | "spotify"
+            | "youtube"
+            | "shazam"
+            | "lastfm"
+            | "soundcloud"
+            | "bandcamp"
+    )
+    .then_some(value)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistCollectionView {
+    #[serde(flatten)]
+    pub collection: Collection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_provider: Option<String>,
+}
+
+/// Project only the source group and collection ID from each device-local binding.
+/// Remote account and write settings, source URLs and mirror paths stay in their tables.
+fn local_playlist_sources(conn: &Connection) -> Result<BTreeMap<String, String>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT json_extract(src.value,'$.collectionId'),'local'
+           FROM settings s, json_each(s.value,'$.sources') src
+          WHERE s.key='playlistSync.v1' AND src.type='object'
+            AND json_type(src.value,'$.collectionId')='text'
+         UNION ALL
+         SELECT collection_id,provider FROM browser_sources
+         UNION ALL
+         SELECT json_extract(src.value,'$.collectionId'),json_extract(src.value,'$.provider')
+           FROM settings s, json_each(s.value,'$.bindings') src
+          WHERE s.key='remotePlaylists.v1' AND src.type='object'
+            AND json_type(src.value,'$.collectionId')='text'
+            AND json_type(src.value,'$.provider')='text'",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(err)?;
+    let mut sources = BTreeMap::new();
+    for row in rows {
+        let (id, provider) = row.map_err(err)?;
+        if playlist_source(&provider).is_some() {
+            sources.insert(id, provider);
+        }
+    }
+    Ok(sources)
+}
+
 /// Validation applied to every incoming op before it touches anything.
 pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
     if !valid_kind(&op.kind) {
@@ -391,6 +452,12 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
         && op.payload["from"].as_str() != Some(op.origin.as_str())
     {
         return Err("a sealed secret must come from its sender".into());
+    }
+    if op.kind == KIND_PLAYLIST_SOURCE
+        && !op.deleted
+        && op.payload.as_str().and_then(playlist_source).is_none()
+    {
+        return Err("invalid playlist source group".into());
     }
     if op.kind == KIND_SETTING && !SYNCED_SETTING_KEYS.contains(&op.key.as_str()) {
         return Err("setting is not synced".into());
@@ -1869,6 +1936,31 @@ impl Store {
             .map_err(err)
     }
 
+    pub fn list_collection_views(&self) -> Result<Vec<PlaylistCollectionView>> {
+        let collections = self.list_collections()?;
+        let conn = self.lock_read_connection()?;
+        let mut sources = local_playlist_sources(&conn)?;
+        let mut stmt = conn.prepare("SELECT key,json_extract(payload,'$') FROM sync_records WHERE kind=?1 AND deleted=0").map_err(err)?;
+        let rows = stmt
+            .query_map([KIND_PLAYLIST_SOURCE], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        for row in rows {
+            let (id, provider) = row.map_err(err)?;
+            if playlist_source(&provider).is_some() {
+                sources.entry(id).or_insert(provider);
+            }
+        }
+        Ok(collections
+            .into_iter()
+            .map(|collection| PlaylistCollectionView {
+                source_provider: sources.remove(&collection.id),
+                collection,
+            })
+            .collect())
+    }
+
     fn snapshot_playlists(&self, snap: &mut Snapshot) -> Result<()> {
         snap.kinds.insert(KIND_PLAYLIST);
         snap.kinds.insert(KIND_ENTRY);
@@ -1892,6 +1984,7 @@ impl Store {
         }
         let conn = self.lock_read_connection()?;
         {
+            let mut sources = local_playlist_sources(&conn)?;
             let mut playlists = conn.prepare(
                 "SELECT id,name FROM collections WHERE deleted_at IS NULL AND id != ?1 AND id NOT GLOB 'system:*'",
             ).map_err(err)?;
@@ -1902,6 +1995,11 @@ impl Store {
                 .map_err(err)?;
             for row in rows {
                 let (id, name) = row.map_err(err)?;
+                // Keep grouping separate from playlist names. A peer without the original
+                // local binding has no new grouping opinion, even if it renames the playlist.
+                if let Some(provider) = sources.remove(&id) {
+                    snap.put(KIND_PLAYLIST_SOURCE, id.clone(), json!(provider));
+                }
                 snap.put(KIND_PLAYLIST, id, json!({"name":name}));
             }
         }
@@ -3452,6 +3550,99 @@ mod tests {
         a.delete_collection(&pid).unwrap();
         settle(&a, &b);
         assert!(b.list_collections().unwrap().is_empty());
+    }
+
+    #[test]
+    fn playlist_source_groups_sync_without_source_bindings() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let local = playlist_with(&a, &["1"]);
+        let provider = playlist_with(&a, &["2"]);
+        let snapshot: BrowserSnapshot = serde_json::from_value(json!({
+            "schemaVersion": 1, "provider": "youtube", "kind": "playlist",
+            "title": "Video mix", "sourceUrl": "https://example.test/private-playlist",
+            "capturedAt": "2026-12-14T00:00:00Z", "complete": true, "expectedTotal": 0, "entries": []
+        })).unwrap();
+        let browser = a
+            .import_browser_chart(
+                &Chart {
+                    id: "fixture-snapshot".into(),
+                    provider: snapshot.provider.clone(),
+                    title: snapshot.title.clone(),
+                    source_url: snapshot.source_url.clone(),
+                    fetched_at: snapshot.captured_at.clone(),
+                    tracks: vec![],
+                    stale: false,
+                    warning: None,
+                },
+                &snapshot,
+            )
+            .unwrap()
+            .collection_id;
+        a.set_json_preference(
+            "playlistSync.v1",
+            &json!({
+                "sources": {"/example/private.m3u": {"collectionId": local}}
+            }),
+        )
+        .unwrap();
+        a.set_json_preference("remotePlaylists.v1", &json!({
+            "bindings": [{
+                "provider": "spotify", "collectionId": provider, "url": "https://example.test/account-playlist",
+                "accountId": "fixture-account", "writeCapabilities": {"remove": true}
+            }]
+        })).unwrap();
+
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let sources = ops
+            .iter()
+            .filter(|row| row.kind == KIND_PLAYLIST_SOURCE)
+            .map(|row| (row.key.as_str(), row.payload.as_str().unwrap()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            sources,
+            BTreeMap::from([
+                (local.as_str(), "local"),
+                (provider.as_str(), "spotify"),
+                (browser.as_str(), "youtube"),
+            ])
+        );
+        let mut invalid = ops
+            .iter()
+            .find(|row| row.kind == KIND_PLAYLIST_SOURCE)
+            .unwrap()
+            .clone();
+        invalid.payload = json!({"provider":"spotify","accountId":"fixture-account"});
+        assert!(validate_op(&invalid).is_err());
+
+        settle(&a, &b);
+        b.rename_collection(&provider, "Renamed from the phone")
+            .unwrap();
+        settle(&b, &a);
+        for store in [&a, &b] {
+            let views = store.list_collection_views().unwrap();
+            let grouped = views
+                .iter()
+                .filter_map(|view| {
+                    Some((
+                        view.collection.id.as_str(),
+                        view.source_provider.as_deref()?,
+                    ))
+                })
+                .collect::<BTreeMap<_, _>>();
+            assert_eq!(grouped, sources);
+            assert!(views.iter().any(|view| view.collection.id == provider
+                && view.collection.name == "Renamed from the phone"));
+        }
+        assert!(b.list_browser_imports().unwrap().is_empty());
+        assert!(b.get_json_preference("playlistSync.v1").unwrap().is_none());
+        assert!(b
+            .get_json_preference("remotePlaylists.v1")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

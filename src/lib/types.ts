@@ -312,6 +312,7 @@ export interface Collection {
   id: string;
   name: string;
   trackCount: number;
+  sourceProvider?: string;
 }
 export interface PlaylistMirrorOptions {
   included: boolean;

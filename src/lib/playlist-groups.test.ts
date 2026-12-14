@@ -10,7 +10,7 @@ describe("groupPlaylistsBySource", () => {
     ];
     const browserImports = [{ id: "i1", provider: "youtube", collectionId: "c6" }];
     const { groups, personal } = groupPlaylistsBySource({ ...base, collections, browserImports, localPlaylistIds: ["c5"] });
-    expect(personal.map(item => item.id)).toEqual(["c1", "c2", "c3"]);
+    expect(personal.map(item => item.id)).toEqual(["c1"]);
     const byId = Object.fromEntries(groups.map(group => [group.id, group]));
     expect(byId.spotify.collections.map(item => item.id)).toEqual(["c2"]);
     expect(byId.jellyfin.collections.map(item => item.id)).toEqual(["c3"]);
@@ -24,10 +24,28 @@ describe("groupPlaylistsBySource", () => {
     expect(all).not.toContain("fav");
   });
 
+  it("groups synced collections even without browser receipts or local mirror bindings", () => {
+    const { groups, personal } = groupPlaylistsBySource({
+      ...base,
+      collections: [
+        { id: "browser", sourceProvider: "youtube" },
+        { id: "provider", sourceProvider: "spotify" },
+        { id: "mirror", sourceProvider: "local" },
+      ],
+      browserImports: [],
+      localPlaylistIds: [],
+    });
+    expect(personal).toEqual([]);
+    expect(Object.fromEntries(groups.filter(group => group.count)
+      .map(group => [group.id, group.collections.map(collection => collection.id)]))).toEqual({
+        youtube: ["browser"], spotify: ["provider"], local: ["mirror"],
+      });
+  });
+
   it("keeps the sidebar's order: the collection order, never re-sorted, within every group", () => {
     const collections = [{ id: "z" }, { id: "b", sourceProvider: "spotify" }, { id: "a" }, { id: "y", sourceProvider: "spotify" }, { id: "m" }];
     const { groups, personal } = groupPlaylistsBySource({ ...base, assignments: {}, collections, browserImports: [], localPlaylistIds: [] });
-    expect(personal.map(item => item.id)).toEqual(["z", "b", "a", "y", "m"]);
+    expect(personal.map(item => item.id)).toEqual(["z", "a", "m"]);
     expect(groups.find(group => group.id === "spotify")!.collections.map(item => item.id)).toEqual(["b", "y"]);
   });
 });

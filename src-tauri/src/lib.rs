@@ -7233,7 +7233,9 @@ async fn redownload_legacy_chapters(
     .await
 }
 #[tauri::command]
-async fn list_collections(state: State<'_, AppState>) -> Result<Vec<Collection>> {
+async fn list_collections(
+    state: State<'_, AppState>,
+) -> Result<Vec<storage::device_sync::PlaylistCollectionView>> {
     service_typed(&state, "list_collections", serde_json::json!({})).await
 }
 #[tauri::command]
