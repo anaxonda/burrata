@@ -18,8 +18,7 @@ changes local through review. Batch the approved integration for CI.
 * Exclude internal staging from recursive discovery. Preserve existing media.
   Search and filters stay visible as artwork and titles scroll away.
 * Validate the merged desktop, server, mobile and web builds before publishing.
-  Confirm favorites on desktop before any Android reinstall. Keep the button
-  migration paused. Record live evidence privately.
+  Confirm favorites on desktop before any Android reinstall. Complete button standardization before release. Record live evidence privately.
 
 ## Qualification order
 
@@ -45,3 +44,32 @@ changes local through review. Batch the approved integration for CI.
    expiry and revocation. Check party and paired devices remain independent.
 6. Record remaining Android parity, extension, web, typed contract and
    installer results before considering publication. Do not tag this branch.
+
+## Mandatory resource efficiency gate (open)
+
+Block publication until the candidate passes matched tests on Junco, desktop,
+Android and web. Record exact build, library size, device, foreground state,
+elapsed time and completed work. Compare with the prior build on the same
+hardware and data. Include the 97-entry, 12-exchange fixture and a realistic
+large library. Keep measurements private and free of account data.
+
+* Sample CPU time, peak and settled memory, disk and network traffic, and
+  wakeups where available. Include Android background and screen-off behavior.
+  Measure cold start, ten minutes of settled idle, unchanged sync, catch-up,
+  peer outage and reconnect, playback, and background download/import where supported.
+* Profile sustained loads on the exact executable. Check shared code on each
+  affected surface. Remove redundant scans, retries and hydration. Require
+  bounded queues, memory stabilizing across repeated cycles, and CPU returning
+  to baseline between jobs. An unexplained saturated worker, ongoing memory
+  growth, or stalled exchange blocks release.
+* Compare cost per completed operation and latency. Investigate regressions
+  and confirm favorites, organization, playback, permissions and import still
+  pass. A restart, dropped work or a single quiet sample cannot qualify a build.
+
+## Button standardization (required)
+
+Use the shared button styles for primary, secondary, destructive and icon
+actions across desktop, web and Android. Verify light and dark themes, focus,
+disabled and pressed states, accessible names, touch targets and narrow layouts.
+Include player, sidebar, filters, settings, dialogs and list actions. Check that
+sticky controls begin below banners and remain reachable as content scrolls.
