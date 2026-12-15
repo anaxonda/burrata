@@ -474,6 +474,17 @@ fn vetted_alias_match(seed: &Seed, row: &ArtistSearchResult, anchor_aliases: &[S
         .any(|alias| artists::exact_musicbrainz_alias(&row.name, alias))
 }
 
+fn native_youtube_music_anchor_url(seed: &Seed, target: &str) -> Option<String> {
+    if seed.artist.provider != "youtube-music"
+        || target != "musicbrainz"
+        || !burrata_providers::youtube_music::catalog::valid_artist_id(&seed.artist.id)
+    {
+        return None;
+    }
+    let url = format!("https://music.youtube.com/channel/{}", seed.artist.id);
+    seed.catalog.external_urls.contains(&url).then_some(url)
+}
+
 async fn gather_provider_candidates(
     state: &NavigationSources<'_>,
     seed: &Seed,
@@ -572,7 +583,44 @@ async fn gather_provider_candidates(
     } else {
         matching.len()
     };
+    let native_url = native_youtube_music_anchor_url(seed, provider);
+    let mut reverse_matches = std::collections::HashSet::new();
+    if let Some(url) = native_url.as_deref() {
+        let reverse_lookup = if write_cache && evidence_budget > 0 {
+            uncached_indices
+                .first()
+                .copied()
+                .or_else(|| (!matching.is_empty()).then_some(0))
+        } else {
+            None
+        };
+        for (idx, row) in matching.iter().enumerate() {
+            let found = match state
+                .artists
+                .cached_musicbrainz_native_youtube_music_link(&row.artist, url)
+            {
+                Some(found) => found,
+                None if reverse_lookup == Some(idx) => bounded(
+                    "MusicBrainz native YouTube Music relationship",
+                    state
+                        .artists
+                        .musicbrainz_native_youtube_music_link(&row.artist, url),
+                )
+                .await
+                .unwrap_or(false),
+                None => false,
+            };
+            if found {
+                reverse_matches.insert(idx);
+            }
+        }
+    }
     for idx in uncached_indices.into_iter().take(limit) {
+        if reverse_matches.contains(&idx) {
+            // Proof X is enough for this eligible candidate. Do not cache an
+            // incomplete release catalogue or spend another candidate's slot.
+            continue;
+        }
         let artist = &matching[idx].artist;
         let fetched = match evidence(state, artist).await {
             Ok(fetched) => fetched,
@@ -590,7 +638,17 @@ async fn gather_provider_candidates(
     }
 
     for (idx, row) in matching.into_iter().enumerate() {
-        let cached = cached_map.remove(&idx);
+        let mut cached = cached_map.remove(&idx);
+        if let Some(url) = native_url
+            .as_deref()
+            .filter(|_| reverse_matches.contains(&idx))
+        {
+            let evidence = cached.get_or_insert_with(|| CachedEvidence {
+                is_label: false,
+                catalog: CatalogEvidence::default(),
+            });
+            evidence.catalog.external_urls.push(url.to_owned());
+        }
         let official_channel = row.artist_type.as_deref() == Some("Official")
             || row.name.trim_end().ends_with("- Topic");
         let verified_alias_match = vetted_alias_match(seed, &row, &aliases);
@@ -1169,6 +1227,86 @@ mod tests {
     use super::*;
     use burrata_providers::catalog_artist_corroboration::Proof;
     use burrata_store::storage::artist_links::Decision;
+
+    #[test]
+    fn native_reverse_relationship_supplies_x_only_after_the_artist_gate() {
+        let ytm = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UCfWELfxrSN1ryuNWZtXqR3g".into(),
+        };
+        let mb = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "a7f7df4a-77d8-4f12-8acd-5c60c93f4de8".into(),
+        };
+        let native = format!("https://music.youtube.com/channel/{}", ytm.id);
+        let mut seed = Seed {
+            artist: ytm.clone(),
+            name: "Ryūichi Sakamoto".into(),
+            aliases: vec![],
+            catalog: CatalogEvidence {
+                external_urls: vec![native.clone()],
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            native_youtube_music_anchor_url(&seed, "musicbrainz"),
+            Some(native.clone())
+        );
+        seed.catalog.external_urls[0] = format!("https://www.youtube.com/channel/{}", ytm.id);
+        assert_eq!(native_youtube_music_anchor_url(&seed, "musicbrainz"), None);
+        seed.catalog.external_urls[0] = native.clone();
+
+        let mut result = search_row(
+            "musicbrainz",
+            mb.id.clone(),
+            "坂本龍一".into(),
+            String::new(),
+            None,
+            false,
+        );
+        let mut row = Candidate {
+            artist: mb,
+            name: "坂本龍一".into(),
+            is_label: false,
+            official_channel: false,
+            same_name_count_in_provider: 1,
+            verified_alias_match: false,
+            catalog: Some(CatalogEvidence {
+                external_urls: vec![native],
+                ..Default::default()
+            }),
+        };
+        let decide = |candidate| {
+            corroboration::resolve_with_settings(
+                &seed.name,
+                &[],
+                Some(&seed.artist),
+                "musicbrainz",
+                true,
+                false,
+                &seed.catalog,
+                &[candidate],
+                &ArtistLinkingSettings::default(),
+            )
+        };
+        assert_eq!(decide(row.clone()), Resolution::NotLinked);
+        result.name_aliases.push(artists::ArtistNameAlias {
+            name: "Ryūichi Sakamoto".into(),
+            locale: None,
+            primary: true,
+        });
+        row.verified_alias_match = vetted_alias_match(&seed, &result, &[]);
+        assert!(row.verified_alias_match);
+        assert!(matches!(
+            decide(row.clone()),
+            Resolution::Linked {
+                evidence: Proof::X { .. },
+                ..
+            }
+        ));
+        row.is_label = true;
+        assert_eq!(decide(row), Resolution::NotLinked);
+    }
 
     fn artist_bridge_fixture() -> (
         tempfile::TempDir,

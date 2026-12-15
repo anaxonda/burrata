@@ -4653,15 +4653,7 @@ impl ArtistService {
         &self,
         artist: &ArtistRef,
     ) -> Result<Vec<String>, String> {
-        let data = self
-            .musicbrainz_json(
-                &format!("artist/{}", artist.id),
-                &[("inc", "url-rels".into())],
-                "artists.catalog-identity.musicbrainz.v1",
-                &artist.id,
-                PROFILE_TTL,
-            )
-            .await?;
+        let data = self.musicbrainz_artist_identity_data(artist).await?;
         if data["id"].as_str() != Some(artist.id.as_str()) {
             return Ok(vec![]);
         }
@@ -4674,6 +4666,56 @@ impl ArtistService {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect())
+    }
+
+    async fn musicbrainz_artist_identity_data(&self, artist: &ArtistRef) -> Result<Value, String> {
+        self.musicbrainz_json(
+            &format!("artist/{}", artist.id),
+            &[("inc", "url-rels".into())],
+            "artists.catalog-identity.musicbrainz.v1",
+            &artist.id,
+            PROFILE_TTL,
+        )
+        .await
+    }
+
+    /// Read MusicBrainz's own relation for this exact candidate. The callers
+    /// supply the native channel URL from an already resolved YouTube Music
+    /// anchor; a general YouTube upload channel is insufficient here.
+    pub fn cached_musicbrainz_native_youtube_music_link(
+        &self,
+        artist: &ArtistRef,
+        native_url: &str,
+    ) -> Option<bool> {
+        if artist.provider != "musicbrainz" || !valid_crosswalk_mbid(&artist.id) {
+            return None;
+        }
+        let cached = |namespace| {
+            let data = self
+                .store
+                .get_provider_cache(namespace, &artist.id)
+                .ok()??;
+            exact_native_youtube_music_relation(&data, &artist.id, native_url)
+        };
+        // The URL-only response is authoritative when retained. A profile
+        // with no active relation cannot suppress this narrow verification.
+        cached("artists.catalog-identity.musicbrainz.v1")
+            .or_else(|| cached("artists.profile.musicbrainz").filter(|found| *found))
+    }
+
+    pub async fn musicbrainz_native_youtube_music_link(
+        &self,
+        artist: &ArtistRef,
+        native_url: &str,
+    ) -> Result<bool, String> {
+        if artist.provider != "musicbrainz" || !valid_crosswalk_mbid(&artist.id) {
+            return Ok(false);
+        }
+        if let Some(found) = self.cached_musicbrainz_native_youtube_music_link(artist, native_url) {
+            return Ok(found);
+        }
+        let data = self.musicbrainz_artist_identity_data(artist).await?;
+        Ok(exact_native_youtube_music_relation(&data, &artist.id, native_url).unwrap_or(false))
     }
 
     /// Find explicit streaming editions under this exact release or release group.
@@ -8237,6 +8279,21 @@ fn catalog_release_relation_urls(data: &Value) -> Vec<String> {
         .collect()
 }
 
+fn exact_native_youtube_music_relation(data: &Value, mbid: &str, native_url: &str) -> Option<bool> {
+    if data["id"].as_str() != Some(mbid)
+        || !native_url
+            .strip_prefix("https://music.youtube.com/channel/")
+            .is_some_and(crate::youtube_music::catalog::valid_artist_id)
+    {
+        return None;
+    }
+    Some(data["relations"].as_array()?.iter().any(|relation| {
+        relation["type"].as_str() == Some("youtube music")
+            && relation["ended"].as_bool() == Some(false)
+            && relation["url"]["resource"].as_str() == Some(native_url)
+    }))
+}
+
 /// Accept only addresses that identify an artist in the target catalog.
 fn catalog_artist_identity_url(resource: &str) -> Option<String> {
     let mut url = Url::parse(resource).ok()?;
@@ -8430,6 +8487,45 @@ async fn discogs_rate_limit() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reverse_artist_relationship_requires_exact_native_url_and_musicbrainz_identity() {
+        let mbid = "a7f7df4a-77d8-4f12-8acd-5c60c93f4de8";
+        let native = "https://music.youtube.com/channel/UCfWELfxrSN1ryuNWZtXqR3g";
+        let mut data = serde_json::json!({"id": mbid, "relations": [
+            {"type": "youtube music", "ended": false,
+             "url": {"resource": "https://www.youtube.com/channel/UCfWELfxrSN1ryuNWZtXqR3g"}},
+            {"type": "youtube music", "ended": false,
+             "url": {"resource": "https://music.youtube.com/channel/UCjAFg9QWPzjRgFI7RpLVu_A"}},
+            {"type": "youtube music", "ended": false,
+             "url": {"resource": format!("{native}?t=1")}},
+        ]});
+        assert_eq!(
+            exact_native_youtube_music_relation(&data, mbid, native),
+            Some(false)
+        );
+        data["relations"][1]["url"]["resource"] = serde_json::json!(native);
+        assert_eq!(
+            exact_native_youtube_music_relation(&data, mbid, native),
+            Some(true)
+        );
+        data["relations"][1]["ended"] = serde_json::json!(true);
+        assert_eq!(
+            exact_native_youtube_music_relation(&data, mbid, native),
+            Some(false)
+        );
+        data["relations"][1]["ended"] = serde_json::json!(false);
+        data["relations"][1]["type"] = serde_json::json!("youtube");
+        assert_eq!(
+            exact_native_youtube_music_relation(&data, mbid, native),
+            Some(false)
+        );
+        assert_eq!(
+            exact_native_youtube_music_relation(&data, "different", native),
+            None
+        );
+    }
+
     #[test]
     fn release_page_completeness_requires_totals_and_every_distinct_row() {
         let fixture: Value = serde_json::from_str(include_str!(
