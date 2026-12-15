@@ -3228,6 +3228,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     + Number(view === "library" && settings.showLibraryCatalogFilter === true && Boolean(libraryAddedFrom)),
   );
   let localPageTotal = $state(0), localPageLoading = $state(false);
+  const MAX_INLINE_PLAYLIST_TRACKS = 10_000;
   let playlistPlaybackAction = $state<"play" | "queue" | "shuffle" | null>(null);
   let playlistPlaybackRequest = 0;
   let localSortPending = $state(false);
@@ -5898,7 +5899,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const playView: PlayFromView | null = override ?? (libraryViewPlay ? {...localPageOptions(), view, startTrackId: t.id, startIndex: index}
         : historyViewPlay ? {view: "history", options: historySearchOptions(), startItemId: historyItems[index]!.sessionId} : null);
       const fromViewPlay = playView !== null;
-      const canSelectFromNativeQueue = index >= 0 && queueTotal === list.length &&
+      const canSelectFromNativeQueue = !override && index >= 0 && queueTotal === list.length &&
         sameNativePlaybackQueue(nativeSnapshot?.queue ?? [], list) &&
         (!candidate || !queueCandidates[t.id] && candidate.url === t.sourceUrl);
       // Explicit track selection starts at the beginning. The native Resume command
@@ -8417,14 +8418,48 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       && collectionId === id && activeContext === context && navigationRequest === navigation;
     playlistPlaybackAction = mode;
     error = "";
+    const canonicalView = { view: "collections", collectionId: id, sortField: "sourceOrder", direction: "asc" };
+    const usesNativeQueue = () => mode !== "queue" && !capabilities().browserAudio;
+    async function playOversized(first: Track | undefined) {
+      if (mode === "shuffle") {
+        setNotice("Shuffle supports up to 10,000 tracks. Choose a smaller playlist.");
+        return;
+      }
+      if (!first) throw new Error("The first saved playlist track could not be read.");
+      playViewOverride = { ...canonicalView, startTrackId: first.id, startIndex: 0 };
+      await startPreview(first, false, false, [first], 0);
+    }
     try {
-      // Read the complete persisted occurrence list. The visible page can be
-      // filtered, sorted, or limited to the first 200 rows.
+      // Collection counts are canonical occurrence counts, independent of filters.
+      // The full read below still handles growth since the sidebar was loaded.
+      const count = currentCollection?.trackCount;
+      const knownSmall = typeof count === "number" && Number.isSafeInteger(count)
+        && count >= 0 && count <= MAX_INLINE_PLAYLIST_TRACKS;
+      if (usesNativeQueue() && !knownSmall) {
+        const probe = await requestLocalTrackPage<Track>(
+          args => call<LocalTrackPage<Track>>("list_tracks_page", args), canonicalView, 0, isCurrent, 1,
+        );
+        if (probe.kind === "stale") return;
+        if (probe.kind !== "ready" || !Number.isSafeInteger(probe.page.total) || probe.page.total < 0) {
+          throw new Error("The saved playlist could not be read.");
+        }
+        if (usesNativeQueue() && probe.page.total > MAX_INLINE_PLAYLIST_TRACKS) {
+          await playOversized(probe.page.tracks[0]);
+          return;
+        }
+      }
+      // Small playlists keep their complete stored order, including duplicates
+      // and one-shot shuffle. The visible page may be filtered or sorted.
       const items = await call<Track[]>("list_tracks", { view: "collections", collectionId: id });
       if (!isCurrent()) return;
       if (!Array.isArray(items)) throw new Error("The saved playlist could not be read.");
       if (!items.length) {
         setNotice("This playlist has no saved tracks to play.");
+        return;
+      }
+      // The playlist may have grown between the count and the second read.
+      if (usesNativeQueue() && items.length > MAX_INLINE_PLAYLIST_TRACKS) {
+        await playOversized(items[0]);
         return;
       }
       if (mode === "shuffle") {

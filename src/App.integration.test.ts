@@ -3944,6 +3944,127 @@ describe("saved recording navigation", () => {
     }));
   });
 
+  it.each([
+    { phone: false, storedCount: 19_736, staleCount: false },
+    { phone: true, storedCount: 19_736, staleCount: false },
+    { phone: false, storedCount: 1, staleCount: true },
+  ])("plays a large saved playlist via the host (phone = $phone, stale count = $staleCount)", async ({ phone, storedCount, staleCount }) => {
+    delayedBrowserImports = Promise.resolve([]);
+    mocks.webPhone = phone;
+    const first = { ...collectionTrack, provenance: { playlistPosition: 1 } };
+    const visible = { ...secondTrack, provenance: { playlistPosition: 2 } };
+    collections.find(item => item.id === "collection-full")!.trackCount = storedCount;
+    mockCollectionRows = [visible];
+    // A matching current singleton is still a new playlist action, never Select.
+    explicitNativeFixture = true;
+    nativePlaybackSnapshot = makeNativeSnapshot({
+      track: first, trackId: first.id, queue: [first], queueTotal: 1,
+      queueEntryIds: ["old-entry"], entryId: "old-entry", currentIndex: 0,
+    });
+    const base = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "list_tracks_page" && args?.view === "collections" && args.limit === 1 && !args.query) {
+        return { tracks: [first], total: 19_736, limit: 1, offset: 0 };
+      }
+      if (staleCount && command === "list_tracks" && args?.collectionId === "collection-full") {
+        return Array.from({ length: 10_001 }, () => first);
+      }
+      return base(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click();
+    await settle();
+    mocks.call.mockClear();
+
+    document.querySelector<HTMLButtonElement>('header.playlist-header .collection-play')!.click();
+    await settle();
+    const probeArgs = {
+      view: "collections", collectionId: "collection-full", sortField: "sourceOrder",
+      direction: "asc", offset: 0, limit: 1,
+    };
+    const listArgs = { view: "collections", collectionId: "collection-full" };
+    if (staleCount) {
+      expect(mocks.call).not.toHaveBeenCalledWith("list_tracks_page", probeArgs);
+      expect(mocks.call).toHaveBeenCalledWith("list_tracks", listArgs);
+    } else {
+      expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", probeArgs);
+      expect(mocks.call).not.toHaveBeenCalledWith("list_tracks", listArgs);
+    }
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", expect.objectContaining({
+      command: expect.objectContaining({
+        action: "play", tracks: [first], index: 0,
+        fromView: { view: "collections", collectionId: "collection-full", sortField: "sourceOrder",
+          direction: "asc", startTrackId: first.id, startIndex: 0 },
+      }),
+    }));
+    expect(mocks.call).not.toHaveBeenCalledWith("playback_command", expect.objectContaining({
+      command: expect.objectContaining({ action: "select" }),
+    }));
+  });
+
+  it("keeps the native queue unchanged for oversized saved Shuffle", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    collections.find(item => item.id === "collection-full")!.trackCount = 10_001;
+    const base = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "list_tracks_page" && args?.view === "collections" && args.limit === 1 && !args.query) {
+        return { tracks: [collectionTrack], total: 10_001, limit: 1, offset: 0 };
+      }
+      return base(command, args);
+    });
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click();
+    await settle();
+    mocks.call.mockClear();
+
+    document.querySelector<HTMLButtonElement>('header.playlist-header .collection-shuffle')!.click();
+    await settle();
+    expect(document.body.textContent).toContain("Shuffle supports up to 10,000 tracks.");
+    expect(mocks.call).not.toHaveBeenCalledWith("list_tracks", { view: "collections", collectionId: "collection-full" });
+    expect(mocks.call).not.toHaveBeenCalledWith("playback_command", expect.anything());
+  });
+
+  it.each(["play", "shuffle"])("keeps oversized browser-owned playlist %s on its existing path", async action => {
+    delayedBrowserImports = Promise.resolve([]);
+    collections.find(item => item.id === "collection-full")!.trackCount = 10_001;
+    const http = new HttpTransport();
+    vi.spyOn(http, "capabilities").mockReturnValue({ ...http.capabilities(), browserAudio: true });
+    mocks.http = http;
+    explicitNativeFixture = true;
+    try {
+      const base = mocks.call.getMockImplementation()!;
+      mocks.call.mockImplementation((command: string, args?: Record<string, unknown>) => {
+        if (command === "list_tracks" && args?.collectionId === "collection-full") {
+          return Array.from({ length: 10_001 }, () => collectionTrack);
+        }
+        return base(command, args);
+      });
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      collectionCard().click();
+      await settle();
+      mocks.call.mockClear();
+
+      document.querySelector<HTMLButtonElement>(`header.playlist-header .collection-${action}`)!.click();
+      await settle();
+      expect(mocks.call).toHaveBeenCalledWith("list_tracks", { view: "collections", collectionId: "collection-full" });
+      expect(mocks.call).not.toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ limit: 1 }));
+      const playback = (lastCallOf("playback_command")?.[1] as {
+        command?: { action?: string; tracks?: Track[]; index?: number; fromView?: unknown };
+      })?.command;
+      expect(playback).toMatchObject({ action: "play", index: 0 });
+      expect(playback?.tracks).toHaveLength(10_001);
+      expect(playback?.fromView).toBeUndefined();
+    } finally {
+      mocks.http = undefined;
+    }
+  });
+
   it("cancels a pending full-playlist action after navigating away", async () => {
     delayedBrowserImports = Promise.resolve([]);
     let finishRead: ((rows: Track[]) => void) | undefined;
