@@ -208,6 +208,19 @@ async fn queue_order_snapshots_and_persistence_need_no_device() {
     assert_eq!(queue_ids(&resumed).len(), 3, "{resumed}");
     assert_ne!(resumed["status"], "playing");
     no_private_fields(&resumed);
+    // The Android media service needs the current item and transport state.
+    let media_session = t
+        .call(&t.full_token, "playback_state", json!({"limit": 1}))
+        .await
+        .unwrap();
+    assert_eq!(queue_ids(&media_session).len(), 1, "{media_session}");
+    assert_eq!(media_session["queueTotal"], 3);
+    assert!(media_session["track"].is_object(), "{media_session}");
+    for field in [
+        "track", "trackId", "entryId", "status", "paused", "position", "duration",
+    ] {
+        assert_eq!(media_session[field], resumed[field], "{field}");
+    }
     daemon.shutdown().await;
 }
 

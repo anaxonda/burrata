@@ -60,6 +60,7 @@ class PlaybackService : Service() {
   private var started = false
   private var lastActive = System.currentTimeMillis()
   private var lastPositionMs = -1L
+  private var lastSessionState: Pair<Int, Long>? = null
   private var busy = false
   private var busyCheckedAt = 0L
 
@@ -200,7 +201,8 @@ class PlaybackService : Service() {
   // ---- state mirror ----
 
   private fun refresh() {
-    val snap = call("get_playback_snapshot") ?: return
+    // The current track is returned separately from the queue page.
+    val snap = call("playback_state", JSONObject().put("limit", 1)) ?: return
     val track = snap.optJSONObject("track")
     val status = snap.optString("status")
     val trackId = snap.optString("trackId", "")
@@ -239,16 +241,20 @@ class PlaybackService : Service() {
       hasTrack -> PlaybackState.STATE_PAUSED
       else -> PlaybackState.STATE_NONE
     }
-    session.setPlaybackState(
-      PlaybackState.Builder()
-        .setActions(
-          PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-            PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or
-            PlaybackState.ACTION_STOP
-        )
-        .setState(state, positionMs, if (playing) 1f else 0f)
-        .build()
-    )
+    val sessionState = state to positionMs
+    if (playing || sessionState != lastSessionState) {
+      session.setPlaybackState(
+        PlaybackState.Builder()
+          .setActions(
+            PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
+              PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or
+              PlaybackState.ACTION_STOP
+          )
+          .setState(state, positionMs, if (playing) 1f else 0f)
+          .build()
+      )
+      lastSessionState = sessionState
+    }
     if (playing) {
       requestFocus()
       // Lease only: renewed while the position advances, so a stalled daemon cannot pin the CPU.
