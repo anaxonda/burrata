@@ -9,6 +9,7 @@
   let error = $state("");
   let qr = $state(false);
   const canHost = $derived(capabilities().guest !== true);
+  const canStart = $derived(capabilities().hostPlaybackEngine !== false);
 
   async function refresh(): Promise<void> {
     try { party = await partyTool<PartyHostState>("get_party"); } catch { party = null; }
@@ -53,8 +54,10 @@
           <button type="button" class="secondary" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show party screen</button>
           <button type="button" class="party-end danger" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
-      {:else}
+      {:else if canStart}
         <button type="button" class="primary" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start a party</button>
+      {:else}
+        <span>Start a party on a device with playback.</span>
       {/if}
     </div>
     {#if party?.settings}<div class="setting-row">

@@ -42,6 +42,8 @@ export interface TransportCapabilities {
   remoteServer?: boolean;
   /** Audio plays in this browser (HTMLAudioElement), not on the daemon or a native engine. */
   webPlayback?: boolean;
+  /** The browser’s host has a native playback engine. */
+  hostPlaybackEngine?: boolean;
   /** The page itself decodes the audio (a browser player), not the server's or the app's engine. */
   browserAudio?: boolean;
 }

@@ -68,6 +68,7 @@ export class HttpTransport implements Transport {
   private readonly fetchImpl: typeof fetch;
   private readonly sourceImpl: typeof EventSource | undefined;
   private guest: boolean;
+  private hostPlaybackEngine?: boolean;
   private readonly subscribers = new Map<string, Set<TransportHandler<unknown>>>();
   private source: EventSource | null = null;
   private streamNames = "";
@@ -85,6 +86,10 @@ export class HttpTransport implements Transport {
 
   setGuest(guest: boolean): void {
     this.guest = guest;
+  }
+
+  setHostPlaybackEngine(available: boolean): void {
+    this.hostPlaybackEngine = available;
   }
 
   /** Tools this token's tier may call (from get_capabilities). Others are refused here with a plain message. */
@@ -155,6 +160,7 @@ export class HttpTransport implements Transport {
       uiBridge: false,
       web: true,
       guest: this.guest,
+      hostPlaybackEngine: this.hostPlaybackEngine,
     };
   }
 

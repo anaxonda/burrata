@@ -76,7 +76,12 @@ async function startWeb(): Promise<boolean> {
   if (session.role === "owner") {
     // Learn which tools this token may call, so the page never makes a call the server will refuse.
     try {
-      const caps = await http.callTool<{ tools?: { name: string }[] }>("get_capabilities");
+      const caps = await http.callTool<{
+        tools?: { name: string }[];
+        features?: { playbackEngine?: boolean };
+      }>("get_capabilities");
+      const playbackEngine = caps?.features?.playbackEngine;
+      if (typeof playbackEngine === "boolean") http.setHostPlaybackEngine(playbackEngine);
       if (Array.isArray(caps?.tools) && caps.tools.length) http.setVisibleTools(caps.tools.map((tool) => tool.name));
     } catch { /* keep every control; the server still enforces */ }
   }

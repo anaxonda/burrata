@@ -5,17 +5,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 
-const h = vi.hoisted(() => ({ calls: [] as [string, unknown][] }));
+const h = vi.hoisted(() => ({
+  calls: [] as [string, unknown][],
+  hostPlaybackEngine: undefined as boolean | undefined,
+  active: true,
+}));
 vi.mock("./lib/api", () => ({
-  capabilities: () => ({ tauri: true }),
-  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: true, partyName: "Lena's party", settings: { hostName: "Lena's party" }, link: null }; },
+  capabilities: () => ({ tauri: true, hostPlaybackEngine: h.hostPlaybackEngine }),
+  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party" }, link: null }; },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 vi.mock("./ShareQrView.svelte", () => ({ default: () => {} }));
 import PartySection from "./PartySection.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); document.body.innerHTML = ""; h.calls = []; });
+afterEach(() => {
+  destroy?.();
+  document.body.innerHTML = "";
+  h.calls = [];
+  h.hostPlaybackEngine = undefined;
+  h.active = true;
+});
 
 describe("PartySection party name", () => {
   it("saves the name through set_party_settings as hostName", async () => {
@@ -32,5 +42,32 @@ describe("PartySection party name", () => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
     await new Promise((r) => setTimeout(r, 0));
     expect(h.calls).toContainEqual(["set_party_settings", { arguments: { hostName: "Friday night" } }]);
+  });
+});
+
+describe("PartySection playback capability", () => {
+  it.each([undefined, true, false])("offers Start when playback is not explicitly unavailable (%s)", async (engine) => {
+    h.hostPlaybackEngine = engine;
+    h.active = false;
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PartySection, { target, props: { running: true } });
+    destroy = () => unmount(instance);
+    await tick();
+    expect(Boolean(target.querySelector("[data-testid=party-start]"))).toBe(engine !== false);
+    expect(target.textContent?.includes("Start a party on a device with playback.")).toBe(engine === false);
+  });
+
+  it("keeps active management when playback is explicitly unavailable", async () => {
+    h.hostPlaybackEngine = false;
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PartySection, { target, props: { running: true } });
+    destroy = () => unmount(instance);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
+    expect(target.querySelector("[data-testid=party-qr]")).not.toBeNull();
+    expect(target.querySelector("[data-testid=party-end]")).not.toBeNull();
+    expect(target.textContent).not.toContain("Start a party on a device with playback.");
   });
 });
