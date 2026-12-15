@@ -473,7 +473,10 @@ describe("PlaybackQueuePanel", () => {
     const onRemoveMany = vi.fn();
     const rows = [track, { ...track, id: "queue-2", title: "Next" }, { ...track, id: "queue-3", title: "Last" }];
     const target = render({ tracks: rows, onRemoveMany });
-    target.querySelector<HTMLButtonElement>(".clear-queue")!.click();
+    const clear = target.querySelector<HTMLButtonElement>(".clear-queue")!;
+    expect(clear.classList.contains("danger")).toBe(true);
+    expect(clear.disabled).toBe(false);
+    clear.click();
     expect(onRemoveMany).toHaveBeenLastCalledWith([2, 1]);
 
     const more = target.querySelector<HTMLElement>('[aria-label="More actions for Queued Track"]')!;
@@ -717,6 +720,8 @@ it("displays the chapter playable duration instead of the full parent duration",
    grips[3]!.dispatchEvent(new MouseEvent("click",{bubbles:true,ctrlKey:true})); await tick();
    const clear = target.querySelector<HTMLButtonElement>(".clear-queue")!;
    expect(clear.textContent).toBe("Clear selection");
+   expect(clear.classList.contains("secondary")).toBe(true);
+   expect(clear.classList.contains("danger")).toBe(false);
    if (method === "button") {
      clear.click(); await tick();
      expect(onRemoveMany).not.toHaveBeenCalled();
@@ -781,7 +786,7 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   await tick();
   const menu = target.querySelector("dialog")!;
   expect(menu.querySelector(".download-filter")).toBeTruthy();
-  expect(menu.querySelector(".clear-queue")).toBeTruthy();
+  expect(menu.querySelector<HTMLButtonElement>(".clear-queue.danger")?.disabled).toBe(false);
   [...menu.querySelectorAll("button")].find(b => b.textContent === "Select")!.click();
   await tick();
   const rows = target.querySelectorAll<HTMLButtonElement>(".track-select");

@@ -458,9 +458,9 @@
       <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{queueTotal}</span></h2></div>
       {@render identifyControl()}
       {#if selectedRows.length}
-        <button type="button" class="clear-queue" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
+        <button type="button" class="clear-queue secondary" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
       {:else if tracks.length}
-        <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || queueTotal <= 1} onclick={() => onClearQueue ? void onClearQueue() : removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
+        <button type="button" class="clear-queue danger" title="Keeps the currently playing track" disabled={movingRows || queueTotal <= 1} onclick={() => onClearQueue ? void onClearQueue() : removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
       {/if}
     {/if}
     {#if !inline}<button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>{/if}
@@ -500,7 +500,7 @@
       <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>
       {@render sortControls()}
       {@render identifyControl()}
-      <button class="clear-queue" disabled={movingRows || queueTotal <= 1}
+      <button type="button" class="clear-queue danger" disabled={movingRows || queueTotal <= 1}
         onclick={() => { queueToolsOpen = false; selecting = false; if(onClearQueue)void onClearQueue();else removeQueueRows(tracks.map((_, index) => index)); }}>Clear queue</button>
       <button onclick={() => queueToolsOpen = false}>Done</button>
     </dialog>
@@ -716,9 +716,7 @@
   .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .13em; }
   .queue-header h2,.chapter-list h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; letter-spacing: -.02em; }
   .queue-header h2 span { display: grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--raised); color: var(--muted); font-size: 10px; }
-  .clear-queue { min-height: 32px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); font-size: 10px; }
-  .clear-queue:hover:not(:disabled) { border-color: var(--danger, #d35d5d); color: var(--danger, #d35d5d); }
-  .clear-queue:disabled { opacity: .55; }
+  .clear-queue { min-height: 32px; padding: 5px 9px; border-radius: 7px; font-size: 10px; }
   .close { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; background: transparent; color: var(--muted); }
   .queue-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
   .queue-list { padding: 5px 9px 8px; }
