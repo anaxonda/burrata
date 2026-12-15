@@ -210,6 +210,11 @@ async fn confirmed_source_matches_sync_as_a_category_and_stay_advisory() {
         json!({"version":2,"kind":"recording","videoId":"4-XSYttqtls",
                "channelId":"UCabcdefghijklmnopqrstuv","title":"Song","durationSeconds":200.0}),
     );
+    // A third saved track exercises scanning the smaller playback-source table first.
+    desktop
+        .store()
+        .save_library_tracks(&[desktop.track("unmatched-saved")])
+        .unwrap();
     sync_all(&[&desktop, &phone, &other]).await;
     let on_phone = phone
         .store()

@@ -3623,16 +3623,60 @@ impl Store {
     fn playback_source_records(&self) -> Result<Vec<(String, Value)>> {
         let now = chrono::Utc::now().to_rfc3339();
         let conn = self.lock_read_connection()?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT v.recording_id,v.fingerprint,v.provider,v.provider_id,v.permanent_url,
-                        v.expires_at,v.updated_at,v.verification_proof
-                 FROM verified_playback_sources v
-                 JOIN catalog_listings l ON l.id=v.recording_id AND l.id=l.recording_id
-                 WHERE l.in_library=1 AND l.provider!='local' AND v.expires_at>?1
-                 ORDER BY v.recording_id,v.fingerprint,v.provider",
+        let has_sources: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM verified_playback_sources)",
+                [],
+                |row| row.get(0),
             )
             .map_err(err)?;
+        if !has_sources {
+            return Ok(Vec::new());
+        }
+        // The first 1024 library index entries give a lower bound on saved provider tracks.
+        // The provider check needs one row lookup per canonical entry in that bounded slice.
+        let saved_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM (
+                    SELECT id,recording_id
+                    FROM catalog_listings INDEXED BY catalog_listings_library_cover
+                    WHERE in_library=1 LIMIT 1024
+                 ) AS saved
+                 WHERE saved.id=saved.recording_id
+                 AND (SELECT provider FROM catalog_listings WHERE id=saved.id)!='local'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        // Count expired sources too, since scanning source-first can visit them. If the count
+        // reaches the limit or a probe fails, keep the original library-first join.
+        let source_first = saved_count > 0
+            && conn
+                .query_row(
+                    "SELECT count(*) FROM (SELECT 1 FROM verified_playback_sources LIMIT ?1)",
+                    [saved_count],
+                    |row| row.get::<_, i64>(0),
+                )
+                .is_ok_and(|source_count| source_count < saved_count);
+        let sql = if source_first {
+            "SELECT v.recording_id,v.fingerprint,v.provider,v.provider_id,v.permanent_url,
+                    v.expires_at,v.updated_at,v.verification_proof
+             FROM verified_playback_sources v
+             WHERE v.expires_at>?1 AND EXISTS (
+                 SELECT 1 FROM catalog_listings l
+                 WHERE l.id=v.recording_id AND l.id=l.recording_id
+                 AND l.in_library=1 AND l.provider!='local'
+             )
+             ORDER BY v.recording_id,v.fingerprint,v.provider"
+        } else {
+            "SELECT v.recording_id,v.fingerprint,v.provider,v.provider_id,v.permanent_url,
+                    v.expires_at,v.updated_at,v.verification_proof
+             FROM verified_playback_sources v
+             JOIN catalog_listings l ON l.id=v.recording_id AND l.id=l.recording_id
+             WHERE l.in_library=1 AND l.provider!='local' AND v.expires_at>?1
+             ORDER BY v.recording_id,v.fingerprint,v.provider"
+        };
+        let mut stmt = conn.prepare(sql).map_err(err)?;
         let rows = stmt
             .query_map([&now], |r| {
                 Ok((
