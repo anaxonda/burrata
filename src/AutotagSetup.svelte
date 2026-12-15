@@ -15,6 +15,7 @@
     fpcalcAvailable,
     songrecAvailable,
     acoustIdConfigured = false,
+    acoustidBuiltinKeyAvailable = false,
     busy = false,
     error = "",
     onChange,
@@ -31,6 +32,7 @@
     fpcalcAvailable?: boolean;
     songrecAvailable?: boolean;
     acoustIdConfigured?: boolean;
+    acoustidBuiltinKeyAvailable?: boolean;
     busy?: boolean;
     error?: string;
     onChange?: (enabled: boolean) => void;
@@ -58,8 +60,8 @@
   <SettingRow id="autotag-shazam-setting" label="Use Shazam as a fallback" hint="Fingerprint lookup when text matching is unsure.">
     <input type="checkbox" class="setting-switch" checked={shazamFallback} disabled={!enabled || busy || (!onShazamChange && !onChanged)} onchange={(event) => updateFallback(event.currentTarget.checked)} />
   </SettingRow>
-  <SettingRow label="AcoustID" hint={acoustIdConfigured ? "Connection configured" : "Optional audio fingerprint lookup"} wrap={false}>
-    <button type="button" onclick={onConfigureAcoustId} disabled={!onConfigureAcoustId}>{acoustIdConfigured ? "Manage connection" : "Set up connection"}</button>
+  <SettingRow label="AcoustID" hint={acoustIdConfigured ? "Connection configured" : acoustidBuiltinKeyAvailable ? "Built-in key available · Recognition off" : "Optional audio fingerprint lookup"} wrap={false}>
+    <button type="button" onclick={onConfigureAcoustId} disabled={!onConfigureAcoustId}>{acoustIdConfigured ? "Manage connection" : acoustidBuiltinKeyAvailable ? "Configure recognition" : "Set up connection"}</button>
   </SettingRow>
   {#if toolStatuses.length}
     <details class="dependencies">

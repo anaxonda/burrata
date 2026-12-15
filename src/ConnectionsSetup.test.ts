@@ -28,6 +28,16 @@ function render() {
   return target;
 }
 
+describe("ConnectionsSetup AcoustID status", () => {
+  it("labels a project-supplied application key without claiming a user key was saved", async () => {
+    callMock.mockImplementation(async (command: string) => command === "get_connections"
+      ? { ...status, acoustidBuiltinKeyAvailable: true, acoustidCredential: { present: false, sessionOnly: false } }
+      : {});
+    const target = render(); await settle();
+    expect(target.querySelector("#acoustid-connection summary")?.textContent).toContain("Built-in application key");
+  });
+});
+
 describe("ConnectionsSetup Soulseek shares", () => {
   it("saves the advanced Soulseek download subfolder with connection settings", async () => {
     callMock.mockImplementation(async (command: string) => {

@@ -7,7 +7,7 @@
   interface LyricsTranslationConfig { provider?: "openaiCompatible" | "googleFree" | "auto"; enabled: boolean; baseUrl: string; model: string; targetLanguage: string }
   interface Config { slskd: { enabled: boolean; baseUrl: string; downloadsPath: string; downloadSubfolder: string }; discogsEnabled: boolean; lastfmEnabled: boolean; acoustidEnabled?: boolean; lyricsTranslation?: LyricsTranslationConfig }
   interface Credential { present: boolean; sessionOnly: boolean; error?: string | null }
-  interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
+  interface Status { settings: Config; slskdCredential: Credential; discogsCredential: Credential; lastfmCredential: Credential; acoustidCredential?: Credential; acoustidBuiltinKeyAvailable?: boolean; lyricsTranslationCredential?: Credential; contextLookupAvailable?: boolean }
   interface SlskdShare { id: string; alias: string; localPath?: string | null; remotePath?: string | null; files: number; directories: number; excluded: boolean }
   interface SlskdSharesStatus { managed: boolean; canEdit: boolean; shares: SlskdShare[]; guidance: string; warning?:string|null }
   interface ManagedDownloadSettings { slots: number; speedLimitKib: number | null; retryAttempts: number; retryDelayMs: number; retryMaxDelayMs: number; partialPolicy: "resume" | "overwrite" }
@@ -245,11 +245,11 @@
     <label class="check"><input type="checkbox" bind:checked={clear.lastfm} /> Remove saved Last.fm key</label>
     <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗</button>
   </details>
-  <details id="acoustid-connection"><summary>AcoustID · {credentialLabel(status?.acoustidCredential)}</summary>
-    <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Optional audio-fingerprint identification for newly downloaded tracks. Requires a registered application key; fingerprints are generated locally and looked up online.</InfoPopover></div>
+  <details id="acoustid-connection"><summary>AcoustID · {status?.acoustidBuiltinKeyAvailable && !status?.acoustidCredential?.present ? "Built-in application key" : credentialLabel(status?.acoustidCredential)}</summary>
+    <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Burrata generates fingerprints locally and looks them up online. {status?.acoustidBuiltinKeyAvailable ? "This build includes an application key. You can use your own instead." : "Enter an AcoustID application key to enable lookups."}</InfoPopover></div>
     <label class="check"><input type="checkbox" bind:checked={config.acoustidEnabled} /> Use AcoustID recognition</label>
-    <label>Application key<input aria-label="AcoustID application key" type="password" autocomplete="off" bind:value={acoustidKey} placeholder={status?.acoustidCredential?.present ? "Leave blank to keep saved key" : "AcoustID application key"} /></label>
-    <label class="check"><input type="checkbox" bind:checked={clear.acoustid} /> Remove saved AcoustID key</label>
+    <label>Application key<input aria-label="AcoustID application key" type="password" autocomplete="off" bind:value={acoustidKey} placeholder={status?.acoustidCredential?.present ? "Leave blank to keep saved key" : status?.acoustidBuiltinKeyAvailable ? "Leave blank to use the built-in key" : "AcoustID application key"} /></label>
+    {#if status?.acoustidCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.acoustid} /> Remove saved AcoustID key</label>{/if}
     <button onclick={()=>void guide("https://acoustid.org/webservice")}>AcoustID setup ↗</button>
   </details>
   <SettingRow id="credential-session-setting" label="Keep new keys for this session only" infoLabel="About credential storage" info="Keys normally use your operating system’s secure store. Turn this on if it is unavailable. Keys are never saved in the library database.">

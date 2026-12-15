@@ -102,9 +102,15 @@ pub fn app_version() -> &'static str {
         .get()
         .map_or(env!("CARGO_PKG_VERSION"), |env| env.app_version)
 }
-/// The AcoustID application key embedded in the app build (installed with the environment).
+/// The AcoustID application key embedded in the app build, either installed by the desktop
+/// ProviderEnv or compiled directly into the shared provider crate for headless/Android clients.
 pub fn builtin_acoustid_key() -> Option<&'static str> {
-    PROVIDER_ENV.get().and_then(|env| env.builtin_acoustid_key)
+    let key = PROVIDER_ENV
+        .get()
+        .and_then(|env| env.builtin_acoustid_key)
+        .or(option_env!("BURRATA_ACOUSTID_CLIENT_KEY"))?;
+    let key = key.trim();
+    ((6..=64).contains(&key.len()) && key.chars().all(|c| c.is_ascii_alphanumeric())).then_some(key)
 }
 pub fn target_triple() -> &'static str {
     PROVIDER_ENV

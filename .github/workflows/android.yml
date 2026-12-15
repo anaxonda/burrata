@@ -122,6 +122,8 @@ jobs:
         id: build
         working-directory: android-shell
         env:
+          # Project application key, compiled into this native client only.
+          BURRATA_ACOUSTID_CLIENT_KEY: ${{ secrets.BURRATA_ACOUSTID_CLIENT_KEY }}
           # Keep concurrent native compilers from exhausting the hosted runner.
           CARGO_BUILD_JOBS: "1"
         run: |

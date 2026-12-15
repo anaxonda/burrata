@@ -477,6 +477,8 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
           CARGO_INCREMENTAL: "0"
+          # Project application key for the headless daemon build; never a user key.
+          BURRATA_ACOUSTID_CLIENT_KEY: ${{ secrets.BURRATA_ACOUSTID_CLIENT_KEY }}
         run: |
           set -euo pipefail
           cargo build --release --locked --target "$TARGET" -p burrata-daemon -p burrata-cli

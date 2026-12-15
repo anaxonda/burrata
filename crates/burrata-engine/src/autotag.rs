@@ -260,6 +260,8 @@ pub struct AutoTagSettings {
     pub fpcalc_available: bool,
     pub songrec_available: bool,
     pub acoustid_configured: bool,
+    #[serde(default)]
+    pub acoustid_builtin_key_available: bool,
 }
 
 /// Stamps a just-retagged asset's directory-browser fingerprint (the folder
@@ -510,17 +512,21 @@ impl AutoTagger {
             shazam_fallback: saved["shazamFallback"].as_bool().unwrap_or(true),
             fpcalc_available: executable_available("fpcalc"),
             songrec_available: executable_available("songrec") || executable_available("SongRec"),
+            acoustid_builtin_key_available: burrata_providers::tools::builtin_acoustid_key()
+                .is_some(),
             acoustid_configured: self
                 .connections
                 .settings()
                 .ok()
                 .is_some_and(|settings| settings.acoustid_enabled)
-                && self
-                    .connections
-                    .credential("acoustid")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|key| !key.trim().is_empty()),
+                && burrata_providers::connections::effective_acoustid_key(
+                    self.connections
+                        .credential("acoustid")
+                        .ok()
+                        .flatten()
+                        .as_deref(),
+                )
+                .is_some(),
         })
     }
 
@@ -771,7 +777,13 @@ impl AutoTagger {
             .map(|settings| settings.acoustid_enabled)
             .unwrap_or(false);
         let acoustid_key = if acoustid_enabled {
-            self.connections.credential("acoustid").ok().flatten()
+            burrata_providers::connections::effective_acoustid_key(
+                self.connections
+                    .credential("acoustid")
+                    .ok()
+                    .flatten()
+                    .as_deref(),
+            )
         } else {
             None
         };

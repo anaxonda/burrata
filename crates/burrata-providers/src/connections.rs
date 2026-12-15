@@ -411,6 +411,9 @@ pub struct ConnectionStatus {
     pub discogs_credential: CredentialStatus,
     pub lastfm_credential: CredentialStatus,
     pub acoustid_credential: CredentialStatus,
+    /// A build-supplied application key is available; it is not a saved user credential.
+    #[serde(default)]
+    pub acoustid_builtin_key_available: bool,
     #[serde(default)]
     pub lyrics_translation_credential: CredentialStatus,
     /// True when the existing AI endpoint, model and credential can serve an
@@ -494,6 +497,7 @@ impl ConnectionManager {
             lastfm_credential: self.credential_status_if_enabled("lastfm", settings.lastfm_enabled),
             acoustid_credential: self
                 .credential_status_if_enabled("acoustid", settings.acoustid_enabled),
+            acoustid_builtin_key_available: builtin_acoustid_key().is_some(),
             lyrics_translation_credential: if context_configured || translation_credential_visible {
                 lyrics_credential
             } else {
