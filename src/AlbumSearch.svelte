@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListHeader from "./ListHeader.svelte";
   import type { AlbumSearchPage, ArtistReleaseRef } from "./lib/artist-types";
 
   let { query: initialQuery = "", search }: {
@@ -50,8 +51,8 @@
 
 <section class="album-search" aria-label="Album search">
   <header><div><p class="eyebrow">MUSICBRAINZ · DISCOGS</p><h2>Album search</h2><p class="muted">Search album and release titles across music catalogs.</p></div></header>
-  <form onsubmit={(event) => { event.preventDefault(); void runSearch(); }}>
-    <input bind:value={query} aria-label="Search albums" placeholder="Album title" />
+  <form class="sticky-toolbar" onsubmit={(event) => { event.preventDefault(); if (!busy) void runSearch(); }}>
+    <ListHeader bind:value={query} listName="albums" ariaLabel="Search albums" />
     <button type="submit" disabled={busy || !query.trim()}>{busy ? "Searching…" : "Search albums"}</button>
   </form>
   {#if error}<p class="notice error" role="alert">{error} <button class="secondary" onclick={() => void runSearch()}>Retry</button></p>{/if}
@@ -73,8 +74,11 @@
 </section>
 
 <style>
-  .album-search{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;overflow:auto;padding:1.25rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px}
+  .album-search{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;overflow:auto;padding:1.25rem var(--album-search-inset,1.25rem);color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px}
   header,article,form{display:flex;align-items:center;justify-content:space-between;gap:1rem}
-  form input{flex:1;min-width:0}button,input{font:inherit;padding:.65rem .8rem;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+  :global(.app-shell.phone) .album-search { --album-search-inset: var(--phone-grid-inset); }
+  form { margin-inline: calc(-1 * var(--album-search-inset,1.25rem)); padding-inline: var(--album-search-inset,1.25rem); gap: .5rem; }
+  form > button { flex: none; min-height: 40px; }
+  button{font:inherit;padding:.65rem .8rem;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
   .albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,18rem),1fr));gap:.75rem}article{align-items:flex-start;border:1px solid var(--border,#454a50);border-radius:10px;padding:1rem}h2,h3,p{margin:.25rem 0}h2{font-size:1.4rem}h3{font-size:1rem}.eyebrow,small,.muted{color:var(--muted,#a3a8ae);font-size:.82rem}.eyebrow{font-weight:700;letter-spacing:.09em}.source-link{white-space:nowrap}a{color:var(--accent,#9dbfff)}details{margin-top:.6rem}
 </style>

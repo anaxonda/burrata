@@ -658,12 +658,12 @@
           <select aria-label="Top tracks sort direction" bind:value={topTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
           <TrackDurationFilter expanded showClear={false} bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum top track duration" maxLabel="Maximum top track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
         {/snippet}
-        <div class="track-controls sticky-toolbar" aria-label="Top tracks controls">
+        <div class="track-controls sticky-toolbar artist-search-toolbar" aria-label="Top tracks controls">
           <ListHeader bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" options={topTrackOptions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(topTrackMinDuration) !== null || parseDurationBound(topTrackMaxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; topTrackMinDuration = ""; topTrackMaxDuration = ""; cancelRestore(); }} />
-          <span>{visibleTopTracks.length} matching · {topTracks.length} loaded{topTracksTotal != null ? ` of ${topTracksTotal}` : ""}</span>
         </div>
+        <p class="artist-results-count">{visibleTopTracks.length} matching · {topTracks.length} loaded{topTracksTotal != null ? ` of ${topTracksTotal}` : ""}</p>
         <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {:else if topTracksBusy}<p class="notice" role="status">Loading Spotify top tracks…</p>
       {:else if topTracksError}<p class="notice error" role="alert">{topTracksError}</p>
@@ -680,10 +680,10 @@
       <label>Direction<select aria-label="Release sort direction" bind:value={releaseSortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
       <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
     {/snippet}
-    <div class="release-controls sticky-toolbar" aria-label="Discography filters">
+    <div class="release-controls sticky-toolbar artist-search-toolbar" aria-label="Discography filters">
       <ListHeader bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" options={releaseOptions} />
-      <span>{albums.length} loaded releases</span>
     </div>
+    <p class="artist-results-count">{albums.length} loaded releases</p>
     <div class="albums" class:discography-grid={discographyLayout === "grid"}>
       {#each visibleAlbums as album (album.id)}
         {@const disclosure = inlineAlbum?.id === album.id ? inlineAlbum : null}
@@ -741,20 +741,23 @@
 {/if}
 
 <style>
+  .artist-search-toolbar { margin-inline: calc(-1 * var(--artist-inline-inset, 1rem)); padding-inline: var(--artist-inline-inset, 1rem); }
+  :global(.app-shell.phone) .spotify-artist { --artist-inline-inset: var(--phone-grid-inset); }
+  .artist-results-count { margin: 0; color: var(--muted, #a3a8ae); font-size: .8rem; }
   .albums { display:flex; flex-direction:column; gap:.5rem; min-width:0; }
   .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .album-card-meta { color:var(--muted); }
   .album-library-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .album-tracks-title { margin: 0; }
   .artist-genres{margin:.25rem 0;color:var(--muted,#a3a8ae)}
-  .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.release-controls span{color:var(--muted,#a3a8ae);font-size:.85rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
+  .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
   .spotify-artist .track-controls{align-items:center;gap:6px 8px;min-width:0}
 
   .spotify-artist .track-controls select,.spotify-artist .track-controls input,.spotify-artist .album-library-actions .save-album-to-library{box-sizing:border-box;flex:none;height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem;line-height:normal}
 
   .spotify-artist .album-tracks-title{margin:0;font-size:1.1rem}
   .spotify-artist .release-controls label{display:flex;flex-direction:row;align-items:center;gap:.35rem;margin:0;font-size:.8rem}.spotify-artist .release-controls select{height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem}.spotify-artist>h2{margin:0;line-height:1.2}.spotify-artist>.notice{margin:0}
-  .top-tracks h2{margin:0;line-height:1.2}.top-tracks h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.top-tracks .track-controls{align-items:center;margin:.35rem 0}.top-tracks .track-controls input,.top-tracks .track-controls select{height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem}.top-tracks .track-controls>span{font-size:.78rem;color:var(--muted,#a3a8ae)}
+  .top-tracks h2{margin:0;line-height:1.2}.top-tracks h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.top-tracks .track-controls{align-items:center;margin-block:.35rem}.top-tracks .track-controls input,.top-tracks .track-controls select{height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem}
 
   @media (min-width:901px) {
     .top-tracks .track-controls { gap:6px 8px; }
@@ -762,12 +765,11 @@
 
 
     .top-tracks .track-controls select { height:auto; min-height:34px; line-height:normal; box-sizing:border-box; }
-    .top-tracks .track-controls>span { white-space:nowrap; }
   }
   @media (min-width:901px) and (max-height:650px) {
     .spotify-artist { padding:8px 16px; gap:6px; }
     .spotify-artist.album-view { --album-top-inset: 8px; }
-    .top-tracks .track-controls { margin:4px 0; }
+    .top-tracks .track-controls { margin-block:4px; }
   }
   .spotify-artist.album-view { padding-block-start: 0; }
   .spotify-artist.album-view > :global(:first-child) { margin-block-start: var(--album-top-inset, 1rem); }
