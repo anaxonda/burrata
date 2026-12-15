@@ -4400,7 +4400,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       const value = JSON.parse(backupStartupReadStorage.getItem(PLAYBACK_POSITION_KEY) ?? "null") as NativePositionBookmark | null;
       if (!validNativePositionBookmark(value) || value.position <= 0 ||
           Date.now() - value.savedAt > 30 * 24 * 60 * 60 * 1000 ||
-          !nativeBookmarkMatchesOccurrence(value, playbackQueue.current?.id, nativeSnapshot?.entryId)) return;
+          !nativeBookmarkMatchesOccurrence(value, playbackQueue.current?.id, playbackQueue.currentEntry?.entryId)) return;
       resumeTrackId = value.trackId;
       resumePosition = value.position;
       position = resumePosition;
