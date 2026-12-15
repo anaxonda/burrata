@@ -2,6 +2,7 @@
 //! version-vector exchange over owner-paired connections, hub relay and
 //! end-to-end sealed connection secrets.
 pub mod connections;
+mod routes;
 pub mod seal;
 pub mod session_sign_ins;
 
@@ -222,6 +223,8 @@ struct Outgoing {
 
 #[derive(Default)]
 struct Inner {
+    /// One authenticated visibility read per directory entry per process, never a timer.
+    checked_routes: std::collections::BTreeSet<String>,
     incoming: BTreeMap<String, Incoming>,
     outgoing: BTreeMap<String, Outgoing>,
     /// provider -> outcome, never any secret.
@@ -325,6 +328,7 @@ pub struct DeviceSyncService {
     name: String,
     hub: bool,
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
+    events: std::sync::OnceLock<Arc<dyn burrata_core::event_sink::EventSink>>,
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
     progress: Mutex<BTreeMap<String, Progress>>,
@@ -652,6 +656,7 @@ impl DeviceSyncService {
             name: name.into(),
             hub,
             minter: std::sync::OnceLock::new(),
+            events: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
             progress: Mutex::new(BTreeMap::new()),
@@ -659,6 +664,20 @@ impl DeviceSyncService {
             first_sync_wait_ms: std::sync::atomic::AtomicU64::new(FIRST_SYNC_WAIT_MS),
             gate: Arc::new(tokio::sync::Mutex::new(())),
         })
+    }
+
+    pub fn set_event_sink(&self, events: Arc<dyn burrata_core::event_sink::EventSink>) {
+        let _ = self.events.set(events);
+    }
+
+    fn notify_playlist_organization(events: Option<&dyn burrata_core::event_sink::EventSink>) {
+        if let Some(events) = events {
+            let _ = burrata_core::event_sink::try_emit(
+                events,
+                "automation-library-changed",
+                json!({"at": chrono::Utc::now().to_rfc3339()}),
+            );
+        }
     }
 
     /// Let this device vouch new members into the group (headless servers).
@@ -1115,7 +1134,7 @@ impl DeviceSyncService {
             let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{id}")) else {
                 continue;
             };
-            let Ok(client) = self.dial(&dir) else {
+            let Ok(client) = self.dial_sync(&id, &dir, false).await else {
                 continue;
             };
             let sent = client
@@ -1488,7 +1507,7 @@ impl DeviceSyncService {
             if have.contains(&hub) || hub == new_id {
                 continue;
             }
-            let Some(conn) = self.peers.connection(&dir_id) else {
+            let Some(conn) = self.selected_connection(&dir_id) else {
                 continue;
             };
             let pins = self.pinned_full(&hub);
@@ -1684,7 +1703,7 @@ impl DeviceSyncService {
             if theirs.contains(&hub) {
                 continue;
             }
-            let Some(conn) = self.peers.connection(&hub_dir) else {
+            let Some(conn) = self.selected_connection(&hub_dir) else {
                 continue;
             };
             let hub_client = RemoteClient::new(&conn).map_err(remote_error)?;
@@ -1948,10 +1967,16 @@ impl DeviceSyncService {
         let permissions = self.peer_permissions(&id)?;
         let categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
         let peer = id.clone();
+        let events = self.events.get().cloned();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_apply");
-            s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, first)
+            let outcome =
+                s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, first)?;
+            if outcome.playlist_organization_changed {
+                Self::notify_playlist_organization(events.as_deref());
+            }
+            Ok::<_, String>(outcome)
         })
         .await?;
         gate = next;
@@ -2011,8 +2036,7 @@ impl DeviceSyncService {
 
     fn dial(&self, directory_id: &str) -> Result<RemoteClient, CommandError> {
         let connection = self
-            .peers
-            .connection(directory_id)
+            .selected_connection(directory_id)
             .ok_or_else(|| fail("that device is not paired with this one"))?;
         // One batch can wait behind the peer's other exchange (it handles one at a time), so a batch gets
         // far longer than an ordinary call before the sync gives up on it.
@@ -2151,6 +2175,10 @@ impl DeviceSyncService {
     pub fn unlink_device(&self, peer: &str) -> Result<Value, CommandError> {
         let dir = self.resolve_directory(peer)?;
         self.peers.remove(&dir.id);
+        let _ = self.store.sync_delete_meta(&format!("routes:{}", dir.id));
+        let _ = self
+            .store
+            .sync_delete_meta(&format!("sync-network:{}", dir.id));
         Ok(json!({"unlinked": {"peer": dir.id, "name": dir.name}}))
     }
 
@@ -2655,7 +2683,7 @@ impl DeviceSyncService {
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
             .map_err(fail)?
             .ok_or_else(|| fail("no connection for this peer"))?;
-        let client = self.dial(&dir_id)?;
+        let client = self.dial_sync(&link.peer_id, &dir_id, true).await?;
         let me = self.device_id()?;
         let peer_vv = link.vv.clone();
         self.exchange_rounds(link, client, me, peer_vv, probe).await
@@ -2772,6 +2800,7 @@ impl DeviceSyncService {
                 && (!was_library_allowed
                     || (!supported_library_cursor && supports_library_cursor(&vv))
                     || (!supported_playlist_sections && supports_playlist_sections(&vv)));
+            let events = self.events.get().cloned();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("initiator_apply_progress");
@@ -2782,6 +2811,9 @@ impl DeviceSyncService {
                     &categories,
                     false,
                 )?;
+                if outcome.playlist_organization_changed {
+                    Self::notify_playlist_organization(events.as_deref());
+                }
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
                 Ok::<_, String>(outcome.skewed > 0)
             })
@@ -2843,10 +2875,16 @@ impl DeviceSyncService {
         let _ = self.receive_sealed().await;
         {
             let gate = Arc::clone(&self.gate).lock_owned().await;
-            let _ = on_store_gated(&self.store, gate, |s| {
+            let events = self.events.get().cloned();
+            let _ = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]
                 let _sync_io = android_sync_io::sample("post_exchange_compact");
-                let _ = s.sync_retry_unmaterialized();
+                if matches!(
+                    s.sync_retry_unmaterialized_with_organization(),
+                    Ok((_, true))
+                ) {
+                    Self::notify_playlist_organization(events.as_deref());
+                }
                 let _ = s.sync_compact();
                 s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
             })
@@ -2896,24 +2934,28 @@ impl DeviceSyncService {
         Ok(())
     }
 
+    fn paired_device_id(&self, peer: &str) -> Result<Option<String>, CommandError> {
+        self.store.sync_meta(&format!("link:{peer}")).map_err(fail)
+    }
+
     /// Outbound-only links have no local token. The accepting host sets
     /// its permission in the exchange. A missing or revoked local token fails closed.
     fn peer_permissions(&self, peer: &str) -> Result<SyncPermissions, CommandError> {
-        let Some(token) = self
-            .store
-            .sync_meta(&format!("link:{peer}"))
-            .map_err(fail)?
-        else {
-            return Ok(SyncPermissions {
+        let paired_id = self.paired_device_id(peer)?;
+        Ok(self.paired_permissions(paired_id.as_deref()))
+    }
+
+    fn paired_permissions(&self, paired_id: Option<&str>) -> SyncPermissions {
+        let Some(id) = paired_id else {
+            return SyncPermissions {
                 library: true,
                 connections: true,
-            });
+            };
         };
-        Ok(self
-            .minter
+        self.minter
             .get()
-            .map(|m| m.sync_permissions(&token))
-            .unwrap_or_default())
+            .map(|m| m.sync_permissions(id))
+            .unwrap_or_default()
     }
 
     fn peer_connections_allowed(&self, peer: &str) -> Result<bool, CommandError> {
@@ -3229,7 +3271,10 @@ impl DeviceSyncService {
                 .ok()
                 .flatten()
                 .map(|_| CLOCK_MESSAGE);
-            let permissions = self.peer_permissions(&p.peer_id)?;
+            // Confirmed inbound links store the local paired device ID used by
+            // get_network_share. Display names can change or coincide.
+            let paired_id = self.paired_device_id(&p.peer_id)?;
+            let permissions = self.paired_permissions(paired_id.as_deref());
             let library_warning = (permissions.library
                 && !supports_library_cursor(&p.vv)
                 && p.categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
@@ -3284,6 +3329,10 @@ impl DeviceSyncService {
             peers.push(json!({
                 "peerId": p.peer_id, "name": p.name, "state": state, "categories": p.categories,
                 "role": p.role, "hub": hub, "lastSyncAt": p.last_sync_at,
+                "pairedDeviceId": paired_id,
+                "syncNetwork": if show_codes && p.role == "initiator" && !removed && !via_hub {
+                    self.network_view(&p.peer_id)
+                } else { None },
                 "canResume": can_resume,
                 "viaHubs": if via_hub { json!(hubs) } else { Value::Null },
                 "pendingLocal": pending,

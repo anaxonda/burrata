@@ -104,19 +104,27 @@ function waitingLine(name: string, lastSeen?: string | null, now: Date = new Dat
   return `Waiting for ${name} to connect · last seen ${when}`;
 }
 
-function blockedOf(peer: SyncPeerRow | null): DeviceRow["blocked"] {
+function blockedOf(peer: SyncPeerRow | null, name: string): DeviceRow["blocked"] {
   if (!peer?.blockedReason || peer.state === "stopped") return undefined;
-  return { reason: peer.blockedReason, fix: peer.blockedFix ?? null, waiting: waitingLine(peer.name, peer.lastAttemptAt ?? peer.lastSyncAt) };
+  return { reason: peer.blockedReason, fix: peer.blockedFix ?? null, waiting: waitingLine(name, peer.lastAttemptAt ?? peer.lastSyncAt) };
 }
 
-/** Merge paired devices and sync links (matched by name) into one list; guests are never listed. */
+/** Merge paired devices and sync links by local pairing ID; guests are never listed. */
 export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus | null): DeviceRow[] {
-  const peers = new Map((sync?.peers ?? []).map((peer) => [norm(peer.name), peer]));
+  const peers = sync?.peers ?? [];
+  const paired = clients.filter((c) => !c.guest);
+  // Only older hosts omit the ID. A name must be unique on both sides to be useful.
+  function legacyMatch(client: ShareClient) {
+    const name = norm(client.name);
+    if (!name || paired.some((c) => c.id !== client.id && norm(c.name) === name)) return null;
+    const matches = peers.filter((p) => p.pairedDeviceId === undefined && norm(p.name) === name);
+    return matches.length === 1 ? matches[0] : null;
+  }
   const used = new Set<string>();
   const rows: DeviceRow[] = [];
-  for (const client of clients.filter((c) => !c.guest)) {
-    const peer = peers.get(norm(client.name)) ?? null;
-    if (peer) used.add(norm(client.name));
+  for (const client of paired) {
+    const peer = peers.find((p) => p.pairedDeviceId === client.id) ?? legacyMatch(client);
+    if (peer) used.add(peer.peerId);
     const syncing = clientSyncEnabled(client) || (peer !== null && peer.state !== "stopped");
     const base = {
       key: `client:${client.id}`,
@@ -128,12 +136,12 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       controlSwitchable: client.access ? client.access.available.playback : client.tier === "read" || client.tier === "control",
       syncSwitchable: client.access ? client.access.available.syncLibrary : controlTier(client.tier),
       offline: !client.connected && peer?.state === "offline",
-      blocked: blockedOf(peer),
+      blocked: blockedOf(peer, client.name),
     };
     rows.push({ ...base, status: statusLine(base), statusTip: statusTip(base) });
   }
-  for (const peer of sync?.peers ?? []) {
-    if (used.has(norm(peer.name))) continue;
+  for (const peer of peers) {
+    if (used.has(peer.peerId)) continue;
     const base = {
       key: `peer:${peer.peerId}`,
       name: peer.name,
@@ -144,7 +152,7 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       controlSwitchable: false,
       syncSwitchable: false,
       offline: peer.state === "offline",
-      blocked: blockedOf(peer),
+      blocked: blockedOf(peer, peer.name),
     };
     rows.push({ ...base, status: statusLine(base), statusTip: statusTip(base) });
   }

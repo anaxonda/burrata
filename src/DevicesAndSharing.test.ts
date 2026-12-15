@@ -171,9 +171,10 @@ describe("Devices and Sharing", () => {
     let admission: { expiresAt: number | null; code: string | null } | null = null;
     let partyActive = false;
     const grantCommands = () => calls.filter(({ command }) => command === "set_guest_access" || command === "party_start" || command === "give_guest_lasting_access");
+    const savedPolicy = { library: { mode: "all", playlists: [] }, editPlaylists: { mode: "all", playlists: [] }, playback: "full", searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, exportPlaylists: true, saveToDevice: true, downloadOnServer: true, spotify: "search", youtube: "playlists", duration: "untilStopped", requireCode: true };
     standard({
       get_guest_access: () => ({
-        policy: { library: { mode: "all", playlists: [] }, editPlaylists: { mode: "all", playlists: [] }, playback: "full", searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, exportPlaylists: true, saveToDevice: true, downloadOnServer: true, spotify: "search", youtube: "playlists", duration: "untilStopped", requireCode: true },
+        policy: savedPolicy,
         guests: [], link: "https://burrata.example/#guest", qrSvg: "<svg></svg>", admission,
       }),
       list_collections: () => [],
@@ -196,7 +197,7 @@ describe("Devices and Sharing", () => {
     click(opened.querySelector("[data-testid=guest-start]"));
     await settle();
     expect(calls.slice(beforeAdmission).filter(({ command }) => command === "set_guest_access")).toEqual([
-      { command: "set_guest_access", args: { permissions: { library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false, spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false }, admission: "start" } },
+      { command: "set_guest_access", args: { permissions: { ...savedPolicy, playback: "none", canStartParty: false }, admission: "start" } },
     ]);
     expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
     expect(calls.findIndex(({ command }) => command === "set_guest_access")).toBeGreaterThan(calls.findIndex(({ command }) => command === "get_guest_access"));
@@ -402,6 +403,31 @@ describe("Devices and Sharing", () => {
     expect(order).toContain("party_start");
   });
 
+  it("forwards all pasted device addresses in order with the link's certificate fingerprint", async () => {
+    const addresses = ["https://192.168.1.9:7878", "https://100.64.0.9:7878"];
+    const fingerprint = "SHA256:" + "cd".repeat(32);
+    standard({
+      create_share_invite: () => ({ role: "owner", code: "87654321", display: "8765 4321", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true }),
+      remote_parse_pairing: () => ({ addresses, code: "12345678", fingerprint }),
+      start_device_sync: () => ({ peer: "paired", name: "Laptop", tier: "manage" }),
+    });
+    const target = render();
+    await settle();
+    click(target.querySelector("[data-testid=add-device]"));
+    await settle();
+    const input = document.querySelector<HTMLInputElement>("[data-testid=paste-link] input")!;
+    input.value = "burrata://pair?" + new URLSearchParams([["address", addresses[0]], ["address", addresses[1]], ["code", "12345678"], ["fp", fingerprint]]);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    click([...document.querySelectorAll("button")].find((b) => b.textContent === "Connect")!);
+    await settle();
+    expect(calls.filter((c) => c.command === "start_device_sync").map((c) => c.args)).toEqual([
+      { action: "pairPeer", addresses, code: "12345678", fingerprint },
+    ]);
+    expect(calls.some((c) => c.command === "remote_probe_fingerprint" || c.command === "remote_pair")).toBe(false);
+    expect(input.value).toBe("");
+  });
+
   it("linked servers sit in the same list and the Add panel shows a paste-a-link field directly, with a role choice", async () => {
     standard({
       create_share_invite: () => ({ role: "owner", code: "12345678", display: "1234 5678", expiresInSeconds: 300, expiresAt: Math.floor(Date.now() / 1000) + 300, singleUse: true, url: "https://x", link: "https://x/#pair=1", appLink: null, fingerprint: "SHA256:AB", qrSvg: "<svg></svg>", appQrSvg: null }),
@@ -426,6 +452,40 @@ describe("Devices and Sharing", () => {
     click([...document.querySelectorAll("button")].find((b) => b.textContent === "Connect")!);
     await settle();
     expect(calls.find((c) => c.command === "remote_pair")!.args).toEqual({ addresses: ["https://100.64.0.9:7878"], code: "12345678", fingerprint: "SHA256:CD" });
+  });
+
+  it("changes only an outgoing sync network and restores the saved selection on failure", async () => {
+    let selected = "auto";
+    standard({
+      get_device_sync_status: () => ({ ...syncStatus, peers: [
+        { ...syncStatus.peers[0], role: "initiator", syncNetwork: selected },
+        { peerId: "p2", role: "responder", name: "Phone", state: "active", categories: [], syncNetwork: null },
+      ] }),
+      start_device_sync: (args) => {
+        if (args?.network === "localNetwork") throw new Error("Could not save this choice.");
+        selected = String(args?.network);
+      },
+    });
+    const target = render();
+    await settle();
+    click(menuItem(rowOf(target, "Phone"), "Manage"));
+    await settle();
+    expect(target.querySelector("[data-testid=sync-network]")).toBeNull();
+    click(menuItem(rowOf(target, "Studio server"), "Manage"));
+    await settle();
+    const select = () => target.querySelector<HTMLSelectElement>("[data-testid=sync-network]")!;
+    expect(select().value).toBe("auto");
+    for (const choice of ["tailscale", "localNetwork"]) {
+      select().value = choice;
+      select().dispatchEvent(new Event("change", { bubbles: true }));
+      await settle();
+      expect(select().value).toBe("tailscale");
+    }
+    expect(calls.filter((c) => c.command === "start_device_sync").map((c) => c.args)).toEqual([
+      { action: "setNetwork", peer: "p1", network: "tailscale" },
+      { action: "setNetwork", peer: "p1", network: "localNetwork" },
+    ]);
+    expect(text(target)).toContain("Could not save this choice.");
   });
 
   it("a paused sync device explains why and Turn on visibility starts sharing", async () => {

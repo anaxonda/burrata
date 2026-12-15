@@ -394,7 +394,10 @@
       const parsed = await call<PairingPayload>("remote_parse_pairing", { text: link });
       if (!parsed.addresses.length) { error = "That is only a code. Paste the full link."; return; }
       if (role === "device") {
-        await call("start_device_sync", { action: "pairPeer", address: parsed.addresses[0], code: parsed.code });
+        await call("start_device_sync", {
+          action: "pairPeer", addresses: parsed.addresses, code: parsed.code,
+          ...(parsed.fingerprint ? { fingerprint: parsed.fingerprint } : {}),
+        });
         link = "";
         return;
       }
@@ -693,6 +696,22 @@
                   {:else if !row.syncing && row.syncSwitchable}
                     <small>{access ? "Starts with your library. Sign-ins are optional." : "Syncs library and connections."}</small>
                   {/if}
+                {/if}
+                {#if row.peer?.role === "initiator" && row.peer.syncNetwork}
+                  {@const peer = row.peer}
+                  <label>Sync network
+                    <select data-testid="sync-network" disabled={busy} value={peer.syncNetwork}
+                      onchange={(event) => {
+                        const network = event.currentTarget.value;
+                        event.currentTarget.value = peer.syncNetwork ?? "auto";
+                        void run("start_device_sync", { action: "setNetwork", peer: peer.peerId, network }, "Could not change the sync network.");
+                      }}>
+                      <option value="auto">Automatic</option>
+                      <option value="localNetwork">Local network only</option>
+                      <option value="tailscale">Tailscale only</option>
+                    </select>
+                  </label>
+                  <small>{peer.syncNetwork === "auto" ? "Uses the other network if this device can’t connect." : "Sync waits when this network is unavailable."}</small>
                 {/if}
                 {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
                 {#if row.blocked}

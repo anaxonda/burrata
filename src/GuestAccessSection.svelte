@@ -80,12 +80,15 @@
     return () => clearInterval(timer);
   });
 
-  let draft = $state(minimal());
+  // Follow the saved policy until the owner edits this invitation. An ordinary
+  // listening invitation must never inherit legacy control of host playback.
+  let invitationOverride = $state<Perms | null>(null);
+  const draft = $derived<Perms>(invitationOverride ?? { ...saved, playback: "none" });
   let defaultsDraft = $state(minimal());
   let defaultsChanged = $state(false);
   $effect(() => {
+    if (!showLink || admission) invitationOverride = null;
     if (!showLink) {
-      draft = minimal();
       copied = false;
     }
   });
@@ -123,7 +126,7 @@
   {@const put = (patch: Partial<Perms>) => {
     if (guestId) void save(guestId, change(p, patch));
     else if (onChange) onChange(change(p, patch));
-    else draft = change(draft, patch);
+    else invitationOverride = change(draft, patch);
   }}
   {#snippet reach(label: string, key: "library" | "editPlaylists", options: string)}
     <label class="setting-row"><span>{label}</span>
@@ -278,14 +281,18 @@
       <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
     {:else}
       <fieldset disabled={busy || saving}>
-        {#if policy}<button type="button" class="secondary" onclick={() => { draft = { ...minimal(), ...policy, playback: "none" }; }}>Use saved permissions</button>{/if}
+        {#if invitationOverride}
+          <button type="button" class="secondary" onclick={() => (invitationOverride = null)}>Reset to defaults</button>
+        {:else if policy}
+          <p class="settings-group-hint">Using saved guest permissions.</p>
+        {/if}
         <label class="setting-row"><span>Access</span>
-          <select bind:value={draft.duration}>
+          <select value={draft.duration} onchange={(event) => (invitationOverride = change(draft, { duration: event.currentTarget.value as Perms["duration"] }))}>
             <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
           </select>
         </label>
-        <label class="setting-row"><span>Require a code</span><input type="checkbox" bind:checked={draft.requireCode} /></label>
-        <details><summary>Permissions</summary>{@render editor(draft, null)}</details>
+        <label class="setting-row"><span>Require a code</span><input type="checkbox" checked={draft.requireCode} onchange={(event) => (invitationOverride = change(draft, { requireCode: event.currentTarget.checked }))} /></label>
+        <details><summary>Permissions{draft.canStartParty ? " · Can start a party" : ""}</summary>{@render editor(draft, null)}</details>
       </fieldset>
       <button type="button" class="primary" data-testid="guest-start" disabled={busy || saving || !loaded || !link} onclick={() => void save(null, draft, "start")}>Create link</button>
     {/if}

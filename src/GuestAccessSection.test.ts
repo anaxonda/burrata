@@ -70,8 +70,7 @@ describe("GuestAccessSection", () => {
     expect(ensureSharing).not.toHaveBeenCalled();
   });
 
-  it("starts minimal only after explicitly opening guest admission", async () => {
-    policy = { searchOnline: true, playback: "full", duration: "untilStopped", requireCode: true };
+  it("starts minimal when the owner has no saved guest policy", async () => {
     await render({ running: true, showLink: true });
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector("select")?.value).toBe("today");
@@ -83,6 +82,38 @@ describe("GuestAccessSection", () => {
     await settle();
     const set = calls.find((c) => c.command === "set_guest_access");
     expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
+  });
+
+  it("uses the saved invitation by default without inheriting legacy playback or starting a party", async () => {
+    const library = { mode: "selected", playlists: ["p1"] };
+    policy = { library, searchOnline: true, playback: "full", duration: "oneHour", requireCode: true, canStartParty: true };
+    await render({ running: true, showLink: true });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("select")?.value).toBe("oneHour");
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
+    expect(dialog.querySelector("summary")?.textContent).toContain("Can start a party");
+    expect(calls.some(c => c.command === "set_guest_access")).toBe(false);
+    byId("guest-start")!.click();
+    await settle();
+    expect(calls.filter(c => c.command === "set_guest_access")).toMatchObject([
+      { args: { admission: "start", permissions: { library, searchOnline: true, playback: "none", duration: "oneHour", requireCode: true, canStartParty: true } } },
+    ]);
+    expect(calls.some(c => c.command === "party_start")).toBe(false);
+  });
+
+  it("discards local changes when the owner closes and reopens the invitation", async () => {
+    policy = { requireCode: true, duration: "oneHour" };
+    await render({ running: true, showLink: true });
+    const code = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
+    code().click();
+    await settle();
+    expect(code().checked).toBe(false);
+    document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>(".sharing-actions .primary")!.click();
+    await settle();
+    expect(code().checked).toBe(true);
+    expect(calls.some(c => c.command === "set_guest_access")).toBe(false);
   });
 
   it("keeps invitation edits local until Create link", async () => {

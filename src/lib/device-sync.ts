@@ -6,6 +6,10 @@ export type TrashItem = { kind: string; key: string; label: string; deletedAtMs:
 
 export type SyncPeerRow = {
   peerId: string;
+  /** Local pairing ID, null for outbound-only links, absent on older hosts. */
+  pairedDeviceId?: string | null;
+  /** Only local outgoing links with both networks advertised can change this. */
+  syncNetwork?: "auto" | "localNetwork" | "tailscale" | null;
   name: string;
   state: "active" | "offline" | "stopped" | string;
   categories: SyncCategory[];

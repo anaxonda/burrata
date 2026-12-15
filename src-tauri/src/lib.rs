@@ -10190,6 +10190,7 @@ pub fn run() {
                     sync_name,
                     false,
                 );
+                device_sync.set_event_sink(app_context::shared_events(app.handle().clone()));
                 { let sync = device_sync.clone(); tauri::async_runtime::block_on(async move { let _ = sync.spawn(); }); }
                 automation.set_device_sync(device_sync);
             }

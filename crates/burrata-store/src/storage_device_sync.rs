@@ -170,6 +170,7 @@ pub struct SyncOp {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyOutcome {
     pub applied: usize,
+    pub playlist_organization_changed: bool,
     pub stale: usize,
     pub conflicts: usize,
     pub rejected: usize,
@@ -1148,16 +1149,20 @@ impl Store {
     /// Try again to write the records that failed earlier (a newer app version,
     /// a track that has arrived since). Returns how many are still unwritten.
     pub fn sync_retry_unmaterialized(&self) -> Result<usize> {
+        self.sync_retry_unmaterialized_with_organization()
+            .map(|(remaining, _)| remaining)
+    }
+
+    pub fn sync_retry_unmaterialized_with_organization(&self) -> Result<(usize, bool)> {
+        let mut organization_changed = false;
         for marker in self.sync_unmaterialized()? {
             let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') else {
                 continue;
             };
             if matches!(kind, "section-assignments" | "section-assignments-all") {
                 let playlist = (kind == "section-assignments").then_some(key);
-                if self
-                    .materialize_playlist_section_assignments(playlist)
-                    .is_ok()
-                {
+                if let Ok(changed) = self.materialize_playlist_section_assignments(playlist) {
+                    organization_changed |= changed;
                     self.sync_delete_meta(&marker)?;
                 }
                 continue;
@@ -1168,19 +1173,21 @@ impl Store {
                 self.sync_delete_meta(&marker)?;
                 if self.rebuild_playlist_entries(pid).is_err() {
                     self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
-                } else if self
-                    .materialize_playlist_section_assignments(Some(pid))
-                    .is_err()
-                {
-                    self.sync_set_meta(&format!("unmat:section-assignments|{pid}"), "1")?;
+                } else {
+                    match self.materialize_playlist_section_assignments(Some(pid)) {
+                        Ok(changed) => organization_changed |= changed,
+                        Err(_) => {
+                            self.sync_set_meta(&format!("unmat:section-assignments|{pid}"), "1")?
+                        }
+                    }
                 }
                 continue;
             } else {
                 vec![(kind.to_owned(), key.to_owned())]
             };
-            self.sync_materialize(&touched)?;
+            organization_changed |= self.sync_materialize(&touched)?;
         }
-        Ok(self.sync_unmaterialized()?.len())
+        Ok((self.sync_unmaterialized()?.len(), organization_changed))
     }
 
     /// Deleted records still inside the 30-day window, newest first.
@@ -1268,6 +1275,7 @@ impl Store {
         };
         let _ = payload;
         self.sync_materialize(&[(kind.to_owned(), key.to_owned())])
+            .map(|_| ())
     }
 
     pub fn sync_delete_meta(&self, key: &str) -> Result<()> {
@@ -1629,7 +1637,7 @@ impl Store {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         if !touched.is_empty() {
-            self.sync_materialize(&touched)?;
+            outcome.playlist_organization_changed = self.sync_materialize(&touched)?;
         }
         for (kind, key, text, name) in keep_both {
             self.keep_both_texts(&kind, &key, &text, &name)?;
@@ -2554,10 +2562,10 @@ impl Store {
         Ok(())
     }
 
-    fn apply_playlist_organization(&self, dead: bool, payload: &Value) -> Result<()> {
+    fn apply_playlist_organization(&self, dead: bool, payload: &Value) -> Result<bool> {
         use burrata_core::playlist_hierarchy::{validate, PlaylistHierarchy, PlaylistPlacement};
         if dead {
-            return Ok(());
+            return Ok(false);
         }
         let mut incoming: PlaylistHierarchy =
             serde_json::from_value(payload.clone()).map_err(err)?;
@@ -2590,11 +2598,10 @@ impl Store {
                 .iter()
                 .any(|placement| placement.folder_id.is_none() && &placement.collection_id == id)
         });
-        meta_set(
-            &tx,
-            EXPLICIT_ROOT_ORDER,
-            &serde_json::to_string(&roots).map_err(err)?,
-        )?;
+        let root_changed = tx.execute(
+            "INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE sync_meta.value != excluded.value",
+            params![EXPLICIT_ROOT_ORDER, serde_json::to_string(&roots).map_err(err)?],
+        ).map_err(err)? != 0;
         for placement in &mut incoming.playlists {
             placement.occurrences.clear();
         }
@@ -2632,8 +2639,9 @@ impl Store {
         }
         validate(&incoming)?;
         let encoded = serde_json::to_string(&incoming).map_err(err)?;
-        tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", params![HIERARCHY_PREFERENCE, encoded]).map_err(err)?;
-        tx.commit().map_err(err)
+        let hierarchy_changed = tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", params![HIERARCHY_PREFERENCE, encoded]).map_err(err)? != 0;
+        tx.commit().map_err(err)?;
+        Ok(root_changed || hierarchy_changed)
     }
 
     /// Sync needs listing and recording metadata. Hydrating local playback
@@ -2914,7 +2922,7 @@ fn live_section_assignment_key(
 }
 
 impl Store {
-    fn materialize_playlist_section_assignments(&self, playlist: Option<&str>) -> Result<()> {
+    fn materialize_playlist_section_assignments(&self, playlist: Option<&str>) -> Result<bool> {
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
         let mut assignments: HashMap<String, HashMap<String, Option<String>>> = HashMap::new();
@@ -2957,7 +2965,7 @@ impl Store {
             }
         }
         if assignments.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
 
         let mut hierarchy = read_playlist_hierarchy(&tx)?;
@@ -3016,11 +3024,12 @@ impl Store {
             )
             .map_err(err)?;
         }
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        Ok(changed)
     }
 
     /// Write the winning state of the touched records into the live tables.
-    fn sync_materialize(&self, touched: &[(String, String)]) -> Result<()> {
+    fn sync_materialize(&self, touched: &[(String, String)]) -> Result<bool> {
         let records = {
             let conn = self.lock_connection()?;
             let mut out: Vec<(String, String, bool, Value)> = Vec::new();
@@ -3069,6 +3078,7 @@ impl Store {
                 self.sync_set_meta(&name, "1")
             };
         };
+        let mut organization_changed = false;
         for (_, key, dead, payload) in of(KIND_SETTING) {
             if key == FAVORITES_KEY {
                 continue;
@@ -3136,11 +3146,9 @@ impl Store {
             );
         }
         for (_, key, dead, payload) in of(KIND_SIDEBAR) {
-            note(
-                KIND_SIDEBAR,
-                key,
-                self.apply_sidebar_layout(key, *dead, payload).is_ok(),
-            );
+            let applied = self.apply_sidebar_layout(key, *dead, payload);
+            organization_changed |= matches!(applied, Ok(true));
+            note(KIND_SIDEBAR, key, applied.is_ok());
         }
         for (_, key, dead, payload) in of(KIND_SAVED_ENTITY) {
             note(
@@ -3166,11 +3174,9 @@ impl Store {
             note("entries", pid, self.rebuild_playlist_entries(pid).is_ok());
         }
         for (_, key, dead, payload) in of(KIND_PLAYLIST_ORGANIZATION) {
-            note(
-                KIND_PLAYLIST_ORGANIZATION,
-                key,
-                self.apply_playlist_organization(*dead, payload).is_ok(),
-            );
+            let applied = self.apply_playlist_organization(*dead, payload);
+            organization_changed |= matches!(applied, Ok(true));
+            note(KIND_PLAYLIST_ORGANIZATION, key, applied.is_ok());
         }
         let mut assignment_playlists = playlists.clone();
         assignment_playlists.extend(of(KIND_PLAYLIST).iter().map(|(_, key, _, _)| key.clone()));
@@ -3181,19 +3187,14 @@ impl Store {
         }
         if of(KIND_PLAYLIST_ORGANIZATION).is_empty() {
             for pid in &assignment_playlists {
-                note(
-                    "section-assignments",
-                    pid,
-                    self.materialize_playlist_section_assignments(Some(pid))
-                        .is_ok(),
-                );
+                let applied = self.materialize_playlist_section_assignments(Some(pid));
+                organization_changed |= matches!(applied, Ok(true));
+                note("section-assignments", pid, applied.is_ok());
             }
         } else {
-            note(
-                "section-assignments-all",
-                SIDEBAR_KEY,
-                self.materialize_playlist_section_assignments(None).is_ok(),
-            );
+            let applied = self.materialize_playlist_section_assignments(None);
+            organization_changed |= matches!(applied, Ok(true));
+            note("section-assignments-all", SIDEBAR_KEY, applied.is_ok());
         }
         if of(KIND_SETTING)
             .iter()
@@ -3250,7 +3251,7 @@ impl Store {
                 note(KIND_NOTE, &key, ok);
             }
         }
-        Ok(())
+        Ok(organization_changed)
     }
 
     /// The id of this device's Favorites playlist when it exists, is active and has tracks.
@@ -3824,9 +3825,9 @@ impl Store {
     }
 
     /// A removed layout never wipes this device's sections: it only matters that a peer has one.
-    fn apply_sidebar_layout(&self, key: &str, dead: bool, p: &Value) -> Result<()> {
+    fn apply_sidebar_layout(&self, key: &str, dead: bool, p: &Value) -> Result<bool> {
         if dead || key != SIDEBAR_KEY {
-            return Ok(());
+            return Ok(false);
         }
         let (Some(sections), Some(assignments)) = (
             p.get("sections").filter(|v| v.is_array()),
@@ -3843,7 +3844,11 @@ impl Store {
                 layout.insert(field.into(), v.clone());
             }
         }
-        self.set_json_preference(SIDEBAR_PREFERENCE, &Value::Object(layout))
+        let encoded = serde_json::to_string(&Value::Object(layout)).map_err(err)?;
+        self.lock_connection()?.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value",
+            params![SIDEBAR_PREFERENCE, encoded],
+        ).map(|rows| rows != 0).map_err(err)
     }
 
     fn apply_saved_entity(&self, id: &str, dead: bool, p: &Value) -> Result<()> {
@@ -5514,6 +5519,54 @@ mod tests {
             payload: json!("/etc"),
         };
         assert_eq!(b.sync_apply(&[bad], &all()).unwrap().rejected, 1);
+    }
+
+    #[test]
+    fn organization_result_reports_only_materialized_changes() {
+        let (_dir, store) = open();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut op = SyncOp {
+            kind: KIND_SIDEBAR.into(),
+            key: SIDEBAR_KEY.into(),
+            hlc: format_hlc(now, 0, "peer"),
+            origin: "peer".into(),
+            deleted: false,
+            payload: json!({"sections":[{"id":"s1","name":"Dance"}],"assignments":{}}),
+        };
+        let categories = vec![CATEGORY_LIBRARY.into()];
+        assert!(
+            !store
+                .sync_apply(&[], &categories)
+                .unwrap()
+                .playlist_organization_changed
+        );
+        assert!(
+            store
+                .sync_apply(&[op.clone()], &categories)
+                .unwrap()
+                .playlist_organization_changed
+        );
+        assert!(
+            !store
+                .sync_apply(&[op.clone()], &categories)
+                .unwrap()
+                .playlist_organization_changed
+        );
+        op.hlc = format_hlc(now, 1, "peer");
+        assert!(
+            !store
+                .sync_apply(&[op.clone()], &categories)
+                .unwrap()
+                .playlist_organization_changed
+        );
+        op.hlc = format_hlc(now, 2, "peer");
+        op.payload = json!({"sections":{},"assignments":{}});
+        assert!(
+            !store
+                .sync_apply(&[op], &categories)
+                .unwrap()
+                .playlist_organization_changed
+        );
     }
 
     #[test]

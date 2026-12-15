@@ -68,6 +68,7 @@ pub(super) fn call<'a>(
                         | "removeDevice"
                         | "useConnections"
                         | "setConnections"
+                        | "setNetwork"
                         | "sendConnections"
                         | "restore"
                         | "approveDevice"
@@ -102,6 +103,11 @@ pub(super) fn call<'a>(
                             Some(v) => Some(super::device_sync_categories(v)?),
                             None => None,
                         },
+                    ),
+                    "setNetwork" => service.set_sync_network(
+                        &str_arg(&a, "peer", 128)?,
+                        &str_arg(&a, "network", 32)?,
+                        dry_run_requested(&a)?,
                     ),
                     "useConnections" => service.use_connections(string_array(&a, "providers", 16)?),
                     "removeDevice" => service.remove_device(&str_arg(&a, "peer", 128)?).await,

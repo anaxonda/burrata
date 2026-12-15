@@ -1435,6 +1435,18 @@ pub async fn start_embedded(
     .await?;
 
     let service = DaemonService::new(ctx, bus.clone(), &data_dir);
+    // Paired devices read get_server_visibility through this service. Report
+    // only bound HTTPS listeners, without querying other interfaces again.
+    if let Some(listeners) = &chosen {
+        let ips = std::iter::once(listeners.primary).chain(listeners.extra.iter().copied());
+        let _ = service.visibility.set(visibility::Running {
+            tailscale_ip: ips.clone().find(|ip| tailscale::is_tailnet_ip(*ip)),
+            lan_ip: listeners.lan,
+            https: ips.map(|ip| SocketAddr::new(ip, bound.port())).collect(),
+            port: bound.port(),
+            guest: None,
+        });
+    }
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
     let ui_dir = config
         .ui_dir

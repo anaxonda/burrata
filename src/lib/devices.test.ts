@@ -14,6 +14,23 @@ describe("buildDeviceRows", () => {
     expect(rows[0].controlSwitchable && rows[0].syncSwitchable).toBe(true);
   });
 
+  it("keeps the sync link with the renamed pairing even if another device has its old name", () => {
+    const rows = buildDeviceRows([client({ id: "c2" }), client({ name: "Kitchen" })], sync([
+      { peerId: "p1", pairedDeviceId: "c1", name: "Phone", state: "paused", categories: ["library"], blockedReason: "Waiting for Phone to connect" },
+    ]));
+    expect(rows.map((row) => [row.name, row.peer?.peerId])).toEqual([["Phone", undefined], ["Kitchen", "p1"]]);
+    expect(rows[1].blocked?.waiting).toBe("Waiting for Kitchen to connect");
+  });
+
+  it("does not attach an outbound or differently paired link by display name", () => {
+    const rows = buildDeviceRows([client({})], sync([
+      { peerId: "p1", pairedDeviceId: null, name: "Phone", state: "active", categories: [] },
+      { peerId: "p2", pairedDeviceId: "c2", name: "Phone", state: "active", categories: [] },
+    ]));
+    expect(rows.map((row) => row.key)).toEqual(["client:c1", "peer:p1", "peer:p2"]);
+    expect(rows[0].syncing).toBe(false);
+  });
+
   it("keeps sync enabled while offline and reports connectivity separately", () => {
     const rows = buildDeviceRows([], sync([
       { peerId: "p1", name: "Server", state: "active", categories: ["library"], hub: true },

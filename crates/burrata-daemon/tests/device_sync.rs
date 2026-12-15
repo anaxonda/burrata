@@ -426,6 +426,19 @@ async fn pairing_needs_both_devices_the_right_code_and_an_owner_token() {
     desktop.sync().confirm("Phone", &code).await.unwrap();
     assert_eq!(peer_state(&desktop, "Phone"), "active");
     assert_eq!(peer_state(&phone, "Desktop"), "active");
+    let paired = phone
+        .daemon
+        .devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|device| device.name == "Desktop")
+        .unwrap();
+    assert_eq!(peer_field(&phone, "Desktop", "pairedDeviceId"), paired.id);
+    assert_eq!(
+        desktop.sync().status().unwrap()["peers"][0].get("pairedDeviceId"),
+        Some(&Value::Null)
+    );
     let group = desktop.store().sync_group_id().unwrap();
     assert_eq!(
         phone.store().sync_group_id().unwrap(),
@@ -1222,6 +1235,54 @@ async fn removing_a_device_revokes_its_token_on_the_hub() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn outgoing_network_choice_is_local_survives_status_reads_and_does_not_resume_sync() {
+    let desktop = offline_node("Desktop").await;
+    let directory = StoredPeerDirectory::new(desktop.dir.path(), desktop.keyring.clone());
+    let id = directory
+        .add(
+            "Phone",
+            "https://192.168.0.42:8787",
+            Some(&"ab".repeat(32)),
+            "fixture",
+        )
+        .unwrap();
+    let store = desktop.store();
+    store
+        .sync_peer_activate("phone", "Phone", &cats(all()), "initiator")
+        .unwrap();
+    store.sync_peer_stop("phone").unwrap();
+    store.sync_set_meta("peer_ref:phone", &id).unwrap();
+    let select = |dry_run| {
+        burrata_service::handlers::call(
+            &desktop.daemon.service.ctx,
+            "start_device_sync",
+            json!({"action":"setNetwork","peer":"phone","network":"tailscale","dryRun":dry_run}),
+        )
+    };
+    assert!(
+        select(false).await.is_err(),
+        "a single address cannot switch networks"
+    );
+    store
+        .sync_set_meta(
+            &format!("routes:{id}"),
+            &json!({"alternate":"100.74.67.100:8787"}).to_string(),
+        )
+        .unwrap();
+    let pref = || peer_field(&desktop, "Phone", "syncNetwork");
+    assert_eq!(pref(), "auto");
+    select(true).await.unwrap();
+    assert_eq!(pref(), "auto");
+    select(false).await.unwrap();
+    assert_eq!(pref(), "tailscale");
+    assert_eq!(peer_state(&desktop, "Phone"), "stopped");
+    assert!(desktop.sync().status_for(false).unwrap()["peers"][0]["syncNetwork"].is_null());
+    desktop.sync().unlink_device(&id).unwrap();
+    assert!(pref().is_null());
+    assert!(select(false).await.is_err());
+}
+
 /// B2: a remote manage token can neither accept a request nor read its code.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remote_manage_token_cannot_run_the_pairing_by_itself() {
@@ -1248,7 +1309,13 @@ async fn a_remote_manage_token_cannot_run_the_pairing_by_itself() {
         error.to_string().contains("someone at this device"),
         "{error}"
     );
-    for action in ["confirm", "removeDevice", "pairPeer", "sendConnections"] {
+    for action in [
+        "confirm",
+        "removeDevice",
+        "pairPeer",
+        "sendConnections",
+        "setNetwork",
+    ] {
         let error = agent
             .call_tool(
                 "start_device_sync",
@@ -3276,7 +3343,13 @@ async fn connections_only_token_can_pair_and_exchange_without_unrelated_access()
         .unwrap();
     let joined = join_with_status(&phone, &desktop, json!(["connections"])).await;
     assert_eq!(joined["categories"], json!(["connections"]));
+    // The direct keyring write bypasses the connection-change notification.
+    // Seal on the responder, then let only the restricted initiator pull it.
+    let phone_id = phone.sync().device_id().unwrap();
+    desktop.sync().reseal(false).await.unwrap();
+    assert!(sealed_for(&desktop, "slskd", &phone_id));
     sync_all(&[&phone]).await;
+    assert!(sealed_for(&phone, "slskd", &phone_id));
     assert_eq!(
         phone.keyring.get("slskd").unwrap().as_deref(),
         Some("fixture-connection-key")

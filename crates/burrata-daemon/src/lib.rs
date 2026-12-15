@@ -817,6 +817,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     let _ = store.register_sync_domain(Arc::new(burrata_engine::playback_history::HistorySync(
         history.clone(),
     )));
+    device_sync.set_event_sink(events.clone());
     let sync_task = device_sync.spawn();
     let server_library: Option<Arc<dyn burrata_service::ServerLibraryHost>> =
         config.server_library.clone().or_else(|| {
