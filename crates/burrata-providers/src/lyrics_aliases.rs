@@ -23,6 +23,9 @@ fn add(values: &mut Vec<String>, text: &str, limit: usize) {
 
 const RECORDING_CACHE: &str = "lyrics.alias-recording.musicbrainz.v1";
 const PLAYBACK_RECORDING_CACHE_TTL: u64 = 24 * 60 * 60;
+const RELEASE_TITLE_CACHE: &str = "playback.release-titles.musicbrainz.v1";
+const RELEASE_TITLE_PAGE_LIMIT: usize = 4;
+const RELEASE_TITLE_INCOMPLETE_TTL: u64 = 60 * 60;
 
 fn recording_alias_names(raw: &Value) -> impl Iterator<Item = &str> {
     raw["aliases"]
@@ -34,19 +37,24 @@ fn recording_alias_names(raw: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|alias| alias["name"].as_str())
 }
 
+fn ordered_artist_ids(raw: &Value) -> Option<Vec<&str>> {
+    raw["artist-credit"]
+        .as_array()?
+        .iter()
+        .map(|credit| credit["artist"]["id"].as_str())
+        .collect()
+}
+
 fn recording_matches_occurrence(
     occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
     raw: &Value,
 ) -> bool {
-    let ids = raw["artist-credit"].as_array().and_then(|credits| {
-        credits
-            .iter()
-            .map(|credit| credit["artist"]["id"].as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-    });
     if occurrence.artist_ids.is_empty()
         || raw["id"].as_str() != Some(occurrence.recording_id.as_str())
-        || ids.as_ref() != Some(&occurrence.artist_ids)
+        || !ordered_artist_ids(raw).is_some_and(|ids| {
+            ids.into_iter()
+                .eq(occurrence.artist_ids.iter().map(String::as_str))
+        })
         || raw["length"].as_f64().is_none_or(|milliseconds| {
             !milliseconds.is_finite()
                 || (milliseconds / 1000.0 - occurrence.duration_seconds).abs() > 2.0
@@ -116,18 +124,134 @@ pub(crate) fn cached_playback_titles(store: &Store, track: &Track) -> PlaybackRe
     else {
         return PlaybackRecordingTitles::default();
     };
-    let Some(raw) = store
-        .get_provider_cache(RECORDING_CACHE, &occurrence.recording_id)
-        .ok()
-        .flatten()
-    else {
-        return PlaybackRecordingTitles::default();
-    };
-    let titles = playback_titles(&occurrence, &raw);
+    let mut titles = cached_recording_titles(store, &occurrence);
+    if !has_alternate_title(&occurrence, &titles) {
+        if let Some(raw) = store
+            .get_provider_cache(RELEASE_TITLE_CACHE, &occurrence.recording_id)
+            .ok()
+            .flatten()
+        {
+            if let Some(alternates) = release_track_titles(&occurrence, &raw) {
+                titles = collect_playback_titles(
+                    titles.iter().chain(&alternates).map(String::as_str),
+                    4,
+                );
+            }
+        }
+    }
     PlaybackRecordingTitles {
         recording_id: occurrence.recording_id,
         titles,
     }
+}
+
+fn cached_recording_titles(
+    store: &Store,
+    occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
+) -> Vec<String> {
+    store
+        .get_provider_cache(RECORDING_CACHE, &occurrence.recording_id)
+        .ok()
+        .flatten()
+        .map_or_else(Vec::new, |raw| playback_titles(occurrence, &raw))
+}
+
+fn has_alternate_title(
+    occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
+    titles: &[String],
+) -> bool {
+    let source_key = playback_title_key(&occurrence.title);
+    titles
+        .iter()
+        .any(|title| playback_title_key(title) != source_key)
+}
+
+fn release_track_titles(
+    occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
+    raw: &Value,
+) -> Option<Vec<String>> {
+    let releases = raw["releases"].as_array()?;
+    if releases.is_empty()
+        || releases.len() > RELEASE_TITLE_PAGE_LIMIT
+        || raw["release-offset"].as_u64() != Some(0)
+        || raw["release-count"].as_u64() != Some(releases.len() as u64)
+    {
+        return None;
+    }
+    let source_key = playback_title_key(&occurrence.title)?;
+    let mut release_ids = HashSet::new();
+    let mut track_ids = HashSet::new();
+    let mut source_found = false;
+    let mut alternates = Vec::new();
+    for release in releases {
+        let release_id = release["id"]
+            .as_str()
+            .filter(|id| artist_credit_aliases::valid_musicbrainz_recording_id(id))?;
+        if !release_ids.insert(release_id) {
+            return None;
+        }
+        for medium in release["media"].as_array()? {
+            for track in medium["tracks"].as_array().into_iter().flatten() {
+                let recording = &track["recording"];
+                if recording["id"].as_str() != Some(occurrence.recording_id.as_str()) {
+                    continue;
+                }
+                let track_id = track["id"]
+                    .as_str()
+                    .filter(|id| artist_credit_aliases::valid_musicbrainz_recording_id(id))?;
+                if !track_ids.insert(track_id) {
+                    return None;
+                }
+                if !recording_matches_occurrence(occurrence, recording)
+                    || !ordered_artist_ids(track).is_some_and(|ids| {
+                        ids.into_iter()
+                            .eq(occurrence.artist_ids.iter().map(String::as_str))
+                    })
+                    || !track["length"].as_u64().is_some_and(|length| {
+                        (1..=86_400_000).contains(&length)
+                            && (length as f64 / 1000.0 - occurrence.duration_seconds).abs() <= 2.0
+                    })
+                {
+                    continue;
+                }
+                let Some(title) = track["title"].as_str() else {
+                    continue;
+                };
+                if release_id == occurrence.release_id && track_id == occurrence.track_guid {
+                    source_found =
+                        playback_title_key(title).as_deref() == Some(source_key.as_str());
+                } else if release_id != occurrence.release_id && release["status"] == "Official" {
+                    alternates.push(title);
+                }
+            }
+        }
+    }
+    source_found.then(|| {
+        collect_playback_titles(
+            alternates
+                .into_iter()
+                .filter(|title| playback_title_key(title).as_deref() != Some(source_key.as_str())),
+            4,
+        )
+    })
+}
+
+fn release_title_page_is_over_limit(raw: &Value) -> bool {
+    let Some(releases) = raw["releases"].as_array() else {
+        return false;
+    };
+    let mut ids = HashSet::new();
+    raw["release-offset"].as_u64() == Some(0)
+        && releases.len() == RELEASE_TITLE_PAGE_LIMIT
+        && raw["release-count"]
+            .as_u64()
+            .is_some_and(|count| count > releases.len() as u64)
+        && releases.iter().all(|release| {
+            release["media"].is_array()
+                && release["id"].as_str().is_some_and(|id| {
+                    artist_credit_aliases::valid_musicbrainz_recording_id(id) && ids.insert(id)
+                })
+        })
 }
 
 /// Prepare the same raw recording evidence used by lyrics during an exact
@@ -149,7 +273,72 @@ pub(crate) async fn discover_playback_titles(store: &Store, track: &Track) -> Re
         }),
     )
     .await
+    .unwrap_or(Ok(()))?;
+    if track.provenance["manualFields"]["title"] == true {
+        return Ok(());
+    }
+    let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track)
+    else {
+        return Ok(());
+    };
+    // This is optional evidence under the existing discovery worker deadline.
+    // Never fan out to individual releases or paginate a partial response.
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        cache_playback_release_titles_with(store, &occurrence, |recording_id| async move {
+            crate::artist_alias_discovery::fetch(
+                "https://musicbrainz.org/ws/2/release",
+                &[
+                    ("fmt", "json".into()),
+                    ("recording", recording_id),
+                    ("inc", "recordings+artist-credits+isrcs".into()),
+                    ("limit", RELEASE_TITLE_PAGE_LIMIT.to_string()),
+                ],
+            )
+            .await
+        }),
+    )
+    .await
     .unwrap_or(Ok(()))
+}
+
+async fn cache_playback_release_titles_with<F>(
+    store: &Store,
+    occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
+    fetch: impl FnOnce(String) -> F,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
+    if has_alternate_title(occurrence, &cached_recording_titles(store, occurrence))
+        || store
+            .get_provider_cache(RELEASE_TITLE_CACHE, &occurrence.recording_id)?
+            .is_some()
+    {
+        return Ok(());
+    }
+    let mut raw = fetch(occurrence.recording_id.clone()).await?;
+    let ttl = if release_title_page_is_over_limit(&raw) {
+        raw = serde_json::json!({"overLimit": true});
+        RELEASE_TITLE_INCOMPLETE_TTL
+    } else if release_track_titles(occurrence, &raw).is_some() {
+        // Keep the complete page and exact matching rows for revalidation,
+        // but discard the rest of each album's track listing.
+        for release in raw["releases"].as_array_mut().into_iter().flatten() {
+            for medium in release["media"].as_array_mut().into_iter().flatten() {
+                if let Some(tracks) = medium["tracks"].as_array_mut() {
+                    tracks.retain(|track| {
+                        track["recording"]["id"].as_str() == Some(occurrence.recording_id.as_str())
+                    });
+                }
+            }
+        }
+        PLAYBACK_RECORDING_CACHE_TTL
+    } else {
+        return Ok(());
+    };
+    store.set_provider_cache(RELEASE_TITLE_CACHE, &occurrence.recording_id, &raw, ttl)?;
+    Ok(())
 }
 
 pub(crate) async fn cache_playback_recording_with<F>(
@@ -442,6 +631,158 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    fn japanese_release_title_page() -> (artist_credit_aliases::VerifiedMusicBrainzOccurrence, Value)
+    {
+        let occurrence = artist_credit_aliases::VerifiedMusicBrainzOccurrence {
+            release_id: "6094de4d-b21c-4afb-a933-8aff1cf2a332".into(),
+            recording_id: "75a1156e-6612-48cb-840a-6503f8a24451".into(),
+            track_guid: "413cbe03-9f9e-30f2-a9d7-caa33187b35b".into(),
+            title: "上を向いて歩こう".into(),
+            duration_seconds: 185.0,
+            artist_ids: vec!["ec79fc88-5258-48c5-8a58-c06419911e01".into()],
+            isrcs: vec![],
+        };
+        let release = |id: &str, track_id: &str, title: &str, status: &str| {
+            let credits = json!([{"artist": {"id": occurrence.artist_ids[0]}}]);
+            json!({"id": id, "status": status, "media": [{"tracks": [{
+                "id": track_id, "title": title, "length": 185000, "artist-credit": credits,
+                "recording": {"id": occurrence.recording_id, "title": occurrence.title,
+                    "artist-credit": credits, "length": 185000, "isrcs": []}
+            }]}]})
+        };
+        let page = json!({"release-offset": 0, "release-count": 3, "releases": [
+            release(&occurrence.release_id, &occurrence.track_guid, &occurrence.title, "Official"),
+            release("0c97ce63-edd3-3335-8765-e554510f4ce5", "ef9cb64d-4460-316f-8ebb-3a4c11ea1256", "Sukiyaki", "Official"),
+            release("03ba6323-fdec-490d-bc1a-78e9c7f9d489", "15e7765e-fa6a-3951-8a83-7d193cc7d657", "Ue o muite arukō", "Pseudo-Release"),
+        ]});
+        (occurrence, page)
+    }
+
+    #[test]
+    fn official_release_title_requires_complete_exact_recording_browse() {
+        let (occurrence, page) = japanese_release_title_page();
+        assert_eq!(
+            release_track_titles(&occurrence, &page),
+            Some(vec!["Sukiyaki".into()])
+        );
+        for (pointer, replacement) in [
+            ("/release-count", json!(4)),
+            ("/release-offset", json!(1)),
+            (
+                "/releases/0/media/0/tracks/0/id",
+                json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            ),
+        ] {
+            let mut changed = page.clone();
+            *changed.pointer_mut(pointer).unwrap() = replacement;
+            assert_eq!(
+                release_track_titles(&occurrence, &changed),
+                None,
+                "{pointer}"
+            );
+        }
+        for (pointer, replacement) in [
+            ("/recording/id", Value::Null),
+            (
+                "/recording/id",
+                json!("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            ),
+            ("/recording/artist-credit/0/artist/id", json!("other")),
+            ("/artist-credit/0/artist/id", json!("other")),
+            ("/length", json!(188000)),
+            ("/recording/length", json!(182000)),
+            ("/title", json!("Sukiyaki (Live)")),
+        ] {
+            let mut changed = page.clone();
+            *changed["releases"][1]["media"][0]["tracks"][0]
+                .pointer_mut(pointer)
+                .unwrap() = replacement;
+            assert_eq!(
+                release_track_titles(&occurrence, &changed),
+                Some(vec![]),
+                "{pointer}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn release_title_browse_reuses_complete_evidence_and_does_not_retry() {
+        let (occurrence, page) = japanese_release_title_page();
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&dir.path().join("release-titles.sqlite")).unwrap();
+        let requests = std::cell::Cell::new(0);
+        let result = cache_playback_release_titles_with(&store, &occurrence, |_| async {
+            requests.set(requests.get() + 1);
+            Err("unavailable".into())
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(requests.get(), 1);
+        assert!(store
+            .get_provider_cache(RELEASE_TITLE_CACHE, &occurrence.recording_id)
+            .unwrap()
+            .is_none());
+
+        let mut page = page;
+        page["releases"][1]["media"][0]["tracks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"title": "Unrelated album track", "recording": {"id": "other"}}));
+        let expected_id = occurrence.recording_id.clone();
+        cache_playback_release_titles_with(&store, &occurrence, |id| async move {
+            assert_eq!(id, expected_id);
+            Ok(page)
+        })
+        .await
+        .unwrap();
+        let cached = store
+            .get_provider_cache(RELEASE_TITLE_CACHE, &occurrence.recording_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cached["releases"][1]["media"][0]["tracks"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            release_track_titles(&occurrence, &cached),
+            Some(vec!["Sukiyaki".into()])
+        );
+        cache_playback_release_titles_with(&store, &occurrence, |_| async {
+            panic!("a cached complete page must avoid another request")
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn over_limit_release_page_is_negative_cached_without_refetching() {
+        let (occurrence, mut page) = japanese_release_title_page();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&dir.path().join("incomplete.sqlite")).unwrap();
+        page["release-count"] = json!(5);
+        page["releases"].as_array_mut().unwrap().push(json!({
+            "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "media": []
+        }));
+        cache_playback_release_titles_with(&store, &occurrence, |_| async move { Ok(page) })
+            .await
+            .unwrap();
+        let cached = store
+            .get_provider_cache(RELEASE_TITLE_CACHE, &occurrence.recording_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(cached, json!({"overLimit": true}));
+        assert_eq!(release_track_titles(&occurrence, &cached), None);
+        cache_playback_release_titles_with(&store, &occurrence, |_| async {
+            panic!("a structurally valid over-limit page must not trigger another request")
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
