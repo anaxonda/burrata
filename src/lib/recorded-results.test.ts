@@ -7,11 +7,6 @@ import { COMMAND_TOOLS } from "./http-commands";
 const results = recorded.results as Record<string, unknown>;
 const mapped = Object.entries(COMMAND_TOOLS).filter(([, mapping]) => mapping.result);
 
-const NOT_YET_RECORDED = [
-  "review_autotag_candidate",
-  "request_browser_import",
-];
-
 const directoryStation = {
   id: "rb:71a61cd2-c9f7-47d8-aba8-6379ccc16698",
   isCustom: false,
@@ -66,6 +61,11 @@ const expected: Record<string, unknown> = {
   render_history_playlist_export: "#EXTM3U\n#PLAYLIST:Listening History\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Listening History\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n",
   render_portable_playlist_export: "#EXTM3U\n#PLAYLIST:Fixture Playlist\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Fixture Playlist\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n",
   get_jellyfin_track_artwork: null,
+  request_browser_import: "cd1a031f-0f0e-4950-9737-c67796c6ca80",
+  review_autotag_candidate: expect.objectContaining({
+    status: "approved",
+    chosen: expect.objectContaining({ providerId: "fixture-provider" }),
+  }),
   prepare_search_result_sources: 0,
   delete_track_bookmark: false,
   resolve_portable_playback_candidate: null,
@@ -83,8 +83,7 @@ const expected: Record<string, unknown> = {
 describe("recorded shared results through the web transport", () => {
   it("has a recorded result for every tool whose result the transport reshapes", () => {
     const missing = mapped.filter(([, mapping]) => !(mapping.tool in results)).map(([command]) => command);
-    // Mappers with no recorded result yet are the ledger above; it may only shrink.
-    expect(missing.sort()).toEqual([...NOT_YET_RECORDED].sort());
+    expect(missing).toEqual([]);
   });
 
   it.each(mapped.filter(([, mapping]) => mapping.tool in results))("%s reads the recorded %s result", (command, mapping) => {
