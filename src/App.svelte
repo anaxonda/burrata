@@ -6517,7 +6517,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (e.key === "Escape" && deletedCollections) { deletedCollections = null; return; }
     if (e.key === "Escape" && (showDownloads || showQueue || showPlayingInfo)) { openPlayerPanel(null); return; }
-    if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); void travelRoute(e.key === "ArrowLeft" ? "back" : "forward"); return; }
+    if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      e.preventDefault();
+      if (e.key === "ArrowLeft" && remotePlaylistOpen && !restoringRoute) void pageBack();
+      else void travelRoute(e.key === "ArrowLeft" ? "back" : "forward");
+      return;
+    }
     if (downloadTrack || playlistTrack) return;
     if (
       target?.closest(
@@ -10613,9 +10618,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingStationId: !paused ? playingRadioStation?.id ?? "" : "",
   });
   const remotePlaylistDetailProps = $derived({
-    playingTrack, bufferingTrack: loadingPlaybackTrack, provider, playlistUrl: remotePlaylistUrl, call, showBack: !phone,
+    playingTrack, bufferingTrack: loadingPlaybackTrack, provider, playlistUrl: remotePlaylistUrl, call, showBack: false,
     onBrowseOwner: openRemoteOwnerProfile, onAddSelectedToPlaylist: addTracksToPlaylist,
-    onBack: () => { if (backRoutes.length) void travelRoute("back"); else remotePlaylistUrl = ""; },
     onImported: remotePlaylistsImported,
     playingTrackId: playingTrack?.id ?? "", bufferingTrackId: loadingPlaybackTrack?.id ?? "", paused,
     onPlay: async (track: Track, list: Track[], index: number) => { await startPreview(track, false, false, list, index); },
@@ -10992,11 +10996,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!phone || !mainElement || view === "history") return;
     if (mainElement.scrollTop !== 0) mainElement.scrollTop = 0;
   });
-  /** Back from a tab's first page: Settings returns to the tab it was opened from; other tabs have nothing behind them. */
-  const canPageBack = $derived(backRoutes.length > 0 || (phone && ((view === "source-browser" && Boolean(remotePlaylistUrl)) || view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
+  const remotePlaylistOpen = $derived(view === "source-browser" && Boolean(remotePlaylistUrl));
+  const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen ||
+    (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
     if (backRoutes.length) { await travelRoute("back"); return; }
-    if (phone && view === "source-browser" && remotePlaylistUrl) { remotePlaylistUrl = ""; return; }
+    if (remotePlaylistOpen) { remotePlaylistUrl = ""; return; }
     if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
     else if (phone && phoneViewTab === "library") await selectPhoneTab("library");
   }

@@ -4660,7 +4660,7 @@ describe("saved recording navigation", () => {
     }
   });
 
-  it("restores a Spotify owner playlist browser through detail Back and app Forward without refetching", async () => {
+  it("restores a Spotify owner playlist browser through the single app Back and Forward without refetching", async () => {
     const { providerNavigationSnapshots } = await import("./lib/provider-navigation-snapshots");
     providerNavigationSnapshots.clear();
     const originalCall = mocks.call.getMockImplementation()!;
@@ -4719,7 +4719,11 @@ describe("saved recording navigation", () => {
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const remoteBrowseCalls = () => mocks.call.mock.calls.filter(([command]) => command === "browse_remote_playlist").length;
     const remoteBrowseCallsBeforeBack = remoteBrowseCalls();
-    document.querySelector<HTMLButtonElement>(".remote-detail-back")!.click(); await settle();
+    expect(document.querySelector(".remote-detail-back")).toBeNull();
+    const backButtons = document.querySelectorAll<HTMLButtonElement>('[aria-label="Go back"]');
+    expect(backButtons).toHaveLength(1);
+    expect(backButtons[0]!.disabled).toBe(false);
+    backButtons[0]!.click(); await settle();
     expect(document.querySelector(".remote-profile-heading strong")?.textContent).toBe(ownerUrl);
     expect(document.querySelector(".remote-source-tabs")).toBeNull();
     expect(document.body.textContent).toContain("Owner page two");
@@ -4739,6 +4743,12 @@ describe("saved recording navigation", () => {
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter playlist tracks"]')?.value).toBe("Orbit");
     expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')?.value).toBe("title");
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(2);
+    expect(remoteBrowseCalls()).toBe(callsBeforeOwnerBack);
+
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", altKey: true, bubbles: true }));
+    await settle();
+    expect(document.querySelector(".remote-profile-heading strong")?.textContent).toBe(ownerUrl);
+    expect(document.querySelector(".remote-playlist-detail")).toBeNull();
     expect(remoteBrowseCalls()).toBe(callsBeforeOwnerBack);
   });
 
