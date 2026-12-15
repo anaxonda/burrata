@@ -15,6 +15,14 @@ export function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** Layout width alone must not add page animation latency to mouse/keyboard navigation.
+ * Touch phones keep their transitions; actual edge swipes are handled separately.
+ */
+export function touchPageMotionEnabled(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(pointer: coarse)").matches && !prefersReducedMotion();
+}
+
 export type PageMotion = "push" | "pop" | "fade";
 
 /** Keyframes for the incoming page. Push slides in from the right, pop from slightly left, tab switches cross-fade. */
@@ -24,9 +32,9 @@ export function pageKeyframes(kind: PageMotion): Keyframe[] {
   return [{ opacity: 0 }, { opacity: 1 }];
 }
 
-/** Play the page transition on `element`. Returns false (and plays nothing) for reduced motion or when animations are unavailable. */
+/** Play the page transition on `element`. Returns false for a fine pointer, reduced motion or unavailable animations. */
 export function playPageMotion(element: HTMLElement | null, kind: PageMotion, reduced = prefersReducedMotion()): boolean {
-  if (!element || reduced || typeof element.animate !== "function") return false;
+  if (!element || reduced || !touchPageMotionEnabled() || typeof element.animate !== "function") return false;
   element.animate(pageKeyframes(kind), { duration: kind === "fade" ? FADE_MS : MOTION_MS, easing: EASING });
   return true;
 }
@@ -151,7 +159,7 @@ export function edgeSwipeBack(page: () => HTMLElement | null, handlers: { enable
  * `release` function to call once the previous page is in place (the page stays out until then, so it never flashes back).
  */
 export function slideOutPage(element: HTMLElement | null, reduced = prefersReducedMotion()): Promise<() => void> {
-  if (!element || reduced || typeof element.animate !== "function") return Promise.resolve(() => {});
+  if (!element || reduced || !touchPageMotionEnabled() || typeof element.animate !== "function") return Promise.resolve(() => {});
   return new Promise(resolve => {
     const animation = element.animate([{ transform: "translate3d(0,0,0)", opacity: 1 }, { transform: "translate3d(100%,0,0)", opacity: 0.6 }], { duration: BACK_OUT_MS, easing: EASING, fill: "forwards" });
     const release = () => animation.cancel();

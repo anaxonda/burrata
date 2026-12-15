@@ -8499,6 +8499,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       : view === "history" ? (sidebarLayout.names?.history ?? "Listening history")
       : view[0].toUpperCase() + view.slice(1)
   );
+  import PageHeading from "./PageHeading.svelte";
+  // These views repeat the compact shell's identity in their detail banner.
+  // Keep generic route labels and provider context when they differ.
+  const detailBannerName = $derived(
+    phoneHomeShown || showQueue ? null
+      : view === "library" && (libraryBrowser.entity?.kind === "artist" || libraryBrowser.entity?.kind === "album") ? libraryBrowser.entity.name
+      : view === "artist" && activeArtistRef && !spotifyArtistId && !spotifyAlbumId ? activeArtistName
+      : view === "radio" && selectedRadioStationId ? radioStations.find(station => station.id === selectedRadioStationId)?.name ?? null
+      : null
+  );
   const activeWorkspaceLabel = $derived(
     view === "artist" ? openSpotifyAlbumTitle || activeArtistName || pageHeading
       : view === "library" ? libraryBrowser.entity?.name || pageHeading
@@ -10602,7 +10612,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   let playlistSelectRequest = $state(0);
-  import { edgeSwipeBack, motionKind, playPageMotion, slideOutPage } from "./lib/phone-motion";
+  import { edgeSwipeBack, motionKind, playPageMotion, slideOutPage, touchPageMotionEnabled } from "./lib/phone-motion";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
@@ -10743,12 +10753,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function savePhoneTabStack(tab: PhoneTabId) {
     phoneTabStacks.set(tab, { route: captureRoute(), back: [...backRoutes], forward: [...forwardRoutes] });
   }
+  import { trackTabScroll } from "./lib/tab-scroll";
+  let tabScroll: ReturnType<typeof trackTabScroll> | undefined;
+  $effect(() => {
+    if (!mainElement) return;
+    // Track in either layout so narrowing an already-scrolled desktop retains its owners.
+    const tracker = trackTabScroll(mainElement);
+    tabScroll = tracker;
+    return () => { tracker.destroy(); if (tabScroll === tracker) tabScroll = undefined; };
+  });
   function scrollPhoneTabToTop(): boolean {
-    let moved = false;
-    for (const element of document.querySelectorAll<HTMLElement>("main, main *")) {
-      if (element.scrollTop > 0 && element.scrollHeight > element.clientHeight) { element.scrollTo({ top: 0, behavior: "smooth" }); moved = true; }
-    }
-    return moved;
+    return tabScroll?.scrollToTop() ?? false;
   }
   /** Leaving a tab for another one from a sheet: park this tab's history and start the new tab with its own. */
   async function phoneOpen(tab: PhoneTabId, open: () => unknown) {
@@ -10917,7 +10932,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Button Back: the page slides out like the edge-swipe, then the previous page appears. */
   async function goBackAnimated() {
     let release = () => {};
-    if (phone) {
+    if (phone && touchPageMotionEnabled()) {
       release = await slideOutPage(document.querySelector<HTMLElement>("main#main-content"));
       swipedBack = true; setTimeout(() => { swipedBack = false; }, 800);
     }
@@ -11097,7 +11112,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
       {:else if playlistHeroVisible}
         <h1 class="sr-only">{pageHeading}</h1>
-      {:else}<div><div class="eyebrow">DISCOVER · AUDITION · COLLECT</div><h1>{phone && phonePage && !showQueue ? phonePage.label : pageHeading}</h1></div>
+      {:else}<PageHeading name={phone && phonePage && !showQueue ? phonePage.label : pageHeading} bannerName={detailBannerName} />
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
         {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused} />{/if}
