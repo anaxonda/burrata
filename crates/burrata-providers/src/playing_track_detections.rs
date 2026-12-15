@@ -3,10 +3,13 @@
 //! recording boundaries or catalog metadata.
 
 use crate::{models::Track, radio::RadioTrackMetadata, storage::Store};
+use burrata_core::{file_identity, local_source};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    fs::Metadata,
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -37,7 +40,7 @@ const LOCAL_HASH_QUIET_WINDOW: std::time::Duration = std::time::Duration::from_s
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LocalFileStamp {
-    canonical_path: PathBuf,
+    source_path: PathBuf,
     size: u64,
     modified_ns: Option<u128>,
     created_ns: Option<u128>,
@@ -200,7 +203,18 @@ pub fn verified_local_asset_hash(store: &Store, asset_id: &str) -> Option<String
         return None;
     }
     let path = Path::new(&asset.path);
-    let stamp = local_file_stamp(path)?;
+    // Android granted-folder assets are regular files exposed by descriptor.
+    // Resolve a fresh descriptor before consulting the memo so losing the
+    // grant or replacing the document invalidates a previous verification.
+    let mut document = if local_source::is_saf(path) {
+        Some(local_source::open(path).ok()?)
+    } else {
+        None
+    };
+    let stamp = match &document {
+        Some(file) => file_stamp(path.to_path_buf(), file.metadata().ok()?)?,
+        None => local_file_stamp(path)?,
+    };
     let key = asset.id.clone();
     let cache = LOCAL_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let use_tick = LOCAL_HASH_CACHE_CLOCK.fetch_add(1, Ordering::Relaxed);
@@ -221,8 +235,20 @@ pub fn verified_local_asset_hash(store: &Store, asset_id: &str) -> Option<String
     // Cold, invalidated and recent entries are cryptographically verified.
     // Check metadata on both sides of the read so a concurrent replacement
     // cannot publish a hash for a different file version.
-    let actual_hash = crate::media::hash_file(path).ok()?;
-    let after = local_file_stamp(path)?;
+    let (actual_hash, after) = match &mut document {
+        Some(file) => {
+            // Bound reads to the opened file's observed extent plus one byte.
+            // Require an exact-size EOF and compare descriptor metadata again.
+            let mut reader = (&mut *file).take(stamp.size.checked_add(1)?);
+            let hash = file_identity::hash_reader(&mut reader).ok()?;
+            if reader.limit() != 1 {
+                return None;
+            }
+            let after = file_stamp(path.to_path_buf(), file.metadata().ok()?)?;
+            (hash, after)
+        }
+        None => (crate::media::hash_file(path).ok()?, local_file_stamp(path)?),
+    };
     if stamp != after || !actual_hash.eq_ignore_ascii_case(&asset.hash) {
         return None;
     }
@@ -266,7 +292,14 @@ fn local_stamp_cacheable(stamp: &LocalFileStamp, now: std::time::SystemTime) -> 
 
 fn local_file_stamp(path: &Path) -> Option<LocalFileStamp> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    if metadata.file_type().is_symlink() {
+        return None;
+    }
+    file_stamp(std::fs::canonicalize(path).ok()?, metadata)
+}
+
+fn file_stamp(source_path: PathBuf, metadata: Metadata) -> Option<LocalFileStamp> {
+    if !metadata.is_file() {
         return None;
     }
     let modified_ns = metadata
@@ -291,7 +324,7 @@ fn local_file_stamp(path: &Path) -> Option<LocalFileStamp> {
         )
     };
     Some(LocalFileStamp {
-        canonical_path: std::fs::canonicalize(path).ok()?,
+        source_path,
         size: metadata.len(),
         modified_ns,
         created_ns,
@@ -1375,6 +1408,73 @@ mod tests {
         assert!(!local_stamp_cacheable(&stamp, now));
         stamp.modified_ns = None;
         assert!(!local_stamp_cacheable(&stamp, now));
+    }
+
+    #[test]
+    fn granted_document_detection_verifies_content_and_loses_access_after_revocation() {
+        struct TestOpener(PathBuf);
+        impl local_source::LocalSourceOpener for TestOpener {
+            fn open(&self, path: &str) -> std::io::Result<std::fs::File> {
+                assert_eq!(path, "saf://fixture/detection.flac");
+                std::fs::File::open(&self.0)
+            }
+        }
+
+        let (root, store) = store();
+        let doc = root.path().join("detection.flac");
+        std::fs::write(&doc, b"first audio bytes").unwrap();
+        let modified = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&doc)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        local_source::set_opener(std::sync::Arc::new(TestOpener(doc.clone())));
+
+        let hash = crate::media::hash_file(&doc).unwrap();
+        let track = Track {
+            id: "local:provided-detection".into(),
+            provider: "local".into(),
+            provider_id: "provided-detection".into(),
+            asset_id: Some("granted-test-asset".into()),
+            ..Track::default()
+        };
+        store
+            .save_asset(&LocalAsset {
+                id: "granted-test-asset".into(),
+                recording_id: track.id.clone(),
+                path: "saf://fixture/detection.flac".into(),
+                hash: hash.clone(),
+                source_codec: "flac".into(),
+                final_codec: "flac".into(),
+                source_bitrate: None,
+                final_bitrate: None,
+                sample_rate: None,
+                channels: None,
+                bit_depth: None,
+                duration_seconds: None,
+                size_bytes: Some(17),
+                bitrate_origin: None,
+                processing: "fixture".into(),
+                track: track.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            verified_local_asset_hash(&store, "granted-test-asset").as_deref(),
+            Some(hash.as_str())
+        );
+        let key = saved_track_detection_key(&store, &track);
+        assert!(key.is_some());
+        assert_eq!(
+            key,
+            detection_resource_key(&store, &track, None, Some("granted-test-asset"))
+        );
+
+        std::fs::write(&doc, b"other audio bytes").unwrap();
+        assert!(saved_track_detection_key(&store, &track).is_none());
+        std::fs::remove_file(&doc).unwrap();
+        assert!(saved_track_detection_key(&store, &track).is_none());
     }
 
     #[test]
