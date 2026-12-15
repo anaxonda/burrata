@@ -588,6 +588,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         store.clone(),
         connections.clone(),
     ));
+    acquisition.set_app_service_once(artists.clone());
     // `--no-speakers` (or config `speakers: false`) means this host never
     // opens a local audio output: no playback engine is constructed at all, so
     // no tool path (play_tracks, resume, speakers_take, native output

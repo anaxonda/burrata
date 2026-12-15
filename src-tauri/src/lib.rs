@@ -4118,7 +4118,7 @@ async fn playback_command(
 ) -> Result<serde_json::Value> {
     // The UI names the playlist and each row's position; entry occurrence ids
     // come from the store so entry notes survive later reorders.
-    burrata_service::play_view::expand_for_play(
+    let _view_lease = burrata_service::play_view::expand_for_play(
         &state.automation.service_ctx_local(),
         &mut command,
     )
@@ -10130,6 +10130,7 @@ pub fn run() {
             let acquisition =
                 Arc::new(AcquisitionManager::new(acquisition_host.clone(), app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), connections.clone()));
             let artists = Arc::new(artists::ArtistService::new(store.clone()).map_err(std::io::Error::other)?);
+            acquisition.set_app_service_once(artists.clone());
             let analysis = Arc::new(analysis::AnalysisManager::new(app_context::TauriAppContext::new(app.handle().clone()).events(), store.clone(), Arc::new(restore_work_policy::RestoreAnalysisHost)));
             acquisition_host.set_analysis_manager(analysis.clone());
             let discovery = Arc::new(discovery::DiscoveryService::new(artists.clone(), acquisition.clone(), store.clone(), connections.clone()));

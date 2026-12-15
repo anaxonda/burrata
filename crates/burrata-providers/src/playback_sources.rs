@@ -3161,6 +3161,38 @@ pub async fn resolve_inner(
                 if let Some(resolved) = resolved { prepared_track = resolved; }
             }
             let mut effective_track = crate::matching::chart_playback_identity(&prepared_track).into_owned();
+            // Only active source resolution (selected song or audio preload)
+            // can look up an unverified radio observation. Keep its queue identity.
+            if automatic_source
+                && !bypass_local
+                && effective_track.local_path.is_none()
+                && crate::radio_song::needs_resolution(&effective_track)
+                && recorded_acquisition_candidate(
+                    &prepared_track, failed, acquisition.bandcamp_playback_enabled(),
+                ).is_none()
+            {
+                // MusicBrainz and Deezer each get half the lookup budget.
+                // Preserve the rest of the enclosing deadline for audio resolution.
+                let lookup_budget = deadline.remaining()
+                    .saturating_sub(Duration::from_secs(8))
+                    .min(Duration::from_secs(4));
+                if !lookup_budget.is_zero() {
+                    let catalog = tokio::select! {
+                        biased;
+                        _ = wait_for_cancellation(cancel.clone()) => return Err("Cancelled".into()),
+                        result = acquisition.resolve_radio_song_for_playback(
+                            &effective_track, lookup_budget / 2,
+                        ) => result,
+                    };
+                    if let Some(catalog) = catalog.and_then(|catalog| {
+                        run_store_on_blocking_worker(|| {
+                            reconcile_stale_local_asset(store, &catalog, false)
+                        }).ok()
+                    }) {
+                        effective_track = catalog;
+                    }
+                }
+            }
             crate::artists::strip_unverified_lastfm_recording_proof(store, &mut effective_track);
             // Recover missing exact-catalog facts before spending scarce audio
             // extractions. Exact catalog IDs never authorize a different mix.

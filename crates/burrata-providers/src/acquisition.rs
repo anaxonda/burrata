@@ -9329,6 +9329,32 @@ impl AcquisitionManager {
         self.inner.host.playback_sources()
     }
 
+    /// At playback time, share the host's artist client and bound each catalog source.
+    pub(crate) async fn resolve_radio_song_for_playback(
+        &self,
+        track: &Track,
+        source_timeout: Duration,
+    ) -> Option<Track> {
+        let artists = self.app_service::<crate::artists::ArtistService>()?;
+        let discovery = crate::discovery::DiscoveryService::new(
+            artists,
+            Arc::new(self.clone()),
+            self.inner.store.clone(),
+            self.inner.connections.clone(),
+        );
+        match crate::radio_song::resolve_with_discovery(
+            &self.inner.store,
+            &discovery,
+            track,
+            Some(source_timeout),
+        )
+        .await
+        {
+            crate::radio_song::Resolution::Resolved(track) => Some(*track),
+            _ => None,
+        }
+    }
+
     pub fn alias_store(&self) -> Arc<Store> {
         self.inner.store.clone()
     }

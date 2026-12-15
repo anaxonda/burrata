@@ -1126,13 +1126,13 @@ pub(super) fn call<'a>(
                             "An artist library view is required",
                         ));
                     }
-                    crate::play_view::expand_for_play(ctx, &mut command).await?;
+                    let _view_lease = crate::play_view::expand_for_play(ctx, &mut command).await?;
                     let mut result =
                         json!({"tracks": command["tracks"], "index": command["index"]});
                     strip_native_playback_fields(&mut result);
                     return Ok(result);
                 }
-                crate::play_view::expand_for_play(ctx, &mut command).await?;
+                let _view_lease = crate::play_view::expand_for_play(ctx, &mut command).await?;
                 resolve_queue_sources(&ctx.store, &mut command);
                 let result = native(ctx)?.execute(command).await.map_err(failed)?;
                 let mut result = result;

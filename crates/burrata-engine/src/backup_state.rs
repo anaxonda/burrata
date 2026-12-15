@@ -2233,6 +2233,67 @@ fn build_settings_archive(
     })
 }
 
+// Compact queues use a portable listing reference per occurrence. The
+// manifest ID is local to a Store and must never be trusted across restores.
+fn portable_listing(track: &Value) -> Option<&str> {
+    track
+        .as_object()
+        .filter(|o| o.len() == 1)?
+        .get("catalogListingId")?
+        .as_str()
+        .filter(|v| safe_opaque_identity(v))
+}
+fn validate_queue_budget(tracks: &[Value]) -> Result<()> {
+    let compact = tracks
+        .iter()
+        .filter(|t| portable_listing(t).is_some())
+        .count();
+    if tracks.len() - compact > 10_000
+        || compact > burrata_store::storage::playback_views::MAX_VIEW_IDENTITIES
+        || tracks
+            .iter()
+            .any(|t| t.get("catalogListingId").is_some() && portable_listing(t).is_none())
+    {
+        return Err(
+            "Saved playback queue exceeds backup limits or contains an invalid listing".into(),
+        );
+    }
+    Ok(())
+}
+fn stage_queue_manifests(
+    tx: &rusqlite::Transaction<'_>,
+    archive: &PlaybackArchive,
+    queue: &mut Value,
+    session: &mut Value,
+) -> Result<()> {
+    let mut entries = Vec::new();
+    let mut occurrences = Vec::new();
+    for (i, t) in archive.queue.iter().enumerate() {
+        if portable_listing(t).is_some() {
+            let id = queue["tracks"][i]["id"]
+                .as_str()
+                .filter(|v| safe_opaque_identity(v))
+                .ok_or("Missing restored catalog identity")?;
+            entries.push(burrata_store::storage::TrackPrefixEntry {
+                listing_id: id.to_owned(),
+                playlist_position: None,
+            });
+            occurrences.push(&archive.entry_ids[i]);
+        }
+    }
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let manifest = burrata_store::storage::playback_views::stage_playback_view(tx, &entries)?;
+    let refs: Map<String, Value> = occurrences
+        .into_iter()
+        .map(|entry| (entry.clone(), Value::String(manifest.clone())))
+        .collect();
+    session["queueManifestRefs"] = Value::Object(refs.clone());
+    queue["queueManifestRefs"] = Value::Object(refs);
+    Ok(())
+}
+
 fn build_playback_archive(
     path: &Path,
     snapshot_id: Uuid,
@@ -2268,13 +2329,22 @@ fn build_playback_archive(
         .or_else(|| session.get("tracks").and_then(Value::as_array))
         .cloned()
         .unwrap_or_default();
-    if raw_tracks.len() > 10_000 {
-        return Err("Saved playback queue exceeds backup limit".into());
-    }
+    let refs = queue.get("queueManifestRefs").and_then(Value::as_object);
     let tracks = raw_tracks
         .iter()
-        .map(sanitize_track_value)
+        .enumerate()
+        .map(|(i, track)| {
+            if queue["entryIds"][i]
+                .as_str()
+                .is_some_and(|id| refs.is_some_and(|refs| refs.contains_key(id)))
+            {
+                serde_json::json!({"catalogListingId":track["id"]})
+            } else {
+                sanitize_track_value(track)
+            }
+        })
         .collect::<Vec<_>>();
+    validate_queue_budget(&tracks)?;
     let mut entry_ids = queue
         .get("entryIds")
         .and_then(Value::as_array)
@@ -3981,6 +4051,10 @@ fn merge_playback_component(
         .queue
         .iter()
         .map(|value| {
+            if let Some(id) = portable_listing(value) {
+                let mapped = listing_id_mapping.get(id).map(String::as_str).unwrap_or(id);
+                return Ok(serde_json::json!({"id":mapped}));
+            }
             let mut track = sanitize_track_value(value);
             if let Some(mapped_id) = track
                 .get("id")
@@ -4010,6 +4084,7 @@ fn merge_playback_component(
             serde_json::to_value(&queue_loudness_contexts).map_err(err)?;
     }
     let mut session = serde_json::json!({"tracks":tracks,"entryIds":archive.entry_ids,"index":if archive.current_index<0{0}else{archive.current_index},"currentEntryId":archive.current_entry_id,"queueRevision":archive.queue_revision,"position":archive.position_seconds,"volume":archive.volume,"repeat":archive.repeat,"shuffle":archive.shuffle,"finished":false,"queueLoudnessContexts":queue_loudness_contexts});
+    stage_queue_manifests(tx, &archive, &mut queue, &mut session)?;
     write_restored_shuffle_order(&archive, &mut queue, &mut session);
     tx.execute(
         "INSERT OR IGNORE INTO settings(key,value) VALUES('nativePlaybackQueue.v1',?1)",
@@ -4044,6 +4119,9 @@ fn preserve_current_playback_component(tx: &rusqlite::Transaction<'_>, path: &Pa
         .queue
         .iter()
         .map(|value| {
+            if let Some(id) = portable_listing(value) {
+                return Ok(serde_json::json!({"id":id}));
+            }
             let mut track = sanitize_track_value(value);
             let Some(asset_id) = track
                 .get("assetId")
@@ -4126,6 +4204,7 @@ fn preserve_current_playback_component(tx: &rusqlite::Transaction<'_>, path: &Pa
         "finished": false,
         "queueLoudnessContexts": queue_loudness_contexts
     });
+    stage_queue_manifests(tx, &archive, &mut queue, &mut session)?;
     write_restored_shuffle_order(&archive, &mut queue, &mut session);
     for (key, value) in [
         ("nativePlaybackQueue.v1", queue),
@@ -6386,8 +6465,8 @@ fn finite_nonnegative(n: f64) -> f64 {
     }
 }
 fn validate_playback(p: &PlaybackArchive) -> Result<()> {
-    if p.queue.len() > 10_000
-        || p.entry_ids.len() != p.queue.len()
+    validate_queue_budget(&p.queue)?;
+    if p.entry_ids.len() != p.queue.len()
         || p.entry_ids.iter().any(|s| !valid_id(s))
         || p.entry_ids.iter().collect::<HashSet<_>>().len() != p.entry_ids.len()
         || (!p.queue.is_empty() && !(0..p.queue.len() as i64).contains(&p.current_index))
@@ -7505,6 +7584,38 @@ mod tests {
         let restored_manual: Value = serde_json::from_str(&restored_manual).unwrap();
         assert_eq!(restored_manual["artist"], artist);
         assert_eq!(restored_manual["title"], title);
+    }
+
+    #[test]
+    fn portable_playback_view_rebuilds_mapped_occurrences_without_lifting_inline_limit() {
+        let mut archive = playback_fixture(&["one", "one", "two"], 0.75);
+        archive.queue = vec![
+            serde_json::json!({"catalogListingId":"one"}),
+            serde_json::json!({"catalogListingId":"one"}),
+            archive.queue[2].clone(),
+        ];
+        let mut queue =
+            serde_json::json!({"tracks":[{"id":"mapped"},{"id":"mapped"},{"id":"two"}]});
+        let mut session = queue.clone();
+        let mut conn = Connection::open_in_memory().unwrap();
+        let tx = conn.transaction().unwrap();
+        stage_queue_manifests(&tx, &archive, &mut queue, &mut session).unwrap();
+        assert_eq!(queue["queueManifestRefs"], session["queueManifestRefs"]);
+        assert_eq!(queue["queueManifestRefs"].as_object().unwrap().len(), 2);
+        let count: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM playback_view_manifest_items WHERE listing_id='mapped'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        assert!(validate_queue_budget(&vec![archive.queue[0].clone(); 19736]).is_ok());
+        assert!(validate_queue_budget(&vec![archive.queue[2].clone(); 10001]).is_err());
+        assert!(validate_queue_budget(&[
+            serde_json::json!({"catalogListingId":"one","title":"inline"})
+        ])
+        .is_err());
     }
 
     fn playback_fixture(queue_ids: &[&str], volume: f64) -> PlaybackArchive {

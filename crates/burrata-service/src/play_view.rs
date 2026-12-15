@@ -3,23 +3,30 @@
 //! The UI used to send every row of a long list (megabytes of JSON) just to start one track, which
 //! a daemon's request-body limit rejects and which the phone cannot afford. Now it sends the view
 //! (the same arguments as `list_tracks_page`) plus the track to start, and every host (desktop IPC,
-//! daemon HTTP, phone) expands it here, in one place, into the full queue in the view's own order.
+//! daemon HTTP, phone) expands it here into the exact occurrence order. Large views use
+//! an immutable identity manifest; native playback hydrates bounded active/display batches.
 
 use burrata_core::models::Track;
-use burrata_store::storage::Store;
+use burrata_store::storage::playback_views::{PlaybackViewLease, MAX_VIEW_IDENTITIES};
+use burrata_store::storage::{Store, TrackPrefixEntry, DOWNLOADS_COLLECTION_ID};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 use crate::{CommandError, ErrorCode, ServiceCtx};
 
 const PAGE: usize = 1000;
+const MAX_INLINE_TRACKS: usize = 10_000;
 
 /// Replaces `command["fromView"]` with `tracks` and `index`. A command without `fromView` is untouched.
-pub fn expand_play_from_view(store: &Store, command: &mut Value) -> Result<(), CommandError> {
+pub fn expand_play_from_view(
+    store: &Store,
+    command: &mut Value,
+) -> Result<Option<Arc<PlaybackViewLease>>, CommandError> {
     let Some(view) = command
         .as_object_mut()
         .and_then(|object| object.remove("fromView"))
     else {
-        return Ok(());
+        return Ok(None);
     };
     let text = |key: &str| view.get(key).and_then(Value::as_str);
     let number = |key: &str| {
@@ -55,7 +62,13 @@ pub fn expand_play_from_view(store: &Store, command: &mut Value) -> Result<(), C
             .list_tracks_page_filtered(
                 store_view,
                 text("collectionId"),
-                PAGE,
+                // Only a small probe is needed to decide whether to use a
+                // manifest. Avoid hydrating a thousand discarded rows.
+                if tracks.is_empty() && command["action"] == "play" {
+                    100
+                } else {
+                    PAGE
+                },
                 tracks.len(),
                 text("query"),
                 sort_field,
@@ -73,25 +86,146 @@ pub fn expand_play_from_view(store: &Store, command: &mut Value) -> Result<(), C
                 "The sort order is still being prepared. Try again in a moment.",
             ));
         }
+        if total > MAX_INLINE_TRACKS && command["action"] == "play" {
+            let (entries, expected) = store
+                .list_track_prefix_filtered(
+                    store_view,
+                    text("collectionId"),
+                    MAX_VIEW_IDENTITIES + 1,
+                    text("query"),
+                    sort_field,
+                    text("direction"),
+                    number("minDurationSeconds"),
+                    number("maxDurationSeconds"),
+                    text("availability"),
+                    text("provider"),
+                    text("addedFrom"),
+                    has_note,
+                )
+                .map_err(CommandError::failed)?;
+            if entries.len() != expected || entries.len() > MAX_VIEW_IDENTITIES {
+                return Err(CommandError::failed(
+                    "This playback view is too large to capture completely.",
+                ));
+            }
+            let index = selected_occurrence(&entries, start_id, view.get("startIndex"))?;
+            let lease = install_manifest(
+                store,
+                command,
+                &entries,
+                index,
+                text("collectionId"),
+                view["shuffle"] == true,
+            )?;
+            return Ok(Some(lease));
+        }
         let empty = page.is_empty();
         tracks.extend(page);
         if empty || tracks.len() >= total {
             break;
         }
     }
-    let index = tracks
+    let entries = tracks
         .iter()
-        .position(|track| track.id == start_id)
-        .ok_or_else(|| {
-            CommandError::new(ErrorCode::NotFound, "That track is no longer in this list.")
-        })?;
+        .map(|track| TrackPrefixEntry {
+            listing_id: track.id.clone(),
+            playlist_position: None,
+        })
+        .collect::<Vec<_>>();
+    let index = selected_occurrence(&entries, start_id, view.get("startIndex"))?;
     let tracks = tracks
         .into_iter()
         .map(|track| serde_json::to_value(track).unwrap_or_else(|_| json!({})))
         .collect();
     command["tracks"] = Value::Array(tracks);
     command["index"] = json!(index);
-    Ok(())
+    Ok(None)
+}
+
+fn selected_occurrence(
+    entries: &[TrackPrefixEntry],
+    start_id: &str,
+    requested_index: Option<&Value>,
+) -> Result<usize, CommandError> {
+    let index = match requested_index {
+        Some(value) => value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|index| {
+                entries
+                    .get(*index)
+                    .is_some_and(|entry| entry.listing_id == start_id)
+            }),
+        None => entries
+            .iter()
+            .position(|entry| entry.listing_id == start_id),
+    };
+    index.ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::NotFound,
+            "That track occurrence is no longer in this list.",
+        )
+    })
+}
+
+fn install_manifest(
+    store: &Store,
+    command: &mut Value,
+    entries: &[TrackPrefixEntry],
+    index: usize,
+    playlist_id: Option<&str>,
+    shuffled: bool,
+) -> Result<Arc<PlaybackViewLease>, CommandError> {
+    let (manifest, lease) = store
+        .create_playback_view_manifest_leased(entries)
+        .map_err(CommandError::failed)?;
+    if let Some(playlist_id) = playlist_id.filter(|id| *id != DOWNLOADS_COLLECTION_ID) {
+        let mut occurrences = store
+            .list_playlist_occurrences(playlist_id)
+            .map_err(CommandError::failed)?;
+        if occurrences.is_empty()
+            && entries
+                .iter()
+                .any(|entry| entry.playlist_position.is_some())
+        {
+            // A legacy membership-only playlist uses the same canonical order
+            // when creating occurrence IDs as it did when capturing the prefix.
+            store
+                .ensure_playlist_occurrence_ids(playlist_id)
+                .map_err(CommandError::failed)?;
+            occurrences = store
+                .list_playlist_occurrences(playlist_id)
+                .map_err(CommandError::failed)?;
+        }
+        command["queueSources"] = Value::Array(
+            entries
+                .iter()
+                .map(|entry| {
+                    entry
+                        .playlist_position
+                        .and_then(|position| position.checked_sub(1))
+                        .and_then(|position| {
+                            occurrences
+                                .binary_search_by_key(&position, |source| source.position)
+                                .ok()
+                        })
+                        .map(|index| &occurrences[index])
+                        .filter(|source| source.listing_id == entry.listing_id)
+                        .map_or(Value::Null, |source| {
+                            json!({"playlistId": playlist_id, "occurrenceId": source.occurrence_id})
+                        })
+                })
+                .collect(),
+        );
+    }
+    command
+        .as_object_mut()
+        .map(|object| object.remove("queueSource"));
+    command["queueManifestId"] = json!(manifest);
+    command["queueManifestShuffle"] = json!(shuffled);
+    command["tracks"] = json!([]);
+    command["index"] = json!(index);
+    Ok(lease)
 }
 
 /// Views the store alone cannot list: the playback history and a folder of the folder browser. They
@@ -147,6 +281,11 @@ async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<()
                 .map(str::to_owned);
             // A folder file without track metadata keeps its place in the paging count only.
             if let Some(track) = row.get("track").filter(|track| track.is_object()) {
+                if rows.len() >= MAX_VIEW_IDENTITIES {
+                    return Err(CommandError::failed(
+                        "This playback view is too large to capture completely.",
+                    ));
+                }
                 rows.push((id, track.clone()));
             }
         }
@@ -155,10 +294,11 @@ async fn expand_service_view(ctx: &ServiceCtx, command: &mut Value) -> Result<()
             break;
         }
     }
-    if view
-        .get("shuffle")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if (rows.len() <= MAX_INLINE_TRACKS || command["action"] != "play")
+        && view
+            .get("shuffle")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     {
         shuffle(&mut rows);
     }
@@ -202,7 +342,8 @@ fn expand_artist_library(store: &Store, command: &mut Value) -> Result<(), Comma
         .and_then(|object| object.remove("fromView"))
         .unwrap_or(Value::Null);
     let (mut tracks, _, _) = crate::handlers::ui_gaps::artist_library_tracks(store, &view, None)?;
-    if view["shuffle"] == true {
+    if (tracks.len() <= MAX_INLINE_TRACKS || command["action"] != "play") && view["shuffle"] == true
+    {
         shuffle(&mut tracks);
     }
     let index = match view["startTrackId"].as_str() {
@@ -218,11 +359,30 @@ fn expand_artist_library(store: &Store, command: &mut Value) -> Result<(), Comma
     Ok(())
 }
 
-/// `expand_play_from_view` for a host with a service context: also gives each radio-identified song in
-/// the queue its catalog recording first (the same step the UI applies to a list it sends itself).
-pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<(), CommandError> {
-    let expanded = command.get("fromView").is_some();
+fn reject_external_manifest(command: &Value) -> Result<(), CommandError> {
+    if command.get("queueManifestId").is_some() || command.get("queueManifestShuffle").is_some() {
+        return Err(CommandError::invalid_argument(
+            "Playback view references are host-created only",
+        ));
+    }
+    Ok(())
+}
+
+/// Expand a host-owned view. Inline queues retain the UI's radio catalog resolution step.
+/// Large views defer it to native source resolution for the current or preloaded occurrence.
+pub async fn expand_for_play(
+    ctx: &ServiceCtx,
+    command: &mut Value,
+) -> Result<Option<Arc<PlaybackViewLease>>, CommandError> {
+    // Both IPC and HTTP pass here. Internal host-created queue references must
+    // never let a caller bypass the normal explicit-track payload limit.
+    reject_external_manifest(command)?;
+    if command.get("fromView").is_none() {
+        return Ok(None);
+    }
+    let requested_shuffle = command["fromView"]["shuffle"] == true;
     let kind = command["fromView"]["view"].as_str().map(str::to_owned);
+    let mut manifest_lease = None;
     match kind.as_deref() {
         Some("history" | "folder") => expand_service_view(ctx, command).await?,
         Some("artistLibrary") => {
@@ -235,14 +395,60 @@ pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<()
             .await
             .map_err(|error| CommandError::failed(error.to_string()))??;
         }
-        _ => expand_play_from_view(&ctx.store, command)?,
+        _ => {
+            let store = ctx.store.clone();
+            let mut playback = std::mem::take(command);
+            let (expanded, lease) = tokio::task::spawn_blocking(move || {
+                let lease = expand_play_from_view(&store, &mut playback)?;
+                Ok::<_, CommandError>((playback, lease))
+            })
+            .await
+            .map_err(|error| CommandError::failed(error.to_string()))??;
+            *command = expanded;
+            manifest_lease = lease;
+        }
     }
-    if !expanded {
-        return Ok(());
+    if manifest_lease.is_some() {
+        return Ok(manifest_lease);
     }
     let Some(tracks) = command.get("tracks").and_then(Value::as_array) else {
-        return Ok(());
+        return Ok(None);
     };
+    if command["action"] == "play" && tracks.len() > MAX_INLINE_TRACKS {
+        // Folder/history results are host-owned too, but can contain uncached
+        // tracks. Cache them without adding them to the library before creating
+        // a validated identity manifest. Explicit caller queues never reach here.
+        let store = ctx.store.clone();
+        let mut playback = std::mem::take(command);
+        let (expanded, lease) = tokio::task::spawn_blocking(move || {
+            let tracks: Vec<Track> = serde_json::from_value(playback["tracks"].take())
+                .map_err(|error| CommandError::failed(error.to_string()))?;
+            store
+                .cache_missing_tracks(&tracks)
+                .map_err(CommandError::failed)?;
+            let entries = tracks
+                .into_iter()
+                .map(|track| TrackPrefixEntry {
+                    listing_id: track.id,
+                    playlist_position: None,
+                })
+                .collect::<Vec<_>>();
+            let index = playback["index"].as_u64().unwrap_or(0) as usize;
+            let lease = install_manifest(
+                &store,
+                &mut playback,
+                &entries,
+                index,
+                None,
+                requested_shuffle,
+            )?;
+            Ok::<_, CommandError>((playback, lease))
+        })
+        .await
+        .map_err(|error| CommandError::failed(error.to_string()))??;
+        *command = expanded;
+        return Ok(Some(lease));
+    }
     let radio: Vec<(usize, Track)> = tracks
         .iter()
         .enumerate()
@@ -266,7 +472,7 @@ pub async fn expand_for_play(ctx: &ServiceCtx, command: &mut Value) -> Result<()
             command["tracks"][at] = serde_json::to_value(track).unwrap_or_else(|_| json!({}));
         }
     }
-    Ok(())
+    Ok(manifest_lease)
 }
 
 #[cfg(test)]
@@ -301,7 +507,7 @@ mod tests {
         let (store, dir) = store_with(2500);
         let mut command = json!({"action":"play","position":0,"fromView":{
             "view":"library","sortField":"title","direction":"asc","startTrackId":"catalog:t02300"}});
-        expand_play_from_view(&store, &mut command).unwrap();
+        let _lease = expand_play_from_view(&store, &mut command).unwrap();
         let tracks = command["tracks"].as_array().unwrap();
         assert_eq!(tracks.len(), 2500, "the queue is not cut");
         assert_eq!(command["index"], 2300);
@@ -310,9 +516,111 @@ mod tests {
         assert_eq!(command["position"], 0);
         let mut descending = json!({"action":"play","fromView":{
             "view":"library","sortField":"title","direction":"desc","startTrackId":"catalog:t02300"}});
-        expand_play_from_view(&store, &mut descending).unwrap();
+        let _descending_lease = expand_play_from_view(&store, &mut descending).unwrap();
         assert_eq!(descending["index"], 199);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn large_view_keeps_every_identity_and_selected_offset_without_a_large_track_payload() {
+        let (store, dir) = store_with(10_001);
+        let mut command = json!({"action":"play","fromView":{
+            "view":"library","sortField":"title","direction":"asc","startTrackId":"catalog:t10000","startIndex":10000,"shuffle":true}});
+        let _lease = expand_play_from_view(&store, &mut command).unwrap();
+        assert_eq!(command["tracks"], json!([]));
+        assert_eq!(command["index"], 10000);
+        assert_eq!(command["queueManifestShuffle"], true);
+        let manifest = command["queueManifestId"].as_str().unwrap();
+        let entries = store.playback_view_manifest(manifest).unwrap();
+        assert_eq!(entries.len(), 10_001);
+        assert_eq!(entries[0].listing_id, "catalog:t00000");
+        assert_eq!(entries[10000].listing_id, "catalog:t10000");
+        let current = store
+            .playback_view_tracks(manifest, &[entries[10000].listing_id.clone()])
+            .unwrap();
+        assert_eq!(current[0].title, "Song 10000");
+        let mut first = json!({"action":"play","fromView":{
+            "view":"library","sortField":"title","direction":"asc","startTrackId":"catalog:t00000","startIndex":0}});
+        let _first_lease = expand_play_from_view(&store, &mut first).unwrap();
+        assert_eq!(first["queueManifestId"], command["queueManifestId"]);
+        assert_eq!(first["index"], 0);
+        assert!(command.to_string().len() < 1024);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn manifest_sources_keep_canonical_positions_for_legacy_and_duplicate_entries() {
+        let (store, dir) = store_with(2);
+        let playlist = store.create_collection("Playlist").unwrap();
+        let first = store.get_track("catalog:t00000").unwrap().unwrap();
+        let second = store.get_track("catalog:t00001").unwrap().unwrap();
+        store
+            .add_to_collection(&playlist.id, &[first.clone(), second.clone()])
+            .unwrap();
+        assert!(store
+            .list_playlist_occurrences(&playlist.id)
+            .unwrap()
+            .is_empty());
+
+        // A filtered result can include only the second canonical position.
+        let entries = [TrackPrefixEntry {
+            listing_id: second.id.clone(),
+            playlist_position: Some(2),
+        }];
+        let mut command = json!({"action": "play"});
+        let _lease =
+            install_manifest(&store, &mut command, &entries, 0, Some(&playlist.id), false).unwrap();
+        let occurrences = store.list_playlist_occurrences(&playlist.id).unwrap();
+        assert_eq!(
+            command["queueSources"][0]["occurrenceId"],
+            occurrences[1].occurrence_id
+        );
+
+        store
+            .append_playlist_entries(&playlist.id, &[first.clone()])
+            .unwrap();
+        let occurrences = store.list_playlist_occurrences(&playlist.id).unwrap();
+        let entries = [3, 1].map(|position| TrackPrefixEntry {
+            listing_id: first.id.clone(),
+            playlist_position: Some(position),
+        });
+        let _lease =
+            install_manifest(&store, &mut command, &entries, 0, Some(&playlist.id), false).unwrap();
+        assert_eq!(
+            command["queueSources"][0]["occurrenceId"],
+            occurrences[2].occurrence_id
+        );
+        assert_eq!(
+            command["queueSources"][1]["occurrenceId"],
+            occurrences[0].occurrence_id
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn explicit_occurrence_and_internal_reference_boundaries_are_preserved() {
+        let entries = ["same", "other", "same"]
+            .into_iter()
+            .map(|id| TrackPrefixEntry {
+                listing_id: id.into(),
+                playlist_position: None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected_occurrence(&entries, "same", Some(&json!(2))).unwrap(),
+            2
+        );
+        assert!(selected_occurrence(&entries, "same", Some(&json!(1))).is_err());
+        assert!(selected_occurrence(&entries, "same", Some(&json!(-1))).is_err());
+        assert!(
+            reject_external_manifest(&json!({"action":"play","queueManifestId":"copied-id"}))
+                .is_err()
+        );
+        assert!(reject_external_manifest(
+            &json!({"action":"play","fromView":{"view":"library"},"queueManifestShuffle":true})
+        )
+        .is_err());
+        assert!(reject_external_manifest(&json!({"action":"play","tracks":[]})).is_ok());
     }
 
     #[test]
@@ -348,7 +656,7 @@ mod tests {
             json!({"action":"play","fromView":{"view":"library","startTrackId":"catalog:nope"}});
         assert!(expand_play_from_view(&store, &mut gone).is_err());
         let mut plain = json!({"action":"play","tracks":[],"index":0});
-        expand_play_from_view(&store, &mut plain).unwrap();
+        let _plain_lease = expand_play_from_view(&store, &mut plain).unwrap();
         assert_eq!(plain, json!({"action":"play","tracks":[],"index":0}));
         let mut bad = json!({"action":"play","fromView":{"view":"history","startTrackId":"x"}});
         assert!(expand_play_from_view(&store, &mut bad).is_err());

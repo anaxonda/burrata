@@ -815,7 +815,440 @@ impl PendingManualFade {
     }
 }
 
+struct ViewPageCache {
+    queue_revision: u64,
+    library_revision: (i64, i64),
+    offset: usize,
+    count: usize,
+    tracks: Vec<Track>,
+}
+
+type PlaybackViewLease = burrata_store::storage::playback_views::PlaybackViewLease;
+
+// Bound the existing live Track-shell representation before allocating it.
+// Retained queues use a compact enum below, so Undo and snapshots cannot multiply
+// the large inline Track layout. Explicit-track payload limits remain separate.
+const MAX_VIEW_LIVE_BYTES: usize = 192 * 1024 * 1024;
+const MAX_VIEW_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
+fn view_live_bytes(mut ids: impl Iterator<Item = usize>, source_bytes: usize) -> Option<usize> {
+    ids.try_fold(source_bytes.checked_mul(2)?, |total, id_bytes| {
+        total
+            .checked_add(std::mem::size_of::<Track>() + 512)?
+            .checked_add(id_bytes)
+    })
+}
+
+#[derive(Clone)]
+enum QueueRecordTrack {
+    View(String),
+    Inline(Box<Track>),
+}
+
+impl QueueRecordTrack {
+    fn hydrate(&mut self, store: &Store, manifest: Option<&String>) -> Result<&Track, String> {
+        if let Self::View(id) = self {
+            let manifest = manifest.ok_or("Saved playback manifest is missing")?;
+            let mut tracks = load_view_tracks(store, manifest, std::slice::from_ref(id))?;
+            let mut track = tracks.remove(0);
+            let _ = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track);
+            *self = Self::Inline(Box::new(track));
+        }
+        match self {
+            Self::Inline(track) => Ok(track),
+            Self::View(_) => unreachable!("saved playback view track was hydrated"),
+        }
+    }
+
+    fn into_track(self) -> Track {
+        match self {
+            Self::View(id) => view_track_identity(id),
+            Self::Inline(track) => *track,
+        }
+    }
+}
+
+fn view_record_bytes(
+    queue: &[QueueRecordTrack],
+    manifests: &HashMap<String, String>,
+    sources: &HashMap<String, QueueSource>,
+) -> usize {
+    let identities = queue
+        .iter()
+        .map(|track| match track {
+            QueueRecordTrack::View(id) => id.len() + 320,
+            QueueRecordTrack::Inline(_) => 0,
+        })
+        .sum::<usize>();
+    identities.saturating_add(
+        manifests
+            .keys()
+            .filter_map(|entry| sources.get(entry))
+            .map(|source| source.playlist_id.len() + source.occurrence_id.len() + 96)
+            .sum::<usize>(),
+    )
+}
+
+fn active_view_record_bytes(state: &State) -> usize {
+    state
+        .queue
+        .iter()
+        .zip(&state.entries)
+        .filter(|(_, entry)| state.view_manifests.contains_key(*entry))
+        .map(|(track, entry)| {
+            track.id.len()
+                + 320
+                + state.queue_sources.get(entry).map_or(0, |source| {
+                    source.playlist_id.len() + source.occurrence_id.len() + 96
+                })
+        })
+        .sum()
+}
+
+fn retained_view_snapshot_bytes(state: &State) -> usize {
+    state
+        .queue_snapshots
+        .iter()
+        .map(|snapshot| {
+            view_record_bytes(
+                &snapshot.record.queue,
+                &snapshot.record.view_manifests,
+                &snapshot.record.queue_sources,
+            )
+        })
+        .sum()
+}
+
+fn check_view_record_budget(state: &State) -> Result<(), String> {
+    if active_view_record_bytes(state) > MAX_VIEW_RECORD_BYTES
+        || retained_view_snapshot_bytes(state) > MAX_VIEW_RECORD_BYTES
+    {
+        return Err("This library queue exceeds the saved playback memory budget.".into());
+    }
+    Ok(())
+}
+
+// The logical queue retains every occurrence, but view metadata is fetched only
+// for active/prepared tracks, visible pages and bounded sort-key batches.
+fn view_track_identity(id: String) -> Track {
+    Track {
+        id,
+        ..Default::default()
+    }
+}
+
+fn view_tracks_at(state: &State, store: &Store, positions: &[usize]) -> Result<Vec<Track>, String> {
+    let mut tracks = positions
+        .iter()
+        .map(|&index| {
+            state
+                .queue
+                .get(index)
+                .cloned()
+                .ok_or_else(|| "Queue position is out of range".to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut batches: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, &index) in positions.iter().enumerate() {
+        if !state.hydrated_view_entries.contains(&state.entries[index]) {
+            if let Some(manifest) = state.view_manifests.get(&state.entries[index]) {
+                batches.entry(manifest).or_default().push(at);
+            }
+        }
+    }
+    for (manifest, slots) in batches {
+        for batch in slots.chunks(200) {
+            let ids: Vec<String> = batch.iter().map(|&at| tracks[at].id.clone()).collect();
+            let loaded = load_view_tracks(store, manifest, &ids)?;
+            for (&at, track) in batch.iter().zip(loaded) {
+                tracks[at] = track;
+            }
+        }
+    }
+    Ok(tracks)
+}
+
+fn load_view_tracks(store: &Store, manifest: &str, ids: &[String]) -> Result<Vec<Track>, String> {
+    let loaded = store
+        .playback_view_tracks(manifest, ids)
+        .map_err(|_| "This playback view is unavailable. Open the list again.".to_owned())?;
+    if loaded.len() != ids.len() || loaded.iter().zip(ids).any(|(track, id)| track.id != *id) {
+        return Err("Playback view changed its occurrence identities".into());
+    }
+    Ok(loaded)
+}
+
+fn hydrate_view_positions(
+    state: &mut State,
+    store: &Store,
+    positions: &[usize],
+) -> Result<(), String> {
+    if state.view_manifests.is_empty() {
+        return Ok(());
+    }
+    let loaded = view_tracks_at(state, store, positions)?;
+    let keep: HashSet<String> = positions
+        .iter()
+        .map(|&index| state.entries[index].clone())
+        .collect();
+    for entry in state.hydrated_view_entries.difference(&keep) {
+        if let Some(index) = state.entries.iter().position(|id| id == entry) {
+            state.queue[index] = view_track_identity(state.queue[index].id.clone());
+        }
+    }
+    state.hydrated_view_entries.clear();
+    for (&index, track) in positions.iter().zip(loaded) {
+        if state.view_manifests.contains_key(&state.entries[index]) {
+            state.queue[index] = track;
+            state
+                .hydrated_view_entries
+                .insert(state.entries[index].clone());
+        }
+    }
+    Ok(())
+}
+
+fn track_can_fade(track: &Track) -> bool {
+    track.provider != "radio"
+        && track.provider != "chapter"
+        && !track.provenance["chapter"].is_object()
+        && track.playback_range.is_none()
+}
+
+fn manual_fade_target_can_fade(
+    state: &State,
+    store: &Store,
+    replacement: Option<&PlaybackSelection>,
+    index: usize,
+) -> bool {
+    if let Some(selection) = replacement {
+        return selection.tracks.get(index).is_some_and(track_can_fade);
+    }
+    view_tracks_at(state, store, &[index])
+        .is_ok_and(|tracks| tracks.first().is_some_and(track_can_fade))
+}
+
+fn hydrate_view_snapshot(state: &State, store: &Store, value: &mut Value) {
+    if state.view_manifests.is_empty() || !value["queue"].is_array() {
+        return;
+    }
+    let start = value["queueOffset"].as_u64().unwrap_or(0) as usize;
+    let count = value["queue"]
+        .as_array()
+        .map_or(0, Vec::len)
+        .min(MAX_PLAYBACK_QUEUE_PAGE);
+    let revision = store.playback_view_revision().ok();
+    if let (Some(revision), Ok(cache)) = (revision, state.view_page_cache.lock()) {
+        if let Some(page) = cache.as_ref().filter(|page| {
+            page.queue_revision == state.queue_revision
+                && page.library_revision == revision
+                && page.offset == start
+                && page.count == count
+        }) {
+            value["queue"] = json!(page.tracks);
+            return;
+        }
+    }
+    let positions: Vec<_> = (start..start.saturating_add(count).min(state.queue.len())).collect();
+    match view_tracks_at(state, store, &positions) {
+        Ok(tracks) => {
+            value["queue"] = json!(tracks);
+            let after = store.playback_view_revision().ok();
+            if let (Some(revision), Ok(mut cache)) = (
+                revision.filter(|_| revision == after),
+                state.view_page_cache.lock(),
+            ) {
+                *cache = Some(ViewPageCache {
+                    queue_revision: state.queue_revision,
+                    library_revision: revision,
+                    offset: start,
+                    count,
+                    tracks,
+                });
+            }
+        }
+        Err(_) => {
+            value["queue"] = json!(positions
+                .iter()
+                .map(|&index| Track {
+                    id: state.queue[index].id.clone(),
+                    title: "Unavailable track".into(),
+                    provider: "unavailable".into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>());
+        }
+    }
+}
+
+fn restore_view_state(state: &mut State, saved: &Value, store: &Store) -> Result<(), String> {
+    let refs: HashMap<String, String> = saved
+        .get("queueManifestRefs")
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| "Saved playback manifests are invalid")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut leases = HashMap::new();
+    for manifest in refs.values() {
+        if !leases.contains_key(manifest) {
+            leases.insert(
+                manifest.clone(),
+                store.lease_playback_view_manifest(manifest)?,
+            );
+        }
+    }
+    restore_state(state, saved)?;
+    state.view_leases = leases;
+    if !state.queue.is_empty() && !state.view_manifests.is_empty() {
+        let index = state.index;
+        hydrate_view_positions(state, store, &[index])?;
+        if state.status == "paused" {
+            settle_restored_track_end(state);
+            let current = state.index;
+            if current != index {
+                hydrate_view_positions(state, store, &[current])?;
+            }
+        }
+        state.duration = state
+            .track()
+            .and_then(|track| track.duration_seconds)
+            .unwrap_or(0.);
+    }
+    Ok(())
+}
+
+struct ViewSortScope {
+    queue_revision: u64,
+    current_index: usize,
+    current_entry: String,
+}
+
+impl ViewSortScope {
+    fn apply(self, state: &mut State, mut destinations: Vec<usize>) -> Result<(), String> {
+        if state.queue_revision != self.queue_revision {
+            return Err("Queue revision changed before sort".into());
+        }
+        if state.index != self.current_index
+            || state.entries.get(state.index) != Some(&self.current_entry)
+        {
+            return Err("Current queue item changed before sort".into());
+        }
+        let start = self.current_index + 1;
+        // Each swap moves one occurrence to its destination while retaining the
+        // track and entry together, including any metadata hydrated since capture.
+        for source in 0..destinations.len() {
+            while destinations[source] != source {
+                let destination = destinations[source];
+                state.queue.swap(start + source, start + destination);
+                state.entries.swap(start + source, start + destination);
+                destinations.swap(source, destination);
+            }
+        }
+        if state.unshuffled_entries.is_some() {
+            state.unshuffled_entries = Some(state.entries.clone());
+        }
+        mark_queue_changed(state);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct ViewSortBatch {
+    positions: Vec<usize>,
+    track_ids: Vec<String>,
+}
+
+struct ViewSortKeys {
+    keys: Vec<(usize, Option<TrackSortValue>)>,
+    batches: HashMap<String, ViewSortBatch>,
+    // A concurrent queue replacement can release the state's manifest leases.
+    leases: HashMap<String, Arc<PlaybackViewLease>>,
+}
+
+impl ViewSortKeys {
+    fn capture(state: &State, field: &str) -> Option<(ViewSortScope, Self)> {
+        let start = state.index.saturating_add(1).min(state.queue.len());
+        if field == "sourceOrder" || state.queue.len() - start < 2 {
+            return None;
+        }
+        let mut batches = HashMap::<_, ViewSortBatch>::new();
+        let mut keys = Vec::with_capacity(state.queue.len() - start);
+        for (offset, (track, entry)) in state.queue[start..]
+            .iter()
+            .zip(&state.entries[start..])
+            .enumerate()
+        {
+            if let Some(manifest) = state
+                .view_manifests
+                .get(entry)
+                .filter(|_| !state.hydrated_view_entries.contains(entry))
+            {
+                let batch = batches.entry(manifest).or_default();
+                batch.positions.push(offset);
+                batch.track_ids.push(track.id.clone());
+                keys.push((offset, None));
+            } else {
+                keys.push((offset, track_sort_value(track, field)));
+            }
+        }
+        let scope = ViewSortScope {
+            queue_revision: state.queue_revision,
+            current_index: state.index,
+            current_entry: state.entries[state.index].clone(),
+        };
+        Some((
+            scope,
+            Self {
+                keys,
+                batches: batches
+                    .into_iter()
+                    .map(|(id, batch)| (id.clone(), batch))
+                    .collect(),
+                leases: state.view_leases.clone(),
+            },
+        ))
+    }
+
+    fn sort(
+        self,
+        store: &Store,
+        field: &str,
+        descending: bool,
+        collator: &icu_collator::CollatorBorrowed<'static>,
+    ) -> Result<Vec<usize>, String> {
+        let Self {
+            mut keys,
+            batches,
+            leases,
+        } = self;
+        for (manifest, batch) in batches {
+            for (positions, ids) in batch.positions.chunks(200).zip(batch.track_ids.chunks(200)) {
+                for (&offset, track) in positions
+                    .iter()
+                    .zip(load_view_tracks(store, &manifest, ids)?)
+                {
+                    keys[offset].1 = track_sort_value(&track, field);
+                }
+            }
+        }
+        drop(leases);
+        keys.sort_by(|(_, left), (_, right)| {
+            compare_sort_values(left.as_ref(), right.as_ref(), descending, collator)
+        });
+        let mut destinations = vec![0; keys.len()];
+        for (destination, (source, _)) in keys.into_iter().enumerate() {
+            destinations[source] = destination;
+        }
+        Ok(destinations)
+    }
+}
+
 struct PlaybackSelection {
+    manifest_id: Option<String>,
+    manifest_lease: Option<Arc<PlaybackViewLease>>,
+    manifest_shuffle: bool,
     tracks: Vec<Track>,
     candidate: Option<Candidate>,
     album_context: Option<crate::loudness::LoudnessResourceIdentity>,
@@ -833,10 +1266,36 @@ impl PlaybackSelection {
         entry: Option<String>,
         candidate_only: bool,
     ) -> Option<Candidate> {
+        if self.manifest_shuffle {
+            state.shuffle = true;
+        }
+        let previous: HashSet<String> = state.entries.iter().cloned().collect();
         replace_play_queue_with_sources(state, self.tracks, index, &self.sources);
+        if let Some(manifest) = self.manifest_id {
+            if let Some(lease) = self.manifest_lease {
+                state.view_leases.insert(manifest.clone(), lease);
+            }
+            for entry in &state.entries {
+                if !previous.contains(entry) {
+                    state.view_manifests.insert(entry.clone(), manifest.clone());
+                }
+            }
+            state
+                .hydrated_view_entries
+                .insert(state.entries[state.index].clone());
+        }
         state.queue_context_name = self.context_name;
         if let Some(entry) = entry {
             let replaced = std::mem::replace(&mut state.entries[state.index], entry.clone());
+            if let Some(manifest) = state.view_manifests.remove(&replaced) {
+                state.view_manifests.insert(entry.clone(), manifest);
+            }
+            if state.hydrated_view_entries.remove(&replaced) {
+                state.hydrated_view_entries.insert(entry.clone());
+            }
+            if let Some(source) = state.queue_sources.remove(&replaced) {
+                state.queue_sources.insert(entry.clone(), source);
+            }
             if let Some(original) = state
                 .unshuffled_entries
                 .as_mut()
@@ -1026,7 +1485,9 @@ struct QueueUndo {
     token: String,
     created_at: Instant,
     dropped: usize,
-    queue: Vec<Track>,
+    queue: Vec<QueueRecordTrack>,
+    view_manifests: HashMap<String, String>,
+    view_leases: HashMap<String, Arc<PlaybackViewLease>>,
     entries: Vec<String>,
     unshuffled_entries: Option<Vec<String>>,
     loudness_queue_contexts: HashMap<String, crate::loudness::LoudnessResourceIdentity>,
@@ -1065,12 +1526,16 @@ fn queue_context_name(value: Option<&Value>) -> Option<String> {
 }
 
 struct State {
+    view_page_cache: Mutex<Option<ViewPageCache>>,
+    hydrated_view_entries: HashSet<String>,
     revision: u64,
     generation: u64,
     generation_counter: u64,
     status: String,
     natural_queue_end: bool,
     queue: Vec<Track>,
+    view_manifests: HashMap<String, String>,
+    view_leases: HashMap<String, Arc<PlaybackViewLease>>,
     entries: Vec<String>,
     unshuffled_entries: Option<Vec<String>>,
     loudness_queue_contexts: HashMap<String, crate::loudness::LoudnessResourceIdentity>,
@@ -1200,6 +1665,10 @@ impl Default for State {
             generation_counter: 0,
             status: "idle".into(),
             natural_queue_end: false,
+            view_manifests: HashMap::new(),
+            view_leases: HashMap::new(),
+            hydrated_view_entries: HashSet::new(),
+            view_page_cache: Mutex::new(None),
             queue: vec![],
             entries: vec![],
             unshuffled_entries: None,
@@ -1457,11 +1926,31 @@ impl State {
             }
         }
         if queue {
-            value["queue"] = json!(self.queue);
-            value["queueEntryIds"] = json!(self.entries);
+            let count = if self.view_manifests.is_empty() {
+                self.queue.len()
+            } else {
+                self.queue.len().min(50)
+            };
+            value["queue"] = json!(self.queue[..count]);
+            value["queueEntryIds"] = json!(self.entries[..count]);
+            if !self.view_manifests.is_empty() {
+                value["queueOffset"] = json!(0);
+                value["queueLimit"] = json!(50);
+                value["queueHasMore"] = json!(count < self.queue.len());
+            }
             value["queueLoudnessContexts"] = json!(self.loudness_queue_contexts);
             value["queueUserQueuedEntryIds"] = json!(self.user_queued_entry_ids());
-            value["queueSources"] = json!(self.queue_sources);
+            if self.view_manifests.is_empty() {
+                value["queueSources"] = json!(self.queue_sources);
+            } else {
+                let visible: HashSet<&str> =
+                    self.entries[..count].iter().map(String::as_str).collect();
+                value["queueSources"] = json!(self
+                    .queue_sources
+                    .iter()
+                    .filter(|(entry, _)| visible.contains(entry.as_str()))
+                    .collect::<HashMap<_, _>>());
+            }
             value["queueContextName"] = json!(self.queue_context_name);
         }
         value["queueUndo"] = self
@@ -1486,12 +1975,27 @@ impl State {
     }
 
     fn queue_checkpoint_value(&self) -> Value {
+        let tracks: Vec<Value> = self
+            .queue
+            .iter()
+            .zip(&self.entries)
+            .map(|(track, entry)| {
+                if self.view_manifests.contains_key(entry) {
+                    json!({"id": track.id})
+                } else {
+                    json!(track)
+                }
+            })
+            .collect();
         let mut queue = json!({
-            "tracks": self.queue,
+            "tracks": tracks,
             "entryIds": self.entries,
             "queueRevision": self.queue_revision,
             "queueLoudnessContexts": self.loudness_queue_contexts,
         });
+        if !self.view_manifests.is_empty() {
+            queue["queueManifestRefs"] = json!(self.view_manifests);
+        }
         if let Some(order) = &self.unshuffled_entries {
             queue["unshuffledEntryIds"] = json!(order);
         }
@@ -1700,6 +2204,16 @@ fn select_queue_occurrence<T>(
 fn mark_queue_changed(state: &mut State) {
     state.queue_revision = state.queue_revision.wrapping_add(1);
     let entries: HashSet<&str> = state.entries.iter().map(String::as_str).collect();
+    state
+        .view_manifests
+        .retain(|entry, _| entries.contains(entry.as_str()));
+    let manifests: HashSet<&str> = state.view_manifests.values().map(String::as_str).collect();
+    state
+        .view_leases
+        .retain(|manifest, _| manifests.contains(manifest.as_str()));
+    state
+        .hydrated_view_entries
+        .retain(|entry| entries.contains(entry.as_str()));
     if let Some(order) = &mut state.unshuffled_entries {
         order.retain(|entry| entries.contains(entry.as_str()));
     }
@@ -2654,7 +3168,7 @@ impl PlaybackService {
                 Ok(())
             };
             if merged
-                .and_then(|()| restore_state(&mut state, &saved))
+                .and_then(|()| restore_view_state(&mut state, &saved, &store))
                 .is_err()
             {
                 state = State::default();
@@ -3858,11 +4372,16 @@ impl PlaybackService {
         if legacy.is_null() {
             return Ok(json!({"migrationRequired":true}));
         }
+        if legacy.get("queueManifestRefs").is_some() {
+            return Err(
+                "Library manifests cannot be supplied by a legacy playback checkpoint".into(),
+            );
+        }
         let (queue, session) = engine_switch_checkpoint(&legacy)?;
         let mut restored = State::default();
         let mut saved = session.clone();
         merge_persisted_queue(&mut saved, &queue)?;
-        restore_state(&mut restored, &saved)?;
+        restore_view_state(&mut restored, &saved, &self.inner.store)?;
         crate::native_session_migration::commit(&self.inner.store, &queue, &session)?;
         *self
             .inner
@@ -3917,11 +4436,10 @@ impl PlaybackService {
     }
 
     pub fn snapshot(&self) -> Value {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot_with_failure_history(self.native_enabled(), true)
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut value = state.snapshot_with_failure_history(self.native_enabled(), true);
+        hydrate_view_snapshot(&state, &self.inner.store, &mut value);
+        value
     }
 
     /// Persist and return an authoritative, unpaged native playback checkpoint.
@@ -4291,11 +4809,10 @@ impl PlaybackService {
     }
 
     pub fn snapshot_page(&self, offset: usize, limit: usize) -> Value {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot_page(self.native_enabled(), offset, limit)
+        let state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut value = state.snapshot_page(self.native_enabled(), offset, limit);
+        hydrate_view_snapshot(&state, &self.inner.store, &mut value);
+        value
     }
     pub fn subscribe(&self) -> watch::Receiver<Value> {
         self.inner.updates.subscribe()
@@ -4315,12 +4832,9 @@ impl PlaybackService {
             if let Some(origin) = &s.failure_skip_origin {
                 lite["failureSkipOrigin"] = json!(origin);
             }
-            (
-                s.snapshot(self.native_enabled(), include_queue),
-                lite,
-                revision,
-                include_queue,
-            )
+            let mut full = s.snapshot(self.native_enabled(), include_queue);
+            hydrate_view_snapshot(&s, &self.inner.store, &mut full);
+            (full, lite, revision, include_queue)
         };
         if self.native_enabled() && burrata_providers::playback_diagnostics::is_enabled() {
             burrata_providers::playback_diagnostics::record_native_snapshot(
@@ -4462,9 +4976,12 @@ impl PlaybackService {
         expected_epoch: Option<u64>,
         commit: Option<QueuedPlaybackCommit>,
     ) -> Result<Value, String> {
+        if command.get("queueManifestRefs").is_some() {
+            return Err("Playback manifest references are internal".into());
+        }
         let operation_received_at = Instant::now();
         let operation_received_wall_ms = system_time_ms();
-        let _command = self.inner.commands.lock().await;
+        let mut command_guard = self.inner.commands.lock().await;
         let playback_settings = self.inner.store.playback_settings()?;
         let budget = playback_settings.playback_startup_timeout();
         self.inner.state.lock().unwrap().startup_budget = budget;
@@ -4487,6 +5004,9 @@ impl PlaybackService {
         let action = command["action"]
             .as_str()
             .ok_or("Playback action is missing")?;
+        if command.get("queueManifestId").is_some() && action != "play" {
+            return Err("Playback manifests require a library play request".into());
+        }
         // A moderator may have selected an occurrence before another command
         // changed the queue. Never remove or skip its replacement.
         if let Some(entry) = command.get("expectedEntryId").and_then(Value::as_str) {
@@ -4578,9 +5098,51 @@ impl PlaybackService {
         let mut queued_entries = None;
         match action {
             "play" => {
-                let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
-                    .map_err(|_| "Invalid playback tracks")?;
-                Self::validate_queue_structure(&tracks)?;
+                let manifest_id = command
+                    .get("queueManifestId")
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .ok_or("Invalid playback manifest")
+                    })
+                    .transpose()?;
+                let manifest_lease = manifest_id
+                    .as_deref()
+                    .map(|id| self.inner.store.lease_playback_view_manifest(id))
+                    .transpose()?;
+                let tracks: Vec<Track> = if let Some(manifest) = &manifest_id {
+                    let entries = self.inner.store.playback_view_manifest(manifest)?;
+                    let sources_bytes = command
+                        .get("queueSources")
+                        .map_or(0, |value| value.to_string().len());
+                    let record_bytes = entries
+                        .iter()
+                        .map(|entry| entry.listing_id.len() + 320)
+                        .sum::<usize>()
+                        .saturating_add(sources_bytes.saturating_mul(2));
+                    if record_bytes > MAX_VIEW_RECORD_BYTES
+                        || view_live_bytes(
+                            entries.iter().map(|entry| entry.listing_id.len()),
+                            sources_bytes,
+                        )
+                        .is_none_or(|bytes| bytes > MAX_VIEW_LIVE_BYTES)
+                    {
+                        return Err("This library queue exceeds the playback memory budget. Narrow the list before starting playback.".into());
+                    }
+                    entries
+                        .into_iter()
+                        .map(|entry| view_track_identity(entry.listing_id))
+                        .collect()
+                } else {
+                    let tracks: Vec<Track> = serde_json::from_value(command["tracks"].clone())
+                        .map_err(|_| "Invalid playback tracks")?;
+                    Self::validate_queue_structure(&tracks)?;
+                    tracks
+                };
+                if tracks.is_empty() {
+                    return Err("The playback view is empty".into());
+                }
+                let mut tracks = tracks;
                 let album_context = command
                     .get("loudnessAlbumResource")
                     .filter(|value| !value.is_null())
@@ -4598,6 +5160,15 @@ impl PlaybackService {
                 if index >= tracks.len() {
                     return Err("Queue position is out of range".into());
                 }
+                if let Some(manifest) = &manifest_id {
+                    tracks[index] = self
+                        .inner
+                        .store
+                        .playback_view_tracks(manifest, &[tracks[index].id.clone()])?
+                        .into_iter()
+                        .next()
+                        .ok_or("Playback manifest lost its selected occurrence")?;
+                }
                 let candidate = command
                     .get("candidate")
                     .filter(|v| !v.is_null())
@@ -4612,7 +5183,18 @@ impl PlaybackService {
                     return Err("Source audition requires a selected audio candidate".into());
                 }
                 let position = playback_position_value(command.get("position"), 0.)?;
+                {
+                    let state = self.inner.state.lock().unwrap();
+                    let kept = upcoming_user_queued(&state);
+                    if replaced_queue_dropped(&state, &tracks, &kept) >= QUEUE_UNDO_MIN_DROPPED {
+                        check_view_record_budget(&state)?;
+                    }
+                }
                 let mut selection = Some(PlaybackSelection {
+                    manifest_shuffle: manifest_id.is_some()
+                        && command["queueManifestShuffle"] == true,
+                    manifest_id,
+                    manifest_lease,
                     tracks,
                     candidate,
                     album_context,
@@ -4701,9 +5283,11 @@ impl PlaybackService {
                     Some("userQueued") => mode != "replace",
                     Some(_) => return Err("Unknown queue origin".into()),
                 };
-                if mode != "replace"
-                    && self.inner.state.lock().unwrap().queue.len() + tracks.len() > 10000
-                {
+                if mode != "replace" && {
+                    let state = self.inner.state.lock().unwrap();
+                    state.queue.len().saturating_sub(state.view_manifests.len()) + tracks.len()
+                        > 10000
+                } {
                     return Err("Queue is limited to 10000 tracks".into());
                 }
                 let preserve = command["preserveCurrent"].as_bool().unwrap_or(false) && {
@@ -4825,12 +5409,15 @@ impl PlaybackService {
                         ManualFadeKind::TrackSelection,
                     );
                 if !soft {
-                    self.change(|s| {
-                        self.cancel_locked(s);
-                        s.index = index;
-                        s.recovery = 0;
-                        clear_current_source_failure(s);
-                    });
+                    let mut state = self.inner.state.lock().unwrap();
+                    hydrate_view_positions(&mut state, &self.inner.store, &[index])?;
+                    self.cancel_locked(&mut state);
+                    state.index = index;
+                    state.recovery = 0;
+                    clear_current_source_failure(&mut state);
+                    state.revision += 1;
+                    drop(state);
+                    self.publish();
                     self.start(None, 0., false);
                 }
             }
@@ -5126,7 +5713,51 @@ impl PlaybackService {
                     return Err("Unsupported playback sort field".into());
                 }
                 let collator = burrata_store::track_sort_text::collator()?;
-                self.change(|state| sort_upcoming(state, field, direction == "desc", collator));
+                let descending = direction == "desc";
+                let snapshot = {
+                    let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let snapshot = if state.view_manifests.is_empty() {
+                        sort_upcoming(&mut state, field, descending, collator);
+                        None
+                    } else {
+                        ViewSortKeys::capture(&state, field)
+                    };
+                    if snapshot.is_none() {
+                        state.revision += 1;
+                    }
+                    snapshot
+                };
+                if let Some((scope, keys)) = snapshot {
+                    // Ordinary sorts may yield to playback commands while
+                    // reading the catalog. Guarded commits retain ownership.
+                    let held_command = if expected_epoch.is_some() || commit.is_some() {
+                        Some(command_guard)
+                    } else {
+                        drop(command_guard);
+                        None
+                    };
+                    let store = self.inner.store.clone();
+                    let field = field.to_owned();
+                    let destinations = tokio::task::spawn_blocking(move || {
+                        keys.sort(&store, &field, descending, collator)
+                    })
+                    .await
+                    .map_err(|_| "Playback queue sort failed".to_owned())??;
+                    command_guard = match held_command {
+                        Some(guard) => guard,
+                        None => self.inner.commands.lock().await,
+                    };
+                    if !self.native_enabled() {
+                        return Err("Native playback is not enabled".into());
+                    }
+                    if self.inner.migration_pending.load(Ordering::Acquire) {
+                        return Err("Native playback session migration is pending".into());
+                    }
+                    let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                    scope.apply(&mut state, destinations)?;
+                    state.revision += 1;
+                }
+                self.publish();
             }
             "next" | "previous" => {
                 self.change(|s| {
@@ -5232,11 +5863,11 @@ impl PlaybackService {
                     self.prepare_next();
                 } else {
                     self.clear_preload();
-                    self.cancel();
                     let mut position = 0.;
                     let mut restored = Ok(());
-                    self.change(|s| match restore_queue_undo(s, token) {
+                    self.change(|s| match restore_queue_undo(s, &self.inner.store, token) {
                         Ok(saved) => {
+                            self.cancel_locked(s);
                             position = saved;
                             begin_operation(
                                 s,
@@ -5269,31 +5900,33 @@ impl PlaybackService {
                     check_queue_snapshot(&state, &id)?;
                 }
                 self.clear_preload();
-                self.cancel();
                 let mut restored = Ok((0., false, false));
-                self.change(|s| match restore_queue_snapshot_state(s, &id, resume) {
-                    Ok((_, paused)) => {
-                        // A snapshot taken at the very end of a track has
-                        // nothing left to resolve; settle it like a natural end.
-                        // Defer all paused rows until the next resume command.
-                        let finished = restore_needs_no_resolution(s, paused);
-                        if !finished {
-                            begin_operation(
-                                s,
-                                operation_id.as_deref(),
-                                "startup",
-                                operation_received_at,
-                                client_started_at_ms,
-                                click_to_ipc_ms,
-                                command_bytes,
-                            );
+                self.change(|s| {
+                    match restore_queue_snapshot_state(s, &self.inner.store, &id, resume) {
+                        Ok((_, paused)) => {
+                            self.cancel_locked(s);
+                            // A snapshot taken at the very end of a track has
+                            // nothing left to resolve; settle it like a natural end.
+                            // Defer all paused rows until the next resume command.
+                            let finished = restore_needs_no_resolution(s, paused);
+                            if !finished {
+                                begin_operation(
+                                    s,
+                                    operation_id.as_deref(),
+                                    "startup",
+                                    operation_received_at,
+                                    client_started_at_ms,
+                                    click_to_ipc_ms,
+                                    command_bytes,
+                                );
+                            }
+                            s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
+                            s.queued_operation_id = None;
+                            s.failed_occurrence_ids.clear();
+                            restored = Ok((s.position, paused, finished));
                         }
-                        s.queued_intent_epoch = s.queued_intent_epoch.wrapping_add(1);
-                        s.queued_operation_id = None;
-                        s.failed_occurrence_ids.clear();
-                        restored = Ok((s.position, paused, finished));
+                        Err(error) => restored = Err(error),
                     }
-                    Err(error) => restored = Err(error),
                 });
                 let (position, paused, finished) = restored?;
                 if !finished {
@@ -5331,7 +5964,7 @@ impl PlaybackService {
         // stop, and queue edits cannot replace this owner between its exact
         // occurrence snapshot and the registry commit. The callback follows the
         // same command -> registry lock order as the preparation permit above.
-        commit_queued_playback(&_command, || self.queued_playback_acceptance(), commit)?;
+        commit_queued_playback(&command_guard, || self.queued_playback_acceptance(), commit)?;
         let mut result = self.snapshot_without_queue();
         if let Some(entries) = queued_entries {
             result["queuedEntryIds"] = json!(entries);
@@ -5416,19 +6049,23 @@ impl PlaybackService {
             .playback_settings()
             .map(|settings| settings.playback_startup_timeout())
             .unwrap_or(burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
-        let position = if self
-            .inner
-            .state
-            .lock()
-            .unwrap()
-            .track()
-            .is_some_and(|t| t.provider == "radio")
-        {
-            0.
-        } else {
-            position
-        };
         self.cancel();
+        let position = {
+            let mut state = self.inner.state.lock().unwrap();
+            let index = state.index;
+            if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[index]) {
+                state.status = "failed".into();
+                state.message = error;
+                drop(state);
+                self.publish();
+                return;
+            }
+            if state.track().is_some_and(|track| track.provider == "radio") {
+                0.
+            } else {
+                position
+            }
+        };
         let (tx, rx) = watch::channel(false);
         let (g, track, session, initial_radio_metadata, recovery, startup_deadline, album_context) = {
             let mut s = self.inner.state.lock().unwrap();
@@ -6439,27 +7076,35 @@ impl PlaybackService {
                     .track()
                     .map(|track| startup_source_failure_snapshot(&state, track, message))
             };
-            self.cancel();
-            self.change(|s| {
-                let origin = s
-                    .failure_skip_origin
-                    .take()
-                    .or_else(|| s.operation_id.clone());
-                begin_operation(
-                    s,
-                    Some(&format!("native-{}", uuid::Uuid::new_v4())),
-                    "transition",
-                    Instant::now(),
-                    None,
-                    None,
-                    None,
-                );
-                s.failure_skip_origin = origin;
-                s.index = next;
-                s.recovery = 0;
-                clear_current_source_failure(s);
-                s.last_skipped_track_failure = failure;
-            });
+            let mut state = self.inner.state.lock().unwrap();
+            if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[next]) {
+                let generation = state.generation;
+                drop(state);
+                self.fail(generation, &error);
+                return;
+            }
+            self.cancel_locked(&mut state);
+            let origin = state
+                .failure_skip_origin
+                .take()
+                .or_else(|| state.operation_id.clone());
+            begin_operation(
+                &mut state,
+                Some(&format!("native-{}", uuid::Uuid::new_v4())),
+                "transition",
+                Instant::now(),
+                None,
+                None,
+                None,
+            );
+            state.failure_skip_origin = origin;
+            state.index = next;
+            state.recovery = 0;
+            clear_current_source_failure(&mut state);
+            state.last_skipped_track_failure = failure;
+            state.revision += 1;
+            drop(state);
+            self.publish();
             self.start(None, 0., false);
         } else {
             self.fail(g, message);
@@ -7102,12 +7747,6 @@ impl PlaybackService {
     ) -> bool {
         let replace_preload = {
             let state = self.inner.state.lock().unwrap();
-            let incoming = replacement.as_ref().map_or_else(
-                || state.queue.get(index),
-                |selection| selection.tracks.get(index),
-            );
-            let can_fade =
-                |track: &Track| track.provider != "radio" && track.playback_range.is_none();
             if state.status != "playing"
                 || state.station.is_some()
                 || state.crossfade_transition.is_some()
@@ -7115,8 +7754,13 @@ impl PlaybackService {
                 || state.offset != 0.0
                 || state.quality["sourceKind"] == "approximateAlbumExcerpt"
                 || (replacement.is_none() && index == state.index)
-                || !state.track().is_some_and(can_fade)
-                || !incoming.is_some_and(can_fade)
+                || !state.track().is_some_and(track_can_fade)
+                || !manual_fade_target_can_fade(
+                    &state,
+                    &self.inner.store,
+                    replacement.as_ref(),
+                    index,
+                )
             {
                 return false;
             }
@@ -7217,6 +7861,16 @@ impl PlaybackService {
         let startup_deadline = request.preparation.deadline().into_std();
         let candidate = {
             let mut state = self.inner.state.lock().unwrap();
+            if request.replacement.is_none() {
+                if let Err(error) =
+                    hydrate_view_positions(&mut state, &self.inner.store, &[request.index])
+                {
+                    let generation = state.generation;
+                    drop(state);
+                    self.fail(generation, &error);
+                    return;
+                }
+            }
             self.cancel_locked(&mut state);
             let candidate = request.activate(&mut state);
             state.revision += 1;
@@ -7251,6 +7905,18 @@ impl PlaybackService {
             let Some(index) = next else {
                 return;
             };
+            if s.manual_fade
+                .as_ref()
+                .is_none_or(|request| request.replacement.is_none())
+            {
+                let mut positions = vec![s.index, index];
+                if let Some(following) = queue_next(s.queue.len(), index, &s.repeat, 1, true) {
+                    positions.push(following);
+                }
+                if hydrate_view_positions(&mut s, &self.inner.store, &positions).is_err() {
+                    return;
+                }
+            }
             let replacement = s
                 .manual_fade
                 .as_ref()
@@ -8114,11 +8780,19 @@ impl PlaybackService {
         }
         self.cancel();
         if let Some(index) = next {
-            self.change(|s| {
-                s.index = index;
-                s.recovery = 0;
-                clear_current_source_failure(s);
-            });
+            let mut state = self.inner.state.lock().unwrap();
+            if let Err(error) = hydrate_view_positions(&mut state, &self.inner.store, &[index]) {
+                let generation = state.generation;
+                drop(state);
+                self.fail(generation, &error);
+                return;
+            }
+            state.index = index;
+            state.recovery = 0;
+            clear_current_source_failure(&mut state);
+            state.revision += 1;
+            drop(state);
+            self.publish();
             self.start(None, 0., false);
         } else {
             self.change(|s| {
@@ -9471,7 +10145,12 @@ fn merge_persisted_queue(saved: &mut Value, queue: &Value) -> Result<(), String>
     if let Some(order) = queue.get("unshuffledEntryIds") {
         saved["unshuffledEntryIds"] = order.clone();
     }
-    for key in ["userQueuedEntryIds", "queueSources", "contextName"] {
+    for key in [
+        "userQueuedEntryIds",
+        "queueSources",
+        "contextName",
+        "queueManifestRefs",
+    ] {
         if let Some(value) = queue.get(key) {
             saved[key] = value.clone();
         }
@@ -9513,18 +10192,75 @@ fn engine_switch_checkpoint(saved: &Value) -> Result<(Value, Value), String> {
 }
 
 fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
-    let mut raw_tracks = saved["tracks"].clone();
-    let entries = raw_tracks
-        .as_array_mut()
+    let raw_tracks = saved["tracks"]
+        .as_array()
         .ok_or("Saved playback queue is invalid")?;
-    if entries.len() > 10000 {
-        return Err("Saved playback queue is too large".into());
+    let manifests: HashMap<String, String> = saved
+        .get("queueManifestRefs")
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| "Saved playback manifests are invalid")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let saved_entries: Vec<String> =
+        serde_json::from_value(saved["entryIds"].clone()).unwrap_or_default();
+    let saved_entry_set: HashSet<&String> = saved_entries.iter().collect();
+    if manifests.iter().any(|(entry, manifest)| {
+        !saved_entry_set.contains(entry)
+            || manifest.len() != 64
+            || !manifest.bytes().all(|b| b.is_ascii_hexdigit())
+    }) || raw_tracks.len().saturating_sub(manifests.len()) > 10000
+    {
+        return Err("Saved playback queue is too large or has invalid manifest references".into());
     }
-    for track in entries {
-        crate::metadata_normalization::repair_legacy_youtube_caption(track);
+    let source_bytes = saved
+        .get("queueSources")
+        .map_or(0, |value| value.to_string().len());
+    let record_bytes = raw_tracks
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            saved_entries
+                .get(*index)
+                .is_some_and(|entry| manifests.contains_key(entry))
+        })
+        .map(|(_, track)| track["id"].as_str().map_or(0, str::len) + 320)
+        .sum::<usize>()
+        .saturating_add(source_bytes.saturating_mul(2));
+    if !manifests.is_empty()
+        && (record_bytes > MAX_VIEW_RECORD_BYTES
+            || view_live_bytes(
+                raw_tracks
+                    .iter()
+                    .map(|track| track["id"].as_str().map_or(0, str::len)),
+                source_bytes,
+            )
+            .is_none_or(|bytes| bytes > MAX_VIEW_LIVE_BYTES))
+    {
+        return Err("Saved library queue exceeds the playback memory budget".into());
     }
-    let tracks = serde_json::from_value::<Vec<Track>>(raw_tracks)
-        .map_err(|_| "Saved playback queue is invalid")?;
+    let tracks = raw_tracks
+        .iter()
+        .enumerate()
+        .map(|(index, raw)| {
+            if saved_entries
+                .get(index)
+                .is_some_and(|entry| manifests.contains_key(entry))
+            {
+                let id = raw["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or("Saved playback view identity is invalid")?;
+                Ok(view_track_identity(id.to_owned()))
+            } else {
+                let mut track = raw.clone();
+                crate::metadata_normalization::repair_legacy_youtube_caption(&mut track);
+                serde_json::from_value::<Track>(track)
+                    .map_err(|_| "Saved playback queue is invalid")
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let has_identity = saved.get("entryIds").is_some()
         || saved.get("queueRevision").is_some()
         || saved.get("currentEntryId").is_some();
@@ -9587,6 +10323,9 @@ fn restore_state(state: &mut State, saved: &Value) -> Result<(), String> {
     let position = playback_position_value(saved.get("position"), 0.)?;
     let volume = positive(saved.get("volume"), 0.8)?.min(1.);
     state.queue = tracks;
+    state.view_manifests = manifests;
+    state.view_leases.clear();
+    state.hydrated_view_entries.clear();
     state.entries = entries;
     state.unshuffled_entries = if saved["shuffle"] == true {
         serde_json::from_value::<Vec<String>>(saved["unshuffledEntryIds"].clone())
@@ -9735,10 +10474,8 @@ fn restore_needs_no_resolution(state: &mut State, paused: bool) -> bool {
     state.source_ready_ms = None;
     state.last_buffering = None;
     state.recovery_deadline = None;
-    if settle_restored_track_end(state) {
-        return true;
-    }
-    if !paused {
+    let finished = settle_restored_track_end(state);
+    if !paused && !finished {
         return false;
     }
     let range = state.track().and_then(|track| track.playback_range.clone());
@@ -9749,25 +10486,33 @@ fn restore_needs_no_resolution(state: &mut State, paused: bool) -> bool {
         || state.track().and_then(|t| t.duration_seconds).unwrap_or(0.),
         |r| r.end_time - r.start_time,
     );
-    if !defer_paused_radio_restore(state, true) {
+    if !finished && !defer_paused_radio_restore(state, true) {
         state.status = "paused".into();
         state.message = "Paused".into();
     }
     true
 }
 
-fn settle_restored_track_end(state: &mut State) -> bool {
-    let duration = state.track().and_then(|track| match &track.playback_range {
-        Some(range) => Some(range.end_time - range.start_time),
-        None => track.duration_seconds,
-    });
-    let at_end = state.position > 0.
+fn restored_track_is_at_end(track: &Track, position: f64) -> bool {
+    let duration = track
+        .playback_range
+        .as_ref()
+        .map_or(track.duration_seconds, |range| {
+            Some(range.end_time - range.start_time)
+        });
+    position > 0.
         && duration.is_some_and(|duration| {
             duration.is_finite()
                 && duration > 0.
-                && state.position >= duration - RESTORED_END_TOLERANCE_SECONDS
-        });
-    if !at_end {
+                && position >= duration - RESTORED_END_TOLERANCE_SECONDS
+        })
+}
+
+fn settle_restored_track_end(state: &mut State) -> bool {
+    if !state
+        .track()
+        .is_some_and(|track| restored_track_is_at_end(track, state.position))
+    {
         return false;
     }
     let natural_end = is_natural_queue_end(state.queue.len(), state.index, &state.repeat, true);
@@ -9824,9 +10569,23 @@ fn compare_track_sort_values(
     descending: bool,
     collator: &icu_collator::CollatorBorrowed<'static>,
 ) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
     let left_value = track_sort_value(left, field);
     let right_value = track_sort_value(right, field);
+    compare_sort_values(
+        left_value.as_ref(),
+        right_value.as_ref(),
+        descending,
+        collator,
+    )
+}
+
+fn compare_sort_values(
+    left_value: Option<&TrackSortValue>,
+    right_value: Option<&TrackSortValue>,
+    descending: bool,
+    collator: &icu_collator::CollatorBorrowed<'static>,
+) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
     match (left_value, right_value) {
         (None, None) => Ordering::Equal,
         (Some(_), None) => Ordering::Less,
@@ -11157,8 +11916,13 @@ fn replaced_queue_undo(
     tracks: &[Track],
     kept: &[(Track, String)],
 ) -> Option<QueueUndo> {
+    let dropped = replaced_queue_dropped(state, tracks, kept);
+    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| capture_queue_record(state, dropped))
+}
+
+fn replaced_queue_dropped(state: &State, tracks: &[Track], kept: &[(Track, String)]) -> usize {
     if state.queue.is_empty() || state.status == "ended" {
-        return None;
+        return 0;
     }
     let start = (state.index + 1).min(state.queue.len());
     let kept_entries: HashSet<&str> = kept.iter().map(|(_, entry)| entry.as_str()).collect();
@@ -11176,7 +11940,7 @@ fn replaced_queue_undo(
             _ => dropped += 1,
         }
     }
-    (dropped >= QUEUE_UNDO_MIN_DROPPED).then(|| capture_queue_record(state, dropped))
+    dropped
 }
 
 /// Copy the whole queue, its occurrence IDs, provenance-bearing track objects,
@@ -11186,7 +11950,20 @@ fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
         token: uuid::Uuid::new_v4().to_string(),
         created_at: Instant::now(),
         dropped,
-        queue: state.queue.clone(),
+        queue: state
+            .queue
+            .iter()
+            .zip(&state.entries)
+            .map(|(track, entry)| {
+                if state.view_manifests.contains_key(entry) {
+                    QueueRecordTrack::View(track.id.clone())
+                } else {
+                    QueueRecordTrack::Inline(Box::new(track.clone()))
+                }
+            })
+            .collect(),
+        view_manifests: state.view_manifests.clone(),
+        view_leases: state.view_leases.clone(),
         entries: state.entries.clone(),
         unshuffled_entries: state.unshuffled_entries.clone(),
         loudness_queue_contexts: state.loudness_queue_contexts.clone(),
@@ -11198,10 +11975,24 @@ fn capture_queue_record(state: &State, dropped: usize) -> QueueUndo {
     }
 }
 
+fn hydrate_queue_record_track<'a>(
+    record: &'a mut QueueUndo,
+    store: &Store,
+    index: usize,
+) -> Result<&'a Track, String> {
+    record.queue[index].hydrate(store, record.view_manifests.get(&record.entries[index]))
+}
+
 /// Save the current queue as a reusable snapshot and describe it.
 fn take_queue_snapshot(state: &mut State) -> Result<Value, String> {
     if state.queue.is_empty() {
         return Err("The queue is empty; there is nothing to snapshot".into());
+    }
+    check_view_record_budget(state)?;
+    if retained_view_snapshot_bytes(state).saturating_add(active_view_record_bytes(state))
+        > MAX_VIEW_RECORD_BYTES
+    {
+        return Err("The saved queue snapshots use the playback memory limit".into());
     }
     let snapshot = QueueSnapshot {
         id: uuid::Uuid::new_v4().to_string(),
@@ -11239,16 +12030,31 @@ fn check_queue_snapshot(state: &State, id: &str) -> Result<(), String> {
 /// replaced queue undoable. Returns the position and whether to stay paused.
 fn restore_queue_snapshot_state(
     state: &mut State,
+    store: &Store,
     id: &str,
     resume: Option<bool>,
 ) -> Result<(f64, bool), String> {
     check_queue_snapshot(state, id)?;
-    let snapshot = state
+    check_view_record_budget(state)?;
+    let mut snapshot = state
         .queue_snapshots
         .iter()
         .find(|snapshot| snapshot.id == id)
         .cloned()
         .ok_or("Unknown queue snapshot")?;
+    let record = &mut snapshot.record;
+    // Snapshot records retain identities. Load the selected row and the row
+    // that may become current at a natural end before replacing live state.
+    let index = record.index;
+    let position = record.position;
+    let track = hydrate_queue_record_track(record, store, index)?;
+    if restored_track_is_at_end(track, position) {
+        if let Some(next) = queue_next(record.queue.len(), index, &snapshot.repeat, 0, true)
+            .filter(|&next| next != index)
+        {
+            hydrate_queue_record_track(record, store, next)?;
+        }
+    }
     let undo = (!state.queue.is_empty()).then(|| {
         let dropped = state.queue.len().saturating_sub(state.index + 1);
         capture_queue_record(state, dropped)
@@ -11321,8 +12127,12 @@ fn check_queue_replacement_undo(state: &State, token: &str) -> Result<(), String
 }
 
 /// Restore the replaced queue at its previous occurrence and position.
-fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
+fn restore_queue_undo(state: &mut State, store: &Store, token: &str) -> Result<f64, String> {
     check_queue_replacement_undo(state, token)?;
+    if let Some(undo) = state.queue_undo.as_mut() {
+        let index = undo.index;
+        hydrate_queue_record_track(undo, store, index)?;
+    }
     let undo = state
         .queue_undo
         .take()
@@ -11332,8 +12142,23 @@ fn restore_queue_undo(state: &mut State, token: &str) -> Result<f64, String> {
 
 /// Put a saved queue record into the state; returns its position.
 fn apply_queue_record(state: &mut State, undo: QueueUndo) -> f64 {
-    state.queue = undo.queue;
+    state.queue = undo
+        .queue
+        .into_iter()
+        .map(QueueRecordTrack::into_track)
+        .collect();
+    state.view_manifests = undo.view_manifests;
+    state.view_leases = undo.view_leases;
     state.entries = undo.entries;
+    state.hydrated_view_entries = state
+        .entries
+        .iter()
+        .zip(&state.queue)
+        .filter(|(entry, track)| {
+            state.view_manifests.contains_key(*entry) && !track.provider.is_empty()
+        })
+        .map(|(entry, _)| entry.clone())
+        .collect();
     state.unshuffled_entries = undo.unshuffled_entries.filter(|_| state.shuffle);
     state.loudness_queue_contexts = undo.loudness_queue_contexts;
     state.user_queued_entries = undo.user_queued_entries;
@@ -11536,6 +12361,9 @@ mod tests {
                 },
                 claimed: claimed.clone(),
                 replacement: Some(PlaybackSelection {
+                    manifest_id: None,
+                    manifest_lease: None,
+                    manifest_shuffle: false,
                     tracks: vec![track("first"), track("selected"), track("following")],
                     candidate: None,
                     album_context: None,
@@ -11747,6 +12575,435 @@ mod tests {
     }
     include!("playback_paused_startup_resume_tests.rs");
     use super::*;
+
+    #[test]
+    fn view_memory_admission_covers_20k_100k_and_rejects_gigabyte_shells() {
+        let track_bytes = std::mem::size_of::<Track>();
+        let record_bytes = std::mem::size_of::<QueueRecordTrack>();
+        assert!(
+            record_bytes < track_bytes / 4,
+            "Undo must use compact identity slots"
+        );
+        for count in [20_000, 100_000] {
+            let live = view_live_bytes(std::iter::repeat_n(24, count), 0).unwrap();
+            let retained = count * (24 + 320);
+            eprintln!("view_budget count={count} track_inline={track_bytes} record_inline={record_bytes} live_estimate={live} retained_estimate={retained}");
+            assert!(live < MAX_VIEW_LIVE_BYTES);
+            assert!(retained < MAX_VIEW_RECORD_BYTES);
+        }
+        assert!(
+            view_live_bytes(std::iter::repeat_n(24, 1_000_000), 0).unwrap() > MAX_VIEW_LIVE_BYTES
+        );
+        assert!(view_live_bytes(std::iter::once(usize::MAX), 0).is_none());
+        assert!(view_live_bytes(std::iter::once(24), usize::MAX).is_none());
+    }
+
+    #[test]
+    fn view_undo_retains_identity_and_lease_without_copying_track_shells() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("compact-undo.sqlite")).unwrap();
+        let (mut state, manifest) = manifest_fixture(&store, 20_000, 1);
+        let lease = Arc::downgrade(&state.view_leases[&manifest]);
+        let undo = capture_queue_record(&state, 19_998);
+        assert!(undo
+            .queue
+            .iter()
+            .all(|track| matches!(track, QueueRecordTrack::View(_))));
+        replace_queued_tracks(&mut state, vec![Track::default()], false);
+        mark_queue_changed(&mut state);
+        assert!(state.view_leases.is_empty());
+        assert!(
+            lease.upgrade().is_some(),
+            "Undo pins the manifest after active replacement"
+        );
+        apply_queue_record(&mut state, undo);
+        assert_eq!(state.queue.len(), 20_000);
+        assert!(state.hydrated_view_entries.is_empty());
+        let index = state.index;
+        hydrate_view_positions(&mut state, &store, &[index]).unwrap();
+        assert_eq!(state.track().unwrap().title, "Alpha");
+        assert_eq!(state.hydrated_view_entries.len(), 1);
+    }
+
+    #[test]
+    fn view_snapshot_restores_paused_track_and_settles_natural_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("view-snapshot.sqlite")).unwrap();
+        for (
+            index,
+            position,
+            expected_index,
+            expected_position,
+            expected_status,
+            duration,
+            title,
+        ) in [
+            (0, 30., 0, 30., "paused", 120., "Zulu"),
+            (0, 119.8, 1, 0., "paused", 90., "Alpha"),
+            (1, 89.8, 1, 0., "ended", 90., "Alpha"),
+        ] {
+            let (mut state, _) = manifest_fixture(&store, 2, index);
+            let entries = state.entries.clone();
+            state.status = "paused".into();
+            state.position = position;
+            let info = take_queue_snapshot(&mut state).unwrap();
+            let id = info["snapshotId"].as_str().unwrap();
+            replace_play_queue(&mut state, vec![queued("replacement")], 0);
+            let (_, paused) = restore_queue_snapshot_state(&mut state, &store, id, None).unwrap();
+            assert!(restore_needs_no_resolution(&mut state, paused));
+
+            let snapshot = state.snapshot(true, false);
+            assert_eq!(snapshot["status"], expected_status);
+            assert_eq!(snapshot["track"]["title"], title);
+            assert_eq!(snapshot["track"]["provider"], "youtube");
+            assert_eq!(snapshot["duration"], duration);
+            assert_eq!(snapshot["position"], expected_position);
+            assert_eq!(snapshot["entryId"], entries[expected_index]);
+            assert_eq!(state.natural_queue_end, expected_status == "ended");
+        }
+    }
+
+    #[test]
+    fn manual_fade_reads_cold_view_provider_and_playback_range() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("view-fade.sqlite")).unwrap();
+        let tracks = [
+            Track {
+                id: "youtube:recording".into(),
+                provider: "youtube".into(),
+                provider_id: "recording".into(),
+                ..Default::default()
+            },
+            Track {
+                id: "radio:station".into(),
+                provider: "radio".into(),
+                provider_id: "station".into(),
+                ..Default::default()
+            },
+            Track {
+                id: "youtube:chapter".into(),
+                provider: "youtube".into(),
+                provider_id: "chapter".into(),
+                playback_range: Some(burrata_core::models::PlaybackRange {
+                    parent_track_id: "youtube:recording".into(),
+                    chapter_id: "chapter".into(),
+                    source_url: "https://youtu.be/recording".into(),
+                    start_time: 30.,
+                    end_time: 60.,
+                    parent_title: "Recording".into(),
+                    parent_duration_seconds: Some(120.),
+                }),
+                ..Default::default()
+            },
+        ];
+        store.save_library_tracks(&tracks).unwrap();
+        let rows: Vec<_> = tracks
+            .iter()
+            .map(|track| burrata_store::storage::TrackPrefixEntry {
+                listing_id: track.id.clone(),
+                playlist_position: None,
+            })
+            .collect();
+        let manifest = store.create_playback_view_manifest(&rows).unwrap();
+        let mut state = State::default();
+        state.queue = tracks
+            .into_iter()
+            .map(|track| view_track_identity(track.id))
+            .collect();
+        state.entries = (0..state.queue.len())
+            .map(|index| index.to_string())
+            .collect();
+        for entry in &state.entries {
+            state.view_manifests.insert(entry.clone(), manifest.clone());
+        }
+
+        assert!(manual_fade_target_can_fade(&state, &store, None, 0));
+        assert!(!manual_fade_target_can_fade(&state, &store, None, 1));
+        assert!(!manual_fade_target_can_fade(&state, &store, None, 2));
+        assert!(state.hydrated_view_entries.is_empty());
+    }
+
+    #[test]
+    fn manual_fade_activation_keeps_playlist_source_on_replacement_entry() {
+        let mut state = State::default();
+        let source = QueueSource {
+            playlist_id: "playlist".into(),
+            occurrence_id: "playlist-occurrence".into(),
+        };
+        PlaybackSelection {
+            manifest_id: None,
+            manifest_lease: None,
+            manifest_shuffle: false,
+            tracks: vec![queued("selection")],
+            candidate: None,
+            album_context: None,
+            context_name: None,
+            sources: vec![Some(source.clone())],
+        }
+        .activate(&mut state, 0, Some("fade-entry".into()), false);
+
+        assert_eq!(state.entries[0], "fade-entry");
+        assert_eq!(state.queue_sources.len(), 1);
+        assert_eq!(state.queue_sources["fade-entry"], source);
+    }
+
+    #[test]
+    fn view_page_cache_reuses_polling_metadata_and_invalidates_on_catalog_edit() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::open_test_store(&directory.path().join("view-page-cache.sqlite")).unwrap();
+        let (state, _) = manifest_fixture(&store, 405, 0);
+        let mut page = state.snapshot_page(true, 200, 50);
+        hydrate_view_snapshot(&state, &store, &mut page);
+        let before = state
+            .view_page_cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .library_revision;
+        let mut repeated = state.snapshot_page(true, 200, 50);
+        hydrate_view_snapshot(&state, &store, &mut repeated);
+        assert_eq!(page["queue"], repeated["queue"]);
+        assert_eq!(
+            before,
+            state
+                .view_page_cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .library_revision
+        );
+        let changed = Track {
+            id: "youtube:view-b".into(),
+            provider: "youtube".into(),
+            provider_id: "view-b".into(),
+            title: "Changed".into(),
+            ..Default::default()
+        };
+        store.save_library_tracks(&[changed]).unwrap();
+        let mut refreshed = state.snapshot_page(true, 200, 50);
+        hydrate_view_snapshot(&state, &store, &mut refreshed);
+        assert_ne!(
+            before,
+            state
+                .view_page_cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .library_revision
+        );
+        assert_eq!(refreshed["queue"][1]["title"], "Changed");
+    }
+
+    fn manifest_fixture(store: &Store, count: usize, index: usize) -> (State, String) {
+        let tracks = vec![
+            Track {
+                id: "youtube:view-a".into(),
+                provider: "youtube".into(),
+                provider_id: "view-a".into(),
+                title: "Zulu".into(),
+                duration_seconds: Some(120.),
+                ..Default::default()
+            },
+            Track {
+                id: "youtube:view-b".into(),
+                provider: "youtube".into(),
+                provider_id: "view-b".into(),
+                title: "Alpha".into(),
+                duration_seconds: Some(90.),
+                ..Default::default()
+            },
+        ];
+        store.save_library_tracks(&tracks).unwrap();
+        let prefix: Vec<_> = (0..count)
+            .map(|position| burrata_store::storage::TrackPrefixEntry {
+                listing_id: tracks[position % tracks.len()].id.clone(),
+                playlist_position: None,
+            })
+            .collect();
+        let manifest = store.create_playback_view_manifest(&prefix).unwrap();
+        let mut logical: Vec<_> = prefix
+            .iter()
+            .map(|row| view_track_identity(row.listing_id.clone()))
+            .collect();
+        logical[index] = store
+            .playback_view_tracks(&manifest, &[logical[index].id.clone()])
+            .unwrap()
+            .remove(0);
+        let mut state = State::default();
+        PlaybackSelection {
+            manifest_id: Some(manifest.clone()),
+            manifest_lease: Some(store.lease_playback_view_manifest(&manifest).unwrap()),
+            manifest_shuffle: false,
+            tracks: logical,
+            candidate: None,
+            album_context: None,
+            context_name: Some("Library".into()),
+            sources: Vec::new(),
+        }
+        .activate(&mut state, index, None, false);
+        (state, manifest)
+    }
+
+    #[test]
+    fn large_view_queue_preserves_global_navigation_occurrences_and_public_cap() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("large-view.sqlite")).unwrap();
+        let (mut state, _) = manifest_fixture(&store, 10_005, 10_001);
+        assert_eq!(state.queue.len(), 10_005);
+        assert_eq!(state.index, 10_001);
+        assert_eq!(state.entries.iter().collect::<HashSet<_>>().len(), 10_005);
+        assert!(PlaybackService::validate_queue_structure(&state.queue).is_err());
+        assert_eq!(
+            queue_next(state.queue.len(), 10_001, "off", 1, false),
+            Some(10_002)
+        );
+        assert_eq!(
+            queue_next(state.queue.len(), 10_004, "all", 1, true),
+            Some(0)
+        );
+        assert_eq!(
+            queue_next(state.queue.len(), 10_004, "one", 1, true),
+            Some(10_004)
+        );
+        assert_eq!(queue_next(state.queue.len(), 10_004, "off", 1, true), None);
+        let original_entries = state.entries.clone();
+        set_queue_shuffle(&mut state, true);
+        set_queue_shuffle(&mut state, false);
+        assert_eq!(state.entries, original_entries);
+        for index in [0, 10_002, 10_004, 10_001] {
+            state.index = index;
+            hydrate_view_positions(&mut state, &store, &[index]).unwrap();
+            assert_eq!(
+                state.track().unwrap().id,
+                if index % 2 == 0 {
+                    "youtube:view-a"
+                } else {
+                    "youtube:view-b"
+                }
+            );
+            assert!(!state.track().unwrap().title.is_empty());
+            assert_eq!(state.hydrated_view_entries.len(), 1);
+            assert_eq!(
+                state
+                    .queue
+                    .iter()
+                    .filter(|track| !track.title.is_empty())
+                    .count(),
+                1
+            );
+        }
+        let mut page = state.snapshot_page(true, 10_000, 50);
+        hydrate_view_snapshot(&state, &store, &mut page);
+        assert_eq!(page["queueTotal"], 10_005);
+        assert_eq!(page["queueOffset"], 10_000);
+        assert_eq!(page["queueHasMore"], false);
+        assert_eq!(page["queue"].as_array().unwrap().len(), 5);
+        assert_eq!(page["queueEntryIds"][0], original_entries[10_000]);
+        assert_eq!(page["queue"][0]["title"], "Zulu");
+        assert_eq!(
+            state.snapshot(true, true)["queue"]
+                .as_array()
+                .unwrap()
+                .len(),
+            50
+        );
+    }
+
+    #[test]
+    fn large_view_checkpoint_and_undo_keep_manifest_and_duplicate_ownership() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("view-restore.sqlite")).unwrap();
+        let (mut state, manifest) = manifest_fixture(&store, 10_005, 1);
+        state.status = "paused".into();
+        let entries = state.entries.clone();
+        let undo = capture_queue_record(&state, 10_003);
+        replace_play_queue(
+            &mut state,
+            vec![Track {
+                id: "other".into(),
+                ..Default::default()
+            }],
+            0,
+        );
+        assert!(state.view_manifests.is_empty());
+        apply_queue_record(&mut state, undo);
+        assert_eq!(state.entries, entries);
+        assert_eq!(state.view_manifests.len(), 10_005);
+        let (queue, mut session) = state.backup_checkpoint_values();
+        assert!(
+            queue["tracks"][100].get("title").is_none(),
+            "persist identity references, not library metadata"
+        );
+        assert_eq!(queue["queueManifestRefs"][&entries[100]], manifest);
+        merge_persisted_queue(&mut session, &queue).unwrap();
+        let mut restored = State::default();
+        restore_view_state(&mut restored, &session, &store).unwrap();
+        assert_eq!(restored.entries, entries);
+        assert_eq!(restored.index, state.index);
+        assert_eq!(restored.track().unwrap().title, "Alpha");
+        let mut outside = session.clone();
+        outside["tracks"][state.index]["id"] = json!("outside-this-manifest");
+        assert!(restore_view_state(&mut State::default(), &outside, &store).is_err());
+    }
+
+    #[test]
+    fn view_queue_metadata_sort_uses_bounded_hydration_without_materializing_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("view-sort.sqlite")).unwrap();
+        let (mut state, _) = manifest_fixture(&store, 405, 0);
+        let original = state.entries.clone();
+        let collator = burrata_store::track_sort_text::collator().unwrap();
+        let (scope, keys) = ViewSortKeys::capture(&state, "title").unwrap();
+        let destinations = keys.sort(&store, "title", false, collator).unwrap();
+        scope.apply(&mut state, destinations).unwrap();
+        assert_eq!(state.entries[0], original[0]);
+        let expected: Vec<_> = (1..405)
+            .filter(|index| index % 2 == 1)
+            .chain((1..405).filter(|index| index % 2 == 0))
+            .map(|index| original[index].clone())
+            .collect();
+        assert_eq!(state.entries[1..], expected);
+        assert_eq!(
+            state
+                .queue
+                .iter()
+                .filter(|track| !track.title.is_empty())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn view_queue_sort_rejects_changed_queue_or_current_occurrence() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::open_test_store(&directory.path().join("view-sort-stale.sqlite")).unwrap();
+        let (mut state, _) = manifest_fixture(&store, 5, 0);
+        let collator = burrata_store::track_sort_text::collator().unwrap();
+        for change_queue in [true, false] {
+            let (scope, keys) = ViewSortKeys::capture(&state, "title").unwrap();
+            let destinations = keys.sort(&store, "title", false, collator).unwrap();
+            let expected_error = if change_queue {
+                mark_queue_changed(&mut state);
+                "Queue revision changed before sort"
+            } else {
+                state.index += 1;
+                "Current queue item changed before sort"
+            };
+            let revision = state.queue_revision;
+            let entries = state.entries.clone();
+            assert_eq!(
+                scope.apply(&mut state, destinations).unwrap_err(),
+                expected_error
+            );
+            assert_eq!(state.queue_revision, revision);
+            assert_eq!(state.entries, entries);
+        }
+    }
 
     #[test]
     fn queue_structure_keeps_unplayable_future_occurrences_until_activation() {
@@ -16767,6 +18024,8 @@ mod tests {
 
     #[test]
     fn restored_snapshot_at_track_end_is_finished_without_resolution() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("snapshot.sqlite")).unwrap();
         let mut state = State::default();
         let queue = vec![Track {
             id: "a".into(),
@@ -16780,7 +18039,7 @@ mod tests {
         let id = info["snapshotId"].as_str().unwrap().to_owned();
         state.position = 3.;
         state.status = "playing".into();
-        restore_queue_snapshot_state(&mut state, &id, None).unwrap();
+        restore_queue_snapshot_state(&mut state, &store, &id, None).unwrap();
         assert!(settle_restored_track_end(&mut state));
         assert_eq!(state.status, "ended");
         assert!(state.natural_queue_end);
@@ -16789,6 +18048,8 @@ mod tests {
 
     #[test]
     fn restore_command_decision_settles_end_of_queue_and_paused_radio_without_resolution() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("snapshot.sqlite")).unwrap();
         // End-of-track snapshot restored with resume=true (the command path).
         let mut state = State::default();
         replace_play_queue(
@@ -16806,7 +18067,8 @@ mod tests {
             .unwrap()
             .to_owned();
         state.position = 3.;
-        let (_, paused) = restore_queue_snapshot_state(&mut state, &id, Some(true)).unwrap();
+        let (_, paused) =
+            restore_queue_snapshot_state(&mut state, &store, &id, Some(true)).unwrap();
         assert!(restore_needs_no_resolution(&mut state, paused));
         assert_eq!(state.status, "ended");
         // A paused occurrence keeps its position but cannot resume stale output.
@@ -16825,7 +18087,7 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned();
-        let (_, paused) = restore_queue_snapshot_state(&mut mid, &id, Some(false)).unwrap();
+        let (_, paused) = restore_queue_snapshot_state(&mut mid, &store, &id, Some(false)).unwrap();
         mid.output_ready = true;
         mid.session = "old".into();
         mid.operation_id = Some("old".into());
@@ -17392,6 +18654,9 @@ mod tests {
         // Start track 2 of another list: its context replaces A only.
         let list = vec![queued("b1"), queued("b2"), queued("b3")];
         PlaybackSelection {
+            manifest_id: None,
+            manifest_lease: None,
+            manifest_shuffle: false,
             tracks: list,
             candidate: None,
             album_context: None,
@@ -17444,6 +18709,8 @@ mod tests {
 
     #[test]
     fn queue_snapshot_round_trips_non_library_entries_and_is_multi_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("snapshot.sqlite")).unwrap();
         let mut state = State::default();
         replace_play_queue(&mut state, vec![queued("a0"), queued("a1")], 1);
         let autoplay = Track {
@@ -17481,7 +18748,8 @@ mod tests {
             state.shuffle = true;
             state.repeat = "off".into();
             state.queue_context_name = None;
-            let (position, paused) = restore_queue_snapshot_state(&mut state, &id, None).unwrap();
+            let (position, paused) =
+                restore_queue_snapshot_state(&mut state, &store, &id, None).unwrap();
             assert_eq!(position, 12.5, "round {round}");
             assert!(paused);
             assert_eq!(state.queue, queue_before);
@@ -17499,16 +18767,17 @@ mod tests {
         // The restore itself is undoable: it offers the replaced queue.
         state.user_queued_entries.clear();
         replace_play_queue(&mut state, vec![queued("q0"), queued("q1")], 0);
-        let (_, paused) = restore_queue_snapshot_state(&mut state, &id, Some(true)).unwrap();
+        let (_, paused) =
+            restore_queue_snapshot_state(&mut state, &store, &id, Some(true)).unwrap();
         assert!(!paused, "resume=true overrides the saved paused state");
         let token = state.snapshot(true, false)["queueUndo"]["token"]
             .as_str()
             .unwrap()
             .to_owned();
-        restore_queue_undo(&mut state, &token).unwrap();
+        restore_queue_undo(&mut state, &store, &token).unwrap();
         assert_eq!(queue_ids(&state), ["q0", "q1"]);
 
-        assert!(restore_queue_snapshot_state(&mut state, "missing", None).is_err());
+        assert!(restore_queue_snapshot_state(&mut state, &store, "missing", None).is_err());
         assert_eq!(
             queue_ids(&state),
             ["q0", "q1"],
@@ -17536,6 +18805,8 @@ mod tests {
 
     #[test]
     fn large_replacement_offers_an_exact_undo() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::open_test_store(&directory.path().join("undo.sqlite")).unwrap();
         let mut state = State::default();
         let long = (0..8).map(|i| queued(&format!("a{i}"))).collect::<Vec<_>>();
         replace_play_queue(&mut state, long, 1);
@@ -17551,6 +18822,9 @@ mod tests {
         let before_user = state.user_queued_entries.clone();
         // a2..a7 (6 occurrences) are dropped; the queued x is kept.
         PlaybackSelection {
+            manifest_id: None,
+            manifest_lease: None,
+            manifest_shuffle: false,
             tracks: vec![queued("b1"), queued("a3")],
             candidate: None,
             album_context: None,
@@ -17564,8 +18838,11 @@ mod tests {
         assert_eq!(snapshot["queueUndo"]["droppedCount"], 5);
         assert_eq!(snapshot["queueUndo"]["contextName"], "Album A");
         let token = snapshot["queueUndo"]["token"].as_str().unwrap().to_owned();
-        assert!(restore_queue_undo(&mut state, "wrong").is_err());
-        assert_eq!(restore_queue_undo(&mut state, &token).unwrap(), 42.5);
+        assert!(restore_queue_undo(&mut state, &store, "wrong").is_err());
+        assert_eq!(
+            restore_queue_undo(&mut state, &store, &token).unwrap(),
+            42.5
+        );
         assert_eq!(
             queue_ids(&state),
             before_tracks.iter().map(String::as_str).collect::<Vec<_>>()
@@ -17577,7 +18854,7 @@ mod tests {
         assert_eq!(state.queue_context_name.as_deref(), Some("Album A"));
         assert!(state.snapshot(true, false)["queueUndo"].is_null());
         assert!(
-            restore_queue_undo(&mut state, &token).is_err(),
+            restore_queue_undo(&mut state, &store, &token).is_err(),
             "undo is single-use"
         );
     }

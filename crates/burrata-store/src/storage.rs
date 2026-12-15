@@ -24,6 +24,8 @@ pub mod artist_links;
 pub mod bookmarks;
 #[path = "storage_device_sync.rs"]
 pub mod device_sync;
+#[path = "storage_playback_views.rs"]
+pub mod playback_views;
 #[path = "storage_download_operations.rs"]
 mod download_operations;
 #[path = "storage_downloads_playlist.rs"]
@@ -275,6 +277,7 @@ pub struct Store {
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
+    playback_view_leases: Mutex<HashMap<String, std::sync::Weak<playback_views::PlaybackViewLease>>>,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
@@ -1895,6 +1898,7 @@ impl Store {
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
             sync_saved_tracks_clean: Mutex::new(None),
+            playback_view_leases: Mutex::new(HashMap::new()),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
@@ -8960,6 +8964,9 @@ impl Store {
                     if requested.contains(&normalize_artist_name(&track.artist))
                         && seen.insert(track.id.clone())
                     {
+                        if matches.len() >= playback_views::MAX_VIEW_IDENTITIES {
+                            return Err("Artist library is too large to capture completely".into());
+                        }
                         matches.push(track);
                     }
                 }
