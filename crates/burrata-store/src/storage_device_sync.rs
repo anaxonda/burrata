@@ -1183,6 +1183,12 @@ impl Store {
             return Ok(0);
         }
         let conn = self.lock_connection()?;
+        // Build this once, during compaction rather than on profile open. If
+        // the optional index can't be added, the original scan still works.
+        let _ = conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS sync_records_tombstones_hlc
+             ON sync_records(hlc) WHERE deleted=1;",
+        );
         let mut stmt = conn
             .prepare("SELECT kind,key,hlc,origin FROM sync_records WHERE deleted=1")
             .map_err(err)?;
@@ -5630,6 +5636,77 @@ mod tests {
         let note = |s: &Store| s.get_note("artist", "name:y").unwrap().unwrap().body;
         assert_eq!(note(&desktop), note(&phone));
         assert_eq!(note(&phone), note(&hub));
+    }
+
+    #[test]
+    fn eligible_compaction_adds_tombstone_index_to_existing_store() {
+        let (dir, store) = open();
+        let origin = "fixture-origin";
+        let now = 1_700_000_000_000;
+        let recent = format_hlc(now, 0, origin);
+        let old = format_hlc(now - (TRASH_DAYS + 1) * 24 * 3600 * 1000, 0, origin);
+        {
+            let conn = store.lock_connection().unwrap();
+            conn.execute(
+                "INSERT INTO sync_records(kind,key,hlc,origin,deleted) VALUES
+                     (?1,'fixture-live',?2,?4,0),
+                     (?1,'fixture-old',?2,?4,1),
+                     (?1,'fixture-recent',?3,?4,1)",
+                params![KIND_NOTE, old, recent, origin],
+            )
+            .unwrap();
+        }
+        drop(store);
+
+        let reopened = Store::open(
+            &dir.path().join("l.sqlite"),
+            Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let index_is_partial = || -> Option<bool> {
+            reopened
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT partial FROM pragma_index_list('sync_records')
+                     WHERE name='sync_records_tombstones_hlc'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap()
+        };
+        assert_eq!(index_is_partial(), None);
+        assert_eq!(reopened.sync_compact_at(now).unwrap(), 0);
+        assert_eq!(index_is_partial(), None);
+
+        reopened
+            .sync_peer_activate("peer", "Peer", &all(), "initiator")
+            .unwrap();
+        let acknowledged = BTreeMap::from([(origin.to_owned(), recent)]);
+        reopened
+            .sync_peer_progress("peer", Some(&acknowledged), 0, None)
+            .unwrap();
+        assert_eq!(reopened.sync_compact_at(now).unwrap(), 1);
+        assert_eq!(index_is_partial(), Some(true));
+        assert_eq!(reopened.sync_compact_at(now).unwrap(), 0);
+
+        let conn = reopened.lock_connection().unwrap();
+        for (key, expected) in [
+            ("fixture-live", Some(false)),
+            ("fixture-old", None),
+            ("fixture-recent", Some(true)),
+        ] {
+            let deleted: Option<bool> = conn
+                .query_row(
+                    "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![KIND_NOTE, key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            assert_eq!(deleted, expected, "{key}");
+        }
     }
 
     #[test]
