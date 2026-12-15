@@ -21,6 +21,13 @@ on:
         description: Run all platforms and Linux bundles unless limited by other inputs
         type: boolean
         default: false
+      macos_arm_runner:
+        description: Apple Silicon runner image for manual full-matrix checks
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
       test_filter:
         description: Run only native tests matching this name substring on Linux
         type: string
@@ -486,7 +493,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: ["${{ inputs.macos_arm_runner || 'macos-15' }}", windows-2022]
     steps: *checks_steps
 
   linux-frontend-tests:
