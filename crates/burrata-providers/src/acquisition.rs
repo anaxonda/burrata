@@ -3025,11 +3025,15 @@ pub async fn search_provider_candidates(
         "soundcloud" => format!("scsearch{result_limit}"),
         _ => return (Vec::new(), Vec::new()),
     };
-    let mut queries = playback_search_queries_with_title_alternatives(
+    let release_year = (provider == "youtube" && shared_deadline.is_some() && !canonical_only)
+        .then(|| eponymous_spotify_release_year(track))
+        .flatten();
+    let mut queries = playback_queries_with_release_year(
         track,
         alternate_artist.as_deref(),
         alternate_titles,
         flexible_other_release_search_enabled(settings),
+        release_year.as_deref(),
     );
     if provider == "youtube" {
         if let Some(query) = trace
@@ -3641,6 +3645,68 @@ pub fn playback_search_queries_with_title_alternatives(
     alternate_titles: &[String],
     allow_other_releases: bool,
 ) -> Vec<String> {
+    playback_queries_with_release_year(
+        track,
+        alternate_artist,
+        alternate_titles,
+        allow_other_releases,
+        None,
+    )
+}
+
+fn eponymous_spotify_release_year(track: &Track) -> Option<String> {
+    let catalog = &track.provenance["catalog"];
+    let manual = &track.provenance["manualFields"];
+    if track.provider != "spotify"
+        || catalog["provider"] != "spotify"
+        || catalog["verified"] != true
+        || catalog["providerId"].as_str() != Some(track.provider_id.as_str())
+        || track.provider_id.len() != 22
+        || !track
+            .provider_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+        || track.id != format!("spotify:{}", track.provider_id)
+        || track.source_url != format!("https://open.spotify.com/track/{}", track.provider_id)
+        || ["artist", "title", "album", "releaseDate", "version"]
+            .iter()
+            .any(|field| manual[*field] == true)
+        || track.playback_range.is_some()
+        || track.duration_seconds.is_none()
+        || track
+            .version
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return None;
+    }
+    let album = matching::normalize_single_artist_name(track.album.as_deref()?);
+    if album.is_empty() || album != matching::normalize_single_artist_name(&track.artist) {
+        return None;
+    }
+    let context =
+        crate::remote_playlists::parse_spotify_recording_context(&track.provenance).ok()??;
+    context["albumId"].as_str()?;
+    context["trackNumber"].as_u64()?;
+    let date = context["releaseDate"].as_str()?;
+    let year = date.get(..4)?;
+    if track
+        .release_date
+        .as_deref()
+        .is_some_and(|value| value.get(..4) != Some(year))
+    {
+        return None;
+    }
+    Some(year.to_owned())
+}
+
+fn playback_queries_with_release_year(
+    track: &Track,
+    alternate_artist: Option<&str>,
+    alternate_titles: &[String],
+    allow_other_releases: bool,
+    release_year: Option<&str>,
+) -> Vec<String> {
     let alternatives = alternate_artist
         .map(str::to_owned)
         .into_iter()
@@ -3657,16 +3723,22 @@ pub fn playback_search_queries_with_title_alternatives(
         .take(2)
         .map(|query| query.text.clone())
         .collect::<Vec<_>>();
-    // Preserve the historical precision query when a known-duration search
-    // has no useful SearchPlan alternative. Render any separate version into
-    // the title, and leave versionless release retrieval to SearchPlan, which
-    // only enables that fallback for recognized release labels with explicit
-    // Flexible other-release permission.
+    // A verified eponymous release year can replace the synthetic precision
+    // query without displacing a planned alias or release-specific alternative.
     if queries.len() == 1 && track.duration_seconds.is_some() {
         // Build precision from the SearchPlan's vetted identity fields. The
         // raw display artist can be a placeholder or a manually hidden value;
         // using it here would bypass SearchPlan's fail-closed checks.
         let planned = &plan.queries[0];
+        if let Some(year) =
+            release_year.filter(|year| !planned.text.split_whitespace().any(|word| word == *year))
+        {
+            let release_query = format!("{} {year}", planned.text);
+            if crate::youtube_web_search::safe_query_part(&release_query).is_ok() {
+                queries.push(release_query);
+                return queries;
+            }
+        }
         let artist = matching::normalize(&planned.artist);
         let title = planned.title.trim();
         if !artist.is_empty() && !title.is_empty() {
@@ -5699,7 +5771,7 @@ pub fn playback_candidate_search_cache_key(
     alternate_artists: &[String],
 ) -> String {
     format!(
-        "{}:playback-source-search-retrieval-8:result-limit-{}:recording-match-{}:{:?}:{}:{}",
+        "{}:playback-source-search-retrieval-9:result-limit-{}:recording-match-{}:{:?}:{}:{}",
         search_cache_key(track, provider_ids, settings, 3),
         PLAYBACK_SOURCE_SEARCH_RESULT_LIMIT,
         crate::recording_match::EVALUATOR_VERSION,
@@ -15957,6 +16029,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn playback_eponymous_spotify_year_uses_only_the_precision_slot() {
+        let id = "7Jj66NaXj1Nn6xrkB7vlSf";
+        let album_id = "5rFhRJLR6CDPSxwSPTONA4";
+        let mut request = Track {
+            id: format!("spotify:{id}"),
+            provider: "spotify".into(),
+            provider_id: id.into(),
+            source_url: format!("https://open.spotify.com/track/{id}"),
+            title: "Águas de Março".into(),
+            artist: "João Gilberto".into(),
+            album: Some("João Gilberto".into()),
+            duration_seconds: Some(323.657),
+            release_date: Some("1973-01-01".into()),
+            provenance: serde_json::json!({
+                "catalog": {"provider": "spotify", "providerId": id, "verified": true},
+                "recordingContext": {
+                    "albumId": album_id, "albumUri": format!("spotify:album:{album_id}"),
+                    "discNumber": 1, "trackNumber": 1, "releaseDate": "1973-01-01"
+                }
+            }),
+            ..Track::default()
+        };
+        let year = eponymous_spotify_release_year(&request);
+        assert_eq!(year.as_deref(), Some("1973"));
+        assert_eq!(
+            playback_queries_with_release_year(&request, None, &[], false, year.as_deref()),
+            [
+                "João Gilberto Águas de Março",
+                "João Gilberto Águas de Março 1973"
+            ]
+        );
+        let aliases = ["Águas de Março (Waters of March)".into()];
+        assert_eq!(
+            playback_queries_with_release_year(&request, None, &aliases, false, year.as_deref()),
+            playback_search_queries_with_title_alternatives(&request, None, &aliases, false)
+        );
+        request.release_date = Some("1976-01-01".into());
+        assert_eq!(eponymous_spotify_release_year(&request), None);
+        request.release_date = Some("1973-01-01".into());
+        request.provenance = serde_json::Value::Null;
+        assert_eq!(eponymous_spotify_release_year(&request), None);
+    }
+
     #[tokio::test]
     async fn music_catalog_retrieves_a_result_available_only_under_a_verified_title() {
         let request = Track {
@@ -19348,7 +19464,7 @@ Remixer: Bugz in the Attic"
             ..Default::default()
         };
         let key = playback_candidate_search_cache_key(&track, &providers, &settings, &[]);
-        assert!(key.contains("playback-source-search-retrieval-8:result-limit-20"));
+        assert!(key.contains("playback-source-search-retrieval-9:result-limit-20"));
         assert_ne!(
             key,
             key.replace(
