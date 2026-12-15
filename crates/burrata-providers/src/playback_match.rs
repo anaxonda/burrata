@@ -813,11 +813,12 @@ fn candidate_gate_result(
     track: &Track,
     candidate: &Candidate,
 ) -> CandidateGateResult {
-    let truncated_lead = !matches!(a.action, MatchAction::Inspect | MatchAction::Accept)
-        && truncated_title_lead_admissible(a, track, candidate);
-    let path = if truncated_lead {
-        // A YouTube display title cut at ~100 characters is only a lead: the
-        // extractor's full-info identity verification must still pass.
+    let inspection_lead = !matches!(a.action, MatchAction::Inspect | MatchAction::Accept)
+        && (truncated_title_lead_admissible(a, track, candidate)
+            || caption_boundary_lead_admissible(a, track, candidate));
+    let path = if inspection_lead {
+        // Caption boundaries and truncated titles supply retrieval leads only:
+        // the extractor's full-info identity verification must still pass.
         CandidateGatePath::PolicyInspect
     } else if !matches!(a.action, MatchAction::Inspect | MatchAction::Accept) {
         CandidateGatePath::Rejected
@@ -835,7 +836,7 @@ fn candidate_gate_result(
     let artist_alias_lookahead = artist_alias_lookahead_gap(a);
     let mut shared = SharedEvidenceRank::from_assessment(a);
     shared.alternative_category = recording_match::alternative_rank(a, track, candidate);
-    if truncated_lead {
+    if inspection_lead {
         shared.relationship = MatchRelationship::Unresolved;
         shared.action = MatchAction::Inspect;
         shared.proof_strength = ProofStrength::MetadataOnly;
@@ -909,10 +910,74 @@ fn truncated_title_full_info_extends(flat: &Candidate, resolved: &Candidate) -> 
             .is_some_and(|track| track.len() > visible.len() && track.starts_with(&visible))
 }
 
+/// An exact title-first or numbered artist-first caption can be worth fetching
+/// even when the flat row has no independent artist credit. This changes only
+/// search admission: it supplies no artist proof and never accepts the recording.
+fn caption_boundary_lead_admissible(
+    assessment: &MatchAssessment,
+    track: &Track,
+    candidate: &Candidate,
+) -> bool {
+    if candidate.provider != "youtube"
+        || candidate.title.len() > 512
+        || recording_match::request_has_version_marker(track)
+        || recording_match::candidate_has_version_marker(track, candidate)
+        || !title_conflict_lead_admissible(assessment, track, candidate)
+        || !track
+            .duration_seconds
+            .zip(candidate.duration_seconds)
+            .is_some_and(|(expected, observed)| (expected - observed).abs() <= 5.0)
+    {
+        return false;
+    }
+    let title_key = burrata_core::recording_identity::title_search_fold;
+    let artist_key = burrata_core::recording_identity::artist_search_fold;
+    let title = title_key(&track.title);
+    let artist = artist_key(&track.artist);
+    // Short/common text is too ambiguous to justify another extraction.
+    if title.chars().count() < 10
+        || title.split_whitespace().count() < 3
+        || artist.split_whitespace().count() < 2
+    {
+        return false;
+    }
+    for separator in [" - ", " – ", " — "] {
+        if let Some((left, right)) = candidate.title.split_once(separator) {
+            if title_key(left) == title && artist_key(right) == artist {
+                return true;
+            }
+        }
+    }
+    let Some((left, numbered)) = candidate.title.split_once(" / ") else {
+        return false;
+    };
+    if artist_key(left) != artist {
+        return false;
+    }
+    let Some((number, right)) = numbered.split_once('-') else {
+        return false;
+    };
+    let number = number.trim();
+    !number.is_empty()
+        && number.len() <= 3
+        && number.bytes().all(|c| c.is_ascii_digit())
+        && number.parse::<u16>().is_ok_and(|n| n > 0)
+        && title_key(right.trim()) == title
+}
+
 /// Search-gate admission of a truncated-title lead. Only a title conflict may
 /// have rejected the row; every other conflict keeps it rejected. The runtime
 /// must agree and the visible text must not introduce an unrequested version.
 fn truncated_title_lead_admissible(
+    assessment: &MatchAssessment,
+    track: &Track,
+    candidate: &Candidate,
+) -> bool {
+    truncated_title_lead_shape(track, candidate)
+        && title_conflict_lead_admissible(assessment, track, candidate)
+}
+
+fn title_conflict_lead_admissible(
     assessment: &MatchAssessment,
     track: &Track,
     candidate: &Candidate,
@@ -936,7 +1001,6 @@ fn truncated_title_lead_admissible(
                     | crate::recording_match::MatchReason::ConflictingCandidateVersions
             )
         })
-        && truncated_title_lead_shape(track, candidate)
         && track
             .duration_seconds
             .zip(candidate.duration_seconds)
@@ -5285,6 +5349,69 @@ mod retained_locator_tests {
             },
             proof_strength: ProofStrength::MetadataOnly,
             evidence: None,
+        }
+    }
+
+    #[test]
+    fn exact_caption_boundaries_are_inspection_leads_not_recording_proof() {
+        let request = Track {
+            title: "Águas de Março".into(),
+            artist: "João Gilberto".into(),
+            duration_seconds: Some(323.657),
+            ..Track::default()
+        };
+        let candidate = |title: &str, duration| Candidate {
+            provider: "youtube".into(),
+            id: "youtube:caption-fixture".into(),
+            title: title.into(),
+            duration_seconds: Some(duration),
+            ..Candidate::default()
+        };
+        for title in [
+            "ÁGUAS DE MARÇO - JOÃO GILBERTO",
+            "João Gilberto / 01- Águas de Março",
+        ] {
+            let row = candidate(title, 324.0);
+            let search =
+                recording_match::assess(&request, &row, MatchLevel::Balanced, MatchStage::Search);
+            let gate = candidate_gate_result(&search, &request, &row);
+            assert_eq!(gate.path, CandidateGatePath::PolicyInspect, "{search:?}");
+            assert_eq!(gate.shared.relationship, MatchRelationship::Unresolved);
+            assert_eq!(gate.shared.proof_strength, ProofStrength::MetadataOnly);
+            let resolved =
+                recording_match::assess(&request, &row, MatchLevel::Balanced, MatchStage::Resolved);
+            assert_ne!(resolved.action, MatchAction::Accept, "{resolved:?}");
+        }
+        let rejection = title_conflict_rejection(vec![]);
+        for (title, duration) in [
+            ("Águas de Março - Another Artist", 324.0),
+            ("Águas de Março - João Gilberto feat. Another Artist", 324.0),
+            ("João Gilberto / 01- Águas de Março (Live)", 324.0),
+            ("Águas de Março (Tokyo 2006) - João Gilberto", 261.0),
+            ("Águas de Março - João Gilberto", 263.0),
+            ("João Gilberto / 00- Águas de Março", 324.0),
+            ("João Gilberto / 01- Águas de Março Guitar Lesson", 324.0),
+        ] {
+            assert_eq!(
+                candidate_gate_result(&rejection, &request, &candidate(title, duration)).path,
+                CandidateGatePath::Rejected,
+                "{title}"
+            );
+        }
+        for conflict in [
+            recording_match::MatchReason::VersionConflict,
+            recording_match::MatchReason::ArtistConflict,
+            recording_match::MatchReason::IsrcConflict,
+        ] {
+            assert_eq!(
+                candidate_gate_result(
+                    &title_conflict_rejection(vec![conflict]),
+                    &request,
+                    &candidate("Águas de Março - João Gilberto", 324.0)
+                )
+                .path,
+                CandidateGatePath::Rejected
+            );
         }
     }
 
