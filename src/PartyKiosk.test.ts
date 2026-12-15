@@ -32,15 +32,15 @@ vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyKiosk from "./PartyKiosk.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; });
-async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
-async function open(state: Record<string, unknown>, size?: [number, number]) {
+afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; vi.useRealTimers(); });
+async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); if (!vi.isFakeTimers()) await new Promise((r) => setTimeout(r, 0)); await tick(); }
+async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000) {
   h.state = state;
   if (size) { Object.assign(window, { innerWidth: size[0], innerHeight: size[1] }); }
   const target = document.createElement("div");
   document.body.append(target);
   const onclose = vi.fn();
-  const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs: 60_000 } });
+  const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs } });
   destroy = () => unmount(instance);
   await settle();
   return { target, onclose };
@@ -124,6 +124,30 @@ describe("PartyKiosk", () => {
     expect(q(target, "kiosk-controls")).toBeNull();
   });
 
+  it("pauses hidden polling and coalesces resume behind an in-flight read", async () => {
+    vi.useFakeTimers();
+    let resolveFirst!: (value: unknown) => void;
+    const pending = new Promise(resolve => { resolveFirst = resolve; });
+    const { target } = await open(pending as unknown as Record<string, unknown>, [1920, 1080], 20);
+    const partyCalls = () => h.calls.filter(([tool]) => tool === "get_party").length;
+    expect(partyCalls()).toBe(1);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(80);
+    expect(partyCalls()).toBe(1);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(partyCalls()).toBe(1);
+    h.state = { ...full(), partyName: "Updated party" };
+    resolveFirst(full());
+    await settle();
+    expect(partyCalls()).toBe(2);
+    expect(q(target, "kiosk-name")!.textContent).toBe("Updated party");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(partyCalls()).toBeGreaterThan(2);
+  });
+
   it("shows a karaoke line only when synced lyrics exist, with an on/off toggle", async () => {
     let { target } = await open(full(), [1920, 1080]);
     expect(q(target, "kiosk-lyrics")).toBeNull();
@@ -141,6 +165,7 @@ describe("PartyKiosk", () => {
   });
 
   it("closes itself when the party it was showing ends, but still says so when opened with no party", async () => {
+    vi.useFakeTimers();
     h.state = full();
     const target = document.createElement("div");
     document.body.append(target);
@@ -150,7 +175,7 @@ describe("PartyKiosk", () => {
     await settle();
     expect(onclose).not.toHaveBeenCalled();
     h.state = { active: false };
-    await new Promise((r) => setTimeout(r, 80));
+    await vi.advanceTimersByTimeAsync(80);
     await settle();
     expect(onclose).toHaveBeenCalled();
     destroy(); destroy = undefined;

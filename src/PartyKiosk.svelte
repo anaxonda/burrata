@@ -18,17 +18,26 @@
 
   // The screen leaves when the party it was showing ends, on every host.
   let wasActive = false;
+  let refreshing = false;
+  let refreshAgain = false;
   async function refresh(): Promise<void> {
+    if (refreshing) { refreshAgain = true; return; }
+    refreshing = true;
     try {
-      party = await partyTool<PartyHostState>("get_party");
-      if (party?.active) wasActive = true;
-      else if (wasActive) { onclose(); return; }
-      basePosition = party?.nowPlaying?.position ?? 0;
-      baseAt = Date.now();
-      error = "";
-    } catch {
-      error = "Lost contact with the party.";
-    }
+      do {
+        refreshAgain = false;
+        try {
+          party = await partyTool<PartyHostState>("get_party");
+          if (party?.active) wasActive = true;
+          else if (wasActive) { onclose(); return; }
+          basePosition = party?.nowPlaying?.position ?? 0;
+          baseAt = Date.now();
+          error = "";
+        } catch {
+          error = "Lost contact with the party.";
+        }
+      } while (refreshAgain && document.visibilityState !== "hidden");
+    } finally { refreshing = false; }
   }
 
   let fullscreen = $state(typeof document !== "undefined" && document.fullscreenElement != null);
@@ -38,10 +47,27 @@
     else void document.documentElement.requestFullscreen().catch(() => {});
   }
 
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  let clockTimer: ReturnType<typeof setInterval> | null = null;
+  function stopTimers(): void {
+    if (refreshTimer) clearInterval(refreshTimer);
+    if (clockTimer) clearInterval(clockTimer);
+    refreshTimer = clockTimer = null;
+  }
+  function startTimers(): void {
+    stopTimers();
+    if (document.visibilityState === "hidden") return;
+    refreshTimer = setInterval(() => void refresh(), intervalMs);
+    clockTimer = setInterval(() => (clock = Date.now()), 250);
+  }
+
   $effect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), intervalMs);
-    const tick = setInterval(() => (clock = Date.now()), 250);
+    const visibility = () => {
+      if (document.visibilityState === "hidden") stopTimers();
+      else { clock = Date.now(); void refresh(); startTimers(); }
+    };
+    document.addEventListener("visibilitychange", visibility);
+    if (document.visibilityState !== "hidden") { void refresh(); startTimers(); }
     const key = (event: KeyboardEvent) => event.key === "Escape" && onclose();
     const resize = () => { width = window.innerWidth; height = window.innerHeight; };
     const fs = () => (fullscreen = document.fullscreenElement != null);
@@ -50,7 +76,8 @@
     document.addEventListener("fullscreenchange", fs);
     const release = keepScreenAwake();
     return () => {
-      clearInterval(timer); clearInterval(tick); release();
+      stopTimers(); release();
+      document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", key); window.removeEventListener("resize", resize);
       document.removeEventListener("fullscreenchange", fs);
     };

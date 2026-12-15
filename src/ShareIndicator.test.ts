@@ -23,8 +23,8 @@ import ShareQrView from "./ShareQrView.svelte";
 import { indicatorLabel, indicatorState, plainHttpLine, remaining, shortFingerprint } from "./lib/network-share";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; caps = { tauri: true }; });
-async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
+afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; calls.length = 0; caps = { tauri: true }; vi.useRealTimers(); });
+async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); if (!vi.isFakeTimers()) await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render(component: unknown, props: Record<string, unknown> = {}) {
   const target = document.createElement("div");
   document.body.append(target);
@@ -143,16 +143,55 @@ describe("ShareIndicator party mode", () => {
   };
 
   it("toasts the host when a guest adds a track (not for adds from before it looked)", async () => {
+    vi.useFakeTimers();
     let adds = [{ seq: 1, name: "Old", title: "Earlier", at: 1 }];
     handlers = { get_network_share: () => ({ ...running, party: true }), get_party: () => ({ ...party, recentAdds: adds }) };
     const target = render(ShareIndicator, { intervalMs: 20 });
     await settle();
     expect(document.body.querySelector("[data-testid=party-toasts]")).toBeNull();
     adds = [...adds, { seq: 2, name: "Ann", title: "Song", at: 2 }];
-    await new Promise((r) => setTimeout(r, 120));
+    await vi.advanceTimersByTimeAsync(120);
     await settle();
     expect(document.body.querySelector("[data-testid=party-toasts]")!.textContent).toContain("Ann added Song");
     void target;
+  });
+
+  it("pauses hidden polling and coalesces resume without missing guest additions", async () => {
+    vi.useFakeTimers();
+    let adds = [{ seq: 1, name: "Old", title: "Earlier", at: 1 }];
+    let resolveFirst!: (value: unknown) => void;
+    let partyReads = 0;
+    handlers = {
+      get_network_share: () => ({ ...running, party: true }),
+      get_party: () => {
+        partyReads++;
+        return partyReads === 1
+          ? new Promise(resolve => { resolveFirst = resolve; })
+          : { ...party, recentAdds: adds };
+      },
+    };
+    render(ShareIndicator, { intervalMs: 20 });
+    await settle();
+    const count = (command: string) => calls.filter(call => call.command === command).length;
+    const shareReads = count("get_network_share");
+    expect(partyReads).toBe(1);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    adds = [...adds, { seq: 2, name: "Ann", title: "Song", at: 2 }];
+    await vi.advanceTimersByTimeAsync(80);
+    expect(count("get_network_share")).toBe(shareReads);
+    expect(partyReads).toBe(1);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+    expect(partyReads).toBe(1);
+    resolveFirst({ ...party, recentAdds: [{ seq: 1, name: "Old", title: "Earlier", at: 1 }] });
+    await settle();
+    expect(count("get_network_share")).toBe(shareReads + 1);
+    expect(partyReads).toBe(2);
+    expect(document.body.querySelector("[data-testid=party-toasts]")?.textContent).toContain("Ann added Song");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(partyReads).toBeGreaterThan(2);
   });
 
   it("Settings starts a party with a QR, lists guests and ends it", async () => {

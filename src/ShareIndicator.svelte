@@ -16,39 +16,68 @@
   const label = $derived(mode === "off" ? "Devices and Sharing" : indicatorLabel(status));
   const connectedCount = $derived(mode === "party" && party?.active ? party.connected ?? 0 : status?.connected ?? 0);
 
+  let refreshingStatus = false;
+  let refreshStatusAgain = false;
   async function refresh(): Promise<void> {
     if (capabilities().guest) return;
+    if (refreshingStatus) { refreshStatusAgain = true; return; }
+    refreshingStatus = true;
     try {
-      status = await call<ShareStatus>("get_network_share");
-    } catch {
-      status = null;
-    }
+      do {
+        refreshStatusAgain = false;
+        try { status = await call<ShareStatus>("get_network_share"); }
+        catch { status = null; }
+      } while (refreshStatusAgain && document.visibilityState !== "hidden");
+    } finally { refreshingStatus = false; }
+  }
+  let statusTimer: ReturnType<typeof setInterval> | null = null;
+  function stopStatusTimer(): void {
+    if (statusTimer) clearInterval(statusTimer);
+    statusTimer = null;
+  }
+  function startStatusTimer(): void {
+    stopStatusTimer();
+    if (document.visibilityState === "hidden") return;
+    statusTimer = setInterval(() => void refresh(), intervalMs);
   }
   $effect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), intervalMs);
-    return () => clearInterval(timer);
+    const visibility = () => {
+      if (document.visibilityState === "hidden") stopStatusTimer();
+      else { void refresh(); startStatusTimer(); }
+    };
+    document.addEventListener("visibilitychange", visibility);
+    if (document.visibilityState !== "hidden") { void refresh(); startStatusTimer(); }
+    return () => { stopStatusTimer(); document.removeEventListener("visibilitychange", visibility); };
   });
 
   /** While a party runs: poll it, and toast the host when a guest adds a track. */
+  let refreshingParty = false;
+  let refreshPartyAgain = false;
   async function refreshParty(): Promise<void> {
+    if (refreshingParty) { refreshPartyAgain = true; return; }
+    refreshingParty = true;
     try {
-      const next = await partyTool<PartyHostState>("get_party");
-      party = next;
-      const adds = next.recentAdds ?? [];
-      if (lastSeq === null) {
-        lastSeq = adds.reduce((top, add) => Math.max(top, add.seq), 0);
-        return;
-      }
-      for (const add of adds.filter((a) => a.seq > (lastSeq ?? 0))) {
-        const id = add.seq;
-        toasts = [...toasts, { id, text: `${add.name} added ${add.title}` }];
-        setTimeout(() => (toasts = toasts.filter((t) => t.id !== id)), 5000);
-      }
-      lastSeq = adds.reduce((top, add) => Math.max(top, add.seq), lastSeq ?? 0);
-    } catch {
-      party = null;
-    }
+      do {
+        refreshPartyAgain = false;
+        try {
+          const next = await partyTool<PartyHostState>("get_party");
+          party = next;
+          const adds = next.recentAdds ?? [];
+          if (lastSeq === null) {
+            lastSeq = adds.reduce((top, add) => Math.max(top, add.seq), 0);
+            continue;
+          }
+          for (const add of adds.filter((a) => a.seq > (lastSeq ?? 0))) {
+            const id = add.seq;
+            toasts = [...toasts, { id, text: `${add.name} added ${add.title}` }];
+            setTimeout(() => (toasts = toasts.filter((t) => t.id !== id)), 5000);
+          }
+          lastSeq = adds.reduce((top, add) => Math.max(top, add.seq), lastSeq ?? 0);
+        } catch {
+          party = null;
+        }
+      } while (refreshPartyAgain && document.visibilityState !== "hidden");
+    } finally { refreshingParty = false; }
   }
   $effect(() => {
     if (mode !== "party") {
@@ -56,9 +85,21 @@
       lastSeq = null;
       return;
     }
-    void refreshParty();
-    const timer = setInterval(() => void refreshParty(), Math.min(intervalMs, 4000));
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const stop = () => { if (timer) clearInterval(timer); timer = null; };
+    const start = () => {
+      stop();
+      if (document.visibilityState === "hidden") return;
+      void refreshParty();
+      timer = setInterval(() => void refreshParty(), Math.min(intervalMs, 4000));
+    };
+    const visibility = () => {
+      if (document.visibilityState === "hidden") stop();
+      else start();
+    };
+    document.addEventListener("visibilitychange", visibility);
+    start();
+    return () => { stop(); document.removeEventListener("visibilitychange", visibility); };
   });
 
   /** Sit just right of the cover art, in the bar's own space: the art stays at the far left, nothing grows taller,
