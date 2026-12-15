@@ -350,6 +350,29 @@ test('Bandcamp public single-track pages support page-context add only for their
  assert.throws(()=>extractTrackSelection(doc('<h1>Set</h1>'),'https://artist.bandcamp.com/track/not-in-metadata'),/explicit album tracklist|exact public track/);
 });
 
+test('Bandcamp mobile pages join numeric track IDs with an explicit artist for the current page',()=>{
+ const base='https://dannygatton.bandcamp.com';
+ const trackUrl=`${base}/track/sunnymoon-for-two`,albumUrl=`${base}/album/danny-gatton-in-concert-9-9-94`;
+ const albumName='Danny Gatton In Concert 9/9/94';
+ const track={id:567564088,title:'Sunnymoon For Two',title_link:'/track/sunnymoon-for-two',track_num:1};
+ const artist={'@type':'MusicGroup',name:'Danny Gatton'};
+ const page=(url,type)=>{
+   const linked={'@type':type,'@id':`${base}/track/other`,byArtist:{name:'Different artist'}};
+   const exact={'@type':type,'@id':url,name:type==='MusicAlbum'?albumName:track.title,byArtist:artist,inAlbum:{name:albumName}};
+   const data={current:{title:exact.name},trackinfo:[track]};
+   return doc(`<script type="application/ld+json">${JSON.stringify(linked)}</script><script type="application/ld+json">${JSON.stringify(exact)}</script><script data-tralbum>${JSON.stringify(data)}</script>`,url);
+ };
+ for(const [url,type] of [[trackUrl,'MusicRecording'],[albumUrl,'MusicAlbum']]){
+   const result=extract(page(url,type),url);
+   assert.equal(result.entries.length,1);
+   const {providerId,artist:credit,album,sourceUrl}=result.entries[0];
+   assert.deepEqual({providerId,credit,album,sourceUrl},{providerId:'567564088',credit:'Danny Gatton',album:albumName,sourceUrl:trackUrl});
+ }
+ const unrelated={'@type':'MusicRecording','@id':`${base}/track/other`,byArtist:artist};
+ const uncited=doc(`<script type="application/ld+json">${JSON.stringify(unrelated)}</script><script data-tralbum>${JSON.stringify({trackinfo:[track]})}</script>`,trackUrl);
+ assert.throws(()=>extract(uncited,trackUrl),/album artist metadata was unavailable/);
+});
+
 test('Bandcamp Discover captures only rendered artist album URLs, not track/card text',()=>{
  const page=doc(`<main><div class="result"><a href="https://daupe.bandcamp.com/album/beemer-on-broadway?from=discover_page">Beemer on Broadway</a><a href="/track/fake-song">Song card</a></div><a href="https://bandcamp.com/album/not-an-artist-album">Bad root</a><a href="https://evil.invalid/album/no">Bad host</a></main>`, 'https://bandcamp.com/discover/hip-hop-rap');
  const result=extract(page,'https://bandcamp.com/discover/hip-hop-rap');

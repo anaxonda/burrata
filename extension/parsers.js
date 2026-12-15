@@ -302,19 +302,29 @@ function bandcampData(doc){
 function bandcampAlbum(doc,url){
   const data=bandcampData(doc);
   if(!data||!Array.isArray(data.trackinfo)||!data.trackinfo.length)throw new Error('Bandcamp did not expose an explicit album tracklist. Open the album page and retry.');
-  const title=String(data.album_title||data.current?.title||safeTitle(doc)),artist=String(data.artist||'').trim();
+  const page=pageLink(url,url),isTrack=new URL(url).pathname.startsWith('/track/');
+  const artistName=value=>typeof value==='string'?value.trim():'';
+  // Mobile TralbumData exposes the tracks but leaves their artist in the page's JSON-LD.
+  const pageMetadata=!artistName(data.artist)||(isTrack&&!data.album_title)
+    ?parseJsonScripts(doc,'script[type="application/ld+json"]').find(item=>
+      item?.['@type']===(isTrack?'MusicRecording':'MusicAlbum')&&page&&pageLink(item['@id'],url)===page)
+    :null;
+  const artist=artistName(data.artist)||artistName(pageMetadata?.byArtist?.name);
   if(!artist)throw new Error('Bandcamp album artist metadata was unavailable.');
+  const title=String(data.album_title||(isTrack?pageMetadata?.inAlbum?.name:pageMetadata?.name)||data.current?.title||safeTitle(doc));
+  const metadata={...bandcampMetadata(data,doc,url),albumArtist:artist.slice(0,2000)};
+  const artworkUrl=bandcampArtwork(data,doc,url);
   const rows=[...doc.querySelectorAll('#track_table .track_row_view,.track_row_view,[data-testid="track-row"]')];
   const entries=[];
   data.trackinfo.slice(0,1000).forEach((track,index)=>{
-    const name=String(track?.title||'').trim(),id=String(track?.track_id??'');
+    const name=String(track?.title||'').trim(),id=String(track?.track_id??track?.id??'');
     if(!name||!/^\d{1,20}$/.test(id))return;
     const row=rows.find(item=>item.getAttribute('data-track-id')===id||[...item.querySelectorAll('[data-track-id]')].some(node=>node.getAttribute('data-track-id')===id))||rows[index];
     const anchor=row&&[...row.querySelectorAll('a[href*="/track/"]')].find(a=>a.textContent.trim()===name||!a.textContent.trim());
     const position=rankNumber(track.track_num)||index+1;
     const duration=num(track.duration);
     const trackUrl=link(track.title_link,url)||link(anchor?.getAttribute('href'),url)||url;
-    entries.push(entry(id,trackUrl,artist,name,position,{rank:null,durationSeconds:duration,album:title,releaseDate:data.album_release_date||data.release_date||null,artworkUrl:bandcampArtwork(data,doc,url),metadata:{...bandcampMetadata(data,doc,url),trackNumber:position,lyrics:typeof track.lyrics==='string'?track.lyrics.slice(0,12000):null}}));
+    entries.push(entry(id,trackUrl,artist,name,position,{rank:null,durationSeconds:duration,album:title,releaseDate:data.album_release_date||data.release_date||null,artworkUrl,metadata:{...metadata,trackNumber:position,lyrics:typeof track.lyrics==='string'?track.lyrics.slice(0,12000):null}}));
   });
   if(!entries.length)throw new Error('Bandcamp album metadata did not contain importable songs.');
   return {schemaVersion:1,provider:'bandcamp',kind:'album',title,sourceUrl:url,capturedAt:new Date().toISOString(),complete:false,expectedTotal:data.trackinfo.length,warnings:entries.length===data.trackinfo.length?[]:['Some album tracks lacked a stable provider ID or title and were omitted.'],entries};
