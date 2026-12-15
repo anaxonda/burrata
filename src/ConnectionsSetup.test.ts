@@ -29,6 +29,17 @@ function render() {
 }
 
 describe("ConnectionsSetup AcoustID status", () => {
+  it("waits for connection status before showing whether a key is available", async () => {
+    let resolveStatus!: (value: typeof status & { acoustidBuiltinKeyAvailable: boolean }) => void;
+    callMock.mockReturnValue(new Promise(resolve => { resolveStatus = resolve; }));
+    const target = render(); await settle();
+    const summary = target.querySelector("#acoustid-connection summary");
+    expect(summary?.textContent?.trim()).toBe("AcoustID");
+    resolveStatus({ ...status, acoustidBuiltinKeyAvailable: true });
+    await settle();
+    expect(summary?.textContent).toContain("Built-in application key");
+  });
+
   it("labels a project-supplied application key without claiming a user key was saved", async () => {
     callMock.mockImplementation(async (command: string) => command === "get_connections"
       ? { ...status, acoustidBuiltinKeyAvailable: true, acoustidCredential: { present: false, sessionOnly: false } }
