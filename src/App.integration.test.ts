@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // @ts-expect-error Use Svelte's browser runtime because Vitest otherwise picks its server export.
 import { mount, tick, unmount as svelteUnmount } from "../node_modules/svelte/src/index-client.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { BrowserImportResult, Candidate, Chart, Collection, DownloadJob, LocalAsset, NativePlaybackSnapshot, PlaylistMirrorOptions, PlaylistMirrorOptionsView, Preview, Settings, Track } from "./lib/types";
 import type { ArtistReleaseRef } from "./lib/artist-types";
 import type { TrackSortAvailability } from "./lib/track-sort-availability";
@@ -13986,7 +13986,10 @@ describe("narrow phone navigation", () => {
     expect(footer.querySelector(".device-chip")).not.toBeNull();
     expect(document.querySelector(".phone-player-tabs")).not.toBeNull();
   });
-  it("leaves phone Now Playing for a Track info playlist without restarting playback", async ({ onTestFinished }) => {
+  it.each([
+    { kind: "personal", playlist: "Saved Collection", destination: "collections" },
+    { kind: "captured", playlist: latestImport.title, destination: "charts" },
+  ])("leaves phone Now Playing for a $kind Track info playlist without restarting playback", async ({ kind, playlist, destination }) => {
     const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     const scroll = vi.fn();
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
@@ -13994,11 +13997,12 @@ describe("narrow phone navigation", () => {
       if (desc) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", desc);
       else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     });
-    delayedBrowserImports = Promise.resolve([]); // Exercise a personal playlist, not the chart fixture sharing its ID.
+    delayedBrowserImports = Promise.resolve(kind === "captured" ? [latestImport] : []);
+    savedChartTracks = [secondTrack, collectionTrack];
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation((command, args) => command === "get_track_library_summary"
       ? Promise.resolve({ trackId: collectionTrack.id, inLibrary: true, downloaded: false, playCount: 0, playedAt: [],
-          playlists: [{ id: "collection-full", name: "Saved Collection" }] })
+          playlists: [{ id: "collection-full", name: playlist }] })
       : original(command, args));
     nativePlaybackSnapshot = makeNativeSnapshot({ revision: 50, generation: 9, status: "playing", paused: false,
       trackId: collectionTrack.id, track: collectionTrack, queue: [collectionTrack], currentIndex: 0 });
@@ -14008,12 +14012,14 @@ describe("narrow phone navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>("#np-info")!.click();
     await settle();
-    expect(document.querySelector(".phone-np .playlist-membership-link")?.textContent).toBe("Saved Collection");
+    expect(document.querySelector(".phone-np .playlist-membership-link")?.textContent).toBe(playlist);
     mocks.call.mockClear();
     document.querySelector<HTMLButtonElement>(".playlist-membership-link")!.click();
     await settle();
     expect(document.querySelector(".phone-np, .playing-info")).toBeNull();
-    expect(document.querySelector("main[data-view='collections']")?.textContent).toContain("Saved Collection");
+    const landing = document.querySelector(`main[data-view='${destination}']`);
+    expect(landing?.textContent).toContain(playlist);
+    expect(landing?.querySelector(".shared-track-list li.selected")?.textContent).toContain(collectionTrack.title);
     expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
     expect(mocks.call.mock.calls.map(([command]) => command)).not.toContain("playback_command");
     expect(mocks.call.mock.calls.map(([command]) => command)).not.toContain("play_tracks");

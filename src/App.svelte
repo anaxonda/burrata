@@ -4121,9 +4121,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (showFullNowPlaying) closePhonePlayer();
     else openPlayerPanel(null);
     await phoneOpen("library", () => openPlaylist(playlistId));
-    if (view !== "collections" || collectionId !== playlistId) return;
     const membershipNavigationRequest = navigationRequest;
-    const stillViewingMembership = () => view === "collections" && collectionId === playlistId && navigationRequest === membershipNavigationRequest;
+    const stillViewingMembership = () => navigationRequest === membershipNavigationRequest &&
+      collectionId === playlistId && (view === "collections" ||
+        (view === "charts" && activeBrowserImport?.collectionId === playlistId));
+    if (!stillViewingMembership()) return;
     const existing = sorted.findIndex(track => track.id === trackId);
     if (existing >= 0) {
       const track = sorted[existing]!;
@@ -4131,6 +4133,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       focusedPlaylistRowKey = `${track.id}:${existing}`;
       await tick();
       scrollToTrack(track.id);
+      return;
+    }
+    if (view === "charts") {
+      setNotice("The playlist is open, but that track is no longer in its current contents.");
       return;
     }
     const matches = await call<Track[]>("get_tracks", { ids: [trackId] });
