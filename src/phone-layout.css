@@ -921,10 +921,15 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .waveform-seek-frame .bookmark-marker::after,
 .app-shell.phone .seek-control .bookmark-marker::after { content: ""; position: absolute; inset: -14px -17px; }
 
-/* The sharing indicator must not take a grid row of the mini bar (it pushed the title and artwork up under the progress line).
-   Hidden while sharing is off; while sharing or in a party it sits in the bar's top-right corner. */
-.app-shell.phone > footer.player > .share-indicator-button { position: absolute; z-index: 3; top: 5px; right: 6px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0 6px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
-.app-shell.phone > footer.player > .share-indicator-button[data-state="off"] { display: none; }
+/* Share the existing title row with the artwork and playback controls. Only the title gives up width. */
+.app-shell.phone:not(.phone-np) > footer.player > .now-playing:has(> .share-indicator-button:not([data-state="off"])) {
+  grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px;
+}
+.app-shell.phone > footer.player > .now-playing > .share-indicator-button {
+  grid-column: 2; grid-row: 1; flex: none; min-width: 44px; min-height: 44px;
+  justify-content: center; padding: 0 6px;
+}
+.app-shell.phone > footer.player > .now-playing > .share-indicator-button[data-state="off"] { display: none; }
 
 /* Landscape: the More menu opens upward from the bottom-right corner and may use nearly the whole height
    (the portrait rule subtracts the tall artwork stage, which left a 40px sliver with nothing readable in it). */
