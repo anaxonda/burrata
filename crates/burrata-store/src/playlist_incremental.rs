@@ -20,6 +20,8 @@ pub struct Revisions {
 
 // These queries only discover which mirrors may need refreshing. The shared
 // recording matcher still decides whether a file can actually be reused.
+// Filter within each duration lookup so we can stream results directly to
+// the INSERT OR IGNORE that deduplicates the dependency pairs.
 fn potential_local_match_listings(row: &str) -> String {
     format!(
         r#"WITH asset AS MATERIALIZED (
@@ -27,17 +29,23 @@ fn potential_local_match_listings(row: &str) -> String {
             local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),json_extract({row}.payload,'$.track.title'))) title,
             CAST(json_extract({row}.payload,'$.durationSeconds') AS REAL) duration
         FROM recordings r WHERE r.id={row}.recording_id AND json_valid({row}.payload)
-    ), candidates AS MATERIALIZED (
-        SELECT l.id FROM asset a JOIN catalog_listings l
-        ON CAST(json_extract(l.metadata,'$.durationSeconds') AS REAL) BETWEEN MIN(a.duration*0.9,a.duration-10) AND MAX(a.duration*1.1,a.duration+10)
-        WHERE json_valid(l.metadata)
-        UNION
-        SELECT l.id FROM asset a JOIN recordings r
-        ON CAST(json_extract(r.manual_metadata,'$.durationSeconds') AS REAL) BETWEEN MIN(a.duration*0.9,a.duration-10) AND MAX(a.duration*1.1,a.duration+10)
-        JOIN catalog_listings l ON l.recording_id=r.id WHERE json_valid(r.manual_metadata)
-    ) SELECT l.id FROM candidates c JOIN catalog_listings l ON l.id=c.id
-        JOIN recordings r ON r.id=l.recording_id JOIN asset a
-        WHERE artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),json_extract(l.metadata,'$.artist')))=a.artist
+    )
+    SELECT l.id FROM asset a
+    CROSS JOIN catalog_listings l
+    JOIN recordings r ON r.id=l.recording_id
+    WHERE json_valid(l.metadata)
+        AND CAST(json_extract(l.metadata,'$.durationSeconds') AS REAL)
+            BETWEEN MIN(a.duration*0.9,a.duration-10) AND MAX(a.duration*1.1,a.duration+10)
+        AND artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),json_extract(l.metadata,'$.artist')))=a.artist
+        AND local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),json_extract(l.metadata,'$.title')))=a.title
+    UNION ALL
+    SELECT l.id FROM asset a
+    CROSS JOIN recordings r
+    JOIN catalog_listings l ON l.recording_id=r.id
+    WHERE json_valid(r.manual_metadata)
+        AND CAST(json_extract(r.manual_metadata,'$.durationSeconds') AS REAL)
+            BETWEEN MIN(a.duration*0.9,a.duration-10) AND MAX(a.duration*1.1,a.duration+10)
+        AND artist_match_key(COALESCE(json_extract(r.manual_metadata,'$.artist'),json_extract(l.metadata,'$.artist')))=a.artist
         AND local_recording_title_key(COALESCE(json_extract(r.manual_metadata,'$.title'),json_extract(l.metadata,'$.title')))=a.title"#
     )
 }
