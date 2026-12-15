@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import css from "./ShareIndicator.svelte?raw";
 import app from "./App.svelte?raw";
+const phoneLayout = readFileSync("src/phone-layout.css", "utf8");
 
 describe("sharing indicator in the desktop playback bar", () => {
   it("is taken out of the footer grid so no grid placement can hide it, at the far left, in every state", () => {
@@ -19,6 +20,12 @@ describe("sharing indicator in the desktop playback bar", () => {
     const indicator = readFileSync(process.cwd() + "/src/ShareIndicator.svelte", "utf8");
     expect(indicator).toContain('footer.querySelector<HTMLElement>(".player-scrubber")');
     expect(indicator).not.toContain('".device-chip, .player-transport"');
+  });
+
+  it("keeps compact sharing and sidebar controls large enough to tap", () => {
+    expect(phoneLayout).toMatch(/footer\.player > \.share-indicator-button \{[^}]*min-width: 44px; min-height: 44px/);
+    expect(phoneLayout).toContain(".sidebar-filter-dropdown > summary { min-height: 48px; }");
+    expect(phoneLayout).toContain(".collapse-sidebar { min-width: 48px; min-height: 48px; }");
   });
 
   it("the footer carries the classes that reserve its space", () => {

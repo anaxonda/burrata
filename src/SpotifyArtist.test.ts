@@ -307,6 +307,14 @@ describe("SpotifyArtist pagination", () => {
     });
     const target = render(call, undefined, id, { onAddSelectedToPlaylist }); await settle();
     await vi.waitFor(() => expect(target.querySelector('.top-tracks [aria-label="Select tracks"]')).not.toBeNull());
+    const scroller = target.querySelector(".spotify-artist")!;
+    const banner = scroller.querySelector(".artist-banner")!;
+    for (const label of ["Top tracks controls", "Discography filters"]) {
+      const controls = scroller.querySelector(`[aria-label="${label}"].sticky-toolbar`)!;
+      expect(controls).not.toBeNull();
+      expect(controls.closest(".spotify-artist")).toBe(scroller);
+      expect(banner.compareDocumentPosition(controls) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
     target.querySelector<HTMLButtonElement>('.top-tracks [aria-label="Select tracks"]')!.click();await settle();
     await vi.waitFor(() => expect(target.querySelectorAll('[aria-label="Select Same song for playlist"]')).toHaveLength(2));
     const checks = [...target.querySelectorAll<HTMLInputElement>('[aria-label="Select Same song for playlist"]')];

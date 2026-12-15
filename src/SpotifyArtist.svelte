@@ -658,7 +658,7 @@
           <select aria-label="Top tracks sort direction" bind:value={topTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
           <TrackDurationFilter expanded showClear={false} bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum top track duration" maxLabel="Maximum top track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
         {/snippet}
-        <div class="track-controls" aria-label="Top tracks controls">
+        <div class="track-controls sticky-toolbar" aria-label="Top tracks controls">
           <ListHeader bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" options={topTrackOptions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(topTrackMinDuration) !== null || parseDurationBound(topTrackMaxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; topTrackMinDuration = ""; topTrackMaxDuration = ""; cancelRestore(); }} />
@@ -680,7 +680,7 @@
       <label>Direction<select aria-label="Release sort direction" bind:value={releaseSortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
       <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
     {/snippet}
-    <div class="release-controls" aria-label="Discography filters">
+    <div class="release-controls sticky-toolbar" aria-label="Discography filters">
       <ListHeader bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" options={releaseOptions} />
       <span>{albums.length} loaded releases</span>
     </div>

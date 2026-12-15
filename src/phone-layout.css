@@ -97,7 +97,9 @@
 .app-shell.phone .library-sidebar.sheet-more .playlist-section { display: none; }
 .app-shell.phone .library-sidebar .playlist-card,
 .app-shell.phone .library-sidebar .source-heading,
-.app-shell.phone .library-sidebar .browse-source { min-height: 48px; }
+.app-shell.phone .library-sidebar .browse-source,
+.app-shell.phone .library-sidebar .sidebar-filter-dropdown > summary { min-height: 48px; }
+.app-shell.phone .library-sidebar .collapse-sidebar { min-width: 48px; min-height: 48px; }
 
 /* ---- Page header and chips ---------------------------------------------------------- */
 .app-shell.phone > main > header { padding: env(safe-area-inset-top, 0px) 8px 0; min-height: 44px; }
@@ -921,7 +923,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* The sharing indicator must not take a grid row of the mini bar (it pushed the title and artwork up under the progress line).
    Hidden while sharing is off; while sharing or in a party it sits in the bar's top-right corner. */
-.app-shell.phone > footer.player > .share-indicator-button { position: absolute; z-index: 3; top: 5px; right: 6px; min-height: 22px; padding: 0 6px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
+.app-shell.phone > footer.player > .share-indicator-button { position: absolute; z-index: 3; top: 5px; right: 6px; min-width: 44px; min-height: 44px; justify-content: center; padding: 0 6px; background: color-mix(in srgb, var(--surface) 85%, transparent); }
 .app-shell.phone > footer.player > .share-indicator-button[data-state="off"] { display: none; }
 
 /* Landscape: the More menu opens upward from the bottom-right corner and may use nearly the whole height
