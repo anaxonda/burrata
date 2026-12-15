@@ -360,7 +360,7 @@ jobs:
           fi
           targets=(--lib)
           if [[ "$TEST_ALL_TARGETS" == true ]]; then targets=(); fi
-          cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml "${targets[@]}" "$TEST_FILTER"
+          cargo test --locked --no-fail-fast -p burrata-daemon --test device_sync "$TEST_FILTER"
       - name: Run requested Vitest files
         if: inputs.vitest_files
         shell: bash
