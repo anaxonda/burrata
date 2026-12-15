@@ -49,12 +49,12 @@
       <span>Party</span>
       {#if party?.active}
         <span class="party-actions">
-          <button type="button" data-testid="party-qr" onclick={() => (qr = true)}>Party QR &amp; link</button>
-          <button type="button" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show party screen (QR + now playing for a TV)</button>
-          <button type="button" class="party-end" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
+          <button type="button" class="secondary" data-testid="party-qr" onclick={() => (qr = true)}>Party QR &amp; link</button>
+          <button type="button" class="secondary" data-testid="party-kiosk" onclick={() => window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))}>Show party screen</button>
+          <button type="button" class="party-end danger" data-testid="party-end" disabled={busy} onclick={() => void end()}>End party</button>
         </span>
       {:else}
-        <button type="button" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start a party</button>
+        <button type="button" class="primary" data-testid="party-start" disabled={busy} onclick={() => void start()}>Start a party</button>
       {/if}
     </div>
     {#if party?.settings}<div class="setting-row">
@@ -62,7 +62,7 @@
       <input id="party-host-name" type="text" maxlength="40" data-testid="party-host-name" placeholder={party?.partyName ?? "Your device's name"} value={nameDraft ?? party?.settings?.hostName ?? ""} oninput={(event) => (nameDraft = event.currentTarget.value)} onchange={() => void saveName()} />
     </div>{/if}
     {#if party?.settings}<p class="settings-group-hint">Shown on the party screen and the guest page, for example "Lena's party". Empty uses this device's name.</p>{/if}
-    <p class="settings-group-hint">Start a party to let guests add songs from their phones. The party screen is a full-screen page with the join QR and what is playing, for a TV or tablet.</p>
+    <p class="settings-group-hint">Guests queue songs. You play them.</p>
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
 {/if}

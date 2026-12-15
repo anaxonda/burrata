@@ -89,3 +89,15 @@ describe("every selection surface uses the shared SelectionBar", () => {
     expect(source("SearchPanel")).not.toContain("add-search-selected");
   });
 });
+
+// DOM layout is checked in App.integration; preserve the measured origin used by
+// large desktop and phone lists when their search row moves below the banner.
+describe("playlist search scroll origin", () => {
+  it("includes both banner and search heights in virtual row offsets", () => {
+    const app = source("App");
+    expect(app).toContain("scrollTop - (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
+    expect(app).toContain("index * rowHeight + (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
+    expect(app).toContain("if (top < table.scrollTop + stickyHeight) table.scrollTop = top - stickyHeight");
+    expect(app).toContain('bind:offsetHeight={playlistSearchHeight}');
+  });
+});

@@ -42,8 +42,8 @@
 <div class="device-access" role="group" aria-label={`What ${name} may do`} data-testid="device-access">
   <div class="device-access-head">
     <strong>What {name} may do</strong>
-    <button type="button" disabled={busy} data-testid="access-full" onclick={() => onchange({}, "full")}>Full access</button>
-    <button type="button" disabled={busy} onclick={() => onchange({}, "none")}>Nothing</button>
+    <button type="button" class="secondary" disabled={busy} data-testid="access-full" onclick={() => onchange({}, "full")}>Full access</button>
+    <button type="button" class="secondary" disabled={busy} onclick={() => onchange({}, "none")}>Nothing</button>
   </div>
   {#if access.available.library}
     <fieldset data-testid="access-library">

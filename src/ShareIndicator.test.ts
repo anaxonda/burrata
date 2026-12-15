@@ -173,7 +173,7 @@ describe("ShareIndicator party mode", () => {
     expect(document.body.querySelector("[data-testid=share-link]")!.textContent).toContain("#party=");
     expect(target.querySelector("[data-testid=party-panel]")!.textContent).toContain("Ann");
     const kiosk = target.querySelector<HTMLButtonElement>("[data-testid=party-kiosk]")!;
-    expect(kiosk.textContent).toBe("Show party screen (QR + now playing for a TV)");
+    expect(kiosk.textContent).toBe("Show party screen");
     // Opening the screen must not change the URL: a new history entry reads as Back on the phone.
     const opened = vi.fn();
     window.addEventListener("burrata:open-kiosk", opened);
@@ -495,7 +495,7 @@ describe("Share on network settings", () => {
     const outside = (selector: string) => [...target.querySelectorAll<HTMLElement>(selector)]
       .filter((node) => !node.closest("details:not([open])"));
     expect(outside("button").map((b) => b.textContent?.trim())).toEqual(expect.arrayContaining([
-      "Link a device", "Invite…", "Party QR & link", "End party",
+      "+ Add a device", "QR & link", "Party QR & link", "End party",
     ]));
     expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
     expect(target.querySelector("[data-testid=party-panel]")?.closest("details:not([open])")).not.toBeNull();
@@ -504,9 +504,7 @@ describe("Share on network settings", () => {
     for (const closed of visible.querySelectorAll("details:not([open])")) closed.remove();
     expect(visible.textContent).not.toMatch(/fingerprint|certificate|tailnet|HTTPS|port\b/i);
 
-    outside("button").find((button) => button.textContent?.trim() === "Invite…")!.click();
-    await settle();
-    target.querySelector<HTMLButtonElement>('[aria-label="Invite a guest"] button')!.click();
+    outside("button").find((button) => button.textContent?.trim() === "QR & link")!.click();
     await settle();
     const invite = target.querySelector('[aria-labelledby="guest-link-title"]')!;
     expect(invite.querySelector("details")?.open).toBe(false);

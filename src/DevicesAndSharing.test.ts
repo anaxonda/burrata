@@ -64,24 +64,21 @@ describe("Devices and Sharing", () => {
     expect(calls).toContainEqual({ command: "start_device_sync", args: { action: "useConnections", providers: ["spotify", "jellyfin"] } });
   });
 
-  it("shows device linking and guest invitations, with network controls under Advanced", async () => {
+  it("shows visibility, device linking, guest QR and party controls without opening Advanced", async () => {
     standard();
     const target = render();
     await settle();
     expect(target.querySelectorAll("h2")).toHaveLength(1);
     expect(target.querySelector("h2")!.textContent).toBe("Devices & Sharing");
-    expect(text(target.querySelector(".setting-row"))).toContain("Your devices");
+    expect(text(target)).toContain("Your devices");
     expect(target.textContent).toContain("This computer");
-    expect(text(target.querySelector("[data-testid=share-advanced]"))).toContain("Visible on: Local network · on");
+    expect(text(target)).toContain("Visible on: Local network · on");
     expect(target.querySelector<HTMLInputElement>("#network-share-toggle")!.checked).toBe(true);
-    expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("Link a device");
+    expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("+ Add a device");
     const start = target.querySelector("[data-testid=party-start]")!;
-    expect(start.closest("[hidden]")).not.toBeNull();
-    click(menuItem(target, "Invite…"));
-    await settle();
-    const chooser = target.querySelector('[aria-label="Invite a guest"]')!;
-    expect(text(chooser)).toContain("Listens on their own device.");
-    click(menuItem(chooser, "Guest"));
+    expect(start.closest("[hidden]")).toBeNull();
+    expect(target.querySelector("#network-share-toggle")!.closest("details")).toBeNull();
+    click(menuItem(target, "QR & link"));
     await settle();
     expect(target.querySelector("#guest-link-title")).not.toBeNull();
     expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
@@ -89,7 +86,7 @@ describe("Devices and Sharing", () => {
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
   });
 
-  it("Invite → Guest waits for explicit admission and Party guest waits for an explicit start", async () => {
+  it("Guest QR waits for admission and Party waits for an explicit start", async () => {
     let admission: { expiresAt: number | null; code: string | null } | null = null;
     let partyActive = false;
     const grantCommands = () => calls.filter(({ command }) => command === "set_guest_access" || command === "party_start" || command === "give_guest_lasting_access");
@@ -107,10 +104,7 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(grantCommands()).toEqual([]);
 
-    click(menuItem(target, "Invite…"));
-    await settle();
-    expect(grantCommands()).toEqual([]);
-    click(menuItem(target.querySelector('[aria-label="Invite a guest"]')!, "Guest"));
+    click(menuItem(target, "QR & link"));
     await settle();
     const opened = target.querySelector('[role="dialog"]')!;
     expect(opened.querySelector("a")).toBeNull();
@@ -130,14 +124,6 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(target.querySelector('[role="dialog"]')).toBeNull();
 
-    const invite = menuItem(target, "Invite…");
-    click(invite);
-    await settle();
-    expect(invite.getAttribute("aria-expanded")).toBe("true");
-    click(menuItem(target.querySelector('[aria-label="Invite a guest"]')!, "Party guest"));
-    await settle();
-    expect(invite.getAttribute("aria-expanded")).toBe("false");
-    expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
     const start = target.querySelector("[data-testid=party-start]")!;
     expect(start.closest("[hidden]")).toBeNull();
     expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
@@ -325,10 +311,6 @@ describe("Devices and Sharing", () => {
       party_start: () => ({ active: true, settings: {}, guests: [], link: { code: "c", display: "d", url: "https://x", link: "https://x/#party=1", expiresAt: 9999999999, qrSvg: "<svg></svg>" } }),
     };
     const target = render();
-    await settle();
-    click(menuItem(target, "Invite…"));
-    await settle();
-    click(menuItem(target, "Party guest"));
     await settle();
     const start = target.querySelector("[data-testid=party-start]")!;
     expect(start.closest("[hidden]")).toBeNull();

@@ -58,7 +58,6 @@
     drawerRequested = $bindable(false),
     /** Which phone sheet the drawer shows: the More groups, or only the playlists. */
     sheetMode = "more",
-    sharing = "off", onSharing,
     onSettingsCategory,
   }: {
     inert?: boolean;
@@ -100,8 +99,6 @@
     onWidthChange?: (width: number) => void;
     drawerRequested?: boolean;
     sheetMode?: "more" | "playlists";
-    sharing?: "off" | "sharing" | "party";
-    onSharing?: () => void;
     onSettingsCategory?: (category: "connections" | "advanced") => void;
   } = $props();
   let playlistArtwork = $state<Record<string, string[]>>({});
@@ -405,9 +402,6 @@
 
 <svelte:window onkeydown={sidebarKeyboard} />
 
-{#snippet moreRow(cls: string, glyph: string, label: string, action: () => void, active: boolean, badgeLabel = "", count = 0)}
-  <button type="button" class={`phone-more-row ${cls}`} class:active onclick={() => { action(); closeDrawer(); }}><span aria-hidden="true">{glyph}</span><span>{label}</span>{#if badgeLabel}<span class="settings-badge" aria-label={badgeLabel}></span>{/if}{#if count > 0}<span class="jobs-count" aria-label={`${count} active download jobs`}>{count}</span>{/if}</button>
-{/snippet}
 <aside bind:this={sidebar} {inert} class:drawer-open={drawerOpen} class:resizing class:compact class:sheet-playlists={sheetMode === "playlists"} class:sheet-more={sheetMode === "more"} class="library-sidebar" style={`--sidebar-width:${Math.max(minWidth, Math.min(maxWidth, width))}px`} aria-label="Library navigation">
   <div class="library-topbar">
     <div class="library-brand" aria-label="Burrata">
@@ -446,9 +440,6 @@
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
     <div class="drawer-heading"><strong>Playlists</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
-    {#if onSharing}
-      {@render moreRow("guest-link-action", "↗", "Guest QR & link", onSharing, false)}
-    {/if}
     <div class="sidebar-tools sticky-toolbar">
       <details use:dismissDetails class="sidebar-filter-dropdown">
         <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>
@@ -713,7 +704,6 @@
   .rail-toggle { display:grid;place-items:center;flex:none;width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--text); }
   .library-brand > span { overflow:hidden;text-overflow:ellipsis; }
   .drawer-heading { display:none; }
-  .guest-link-action { display: flex; align-items: center; gap: 0.5rem; width: 100%; }
   .phone-more-groups { display:none; }
   .library-sidebar.compact { width:64px;grid-row:1;grid-column:1;min-width:0;min-height:0;padding:12px 6px;overflow:visible;position:relative;z-index:10; }
   .compact .sidebar-resize { display:none; }

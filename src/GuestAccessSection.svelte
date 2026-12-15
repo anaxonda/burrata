@@ -43,6 +43,7 @@
         admission: { expiresAt: number | null; code: string | null } | null;
       }>("get_guest_access", {});
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
+      if (!defaultsChanged) defaultsDraft = policy ? { ...minimal(), ...policy } : minimal();
       guests = reply.guests ?? [];
       link = reply.link ?? null;
       qrSvg = reply.qrSvg ?? null;
@@ -60,6 +61,8 @@
   });
 
   let draft = $state(minimal());
+  let defaultsDraft = $state(minimal());
+  let defaultsChanged = $state(false);
   $effect(() => {
     if (!showLink) {
       draft = minimal();
@@ -75,8 +78,8 @@
     } catch { error = "Copy the guest link from the address shown."; }
   }
 
-  async function save(guestId: string | null, permissions: Perms, changeAdmission?: "start" | "stop"): Promise<void> {
-    if (saving) return;
+  async function save(guestId: string | null, permissions: Perms, changeAdmission?: "start" | "stop"): Promise<boolean> {
+    if (saving) return false;
     saving = true;
     error = "";
     try {
@@ -84,7 +87,8 @@
         permissions, ...(changeAdmission ? { admission: changeAdmission } : {}),
       });
       await refresh();
-    } catch { error = "Could not save guest access."; }
+      return true;
+    } catch { error = "Could not save guest access."; return false; }
     finally { saving = false; }
   }
   async function act(tool: string, args: Record<string, unknown>, message: string): Promise<void> {
@@ -95,9 +99,10 @@
   const toggle = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 </script>
 
-{#snippet editor(p: Perms, guestId: string | null)}
+{#snippet editor(p: Perms, guestId: string | null, onChange?: (next: Perms) => void)}
   {@const put = (patch: Partial<Perms>) => {
     if (guestId) void save(guestId, change(p, patch));
+    else if (onChange) onChange(change(p, patch));
     else draft = change(draft, patch);
   }}
   {#snippet reach(label: string, key: "library" | "editPlaylists", options: string)}
@@ -121,7 +126,7 @@
   {@render flag("Search online", "searchOnline")}
   {#if guestId && p.playback !== "none"}
     <h4>Playback</h4>
-    <button type="button" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
+    <button type="button" class="danger" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
   {/if}
   <h4>Playlists</h4>
   {@render flag("Own playlists in their browser", "browserPlaylists")}
@@ -148,9 +153,33 @@
 {/snippet}
 {#if running && loaded}
   <div class="guest-access" data-testid="guest-access">
+    <div class="setting-row">
+      <span>{admission ? "Guest access on" : "Guest access off"}</span>
+      {#if admission && !showLink}
+        <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
+      {/if}
+    </div>
     <details class="guest-defaults" data-testid="guest-defaults">
-      <summary>Guest link address</summary>
-      <p class="settings-group-hint">Reserve this computer's address in your router to keep the guest link and browser playlists at the same address.</p>
+      <summary>Guest permissions · {defaultsDraft.duration === "oneHour" ? "1 hour" : defaultsDraft.duration === "untilStopped" ? "Until stopped" : "Today"} · {defaultsDraft.requireCode ? "Code required" : "No code"}</summary>
+      <p class="settings-group-hint">{admission ? "Stop guest sharing to change defaults." : "Applies to new guests."}</p>
+      <fieldset disabled={saving || busy || Boolean(admission)}>
+        <label class="setting-row"><span>Link duration</span>
+          <select value={defaultsDraft.duration} onchange={(e) => {
+            defaultsDraft = change(defaultsDraft, { duration: e.currentTarget.value as Perms["duration"] });
+            defaultsChanged = true;
+          }}>
+            <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
+          </select>
+        </label>
+        <label class="setting-row"><span>Require a code</span><input type="checkbox" checked={defaultsDraft.requireCode} onchange={(e) => {
+          defaultsDraft = change(defaultsDraft, { requireCode: e.currentTarget.checked });
+          defaultsChanged = true;
+        }} /></label>
+        {@render editor(defaultsDraft, null, (next) => { defaultsDraft = next; defaultsChanged = true; })}
+      </fieldset>
+      <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || Boolean(admission) || !defaultsChanged} onclick={async () => {
+        if (await save(null, defaultsDraft)) defaultsChanged = false;
+      }}>Save permissions</button>
     </details>
     {#if guests.length}
       <h4>Connected guests</h4>
@@ -160,13 +189,13 @@
             <div class="setting-row">
               <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}</span>
               <span class="guest-actions">
-                <button type="button" data-testid="guest-edit" onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
-                <button type="button" data-testid="guest-keep" disabled={busy} onclick={() => {
+                <button type="button" class="secondary" data-testid="guest-edit" onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
+                <button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={() => {
                   if (window.confirm(`Give ${guest.name} lasting access as one of your devices?`)) {
                     void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");
                   }
                 }}>Give lasting access</button>
-                <button type="button" data-testid="guest-remove" disabled={busy} onclick={() => void act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest.")}>Remove</button>
+                <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={() => void act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest.")}>Remove</button>
               </span>
             </div>
             {#if open === guest.id}{@render editor({ ...minimal(), ...guest.permissions }, guest.id)}{/if}
@@ -179,11 +208,11 @@
 {/if}
 {#if showLink}
   <div class="guest-link" role="dialog" aria-modal="true" aria-labelledby="guest-link-title" use:dismissWhile={{ open: true, onDismiss: () => (showLink = false) }}>
-    <button class="guest-link-close" type="button" aria-label="Close" onclick={() => (showLink = false)}>✕</button>
+    <button class="guest-link-close icon-button" type="button" aria-label="Close" onclick={() => (showLink = false)}>✕</button>
     <h2 id="guest-link-title">Guest QR &amp; link</h2>
     {#if !running && ensureSharing}
       <p>Turn on network visibility to share your guest link.</p>
-      <button type="button" disabled={busy} onclick={() => {
+      <button type="button" class="primary" disabled={busy} onclick={() => {
         showLink = false;
         void ensureSharing().then((started) => { if (started) showLink = true; });
       }}>Turn on network visibility</button>
@@ -192,13 +221,14 @@
     {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
     {#if link}
       <a href={link} target="_blank" rel="noreferrer">{link}</a>
-      <button type="button" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
+      <button type="button" class="secondary" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
     {:else}<p>Waiting for a browser address.</p>{/if}
       <p>{admission.expiresAt ? `Guests can join until ${new Date(admission.expiresAt * 1000).toLocaleString()}.` : "Guests can join until you stop sharing."}</p>
       {#if admission.code}<p>Guest code <strong>{admission.code}</strong></p>{/if}
-      <button type="button" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
+      <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
     {:else}
       <fieldset disabled={busy || saving}>
+        {#if policy}<button type="button" class="secondary" onclick={() => { draft = { ...minimal(), ...policy, playback: "none" }; }}>Use saved permissions</button>{/if}
         <label class="setting-row"><span>Access</span>
           <select bind:value={draft.duration}>
             <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
@@ -207,7 +237,7 @@
         <label class="setting-row"><span>Require a code</span><input type="checkbox" bind:checked={draft.requireCode} /></label>
         <details><summary>Permissions</summary>{@render editor(draft, null)}</details>
       </fieldset>
-      <button type="button" data-testid="guest-start" disabled={busy || saving || !loaded || !link} onclick={() => void save(null, draft, "start")}>Create link</button>
+      <button type="button" class="primary" data-testid="guest-start" disabled={busy || saving || !loaded || !link} onclick={() => void save(null, draft, "start")}>Create link</button>
     {/if}
     {/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}

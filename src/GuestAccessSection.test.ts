@@ -7,11 +7,12 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 
 const calls: { command: string; args?: Record<string, unknown> }[] = [];
 let policy: unknown = null;
+let guestPermissions: unknown = null;
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
-    if (command === "get_guest_access") return { policy, link: "https://burrata.example/#guest", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: policy }] };
+    if (command === "get_guest_access") return { policy, link: "https://burrata.example/#guest", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions ?? policy }] };
     if (command === "list_collections") return [{ id: "p1", name: "Road" }];
     return {};
   },
@@ -19,7 +20,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; policy = null; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; policy = null; guestPermissions = null; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -72,7 +73,37 @@ describe("GuestAccessSection", () => {
     ]);
   });
 
-  it("lists guests with lasting access and remove, and hints at a reserved address", async () => {
+  it("saves guest defaults from settings without changing existing guest overrides", async () => {
+    policy = { duration: "oneHour", requireCode: true, searchOnline: true };
+    guestPermissions = { duration: "today", requireCode: false, searchOnline: false, playback: "none" };
+    await render({ running: true });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const defaults = byId("guest-defaults") as HTMLDetailsElement;
+    expect(defaults.querySelector("summary")?.textContent).toContain("1 hour");
+    expect(defaults.querySelector("summary")?.textContent).toContain("Code required");
+    defaults.open = true;
+    const duration = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Link duration"))!.querySelector("select")!;
+    duration.value = "untilStopped";
+    duration.dispatchEvent(new Event("change", { bubbles: true }));
+    const code = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Require a code"))!.querySelector("input")!;
+    code.click();
+    const search = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Search online"))!.querySelector("input")!;
+    search.click();
+    await settle();
+    expect(calls.filter((c) => c.command === "set_guest_access")).toEqual([]);
+    byId("guest-defaults-save")!.click();
+    await settle();
+    const set = calls.find((c) => c.command === "set_guest_access");
+    expect(set?.args?.guestId).toBeUndefined();
+    expect(set?.args).toMatchObject({ permissions: { duration: "untilStopped", requireCode: false, searchOnline: false } });
+    byId("guest-edit")!.click();
+    await settle();
+    const guestEditor = byId("guest-list")!;
+    const guestSearch = [...guestEditor.querySelectorAll("label")].find((label) => label.textContent?.includes("Search online"))!.querySelector("input")!;
+    expect(guestSearch.checked).toBe(false);
+  });
+
+  it("lists guests with lasting access and remove, and shows access status", async () => {
     policy = { library: { mode: "none", playlists: [] }, editPlaylists: { mode: "none", playlists: [] }, playback: "none" };
     await render({ running: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -89,6 +120,6 @@ describe("GuestAccessSection", () => {
     byId("guest-remove")!.click();
     await settle();
     expect(calls.some((c) => c.command === "revoke_paired_device" && c.args?.deviceId === "g1")).toBe(true);
-    expect(byId("guest-defaults")!.textContent).toContain("Reserve this computer's address");
+    expect(byId("guest-access")!.textContent).toContain("Guest access off");
   });
 });
