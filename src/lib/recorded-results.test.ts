@@ -8,20 +8,8 @@ const results = recorded.results as Record<string, unknown>;
 const mapped = Object.entries(COMMAND_TOOLS).filter(([, mapping]) => mapping.result);
 
 const NOT_YET_RECORDED = [
-  "prepare_search_result_sources",
   "review_autotag_candidate",
   "request_browser_import",
-  "delete_track_bookmark",
-  "resolve_portable_playback_candidate",
-  "start_slskd_search",
-  "queue_download_watch",
-  "remove_missing_downloads",
-  "start_loudness_analysis",
-  "start_local_waveform_analysis",
-  "get_local_waveform_analysis",
-  "get_subsonic_track_artwork",
-  "enqueue_download",
-  "update_track",
 ];
 
 const directoryStation = {
@@ -78,6 +66,18 @@ const expected: Record<string, unknown> = {
   render_history_playlist_export: "#EXTM3U\n#PLAYLIST:Listening History\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Listening History\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n",
   render_portable_playlist_export: "#EXTM3U\n#PLAYLIST:Fixture Playlist\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Fixture Playlist\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n",
   get_jellyfin_track_artwork: null,
+  prepare_search_result_sources: 0,
+  delete_track_bookmark: false,
+  resolve_portable_playback_candidate: null,
+  start_slskd_search: {id: "9dfb2c02-b05f-4d42-99a9-ba2994319981"},
+  queue_download_watch: expect.objectContaining({ kind: "waiting", state: "waiting" }),
+  remove_missing_downloads: 0,
+  start_loudness_analysis: "2ca3cbaa-353f-4880-b7a9-041aeb26b6a6",
+  start_local_waveform_analysis: "244920d4-663f-4f4a-bb1c-f116ddcdd47e",
+  get_local_waveform_analysis: null,
+  get_subsonic_track_artwork: null,
+  enqueue_download: expect.objectContaining({ destination: "server", state: "queued" }),
+  update_track: expect.objectContaining({ artist: "Fixture Artist", title: "Renamed Fixture", trackNumber: 1 }),
 };
 
 describe("recorded shared results through the web transport", () => {
