@@ -72,11 +72,13 @@
 .app-shell.phone > .library-sidebar .sidebar-resize { display: none; }
 .app-shell.phone .library-sidebar.library-sidebar.drawer-open .library-scroll {
   display: block; position: fixed; z-index: 56; inset: 0 0 var(--phone-tabs-height) 0; width: auto; max-height: none;
-  box-sizing: border-box; padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 16px;
+  box-sizing: border-box; padding: 0 14px 16px;
   overflow-y: auto; overscroll-behavior: contain; border: 0; box-shadow: none;
   background: var(--surface);
 }
-.app-shell.phone .library-sidebar .drawer-heading { margin-bottom: 8px; font-size: 20px; font-weight: 700; }
+.app-shell.phone .library-sidebar .drawer-heading { margin-bottom: 8px; padding-block-start: env(safe-area-inset-top, 0px); font-size: 20px; font-weight: 700; }
+.app-shell.phone .library-sidebar .sidebar-tools { margin-inline: -14px; padding: env(safe-area-inset-top, 0px) 14px 0; }
+.app-shell.phone .library-sidebar .sidebar-tools input { min-height: 48px; }
 .app-shell.phone .library-sidebar .drawer-heading button { width: 48px; height: 48px; font-size: 26px; }
 .app-shell.phone .library-sidebar .phone-more-groups { display: block; }
 .app-shell.phone .library-sidebar .phone-more-row {
@@ -97,8 +99,7 @@
 .app-shell.phone .library-sidebar.sheet-more .playlist-section { display: none; }
 .app-shell.phone .library-sidebar .playlist-card,
 .app-shell.phone .library-sidebar .source-heading,
-.app-shell.phone .library-sidebar .browse-source,
-.app-shell.phone .library-sidebar .sidebar-filter-dropdown > summary { min-height: 48px; }
+.app-shell.phone .library-sidebar .browse-source { min-height: 48px; }
 .app-shell.phone .library-sidebar .collapse-sidebar { min-width: 48px; min-height: 48px; }
 
 /* ---- Page header and chips ---------------------------------------------------------- */
@@ -466,12 +467,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .artist-banner .portrait img { width: 100%; height: 100%; object-fit: cover; }
 .app-shell.phone .artist-banner .collection-actions { gap: 4px; margin-top: 2px; }
 .app-shell.phone .artist-banner .collection-actions > :is(button, summary) { min-height: 44px; min-width: 44px; }
-/* Mobile list scrollers start at the content edge. Only visible artist tabs take space above their filters. */
+/* Mobile artist scrollers start at the content edge. */
 .app-shell.phone .artist-page { --artist-scroll-top-padding: 0px; }
-.app-shell.phone .artist-page .tabs.sticky-toolbar { margin-top: 0; padding: 0 12px 4px; -webkit-mask-image: none; mask-image: none; }
 .app-shell.phone .artist-page .artist-list-controls { padding-block-start: 0; }
-.app-shell.phone .artist-page .artist-track-controls { display: contents; }
-.app-shell.phone .artist-page .artist-track-controls > .list-header { top: var(--section-tabs-height); }
 
 /* ---- Now Playing: seek target and expanded panels -------------------------- */
 .app-shell.phone.phone-np > footer.player .player-scrubber { min-height: 48px; }
@@ -537,7 +535,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* History has one scroll owner on phones: main. The header and page scroll together; the filters stick and the virtualized list stays in flow. */
 .app-shell.phone > main:has(> .history-page) { overflow-y: auto; overflow-x: hidden; overflow-anchor: none; }
 .app-shell.phone .history-page { flex: 0 0 auto; overflow: visible; }
-.app-shell.phone .history-page .history-filters { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); }
+.app-shell.phone .history-page { padding-block-start: 0; }
+.app-shell.phone .history-page .history-filters { padding-block-start: env(safe-area-inset-top, 0px); }
 
 .app-shell.phone :is(.note-dialog, .note-popover, .info-search, .share-panel, .download-sheet,
   .release-menu-content, .player-overflow-menu, .source-picker-options, .search-history-menu, .artist-search-suggestions) {
@@ -568,11 +567,20 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
-.app-shell.phone .phone-playlists-header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; top: 0; padding: 0; background: var(--base); z-index: 1; }
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; margin-inline: -12px; padding: env(safe-area-inset-top, 0px) 12px 0; background: var(--base); z-index: 4; }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
-.app-shell.phone .library-browser:has(> .list-header) { padding-block-start: 0; }
-.app-shell.phone .phone-playlists-header h2 { margin: 0; font-size: 18px; }
-.app-shell.phone .phone-playlists-header .new-playlist-row { min-width: 44px; min-height: 44px; font-size: 22px; color: var(--accent); }
+.app-shell.phone .library-browser { padding-block-start: 0; }
+.app-shell.phone :is(.library-filter-bar, .album-filter-bar, .artist-list-controls):has(.mobile-list-navigation),
+.app-shell.phone :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header .mobile-list-navigation) {
+  padding-block-start: env(safe-area-inset-top, 0px);
+}
+.app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
+.app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
+.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; padding: env(safe-area-inset-top, 0px) 8px 0; background: var(--base); z-index: 4; }
+.app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
+.app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: env(safe-area-inset-top, 0px); }
+.app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
+.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: env(safe-area-inset-top, 0px); }
 .app-shell.phone .phone-playlist-row { display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--line); }
 .app-shell.phone .phone-playlist-open { flex: 1 1 0; min-width: 0; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: start; border: 0; background: transparent; }
 .app-shell.phone .phone-playlist-open > span { min-width: 0; overflow-wrap: anywhere; }

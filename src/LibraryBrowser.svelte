@@ -11,7 +11,7 @@
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
-  import { tick, onMount, onDestroy, untrack } from 'svelte';
+  import { tick, onMount, onDestroy, untrack, type Snippet } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
   import type { ArtworkLookup } from './lib/visible-artwork';
   import ArtistBanner from './ArtistBanner.svelte';
@@ -34,7 +34,8 @@
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist }: {
+  let { browserState, mobileListActions, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist }: {
+    mobileListActions?: Snippet;
     onPlayBookmark?: (bookmark: TrackBookmark) => void | Promise<void>;
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
     onOpenAlbumArtist?: (name: string, tracks: readonly Track[]) => void | Promise<void>;
@@ -71,7 +72,7 @@
   const entityGroups = $derived(groupLibraryEntities(items));
   let albumChoices = $state<Record<string, string>>({});
   let listedSavedCounts = $state<Partial<Record<string, number>>>({});
-  let expandedAlbum = $state<{ groupKey: string; editionId: string; tracks: Track[]; loading: boolean; error: string } | null>(null);
+  let expandedAlbum = $state<{ groupKey: string; editionId: string; tracks: Track[]; savedOnly: boolean; loading: boolean; error: string } | null>(null);
   let listedAlbumAction = $state<{ groupKey: string; busy: boolean; error: string } | null>(null);
   let albumDisclosureRequest = 0;
   let albumActionRequest = 0;
@@ -94,9 +95,13 @@
     return group.entries.find(edition => edition.id === albumChoices[group.key]) ?? group.entries[0];
   }
 
+  function showsServerAlbum(entry: LibraryEntity) {
+    return (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__';
+  }
+
   function knownSavedCount(entry: LibraryEntity) {
     return listedSavedCounts[entry.id] ?? (
-      (entry.provider === 'subsonic' || entry.provider === 'jellyfin') && browserState.entitySource !== '__saved__' ? null : entry.trackCount
+      showsServerAlbum(entry) ? null : entry.trackCount
     );
   }
 
@@ -115,9 +120,9 @@
     return countLabel(saved, 'saved track');
   }
 
-  function readSavedAlbum(entry: LibraryEntity, isCurrent: () => boolean) {
+  function readListedEditionTracks(entry: LibraryEntity, isCurrent: () => boolean, savedOnly = true) {
     return readAllMatchingTracks({
-      ...browserState, entity: entry, familyListingId: null, entitySource: '__saved__',
+      ...browserState, entity: entry, familyListingId: null, entitySource: savedOnly ? '__saved__' : '',
       query: '', sort: 'sourceOrder', descending: false, availability: 'all', minDuration: '', maxDuration: '',
     }, isCurrent);
   }
@@ -125,15 +130,16 @@
   async function showListedAlbumTracks(group: LibraryEntityGroup, entry: LibraryEntity) {
     const request = ++albumDisclosureRequest;
     const isCurrent = () => request === albumDisclosureRequest && expandedAlbum?.editionId === entry.id;
-    expandedAlbum = { groupKey: group.key, editionId: entry.id, tracks: [], loading: true, error: '' };
+    const savedOnly = !showsServerAlbum(entry);
+    expandedAlbum = { groupKey: group.key, editionId: entry.id, tracks: [], savedOnly, loading: true, error: '' };
     try {
-      const tracks = await readSavedAlbum(entry, isCurrent);
+      const tracks = await readListedEditionTracks(entry, isCurrent, savedOnly);
       if (tracks && isCurrent()) {
-        listedSavedCounts = { ...listedSavedCounts, [entry.id]: tracks.length };
-        expandedAlbum = { groupKey: group.key, editionId: entry.id, tracks, loading: false, error: '' };
+        if (savedOnly) listedSavedCounts = { ...listedSavedCounts, [entry.id]: tracks.length };
+        expandedAlbum = { groupKey: group.key, editionId: entry.id, tracks, savedOnly, loading: false, error: '' };
       }
     } catch (cause) {
-      if (isCurrent()) expandedAlbum = { groupKey: group.key, editionId: entry.id, tracks: [], loading: false, error: albumError(cause) };
+      if (isCurrent()) expandedAlbum = { groupKey: group.key, editionId: entry.id, tracks: [], savedOnly, loading: false, error: albumError(cause) };
     }
   }
 
@@ -164,8 +170,8 @@
     listedAlbumAction = { groupKey: group.key, busy: true, error: '' };
     try {
       const openAlbum = expandedAlbum;
-      const visible = openAlbum?.editionId === entry.id && !openAlbum.loading && !openAlbum.error ? openAlbum.tracks : null;
-      const resolved = visible ?? await readSavedAlbum(entry, isCurrent);
+      const visible = openAlbum?.editionId === entry.id && openAlbum.savedOnly && !openAlbum.loading && !openAlbum.error ? openAlbum.tracks : null;
+      const resolved = visible ?? await readListedEditionTracks(entry, isCurrent);
       if (!isCurrent() || !resolved) return;
       listedSavedCounts = { ...listedSavedCounts, [entry.id]: resolved.length };
       if (!resolved.length) throw new Error('There are no saved tracks for this edition.');
@@ -307,8 +313,10 @@
     if (source === '__saved__' || source === 'none' || source.split(',').every(id => ['saved', 'jellyfin', 'subsonic'].includes(id))) return source;
     return null;
   }
-  async function load(snapshot: LibraryBrowserState, append = false) {
+  async function load(snapshot: LibraryBrowserState, append = false, key = queryKey) {
     const request = ++generation;
+    const isCurrent = () => request === generation && key === queryKey;
+    if (!isCurrent()) return;
     loading = true; error = '';
     if (!append) { items = []; tracks = []; total = 0; }
     try {
@@ -332,15 +340,15 @@
           });
           nextItems.push(...page.items); nextTotal = page.total;
         }
-        if (request !== generation) return;
+        if (!isCurrent()) return;
         if (start + limit >= nextTotal) break;
       }
-      if (request !== generation) return;
+      if (!isCurrent()) return;
       items = nextItems; tracks = nextTracks; total = nextTotal;
       await tick();
-      if (!append && request === generation && scrollElement) scrollElement.scrollTop = snapshot.scroll;
-    } catch (reason) { if (request === generation) error = reason instanceof Error ? reason.message : String(reason); }
-    finally { if (request === generation) loading = false; }
+      if (!append && isCurrent() && scrollElement) scrollElement.scrollTop = snapshot.scroll;
+    } catch (reason) { if (isCurrent()) error = reason instanceof Error ? reason.message : String(reason); }
+    finally { if (isCurrent()) loading = false; }
   }
   async function readAllMatchingTracks(snapshot: LibraryBrowserState, isCurrent: () => boolean): Promise<Track[] | null> {
     if (!snapshot.entity || (snapshot.entity.kind !== 'album' && snapshot.section !== 'tracks')) {
@@ -423,22 +431,43 @@
     }
   }
   const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
-  // Scroll updates do not trigger a new query.
-  const queryKey = $derived(JSON.stringify([browserState.tab,browserState.entity?.id,browserState.section,browserState.query,browserState.sort,browserState.descending,browserState.availability,browserState.minDuration,browserState.maxDuration,filteredEntitySource(browserState.entitySource),browserState.entityAddedFrom,browserState.entityYear,browserState.entitySort,browserState.entityDescending,artistListView ? browserState.artistGrouping : null]));
+  // Scroll, pagination progress, and transient actions do not change the query.
+  const queryKey = $derived(JSON.stringify([
+    browserState.tab, browserState.entity?.id, browserState.entity?.kind, browserState.section,
+    browserState.query, browserState.sort, browserState.descending, browserState.availability,
+    browserState.minDuration, browserState.maxDuration, browserState.familyListingId,
+    filteredEntitySource(browserState.entitySource), showCatalogProviderFilter ? browserState.entityAddedFrom : null,
+    browserState.entityYear, browserState.entitySort, browserState.entityDescending,
+    artistListView ? browserState.artistGrouping : null,
+  ]));
   // A text-only change is applied after a short pause so typing does not run one backend scan per keystroke.
   let lastLoadedQuery: string | null = null;
   $effect(() => {
-    queryKey; trackActionGeneration++; trackActionPending = ''; trackActionError = '';
-    resetListedAlbums();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (!worksView && !bookmarksView && !notesView) untrack(() => {
-      const snapshot = { ...browserState };
-      const typed = lastLoadedQuery !== null && snapshot.query !== lastLoadedQuery && snapshot.query.trim() !== '';
-      lastLoadedQuery = snapshot.query;
-      if (typed && import.meta.env.MODE !== 'test') timer = setTimeout(() => void load(snapshot), 220);
-      else void load(snapshot);
+    const key = queryKey;
+    return untrack(() => {
+      trackActionGeneration++;
+      trackActionPending = '';
+      trackActionError = '';
+      resetListedAlbums();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (!worksView && !bookmarksView && !notesView) {
+        const snapshot = { ...browserState };
+        const typed = lastLoadedQuery !== null && snapshot.query !== lastLoadedQuery && snapshot.query.trim() !== '';
+        lastLoadedQuery = snapshot.query;
+        if (snapshot.scroll === 0 && scrollElement) scrollElement.scrollTop = 0;
+        if (typed && import.meta.env.MODE !== 'test') {
+          items = []; tracks = []; total = 0; loading = true; error = '';
+          timer = setTimeout(() => {
+            if (key === queryKey) void load(snapshot, false, key);
+          }, 220);
+        } else void load(snapshot, false, key);
+      }
+      return () => {
+        if (timer) clearTimeout(timer);
+        generation++;
+        trackActionGeneration++;
+      };
     });
-    return () => { if (timer) clearTimeout(timer); generation++; trackActionGeneration++; trackActionPending = ''; resetListedAlbums(); };
   });
   onMount(() => {
     const refresh = () => { if (worksView || bookmarksView || notesView) return; scopeRevision++; trackActionGeneration++; trackActionPending = ''; trackActionError = ''; resetListedAlbums(); void load({ ...browserState }); };
@@ -461,11 +490,11 @@
 
 <section class="library-browser" aria-label="Saved library" bind:this={scrollElement} onscroll={() => onStateChange({ ...browserState, scroll: scrollElement.scrollTop })}>
   {#if notesView}
-    <LibraryNotes query={browserState.query} onQuery={query => change({ query })} />
+    <LibraryNotes query={browserState.query} onQuery={query => change({ query })} {mobileListActions} />
   {:else if bookmarksView}
-    <LibraryBookmarks {call} {libraryServers} entitySource={browserState.entitySource} onEntitySource={entitySource => change({ entitySource })} query={browserState.query} onQuery={query => change({ query })} onPlayBookmark={bookmark => onPlayBookmark?.(bookmark)} {onSaveBookmark} />
+    <LibraryBookmarks {call} {libraryServers} entitySource={browserState.entitySource} onEntitySource={entitySource => change({ entitySource })} query={browserState.query} onQuery={query => change({ query })} onPlayBookmark={bookmark => onPlayBookmark?.(bookmark)} {onSaveBookmark} {mobileListActions} />
   {:else if worksView}
-    <LibraryComposers {call} {browserState} {libraryServers} {showCatalogProviderFilter} {onOpenComposerArtist} onStateChange={onStateChange}
+    <LibraryComposers {call} {browserState} {libraryServers} {showCatalogProviderFilter} {onOpenComposerArtist} {mobileListActions} onStateChange={onStateChange}
       onQueueRecordings={onQueue} onDownloadTracks={items => onDownloadAlbum?.(items)}
       onNavigate={next => { scrollElement.scrollTop = 0; onNavigate(next); }}
       trackActions={{ onPlay, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onQueue: track => onQueue([track], 'append'),
@@ -480,7 +509,6 @@
         {#if browserState.entity?.explicitlySaved}<button class="danger" onclick={() => void removeSave()}>Remove artist save</button>{/if}
       {/snippet}
     </ArtistBanner>
-    <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
   {/if}
   {#snippet controlsBar()}<div class="controls">
     {#if artistListView}
@@ -490,16 +518,24 @@
       </select>
     {/if}
     {#if trackView}<select aria-label="Sort saved tracks" value={browserState.sort} onchange={event => change({ sort: event.currentTarget.value })}><option value="sourceOrder">Disc / track order</option><option value="title">Title</option><option value="artist">Artist</option><option value="album">Album</option><option value="releaseDate">Release date</option><option value="duration">Duration</option></select><button aria-label="Toggle saved track sort direction" onclick={() => change({ descending: !browserState.descending })}>{browserState.descending ? 'Descending' : 'Ascending'}</button><select aria-label="Saved track availability" value={browserState.availability} onchange={event => change({ availability: event.currentTarget.value })}><option value="all">All recordings</option><option value="local">On this device</option><option value="not-local">Not on this device</option></select><input aria-label="Minimum saved track duration" placeholder="From mm:ss" value={browserState.minDuration} oninput={event => change({ minDuration: event.currentTarget.value })} /><input aria-label="Maximum saved track duration" placeholder="To mm:ss" value={browserState.maxDuration} oninput={event => change({ maxDuration: event.currentTarget.value })} />{:else}<LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />{#if showCatalogProviderFilter}<label class="library-source-filter">Added from<select aria-label={browserState.tab === 'artists' && !browserState.entity ? 'Filter artists by source' : 'Filter albums by source'} value={browserState.entityAddedFrom ?? ""} onchange={event => change({ entityAddedFrom: event.currentTarget.value })}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>{/if}{#if browserState.tab !== 'artists' || browserState.entity}<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="Year (YYYY)" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} />{/if}<select aria-label="Sort saved albums and artists" value={browserState.entitySort} onchange={event => change({ entitySort: event.currentTarget.value as LibraryBrowserState['entitySort'] })}><option value="name">Name</option><option value="artist">Artist</option><option value="year">Year</option><option value="source">Source</option><option value="tracks">Saved tracks</option></select><button aria-label="Toggle album and artist sort direction" onclick={() => change({ entityDescending: !browserState.entityDescending })}>{browserState.entityDescending ? 'Descending' : 'Ascending'}</button>{/if}
-    {#if !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
+    {#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
   </div>{/snippet}
   {#if !albumDetailView}
-    <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar}
+    <div class="library-filter-bar">
+      <ListHeader bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} trailing={mobileListActions}
       activeCount={trackView
         ? Number(browserState.availability !== "all") + Number(parseDurationBound(browserState.minDuration) !== null || parseDurationBound(browserState.maxDuration) !== null)
         : Number(Boolean(browserState.entitySource)) + Number(Boolean(showCatalogProviderFilter && browserState.entityAddedFrom)) + Number(Boolean(!artistListView && browserState.entityYear))}
       onClear={() => trackView
         ? change({ availability: "all", minDuration: "", maxDuration: "" })
         : change({ entitySource: "", entityAddedFrom: "", entityYear: "" })} />
+      {#if phone && !trackView}
+        <ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />
+      {/if}
+    </div>
+    {#if browserState.entity?.kind === 'artist'}
+    <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
+    {/if}
     {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
   {/if}
   {#if !albumDetailView}
@@ -524,6 +560,7 @@
       <button class="danger" onclick={() => void removeSave()}>Remove album save</button>
     {/snippet}
     <AlbumDetailView
+      {mobileListActions}
       moreActions={album.explicitlySaved ? removeAlbumAction : undefined}
       metadata={{ title: album.name, artist: album.artist, year: album.releaseDate?.slice(0, 4), artworkUrl: album.artworkUrl, sourceLabel: providerLabel, sourceUrl: album.sourceUrl, scopeLabel: serverAlbum ? null : album.explicitlySaved ? 'Saved album' : inferredSpotifyFamily && !hasSpotifyAlbumId ? 'Saved tracks · Spotify album identity not linked' : 'Saved tracks from catalog album', trackCountLabel: `${countLabel(album.trackCount, serverAlbum ? 'track' : 'saved track')}${total !== album.trackCount ? ` · ${tracks.length} of ${total} matching tracks loaded` : ` · ${tracks.length} loaded`}${album.totalTracks != null && album.trackCount < album.totalTracks ? ` · ${album.trackCount} of ${countLabel(album.totalTracks, 'catalog track')} saved` : ''}` }}
       artworkLookup={serverAlbumArtwork}
@@ -571,7 +608,7 @@
           playDisabled={cannotAct} playLabel="Play" playAccessibleName={`Play saved tracks for ${edition.name}`} onPlay={() => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0))}
           onTitle={() => open(edition)} onTracks={() => toggleListedAlbum(group, edition)}
           onArtist={onOpenAlbumArtist && edition.provider !== 'jellyfin' && edition.provider !== 'subsonic'
-            ? () => void openAlbumArtist(edition, isCurrent => readSavedAlbum(edition, isCurrent)) : undefined}>
+            ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined}>
           {#snippet metadata()}
             <small class="album-card-meta">{[
               artistSourceLabel(edition.provider), edition.releaseDate?.slice(0, 4),
@@ -613,7 +650,7 @@
                 onNext={track => onQueue([track], 'next')} onQueue={track => onQueue([track], 'append')} onQueueSelected={rows => onQueue(rows, 'append')}
                 {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused}
                 listLabel={`Saved tracks for ${edition.name}`} selectionContext={`library-listed-album:${edition.id}`} />
-            {:else}<p class="album-status">There are no saved tracks for this edition.</p>{/if}
+            {:else}<p class="album-status">{openAlbum.savedOnly ? 'There are no saved tracks for this edition.' : 'There are no server tracks for this edition.'}</p>{/if}
           {/snippet}
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}
@@ -650,6 +687,25 @@
 {#if showLocalMatch && localAlbumIds.length}<LocalAlbumMatch {localAlbumIds} {call} onClose={()=>showLocalMatch=false} onChanged={entry=>{showLocalMatch=false;onNavigate({...browserState,entity:entry,scroll:0,loadedCount:200});}} />{/if}
 
 <style>
+  .library-browser { --library-inline-inset: 1rem; }
+  :global(.app-shell.phone) .library-browser { --library-inline-inset: var(--phone-grid-inset, 8px); }
+  .library-filter-bar,
+  .library-browser > :global(:is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header)) {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    flex: none;
+    margin-inline: calc(-1 * var(--library-inline-inset));
+    padding-inline: var(--library-inline-inset);
+    background: var(--panel, var(--surface));
+  }
+  .library-filter-bar { display: flex; gap: .25rem; align-items: center; }
+  .library-filter-bar > :global(.list-header),
+  .library-browser > :global(:is(.library-composers, .library-notes, .library-bookmarks) > .controls > .list-header) {
+    position: static;
+    min-width: 0;
+  }
+  .library-filter-bar :global(.layout-toggle button) { min-width: 44px; min-height: 44px; }
   .entity-grid.album-grid { grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); }
   .album-card-meta,.album-status { color:var(--muted); }
   .family-open { all:unset; box-sizing:border-box; display:grid; gap:inherit; width:100%; cursor:pointer; }
@@ -659,7 +715,7 @@
   .album-status[role="alert"] { color:var(--danger); }
   .album-edition-select { display:grid; gap:.2rem; min-width:0; }
   .album-edition-select select { max-width:100%; min-width:0; }
-  .library-browser{min-height:0;flex:1;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:1rem}.controls,nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.controls :global(.list-filter input){min-width:160px}.entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr));gap:1rem}.entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}.entity-grid .entity-card>strong,.entity-grid .entity-card>small{display:block;width:100%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.4}.entity-grid .card-art{flex:none}.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}.entity-grid .entity-card>details>summary{white-space:normal;overflow-wrap:anywhere}.artist-family{border:1px solid var(--border);border-radius:8px}.card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px}.entity-card small{color:var(--muted);overflow-wrap:anywhere}.family-versions{display:flex;flex-direction:column;gap:.4rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin-top:.5rem}.version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}.entity-list{display:flex;flex-direction:column;gap:.4rem}.entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}.entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1;flex:none}.entity-list .entity-card>strong{min-width:9rem;flex:1 1 12rem}.entity-list .entity-card>small{flex:0 1 auto}.entity-list .artist-family{flex-wrap:wrap}.entity-list .family-versions{flex:1 1 calc(100% - 4rem);width:calc(100% - 4rem);min-width:0;max-width:100%;box-sizing:border-box;margin:.2rem 0 0 4rem}.entity-list .version-choice{max-width:100%}
+  .library-browser{min-height:0;flex:1;overflow:auto;padding:0 var(--library-inline-inset) 1rem;display:flex;flex-direction:column;gap:1rem}.controls,nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.controls :global(.list-filter input){min-width:160px}.entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr));gap:1rem}.entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}.entity-grid .entity-card>strong,.entity-grid .entity-card>small{display:block;width:100%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.4}.entity-grid .card-art{flex:none}.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}.entity-grid .entity-card>details>summary{white-space:normal;overflow-wrap:anywhere}.artist-family{border:1px solid var(--border);border-radius:8px}.card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px}.entity-card small{color:var(--muted);overflow-wrap:anywhere}.family-versions{display:flex;flex-direction:column;gap:.4rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin-top:.5rem}.version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}.entity-list{display:flex;flex-direction:column;gap:.4rem}.entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}.entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1;flex:none}.entity-list .entity-card>strong{min-width:9rem;flex:1 1 12rem}.entity-list .entity-card>small{flex:0 1 auto}.entity-list .artist-family{flex-wrap:wrap}.entity-list .family-versions{flex:1 1 calc(100% - 4rem);width:calc(100% - 4rem);min-width:0;max-width:100%;box-sizing:border-box;margin:.2rem 0 0 4rem}.entity-list .version-choice{max-width:100%}
   .entity-list .entity-card{box-sizing:border-box;flex-wrap:wrap}
   .entity-list .entity-card>strong,.entity-list .entity-card>small{width:auto}
   .entity-list .entity-card>strong{min-width:0;flex-basis:9rem;white-space:normal;overflow-wrap:anywhere}

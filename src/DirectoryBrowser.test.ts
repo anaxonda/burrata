@@ -624,11 +624,25 @@ describe("DirectoryBrowser", () => {
       const phone = vi.spyOn(layout, "isPhone").mockReturnValue(true);
       try {
         const second = { id: "second", name: "Audiobooks", path: "/b" };
-        const { target } = render(phoneCall([root, second]));
+        const call = phoneCall([root, second]);
+        const { target } = render(call);
         await settle();
         expect([...target.querySelectorAll(".phone-folder-name")].map(n => n.textContent)).toEqual(["Music", "Audiobooks"]);
+        const changeName = async (label: string, value: string) => {
+          const input = target.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+          const before = call.mock.calls.length;
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          await settle();
+          expect(call.mock.calls).toHaveLength(before);
+        };
+        await changeName("Filter music folders", "audio");
+        expect([...target.querySelectorAll(".phone-folder-name")].map(n => n.textContent)).toEqual(["Audiobooks"]);
+        await changeName("Filter music folders", "");
         target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")[0].click();
         await settle();
+        await changeName("Filter subfolders", "jAz");
+        expect([...target.querySelectorAll(".phone-folder-name")].map(n => n.textContent)).toEqual(["Jazz"]);
         expect(target.querySelector(".phone-folder-up")!.hasAttribute("disabled")).toBe(false);
         target.querySelector<HTMLButtonElement>(".phone-folder-up")!.click();
         await settle();

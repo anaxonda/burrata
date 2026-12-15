@@ -233,13 +233,11 @@ export class HttpTransport implements Transport {
         const asset = await this.call<{ id?: string; hash?: string } | null>("get_asset_by_id", { assetId });
         if (!asset?.hash) return { handled: true, value: null };
         const key = `asset:${assetId}:${asset.hash}`;
-        try {
-          const response = await this.fetchImpl(this.assetUrl(key), { credentials: "same-origin" });
-          await response.body?.cancel?.().catch(() => undefined);
-          return { handled: true, value: response.ok ? key : null };
-        } catch {
-          return { handled: true, value: null };
-        }
+        const response = await this.fetchImpl(this.assetUrl(key), { credentials: "same-origin" });
+        await response.body?.cancel?.().catch(() => undefined);
+        if (response.ok) return { handled: true, value: key };
+        if (response.status === 404 || response.status === 410) return { handled: true, value: null };
+        throw new Error("Artwork lookup failed");
       }
       case "export_current_track_lyrics_text": {
         const text = String(args.text ?? "");

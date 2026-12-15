@@ -1,6 +1,6 @@
 <script lang="ts">
   import TileIcon from "./TileIcon.svelte";
-  import { dismissDetails } from "./lib/dismiss";
+  import ListHeader from "./ListHeader.svelte";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { untrack, onMount } from "svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
@@ -11,7 +11,7 @@
   import ProviderLogo from "./ProviderLogo.svelte";
   import StationArtwork from "./StationArtwork.svelte";
   import PhoneListRow from "./PhoneListRow.svelte";
-  import { groupPlaylistsBySource, normalizePlaylistProvider, organizePlaylists, playlistSourceLabel, type PlaylistOrganization } from "./lib/playlist-groups";
+  import { groupPlaylistsBySource, normalizePlaylistProvider, organizePlaylists, partitionPlaylistSourceGroups, playlistSourceLabel, type PlaylistOrganization } from "./lib/playlist-groups";
   import { isPhone } from "./lib/phone.svelte";
   import { playlistSecondary, radioSecondary } from "./lib/phone-list";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
@@ -317,12 +317,9 @@
     localPlaylistIds, sections, assignments, downloadsId, favoritesPlaylistId,
   }));
   const sourceGroups = $derived(grouped.groups);
-  // Online sources stay out of the way until the user imports from them or
-  // signs in; they remain reachable under "More sources".
-  const sourceShown = (source: { id: string; count: number }) => source.id === "local" || source.count > 0 || signedInSources.includes(source.id)
-    || ((source.id === "spotify" || source.id === "youtube") && Boolean(showAccountPlaylists?.[source.id]));
-  const visibleSourceGroups = $derived(sourceGroups.filter(sourceShown));
-  const moreSourceGroups = $derived(sourceGroups.filter(source => !sourceShown(source)));
+  const partitionedSources = $derived(partitionPlaylistSourceGroups(sourceGroups, signedInSources, showAccountPlaylists));
+  const visibleSourceGroups = $derived(partitionedSources.visible);
+  const moreSourceGroups = $derived(partitionedSources.more);
   const favoritesId = $derived(favoritesPlaylistId || "favorites");
   const favoritesCollection = $derived(collections.find((item) => item.id === favoritesPlaylistId));
   const personalCollections = $derived(grouped.personal);
@@ -435,15 +432,13 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused section heading.) -->
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
     inert={!expanded} bind:this={sidebarContent} oncontextmenu={openSidebarMenu} onkeydown={openSidebarMenu}>
-    <div class="drawer-heading"><strong>Playlists</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>
+    {#if phoneRows && sheetMode === "more"}<div class="drawer-heading"><strong>Playlists</strong><button aria-label="Close library menu" onclick={closeDrawer}>×</button></div>{/if}
     <div class="sidebar-tools sticky-toolbar">
-      <details use:dismissDetails class="sidebar-filter-dropdown">
-        <summary class="dropdown-trigger" aria-label="Filter playlists and sources"><span aria-hidden="true">⌕</span><span>Filter sidebar</span>{#if playlistFilter.trim()}<small>Active</small>{/if}<span class="disclosure" aria-hidden="true">⌄</span></summary>
-        <label class="playlist-filter-label">Filter by name or owner<input class="playlist-filter" type="search" bind:value={playlistFilter} placeholder="Name or owner" aria-label="Filter playlists by name or owner" /></label>
-      </details>
+      <ListHeader bind:value={playlistFilter} ariaLabel="Filter playlists by name or owner" listName="playlists and sources" />
       <button class="collapse-sidebar" type="button" aria-label="Collapse all sidebar items" title="Collapse all sidebar items" onclick={collapseSidebar}>
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 3 3 3 3-3M4 8h8m-7 5 3-3 3 3" /></svg>
       </button>
+      {#if drawerOpen && (!phoneRows || sheetMode !== "more")}<button type="button" class="collapse-sidebar" aria-label="Close library menu" onclick={closeDrawer}>×</button>{/if}
     </div>
     <FolderTree bind:this={folderTree} filter={playlistFilter} {call} {selectedFolder} {rootsRevision} {onSelectFolder} {onRootsChanged} onOpenFolders={() => { onDirectoryBrowser(); closeDrawer(); }}/>
     {#if !playlistFilter.trim() || radioStations.some(station => matchesPlaylist(station.name, station.country, "Radio"))}
@@ -630,14 +625,8 @@
   .library-primary button.active { background: var(--raised); color: var(--accent); }
   .primary-icon { width: 20px; text-align: center; font-size: 20px; line-height: 1; }
   .library-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-  .sidebar-tools { display:flex; align-items:flex-start; gap:5px; margin:0 0 12px; background:var(--surface); }
-  .sidebar-filter-dropdown { flex:1; min-width:0; }
+  .sidebar-tools { display:flex; align-items:center; gap:5px; margin:0 0 12px; padding-block-start:0; background:var(--surface); }
   .collapse-sidebar { display:grid; place-items:center; flex:none; width:34px; min-height:34px; padding:0; color:var(--muted); }
-  .sidebar-filter-dropdown > summary { display:flex; align-items:center; gap:8px; padding:4px 8px; cursor:pointer; list-style:none; font-size:11px; }
-  .sidebar-filter-dropdown > summary::-webkit-details-marker { display:none; }
-  .sidebar-filter-dropdown > summary span:nth-child(2) { flex:1; }
-  .sidebar-filter-dropdown > summary small { color:var(--accent); font-size:9px; }
-  .sidebar-filter-dropdown > .playlist-filter-label { margin:7px 0 0; padding:0 2px; }
   .sidebar-section-title {
     display: flex;
     align-items: center;
@@ -655,8 +644,6 @@
   .source-mark.traxsource { color: #f5a16d; }
   .source-mark.local { color: #95bff4; }
   .playlist-section { margin-top: 27px; }
-  .playlist-filter-label { display:grid; gap:4px; margin:0 0 8px; color:var(--muted); font-size:10px; }
-  .playlist-filter { width:100%; min-width:0; padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:var(--surface); color:var(--text); font:inherit; font-size:11px; }
   .icon-button { width: 26px; height: 26px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 19px; line-height: 1; }
   .icon-button:hover { color: var(--accent); background: var(--raised); }
   .playlist-list { display: grid; gap: 3px; margin-top: 9px; }

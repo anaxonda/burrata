@@ -30,8 +30,13 @@ describe("sharing indicator in the desktop playback bar", () => {
   });
 
   it("keeps compact sidebar controls large enough to tap", () => {
-    expect(phoneLayout).toContain(".sidebar-filter-dropdown > summary { min-height: 48px; }");
+    expect(phoneLayout).toContain(".sidebar-tools input { min-height: 48px; }");
     expect(phoneLayout).toContain(".collapse-sidebar { min-width: 48px; min-height: 48px; }");
+  });
+
+  it("paints the top edge of the phone Playlists and drawer filters across their scrollers", () => {
+    expect(phoneLayout).toMatch(/\.phone-playlists-header \{[^}]*position: sticky; top: 0;[^}]*margin-inline: -12px;[^}]*background: var\(--base\);/);
+    expect(phoneLayout).toMatch(/\.library-sidebar \.sidebar-tools \{[^}]*margin-inline: -14px;[^}]*padding: env\(safe-area-inset-top, 0px\)/);
   });
 
   it("the footer carries the classes that reserve its space", () => {

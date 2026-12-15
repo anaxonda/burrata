@@ -1,12 +1,12 @@
 <script lang="ts">
   import { autoPage } from "./lib/auto-page";
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import ListHeader from "./ListHeader.svelte";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
-  let { query = "", onQuery }: { query?: string; onQuery: (query: string) => void } = $props();
+  let { query = "", onQuery, mobileListActions }: { query?: string; onQuery: (query: string) => void; mobileListActions?: Snippet } = $props();
 
   const KIND_FILTERS: { value: "" | NoteKind; label: string }[] = [
     { value: "", label: "All notes" },
@@ -68,7 +68,7 @@
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
   {/snippet}
   <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} activeCount={Number(Boolean(kind))} onClear={() => kind = ""} />
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} trailing={mobileListActions} activeCount={Number(Boolean(kind))} onClear={() => kind = ""} />
     <small>{items.length} of {total} notes</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}

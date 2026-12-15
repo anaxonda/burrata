@@ -912,17 +912,20 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile: async () => result });
     await settle();
     const topTracksSection = target.querySelector('[aria-label="Artist top tracks"]')!;
-    const controls = topTracksSection.querySelector(".artist-list-controls.sticky-toolbar");
+    const tabs = target.querySelector('[aria-label="Artist sections"]')!;
+    const controls = target.querySelector(".artist-list-controls.sticky-toolbar");
+    expect(tabs.classList.contains("sticky-toolbar")).toBe(false);
+    expect(tabs.nextElementSibling).toBe(controls);
     expect(controls?.querySelector('[aria-label="Filter artist top tracks"]')).toBeTruthy();
-    expect(topTracksSection.querySelector("h2")?.nextElementSibling).toBe(controls);
-    expect(controls?.nextElementSibling?.matches(".track-list-viewport.external-scroll")).toBe(true);
+    expect(controls?.nextElementSibling).toBe(topTracksSection);
+    expect(topTracksSection.querySelector(".track-list-viewport.external-scroll")).not.toBeNull();
     const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort artist top tracks"]')!;
     sort.value = "duration"; sort.dispatchEvent(new Event("change", { bubbles: true }));
     const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum artist top track duration"]')!;
     minimum.value = "60"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["Gamma", "Alpha"]);
-    expect(target.querySelector('[aria-label="Artist top tracks controls"] .loaded-track-count')?.textContent).toBe("2 of 3 loaded tracks");
+    expect(topTracksSection.querySelector(".loaded-track-count")?.textContent).toBe("2 of 3 loaded tracks");
   });
 
   it("defaults the shared artist Top Tracks selector to the loaded YouTube Music shelf", async () => {
@@ -1447,6 +1450,9 @@ describe("ArtistPage", () => {
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".release-actions button")].find(button => button.textContent === "Tracks")!.click();
     await settle();
+    const nestedFilter = target.querySelector('[aria-label="Filter loaded release tracks"]')!;
+    expect(nestedFilter.closest(".release-track-controls")?.classList.contains("sticky-toolbar")).toBe(false);
+    expect(target.querySelectorAll(".artist-page .sticky-toolbar")).toHaveLength(1);
     const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort loaded release tracks"]')!;
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true }));
     const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum loaded release track duration"]')!;
@@ -1602,7 +1608,8 @@ describe("ArtistPage", () => {
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[1], [songs[1], songs[2], songs[0]], 0);
     const search = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;
     const controls = search.closest(".artist-list-controls.sticky-toolbar");
-    expect(controls?.querySelector('[aria-label="Artist catalog search"]')).toBeTruthy();
+    expect(controls?.nextElementSibling).toBe(target.querySelector('[aria-label="Artist catalog search"]'));
+    expect(controls?.querySelector("form")).toBeNull();
     expect(controls?.parentElement).toBe(target.querySelector(".artist-page"));
     search.value = "Blue Record"; search.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(2);
@@ -2736,6 +2743,20 @@ describe("artist discography ordering", () => {
     expect(oneShot).toHaveLength(1);
     expect(oneShot[0].querySelectorAll(".rel-badge")).toHaveLength(2);
     expect(target.querySelector(".rel-status")?.textContent).toContain("MusicBrainz");
+    const search = target.querySelector<HTMLInputElement>('[aria-label="Filter artist collaborations"]')!;
+    expect(search.closest(".sticky-toolbar")?.previousElementSibling?.matches(".tabs")).toBe(true);
+    search.value = "serigne";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(target.querySelectorAll(".rel-entry")).toHaveLength(1);
+    expect(target.querySelector(".rel-entry")?.textContent).toContain("Sérigne");
+    search.value = "no-result";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(target.textContent).toContain("No loaded collaborations match this search.");
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
     target.querySelector<HTMLButtonElement>(".rel-name")!.click();
     expect(onArtistNavigate).toHaveBeenCalled();
   });

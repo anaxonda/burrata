@@ -53,6 +53,22 @@ export const KNOWN_PLAYLIST_SOURCES = [
   { id: "bandcamp", label: "Bandcamp", mark: "b" },
 ];
 
+/** Keep unconfigured online sources reachable under More sources. */
+export function partitionPlaylistSourceGroups<G extends { id: string; count: number }>(
+  groups: readonly G[],
+  signedInSources: readonly string[],
+  showAccountPlaylists?: { spotify?: boolean; youtube?: boolean },
+) {
+  const visible: G[] = [];
+  const more: G[] = [];
+  for (const group of groups) {
+    const { id, count } = group;
+    const showAccount = (id === "spotify" || id === "youtube") && showAccountPlaylists?.[id];
+    (id === "local" || count > 0 || signedInSources.includes(id) || showAccount ? visible : more).push(group);
+  }
+  return { visible, more };
+}
+
 export function normalizePlaylistProvider(provider: string): string {
   return provider.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-");
 }

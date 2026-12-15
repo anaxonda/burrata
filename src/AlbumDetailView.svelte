@@ -47,7 +47,7 @@
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
     onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", onSaveLoadedTracks, saveLoadedTracksLabel = "Save loaded tracks", saving = false,
     onAnalyzeLoudness, analysisTargetLabel = "this album", trackListProps,
-    filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange,
+    filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions,
     sortDirection = "asc", onDirectionChange, availabilityValue = "all", availabilityOptions = [], onAvailabilityChange,
     minDuration = "", maxDuration = "", onDurationChange,
     headerActions, moreActions, scopeHelp, notices, actionStatus = "", visibleTrackCount = 0, loadingMessage = "Loading tracks…", emptyMessage = "No tracks are available.",
@@ -65,7 +65,7 @@
     onAnalyzeLoudness?: (tracks: Track[], gapSeconds: number) => Promise<AlbumLoudnessAnalysisStart>;
     analysisTargetLabel?: string;
     trackListProps: SharedTrackListProps;
-    filterValue?: string; onFilterChange?: (value: string) => void;
+    filterValue?: string; onFilterChange?: (value: string) => void; mobileListActions?: Snippet;
     sortValue?: string; sortOptions?: AlbumDetailSelectOption[]; onSortChange?: (value: string) => void;
     sortDirection?: "asc" | "desc"; onDirectionChange?: (value: "asc" | "desc") => void;
     availabilityValue?: string; availabilityOptions?: AlbumDetailSelectOption[]; onAvailabilityChange?: (value: string) => void;
@@ -429,7 +429,6 @@
       </div>
     </PhoneSheet>
   {/if}
-  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   {#snippet trackOptions()}
     <div class="sheet-group">
         {#if sortOptions.length}<label class="sheet-row"><span>Sort by</span><select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
@@ -439,10 +438,13 @@
       </div>
       {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter expanded showClear={false} {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
   {/snippet}
-  {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
-  <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions}
+  <div class="album-filter-bar">
+    <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions} trailing={mobileListActions}
     activeCount={Number(notedOnly) + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null) + Number(availabilityOptions.length > 0 && Boolean(availabilityValue && availabilityValue !== "all"))}
     onClear={() => { notedOnly = false; onDurationChange?.("", ""); if (availabilityOptions.length) onAvailabilityChange?.("all"); }} />
+  </div>
+  {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
+  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
@@ -467,12 +469,27 @@
   .album-track-scope,.album-action-status{margin:.35rem 0 0;color:var(--muted,#a3a8ae);font-size:.82rem}.album-tracks-title{margin:0;font-size:1.1rem}.album-tracks-title span{color:var(--muted,#a3a8ae);font-size:.8rem;font-weight:400}.track-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;min-width:0}.track-controls input,.track-controls select{height:34px;min-height:34px;box-sizing:border-box;padding:.3rem .5rem;font-size:.8rem}.track-controls input{min-width:6.75rem}.track-controls label{display:flex;align-items:center;gap:.25rem;color:var(--muted,#a3a8ae);font-size:.8rem}.album-detail button:focus-visible,.album-detail input:focus-visible,.album-detail select:focus-visible,.album-menu summary:focus-visible{outline:2px solid var(--accent,#b8ec8c);outline-offset:2px}.track-controls input{color:var(--text,#eee)}
   @media(max-width:620px){.album-detail{padding:.7rem}.track-controls{width:100%}.track-controls input{flex:1;min-width:0}.menu-content{max-width:calc(100vw - 1.4rem)}}
   .album-detail{container-name:album-detail;container-type:inline-size}
-  .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 5; }
+  .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 6; }
   .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
   .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
   .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--button-radius); color: var(--text); }
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
-  .album-detail.owns-scroll { --album-top-inset: 1rem; --sticky-bleed: 0px; padding-block-start: 0; }
+  .album-detail { --album-padding-inline: 1rem; }
+  .album-detail.owns-scroll { --album-top-inset: 1rem; --album-filter-inset: var(--album-padding-inline); padding-block-start: 0; }
+  .album-detail:not(.owns-scroll) { --album-filter-inset: var(--library-inline-inset, var(--album-padding-inline)); padding: 0; }
+  .album-filter-bar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    flex: none;
+    margin-inline: calc(-1 * var(--album-filter-inset));
+    padding-inline: var(--album-filter-inset);
+    background: var(--panel, var(--surface));
+  }
+  .album-filter-bar > :global(.list-header) { position: static; }
+  :global(.app-shell.phone) .album-detail { --album-padding-inline: 8px; }
+  :global(.app-shell.phone) .album-detail:not(.owns-scroll) { padding-inline: 0; }
+  @media(max-width:620px) { .album-detail { --album-padding-inline: .7rem; } }
   .album-detail.owns-scroll > :global(.album-hero) { margin-block-start: var(--album-top-inset); }
   @media(max-width:620px) { .album-detail.owns-scroll { --album-top-inset: .7rem; } }
 </style>

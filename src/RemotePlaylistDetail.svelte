@@ -5,7 +5,7 @@
   import MenuIcon from "./MenuIcon.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import TrackList from "./TrackList.svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { safeArtworkUrls } from "./lib/artwork-url";
@@ -31,7 +31,7 @@
   type DetailSnapshot = { page: Page | null; tracks: Track[]; cursor: string | null; seenCursors: string[]; filter: string; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedCount: number; needsRefetch: boolean };
 
   let {
-    provider, playlistUrl, call, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
+    provider, playlistUrl, call, mobileListActions, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
     onPlay, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
     onQueueTracks, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
   }: {
@@ -39,6 +39,7 @@
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     /** Hide when the enclosing shell already supplies Back navigation. */
     showBack?: boolean;
+    mobileListActions?: Snippet;
     onBack?: () => void; onImported?: () => void;
     onBrowseOwner?: (provider: Provider, ownerUrl: string) => void;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
@@ -376,7 +377,7 @@
     </TrackDurationFilter>
   {/snippet}
   <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar">
-    <ListHeader bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} options={detailOptions}
+    <ListHeader bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} options={detailOptions} trailing={mobileListActions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; minDuration = ""; maxDuration = ""; cancelRestore(); }} />
   </div>

@@ -1,6 +1,6 @@
 <script lang="ts">
 import { compareTrackText } from "./lib/track-sort";
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
@@ -11,9 +11,10 @@ import { compareTrackText } from "./lib/track-sort";
   import { shortArtistCredit } from "./lib/track-display";
   import { groupBookmarksByTrack, type TrackBookmark, type TrackBookmarkPage } from "./lib/track-bookmarks";
 
-  let { call, query = "", entitySource = "", libraryServers = { jellyfin: false, subsonic: false }, onEntitySource, onQuery, onPlayBookmark, onSaveBookmark }: {
+  let { call, query = "", entitySource = "", libraryServers = { jellyfin: false, subsonic: false }, onEntitySource, onQuery, onPlayBookmark, onSaveBookmark, mobileListActions }: {
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     query?: string;
+    mobileListActions?: Snippet;
     entitySource?: string;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
     onEntitySource?: (selection: string) => void;
@@ -157,7 +158,7 @@ import { compareTrackText } from "./lib/track-sort";
     </div>
   {/snippet}
   <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions}
+    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions} trailing={mobileListActions}
       activeCount={Number(Boolean(onEntitySource && entitySource)) + Number(Boolean(source))}
       onClear={() => { source = ""; onEntitySource?.(""); }} />
     <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>

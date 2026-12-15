@@ -12,6 +12,7 @@
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, tick, untrack } from "svelte";
@@ -59,6 +60,15 @@
   let rootBusy = $state(false);
   let error = $state("");
   let query = $state("");
+  let rootNameQuery = $state("");
+  let subfolderNameQuery = $state("");
+  let visibleSubfolders = $derived((page?.directories ?? []).filter(dir => matchesListFilter(subfolderNameQuery, dir.name)));
+  const visibleRoots = $derived(roots.map((root, index) => ({
+    root,
+    label: roots.some(other => other.id !== root.id && other.name === root.name)
+      ? root.displayPath || root.path || `${root.name} (${index + 1})`
+      : root.name,
+  })).filter(({ root, label }) => matchesListFilter(rootNameQuery, root.name, label)));
   let sortField = $state<"filename" | TrackSortField>("filename");
   let sortDirection = $state<SortDirection>("asc");
   let durationMinimum = $state("");
@@ -444,6 +454,7 @@
   }
 
   async function selectLocation(next: Location, emit = false, reason: "user" | "registry" = "user") {
+    if (next.rootId !== selectedRootId || next.relativePath !== selectedRelativePath) subfolderNameQuery = "";
     if (next.rootId === selectedRootId && next.relativePath === selectedRelativePath && (page || loadingPage)) return;
     const revision = ++locationRevision;
     const changingRoot = next.rootId !== selectedRootId;
@@ -514,14 +525,15 @@
 
 {#snippet rootList()}
   <div class="phone-folder-scroll" aria-label="Music folders">
-    {#each roots as root, index (root.id)}
-      {@const duplicate = roots.some(other => other.id !== root.id && other.name === root.name)}
+    <ListHeader bind:value={rootNameQuery} ariaLabel="Filter music folders" listName="music folders" />
+    {#each visibleRoots as { root, label } (root.id)}
       <button type="button" class="phone-folder-row" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }}>
         <span class="phone-folder-icon" aria-hidden="true">📁</span>
-        <span class="phone-folder-name">{duplicate ? root.displayPath || root.path || `${root.name} (${index + 1})` : root.name}</span>
+        <span class="phone-folder-name">{label}</span>
         <span class="phone-folder-chevron" aria-hidden="true">›</span>
       </button>
     {/each}
+    {#if !visibleRoots.length}<p class="directory-empty">No music folders match this search.</p>{/if}
   </div>
 {/snippet}
 {#snippet phoneBar()}
@@ -557,7 +569,8 @@
 {/snippet}
 {#snippet phoneBody()}
   <div class="phone-folder-scroll">
-    {#each page?.directories ?? [] as dir (dir.relativePath)}
+    {#if page?.directories.length}{@render subfolderSearch()}{/if}
+    {#each visibleSubfolders as dir (dir.relativePath)}
       <button type="button" class="phone-folder-row" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)}>
         <span class="phone-folder-icon" aria-hidden="true">📁</span>
         <span class="phone-folder-name">{dir.name}</span>
@@ -568,6 +581,10 @@
     {#if !(page?.directories.length) && !displayedFiles.length}<p class="directory-empty">{query.trim() ? "No audio files match these filters." : "This folder is empty."}</p>{/if}
     {#if page && page.files.length < page.total}<div class="directory-load-more"><button type="button" disabled={loadingMore} onclick={() => void browseDirectory(page!.relativePath, true)}>{loadingMore ? "Loading…" : `Load more files (${page.total - page.files.length})`}</button></div>{/if}
   </div>
+{/snippet}
+{#snippet subfolderSearch()}
+  <ListHeader bind:value={subfolderNameQuery} ariaLabel="Filter subfolders" listName="subfolders" />
+  {#if !visibleSubfolders.length}<p class="directory-empty">No subfolders match this search.</p>{/if}
 {/snippet}
 {#snippet viewTools()}
     <div class="directory-view-tools" aria-label="Directory track view options">
@@ -633,7 +650,8 @@
     {:else if page}
       {#if phone}{@render phoneBody()}{:else}
       {#if page.directories.length}<nav class="directory-subfolders" aria-label="Folders">
-        {#each page.directories as dir (dir.relativePath)}
+        {@render subfolderSearch()}
+        {#each visibleSubfolders as dir (dir.relativePath)}
           <button type="button" class="directory-subfolder-row" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)}><span aria-hidden="true">📁</span><span>{dir.name}</span><span aria-hidden="true">›</span></button>
         {/each}
       </nav>{/if}

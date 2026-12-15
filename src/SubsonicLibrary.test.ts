@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime lacks public declarations.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import SubsonicLibrary from "./SubsonicLibrary.svelte";
+import source from "./SubsonicLibrary.svelte?raw";
 
 it("renders catalog tracks with the Library's array of favorite IDs", async () => {
   const target = document.createElement("div");
@@ -35,6 +36,49 @@ it("renders catalog tracks with the Library's array of favorite IDs", async () =
       expect(target.querySelector('[aria-label="Add Second to favorites"]')).not.toBeNull();
     });
     expect(call).toHaveBeenCalledWith("browse_subsonic", { query: "", offset: 0, limit: 100 });
+    const library = target.querySelector(".subsonic-library")!;
+    expect(library.firstElementChild?.classList.contains("catalog-tools")).toBe(true);
+    expect(library.firstElementChild?.querySelector('[aria-label="Filter Subsonic tracks"]')).not.toBeNull();
+    expect(source).toMatch(/\.catalog-tools\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*background:/);
+  } finally {
+    await unmount(view);
+    target.remove();
+  }
+});
+
+it("keeps the Jellyfin artist context scrolling and resets pagination from the sticky search", async () => {
+  const target = document.createElement("div");
+  document.body.append(target);
+  const onClearScope = vi.fn();
+  const call = vi.fn(async () => ({
+    tracks: [{ id: "jellyfin:test", provider: "jellyfin", artist: "Example", title: "A track" }],
+    total: 101,
+  }));
+  const scope = { kind: "artist", trackId: "jellyfin:test", label: "Example" };
+  const view = mount(SubsonicLibrary, { target, props: {
+    call, provider: "jellyfin", status: { trackCount: 101 }, scope, onClearScope, favoriteIds: [],
+    onStatus: vi.fn(), onPlay: vi.fn(), onFavorite: vi.fn(), onPlaylist: vi.fn(), onQueue: vi.fn(),
+  } as never });
+  try {
+    const library = target.querySelector(".subsonic-library")!;
+    const banner = library.firstElementChild;
+    expect(banner?.classList.contains("artist-banner")).toBe(true);
+    expect(banner?.nextElementSibling?.classList.contains("catalog-tools")).toBe(true);
+    banner?.querySelector("button")?.click();
+    expect(onClearScope).toHaveBeenCalledOnce();
+
+    const next = () => [...target.querySelectorAll("button")].find(button => button.textContent?.trim() === "Next")!;
+    await vi.waitFor(() => expect(next().disabled).toBe(false));
+    next().click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("browse_jellyfin", {
+      query: "", offset: 100, limit: 100, scope: { kind: "artist", trackId: "jellyfin:test" },
+    }));
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter Jellyfin tracks"]')!;
+    filter.value = "needle";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("browse_jellyfin", {
+      query: "needle", offset: 0, limit: 100, scope: { kind: "artist", trackId: "jellyfin:test" },
+    }));
   } finally {
     await unmount(view);
     target.remove();
@@ -62,6 +106,11 @@ it("uses the full account-scoped album's ordered track list for queue and playli
     await vi.waitFor(() => expect(target.querySelector('.album-detail h1')?.textContent).toBe("Edition"));
     const button = (label: string) => [...target.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
     await vi.waitFor(() => expect(button("＋ Queue album").disabled).toBe(false));
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
+    filter.value = "Track 89";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(target.querySelector(".shared-track-list")?.textContent).toContain("Track 89"));
+    expect(target.querySelector(".shared-track-list")?.textContent).not.toContain("Track 90");
     button("＋ Queue album").click();
     await vi.waitFor(() => expect(onQueue).toHaveBeenCalledOnce());
     expect(onQueue.mock.calls[0][0].map((row: { id: string }) => row.id)).toEqual(tracks.map(row => row.id));

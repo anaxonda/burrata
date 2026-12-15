@@ -499,20 +499,15 @@ describe("LibrarySidebar provider presets", () => {
   it("keeps the sidebar filter in a sticky toolbar within the sources scroll area", async () => {
     const target = render({ collections: [{ id: "mix", name: "Night Drive", trackCount: 4 }] });
     await settle();
-    const dropdown = target.querySelector<HTMLDetailsElement>(".sidebar-filter-dropdown")!;
     const scrollArea = target.querySelector("#library-sidebar-content");
-    expect(dropdown.closest(".sidebar-tools.sticky-toolbar")?.parentElement).toBe(scrollArea);
-    expect(scrollArea?.querySelector(".drawer-heading")?.closest(".sticky-toolbar")).toBeNull();
-    expect(dropdown.open).toBe(false);
-    dropdown.querySelector("summary")!.click();
-    await settle();
-    expect(dropdown.open).toBe(true);
-    const filter = dropdown.querySelector<HTMLInputElement>('[aria-label="Filter playlists by name or owner"]')!;
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter playlists by name or owner"]')!;
+    expect(filter.closest(".sidebar-tools.sticky-toolbar")).toBe(scrollArea?.firstElementChild);
+    expect(filter.closest(".list-header")).not.toBeNull();
+    expect(filter.closest("details")).toBeNull();
     filter.value = "night";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(target.querySelector(".built-in-playlists")?.textContent).toContain("Night Drive");
-    expect(target.querySelector(".sidebar-filter-dropdown > summary")?.textContent).toContain("Active");
   });
 
   it("shows permanent Shazam, Last.fm, and Bandcamp groups with the right browse actions", async () => {
@@ -583,8 +578,6 @@ describe("LibrarySidebar provider presets", () => {
       ], nextCursor: "spotify-next" })),
     });
     await settle();
-    target.querySelector<HTMLElement>(".sidebar-filter-dropdown summary")!.click();
-    await settle();
     const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter playlists by name or owner"]')!;
     filter.value = "north";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
@@ -605,8 +598,6 @@ describe("LibrarySidebar provider presets", () => {
       ],
       sections:[{id:"sets",name:"Sets"}], assignments:{"section-owned":"sets"},
     });
-    await settle();
-    target.querySelector<HTMLElement>(".sidebar-filter-dropdown summary")!.click();
     await settle();
     const filter=target.querySelector<HTMLInputElement>('[aria-label="Filter playlists by name or owner"]')!;
     for (const query of ["DJ NORTH", "north-id"]) {
@@ -636,8 +627,6 @@ describe("LibrarySidebar provider presets", () => {
         { id: "import-miss", provider: "spotify", title: "Morning Playlist", collectionId: "spotify-other", sourceUrl: "https://open.spotify.com/playlist/morning" },
       ],
     });
-    await settle();
-    target.querySelector<HTMLElement>(".sidebar-filter-dropdown summary")!.click();
     await settle();
     const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter playlists by name or owner"]')!;
     filter.value = "after dark";

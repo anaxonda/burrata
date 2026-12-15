@@ -1,6 +1,6 @@
 <script lang="ts">
 import { compareTrackText } from "./lib/track-sort";
-  import { onMount, untrack, type ComponentProps } from "svelte";
+  import { onMount, untrack, type ComponentProps, type Snippet } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import TrackList from "./TrackList.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
@@ -24,7 +24,8 @@ import { compareTrackText } from "./lib/track-sort";
   type TrackActions = Pick<ComponentProps<typeof TrackList>,
     "onPlay" | "onQueue" | "onNext" | "onDownload" | "onFavorite" | "onArtist" | "onAlbum" | "onPlaylist" | "onContext"
     | "onAddSelectedToPlaylist" | "playingTrack" | "bufferingTrack" | "bufferingTrackId" | "playbackFailed" | "paused" | "showProviderCounts">;
-  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings, onDownloadTracks }: {
+  let { call, browserState, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, onStateChange, onNavigate, trackActions, onOpenComposerArtist, onQueueRecordings, onDownloadTracks, mobileListActions }: {
+    mobileListActions?: Snippet;
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
     browserState: LibraryBrowserState;
     libraryServers?: { jellyfin: boolean; subsonic: boolean };
@@ -300,6 +301,11 @@ import { compareTrackText } from "./lib/track-sort";
 {/snippet}
 
 <section class="library-composers" aria-label="Composers">
+  {#if mobileListActions && ((loading || loadFailed) && !snapshot ||
+      membershipUnavailable && (workKey || composerKey !== null) ||
+      (workKey ? !work : composerKey !== null && !composer))}
+    <div class="mobile-list-prelude">{@render mobileListActions()}</div>
+  {/if}
   {#if loading && !snapshot}
     <p role="status">Loading composers…</p>
   {:else if loadFailed && !snapshot}
@@ -324,13 +330,13 @@ import { compareTrackText } from "./lib/track-sort";
           {/if}
         {/snippet}
       </ArtistBanner>
-      <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" />
       <div class="controls">
-        <ListHeader bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" />
+        <ListHeader bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" trailing={mobileListActions} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
       {#if playbackError}<p role="alert">{playbackError}</p>{/if}
+      <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" />
       <section class="work-recordings" aria-label="Recordings">
         <h3>Recordings</h3>
         <ul class="recording-list">
@@ -379,7 +385,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" />
+        <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" trailing={mobileListActions} />
         <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
           <option value="catalogue">Catalogue number</option>
           <option value="title">Title</option>
@@ -413,7 +419,7 @@ import { compareTrackText } from "./lib/track-sort";
     {/if}
   {:else}
     <div class="controls">
-      <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" />
+      <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" trailing={mobileListActions} />
       <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
         <option value="name">Name</option>
         <option value="works">Works</option>

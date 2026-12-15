@@ -6,9 +6,11 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, type Snippet } from "svelte";
   import { call } from "./lib/api";
   import TrackList from "./TrackList.svelte";
+  import ListHeader from "./ListHeader.svelte";
+  import { matchesListFilter } from "./lib/list-filter";
   import type { Track } from "./lib/types";
   import {
     buildArtistHistoryIdentity, filterArtistHistory, groupHistoryByDay, historyPlayedTime, summarizeArtistHistory,
@@ -16,7 +18,7 @@
 
   type Page = { items: ArtistHistoryEntry[]; total: number; hasMore: boolean };
   let {
-    artistKey, refs, names, showProviderCounts = true,
+    artistKey, refs, names, showProviderCounts = true, mobileListActions,
     onPlay, onDownload, onFavorite, onQueueTracks, onAddToPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onContext,
     playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false,
   }: {
@@ -24,6 +26,7 @@
     refs: readonly { provider: string; id: string }[];
     names: readonly string[];
     showProviderCounts?: boolean;
+    mobileListActions?: Snippet;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
     onDownload?: (track: Track) => void | Promise<void>;
     onFavorite?: (track: Track) => void | Promise<void>;
@@ -41,11 +44,15 @@
   let scanned = $state(0), historyTotal = $state(0);
   let scanning = $state(false), error = $state(""), loaded = $state(false);
   let visible = $state(VISIBLE_STEP), showMost = $state(true);
+  let query = $state("");
   let generation = 0;
 
   const identity = $derived(buildArtistHistoryIdentity(refs, names));
-  const summary = $derived(summarizeArtistHistory(entries));
-  const days = $derived(groupHistoryByDay(entries.slice(0, visible)));
+  const matchingEntries = $derived(query.trim()
+    ? entries.filter(({ track }) => matchesListFilter(query, track.title, track.artist, track.album, track.version))
+    : entries);
+  const summary = $derived(summarizeArtistHistory(matchingEntries));
+  const days = $derived(groupHistoryByDay(matchingEntries.slice(0, visible)));
   const dateFormat = (iso: string | null) => iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—";
 
   async function scan() {
@@ -85,12 +92,19 @@
 </script>
 
 <section class="artist-history" aria-label="Artist listening history">
+  <div class="artist-history-controls sticky-toolbar">
+    <ListHeader bind:value={() => query, value => { query = value; visible = VISIBLE_STEP; }}
+      ariaLabel="Filter artist history" listName="listening history" trailing={mobileListActions} />
+  </div>
   {#if error}<p class="muted" role="alert">Couldn't read listening history · <button type="button" class="secondary" onclick={() => void scan()}>Retry</button></p>{/if}
   {#if scanning && !entries.length}
     <p class="muted" role="status">Reading listening history…</p>
   {:else if loaded && !entries.length && !scanning}
     <p class="muted">You haven't played this artist yet.</p>
-  {:else if entries.length}
+  {:else if entries.length && !matchingEntries.length}
+    {#if scanning}<p class="muted" role="status">Scanning listening history…</p>
+    {:else}<p class="muted">No plays match this search.</p>{/if}
+  {:else if matchingEntries.length}
     <div class="history-summary" role="group" aria-label="Playback summary">
       <span><strong>{summary.plays}</strong> {summary.plays === 1 ? "play" : "plays"}</span>
       <span><strong>{summary.distinctTracks}</strong> {summary.distinctTracks === 1 ? "track" : "tracks"}</span>
@@ -119,12 +133,13 @@
         onPlaylist={onAddToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined}
         {onArtist} {onAlbum} {onContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {/each}
-    {#if entries.length > visible}<button class="secondary" onclick={() => (visible += VISIBLE_STEP)}>Show older plays ({entries.length - visible} more)</button>{/if}
+    {#if matchingEntries.length > visible}<button class="secondary" onclick={() => (visible += VISIBLE_STEP)}>Show older plays ({matchingEntries.length - visible} more)</button>{/if}
   {/if}
 </section>
 
 <style>
   .artist-history { display:flex; flex-direction:column; gap:.75rem; min-width:0; }
+  .artist-history-controls > :global(.list-header) { position:relative; }
   .history-summary { display:flex; flex-wrap:wrap; gap:.4rem 1.25rem; align-items:baseline; font-size:13px; color:var(--muted,#a3a8ae); }
   .history-summary strong { color:var(--text,inherit); font-weight:600; }
   .most-played { padding:.55rem .8rem; border:1px solid var(--border,#383d43); border-radius:8px; }

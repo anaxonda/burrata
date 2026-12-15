@@ -5,12 +5,13 @@
   import type { Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
-  let { value = $bindable(""), listName, options, activeCount = 0, ariaLabel, oninput, onClear }: {
+  let { value = $bindable(""), listName, options, trailing, activeCount = 0, ariaLabel, oninput, onClear }: {
     value?: string;
     /** Name of the list, used in "Search in <name>". */
     listName: string;
     /** Sort and filter controls (no text query). Omit when the list has none. */
     options?: Snippet;
+    trailing?: Snippet;
     /** Non-default sort/filter settings, shown as a badge on the icon button. */
     activeCount?: number;
     /** Accessible name when it should differ from the placeholder. */
@@ -76,6 +77,7 @@
       {/if}
     </span>
   {/if}
+  {@render trailing?.()}
 </div>
 {#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" {onClear}>{@render filterControls()}</PhoneSheet>{/if}
 

@@ -18,7 +18,7 @@
   import ArtistBanner from "./ArtistBanner.svelte";
   import SourceActionMenu from "./SourceActionMenu.svelte";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
   import { safeArtworkUrls } from "./lib/artwork-url";
@@ -30,7 +30,7 @@
   type ArtistTracksPage = { provider: string; accountId?: string | null; artistId: string; tracks: Track[]; nextCursor?: string | null; total?: number | null };
   type ReleaseSortField = Extract<TrackSortField, "sourceOrder" | "title" | "releaseDate">;
   type ArtistSnapshot = { page: ArtistPage | null; albums: Album[]; albumPage: AlbumPage | null; albumId: string | null; tracks: Track[]; albumCursor: string | null; trackCursor: string | null; seenAlbumCursors: string[]; seenTrackCursors: string[]; topTracks?: Track[]; topTracksCursor?: string | null; topTracksTotal?: number | null; seenTopTrackCursors?: string[]; topTracksLoaded?: boolean; topTrackSort?: TrackSortField; topTrackSortDirection?: SortDirection; topTrackQuery?: string; topTrackMinDuration?: string; topTrackMaxDuration?: string; loadedTopTrackCount?: number; sort: TrackSortField; sortDirection: SortDirection; releaseSort?: ReleaseSortField; releaseSortDirection?: SortDirection; releaseQuery?: string; minDuration: string; maxDuration: string; scroll: number; loadedAlbumCount: number; loadedTrackCount: number; needsRefetch: boolean };
-  let { artistId, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, onShowSharedDiscography, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
+  let { artistId, mobilePrelude, mobileListActions, initialAlbumId = null, navigationSnapshotKey = null, call, onPlay = () => {}, onAlbumOpening = () => {}, onPlaylist = () => {}, onNext, onQueue, onFavorite, onDownload, onArtist, onTrackAlbum, onContext, onAddSelectedToPlaylist, onQueueSelected, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onBrowseArtistProvider, onShowMergedArtist, onShowSharedDiscography, onSearchAlbumYouTube, onDownloadAlbum, onSearchAlbumSoulseek, playingTrack = null, bufferingTrack = null, playingTrackId = "", bufferingTrackId = "", paused = false, showProviderCounts = true, initialScroll = 0, onScroll = () => {}, searchArtistFallback = null }: {
     artistId: string;
     initialAlbumId?: string | null;
     navigationSnapshotKey?: string | null;
@@ -55,6 +55,8 @@
     onShowMergedArtist?: () => void | Promise<void>;
     playingTrack?: Track | null; bufferingTrack?: Track | null; playingTrackId?: string; bufferingTrackId?: string; paused?: boolean; showProviderCounts?: boolean;
     initialScroll?: number; onScroll?: (scrollTop: number) => void;
+    mobilePrelude?: Snippet;
+    mobileListActions?: Snippet;
     searchArtistFallback?: { id: string; title: string; url: string | null; artworkUrl: string | null } | null;
   } = $props();
   const providerReads = new ProviderReadCancellation((command, args) => call(command, args ?? {}));
@@ -594,6 +596,7 @@
 </script>
 
 <section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label={initialAlbumId || albumPage ? "Spotify album" : "Spotify artist"} bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
+  {#if !albumPage}{@render mobilePrelude?.()}{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if albumPage && albumQueueStatus}<p class={albumQueueStatus.loading ? "notice" : "notice error"} role={albumQueueStatus.loading ? "status" : "alert"}>{albumQueueStatus.text}</p>{/if}
   {#if albumPage}
@@ -631,7 +634,7 @@
       </TrackDurationFilter>
     {/snippet}
     <div class="track-controls sticky-toolbar compact-track-filter-bar">
-      <ListHeader bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} options={albumTrackOptions}
+      <ListHeader bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} options={albumTrackOptions} trailing={mobileListActions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; minDuration = ""; maxDuration = ""; cancelRestore(); }} />
     </div>

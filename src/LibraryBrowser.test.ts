@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromStore, writable } from '../node_modules/svelte/src/store/index-client.js';
 // @ts-expect-error Use the browser runtime in jsdom.
 vi.mock('svelte', async () => await import('../node_modules/svelte/src/index-client.js'));
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock('./lib/phone.svelte', async original => ({
+  ...(await original<typeof import('./lib/phone.svelte')>()),
+  isPhone: () => viewport.phone,
+}));
 import LibraryBrowser from './LibraryBrowser.svelte';
 import libraryBrowserSource from './LibraryBrowser.svelte?raw';
 import albumDetailViewSource from './AlbumDetailView.svelte?raw';
@@ -16,7 +21,7 @@ import type { Track } from './lib/types';
 let destroy: (() => void) | undefined;
 const layoutPreferenceKey = 'burrata.library-browser-layouts.v1';
 const layoutPrefs = new Map<string, string>();
-beforeEach(() => { globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver; layoutPrefs.clear(); vi.stubGlobal('localStorage', { getItem: (key: string) => layoutPrefs.get(key) ?? null, setItem: (key: string, value: string) => layoutPrefs.set(key, value), removeItem: (key: string) => layoutPrefs.delete(key) }); });
+beforeEach(() => { viewport.phone = false; globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver; layoutPrefs.clear(); vi.stubGlobal('localStorage', { getItem: (key: string) => layoutPrefs.get(key) ?? null, setItem: (key: string, value: string) => layoutPrefs.set(key, value), removeItem: (key: string) => layoutPrefs.delete(key) }); });
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 async function settle() { for (let i=0;i<15;i++) await Promise.resolve(); await tick(); }
 function clearRendered() { const dispose = destroy as (() => void) | undefined; dispose?.(); destroy = undefined; document.body.innerHTML = ''; }
@@ -89,8 +94,33 @@ describe('saved library views', () => {
     expect(albumDetailViewSource).toContain('.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}');
     expect(detail.classList.contains('owns-scroll')).toBe(false);
     expect(detail.closest('.library-browser')).toBe(browser);
+    const banner = detail.querySelector('.album-hero');
+    const filterBar = detail.querySelector('.album-filter-bar');
+    expect(banner?.nextElementSibling).toBe(filterBar);
+    expect(filterBar?.querySelector('[aria-label="Filter tracks"]')).not.toBeNull();
     expect(loadMore.parentElement).toBe(browser);
     expect(detail.compareDocumentPosition(loadMore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows the saved album layout toggle alongside search on phones', async () => {
+    viewport.phone = true;
+    const browserState = { ...initialLibraryBrowserState(), tab: 'albums' as const };
+    const onStateChange = vi.fn();
+    const { target } = render({ browserState, onStateChange });
+    await settle();
+
+    const browser = target.querySelector('.library-browser')!;
+    const toolbar = browser.querySelector('.library-filter-bar')!;
+    const list = toolbar.querySelector<HTMLButtonElement>('[aria-label="View albums as a list"]')!;
+    const grid = toolbar.querySelector<HTMLButtonElement>('[aria-label="View albums as a grid"]')!;
+    expect(browser.firstElementChild).toBe(toolbar);
+    expect(toolbar.querySelector('[aria-label="Filter saved albums"]')).not.toBeNull();
+    expect(toolbar.querySelector('[aria-label="Sort and filter"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(grid.getAttribute('aria-pressed')).toBe('true');
+
+    list.click();
+    expect(onStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ albumLayout: 'list' }));
+    expect(initialLibraryBrowserState().albumLayout).toBe('list');
   });
 
   it('remembers independent artist and album layouts and omits the toggle in track views', async () => {
@@ -277,6 +307,45 @@ describe('saved library views', () => {
     expect(target.textContent).not.toContain('Browse catalog');
   });
 
+  it('reacts to a typed filter and artist navigation and ignores a stale artist response', async () => {
+    viewport.phone = true;
+    const alan = { ...artist, id: 'artist:fixture:alan', name: 'Alan Walker' };
+    const old = { ...artist, id: 'artist:fixture:old', name: 'Stale Artist' };
+    const album = albumVersion('album:fixture:alan', 'Matching Album', alan.name, 'fixture', '2021');
+    let finishOld!: (page: { items: LibraryEntity[]; total: number }) => void;
+    const stale = new Promise<{ items: LibraryEntity[]; total: number }>(resolve => { finishOld = resolve; });
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+      if (command !== 'list_library_entities') return { items: [], total: 0 };
+      if (args?.kind === 'album' && args.artistId === alan.id) return { items: [album], total: 1 };
+      if (args?.query === alan.name) return { items: [alan], total: 1 };
+      return stale;
+    });
+    const state = writable<LibraryBrowserState>({ ...initialLibraryBrowserState(), tab: 'artists', scroll: 80 });
+    const model = fromStore(state);
+    const { target } = render({ call, onNavigate: state.set, onStateChange: state.set }, model);
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Filter saved artists"]')!;
+    input.value = alan.name;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+    expect(target.textContent).toContain('1 of 1 artists');
+    expect(model.current.scroll).toBe(0);
+    target.querySelector<HTMLButtonElement>('button.entity-card')!.click();
+    await settle();
+    finishOld({ items: [old], total: 2469 });
+    await settle();
+
+    expect(call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ kind: 'album', artistId: alan.id }));
+    expect(target.textContent).toContain('1 of 1 albums');
+    expect(target.textContent).toContain(album.name);
+    expect(target.textContent).not.toContain(old.name);
+    expect(target.textContent).not.toContain('2469');
+    const calls = call.mock.calls.length;
+    state.update(current => ({ ...current, scroll: 125, loadedCount: 400 }));
+    await settle();
+    expect(call).toHaveBeenCalledTimes(calls);
+  });
+
   it('labels album and artist filters by the fields users can search', async () => {
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums' } }); await settle();
     expect(target.querySelector<HTMLInputElement>('input[type="search"]')?.getAttribute('aria-label')).toBe('Filter saved albums');
@@ -311,6 +380,28 @@ describe('saved library views', () => {
     family.querySelector<HTMLButtonElement>('.album-title')!.click();
     expect(props.onNavigate).toHaveBeenCalledWith(expect.objectContaining({ entity: metadata }));
     expect(props.onNavigate.mock.calls[0][0].entity.id).toBe(metadata.id);
+  });
+
+  it('expands a visible Jellyfin edition using its advertised server track scope', async () => {
+    const edition = { ...albumVersion('album:ref:jellyfin:fixture', 'Server Album', 'The Band', 'jellyfin', '2001'), trackCount: 1, totalTracks: 1 };
+    const song = { ...saved, provider: 'jellyfin', title: 'Unsaved Server Song' };
+    const call = vi.fn(async (command: string, args?: Record<string, unknown>) => command === 'list_library_entities'
+      ? { items: [edition], total: 1 }
+      : { tracks: args?.savedOnly ? [] : [song], total: args?.savedOnly ? 0 : 1 });
+    const { target, props } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums' }, libraryServers: { jellyfin: true, subsonic: false }, call });
+    await settle();
+
+    const card = target.querySelector<HTMLElement>('.compact-album-card')!;
+    card.querySelector<HTMLButtonElement>('.album-actions button[aria-expanded]')!.click();
+    await settle();
+
+    const request = call.mock.calls.find(([command]) => command === 'list_library_entity_tracks');
+    expect(request?.[1]).toMatchObject({ id: edition.id, sort: 'sourceOrder' });
+    expect(request?.[1]).not.toHaveProperty('savedOnly');
+    expect(card.querySelector('.album-card-meta')?.textContent).toContain('1 server track');
+    expect(card.querySelector('.expanded-tracks')?.textContent).toContain(song.title);
+    expect(card.querySelector<HTMLButtonElement>('[aria-label="Play saved tracks for Server Album"]')?.disabled).toBe(true);
+    expect(props.onPlay).not.toHaveBeenCalled();
   });
 
   it.each(['list', 'grid'] as const)('uses the exact selected saved edition for inline tracks and playback in %s', async albumLayout => {

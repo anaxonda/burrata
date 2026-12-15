@@ -35,6 +35,20 @@ describe("ArtistHistory", () => {
     expect(target.textContent).toContain("Song 1");
     expect(target.textContent).not.toContain("Song 2");
     expect(target.querySelector(".history-summary")?.textContent).toContain("2 plays");
+    const historyRequestCount = () => vi.mocked(api.call).mock.calls.filter(([name]) => name === "search_playback_history").length;
+    const requestCount = historyRequestCount();
+    const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter artist history"]')!;
+    expect(filter.closest(".sticky-toolbar")).toBe(target.querySelector(".artist-history")?.firstElementChild);
+    filter.value = "No match";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(target.textContent).toContain("No plays match this search.");
+    expect(target.textContent).not.toContain("Song 1");
+    filter.value = "song 1";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(target.querySelector(".history-summary")?.textContent).toContain("2 plays");
+    expect(historyRequestCount()).toBe(requestCount);
   });
   it("shows an empty state when never played", async () => {
     const target = await render([row("1", new Date().toISOString(), "Other")], "test:b");

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { Component } from "svelte";
+  import type { Component, Snippet } from "svelte";
 
   type Props = {
     loader: () => Promise<Component<any>>;
@@ -10,9 +10,10 @@
     label?: string;
     onInstance?: (instance: unknown) => void;
     renderErrorLabel?: string;
+    pendingActions?: Snippet;
   };
 
-  let { loader, componentProps = {}, volatileProps = {}, label = "view", onInstance, renderErrorLabel }: Props = $props();
+  let { loader, componentProps = {}, volatileProps = {}, label = "view", onInstance, renderErrorLabel, pendingActions }: Props = $props();
   let attempt = $state(0);
   let loadRequest = $state<Promise<Component<any>> | null>(null);
   let instance = $state<unknown>(null);
@@ -32,12 +33,14 @@
 {#key attempt}
   {#if loadRequest}
     {#await loadRequest}
+      {@render pendingActions?.()}
       <div class="lazy-view-status" role="status" aria-live="polite">Loading {label}…</div>
     {:then View}
       {#if renderErrorLabel}
         <svelte:boundary onerror={(error) => console.error(`[view-render:${label}]`, error)}>
           <View bind:this={instance} {...volatileProps} {...componentProps} />
           {#snippet failed(_error, reset)}
+            {@render pendingActions?.()}
             <div class="lazy-view-error" role="alert">
               <span>{renderErrorLabel} ·</span>
               <button type="button" onclick={reset}>Retry</button>
@@ -48,12 +51,14 @@
         <View bind:this={instance} {...volatileProps} {...componentProps} />
       {/if}
     {:catch}
+      {@render pendingActions?.()}
       <div class="lazy-view-error" role="alert">
         <span>Could not load {label}.</span>
         <button type="button" onclick={retry}>Retry</button>
       </div>
     {/await}
   {:else}
+    {@render pendingActions?.()}
     <div class="lazy-view-status" role="status" aria-live="polite">Loading {label}…</div>
   {/if}
 {/key}

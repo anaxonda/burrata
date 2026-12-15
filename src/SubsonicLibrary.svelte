@@ -1,12 +1,15 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
+  import ArtistBanner from "./ArtistBanner.svelte";
   import ListHeader from "./ListHeader.svelte";
   import TrackList from "./TrackList.svelte";
   import AlbumDetailView from "./AlbumDetailView.svelte";
+  import { filterTracks } from "./lib/track-sort";
   import type { Track } from "./lib/types";
   import { subsonicArtworkDataUrl, type SubsonicPage, type SubsonicScope, type SubsonicStatus } from "./lib/subsonic";
 
   let { call, provider = "subsonic", status, scope, onStatus, onClearScope, onArtist, onAlbum, onPlay, onFavorite, onPlaylist, onAddSelectedToPlaylist, onAddAlbumToPlaylist, onSearchAlbumYouTube, onSearchAlbumSoulseek, onQueue, favoriteIds,
-    playingTrack, bufferingTrack, paused, playbackFailed }: {
+    playingTrack, bufferingTrack, paused, playbackFailed, mobileListActions }: {
     call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
     provider?: "subsonic" | "jellyfin";
     status: SubsonicStatus;
@@ -28,9 +31,12 @@
     bufferingTrack?: Track | null;
     paused?: boolean;
     playbackFailed?: boolean;
+    mobileListActions?: Snippet;
   } = $props();
 
+  let scrollElement = $state<HTMLElement>();
   let filter = $state("");
+  let albumFilter = $state("");
   let offset = $state(0);
   let tracks = $state<Track[]>([]);
   let total = $state(0);
@@ -46,6 +52,7 @@
   const albumView = $derived(scope?.kind === "album");
   const favorites = $derived(new Set(favoriteIds));
   const visibleTracks = $derived(tracks.map(track => ({ ...track, favorite: favorites.has(track.id) })));
+  const filteredAlbumTracks = $derived(filterTracks(visibleTracks, { query: albumFilter }));
   const albumArtist = $derived(tracks[0]?.albumArtist?.trim() || tracks[0]?.artist || "");
   const creditedAlbumArtist = $derived(tracks.find(track => track.artist.trim() === albumArtist));
   const coverSource = $derived(tracks[0]?.artworkUrl);
@@ -142,35 +149,42 @@
   }
 </script>
 
-<section class="subsonic-library" aria-label={`${sourceLabel} library`}>
-  {#if scope}
-    <div class="catalog-scope">
-      <button type="button" onclick={onClearScope}>All {sourceLabel} tracks</button>
-      {#if !albumView}<h2>{scope.label}</h2>{/if}
-    </div>
-  {/if}
+{#snippet clearScope()}
+  <button type="button" onclick={onClearScope}>All {sourceLabel} tracks</button>
+{/snippet}
+
+<section class="subsonic-library" aria-label={`${sourceLabel} library`} bind:this={scrollElement}>
   {#if albumView && scope}
     <AlbumDetailView ownsScroll={false} metadata={{ title: scope.label, artist: albumArtist, artworkUrl: albumArtwork, sourceLabel, year: tracks[0]?.releaseDate, trackCountLabel: total ? `${total} tracks` : null }}
       albumTracks={visibleTracks} {resolveAlbumTracks} actionTrackCount={total} loading={busy && !tracks.length} analysisIdentity={scope.trackId}
+      headerActions={onClearScope ? clearScope : undefined} {mobileListActions}
+      filterValue={albumFilter} onFilterChange={value => albumFilter = value}
+      emptyMessage={albumFilter.trim() ? (tracks.length < total ? "No loaded tracks match. Load more album tracks to continue searching." : "No album tracks match this filter.") : "No tracks are available."}
       onPlayAlbum={items => { if (items.length) return onPlay(items[0], items, 0); }} onQueueAlbum={items => onQueue(items, "append")}
       onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(scope.label, albumArtist) : undefined}
       onSearchAlbumSoulseek={onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(scope.label, albumArtist) : undefined}
       soulseekSearchAvailable={Boolean(onSearchAlbumSoulseek && albumArtist)}
       {onAddAlbumToPlaylist} onArtistClick={creditedAlbumArtist && onArtist ? () => onArtist?.(creditedAlbumArtist!) : undefined}
-      trackListProps={{ tracks: visibleTracks, listLabel: `${scope.label} tracks`, onPlay, onFavorite, onPlaylist, onArtist, onAddSelectedToPlaylist,
+      trackListProps={{ tracks: filteredAlbumTracks, scrollContainer: scrollElement, listLabel: `${scope.label} tracks`, onPlay, onFavorite, onPlaylist, onArtist, onAddSelectedToPlaylist,
         onQueue: track => onQueue([track], "append"), onNext: track => onQueue([track], "next"),
         playingTrack, bufferingTrack, paused, playbackFailed }}>
       {#snippet notices()}{#if error}<p role="alert">{error}</p>{/if}{/snippet}
     </AlbumDetailView>
     {#if tracks.length < total}<button type="button" disabled={busy} onclick={() => { offset = tracks.length; }}>Load more album tracks</button>{/if}
   {:else}
-  <div class="catalog-tools">
-    <ListHeader bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} />
+  {#if scope}
+    <ArtistBanner name={scope.label} label={sourceLabel} actions={onClearScope ? clearScope : undefined} />
+  {/if}
+  {#snippet catalogActions()}
     <button type="button" disabled={refreshing} onclick={() => void refresh()}>{refreshing ? "Refreshing catalog…" : "Refresh catalog"}</button>
+    {@render mobileListActions?.()}
+  {/snippet}
+  <div class="catalog-tools">
+    <ListHeader bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} trailing={catalogActions} />
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
   {#if visibleTracks.length}
-    <TrackList tracks={visibleTracks} presentation="playlist" listLabel={`${sourceLabel} tracks`} position={(_, index) => offset + index + 1}
+    <TrackList tracks={visibleTracks} scrollContainer={scrollElement} presentation="playlist" listLabel={`${sourceLabel} tracks`} position={(_, index) => offset + index + 1}
       {onPlay} {onFavorite} {onPlaylist} {onAddSelectedToPlaylist} {onArtist} {onAlbum} onQueue={track => onQueue([track], "append")} onNext={track => onQueue([track], "next")}
       {playingTrack} {bufferingTrack} {paused} {playbackFailed} />
     <nav class="catalog-pagination" aria-label={`${sourceLabel} catalog pages`}>
@@ -187,10 +201,25 @@
 </section>
 
 <style>
-  .subsonic-library { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 1rem; }
-  .catalog-scope { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-block-end: .75rem; }
-  .catalog-scope h2 { margin: 0; }
-  .catalog-tools { display: flex; flex-wrap: wrap; gap: .5rem; margin-block-end: .5rem; }
-  .catalog-tools input { flex: 1; min-width: 10rem; }
+  .subsonic-library {
+    --library-inline-inset: 1rem;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    padding: 0 var(--library-inline-inset) 1rem;
+  }
+  :global(.app-shell.phone) .subsonic-library { --library-inline-inset: var(--phone-grid-inset, 8px); }
+  .catalog-tools {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin-inline: calc(-1 * var(--library-inline-inset));
+    margin-block-end: .5rem;
+    padding-inline: var(--library-inline-inset);
+    background: var(--panel, var(--surface));
+  }
+  .catalog-tools > :global(.list-header) { position: static; }
+  .catalog-tools :global(.list-header > button) { flex: none; min-block-size: 44px; }
   .catalog-pagination { display: flex; justify-content: center; align-items: center; gap: .65rem; margin-block-start: .75rem; }
 </style>
