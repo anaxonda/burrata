@@ -49,6 +49,15 @@ pub fn local_network_ip() -> Option<IpAddr> {
     crate::chain::primary_lan_ip().filter(|ip| !tailscale_range(*ip) && !ip.is_loopback())
 }
 
+pub(crate) fn party_lan_ip(ip: Option<IpAddr>) -> Option<IpAddr> {
+    ip.filter(|ip| {
+        let ip = ip.to_canonical();
+        let tailnet_v6 =
+            matches!(ip, IpAddr::V6(ip) if ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0]);
+        crate::chain::is_lan_peer(ip) && !ip.is_loopback() && !tailscale_range(ip) && !tailnet_v6
+    })
+}
+
 /// What the file asks for, resolved against the addresses this machine has. Pure, so it can be
 /// tested: the addresses come in as arguments.
 pub fn resolve(
@@ -68,11 +77,10 @@ pub fn resolve(
     if let Some(ip) = lan {
         https.push(SocketAddr::new(ip, port));
     }
-    // The guest page exists only on the local network address.
-    let guest = guest
-        .filter(|g| g.enabled)
-        .and(lan)
-        .map(|ip| SocketAddr::new(ip, guest.and_then(|g| g.port).unwrap_or(DEFAULT_GUEST_PORT)));
+    // The Party-only listener is independent of owner HTTPS visibility.
+    let guest = guest.filter(|g| g.enabled).and_then(|guest| {
+        party_lan_ip(lan_ip).map(|ip| SocketAddr::new(ip, guest.port.unwrap_or(DEFAULT_GUEST_PORT)))
+    });
     Binds { https, guest }
 }
 
@@ -174,7 +182,7 @@ pub fn render(
         },
         "port": running.port,
         "canRestart": can_restart,
-        "note": "Guests open the plain-HTTP page on the local network only; owner devices and sign-ins always use HTTPS. Guest browsers keep their sign-in per address, so give the machine a fixed address (a router reservation) before sharing the guest link.",
+        "note": "The Party guest page uses plain HTTP on the local network. Owner devices and ordinary guest sign-ins use HTTPS. Guest browsers keep their sign-in per address, so reserve the machine’s address in the router.",
     })
 }
 
@@ -215,11 +223,6 @@ pub fn plan(
                 .ok_or("guestPort must be 1024 to 65535")?,
         ),
     };
-    if guest_enabled && !visible.local_network {
-        return Err(
-            "the guest page is served on the local network: turn on Local network too".into(),
-        );
-    }
     if !visible.tailscale && !visible.local_network && caller_tier.is_some() {
         // Cutting every address would lock the owner out of the very page that asked.
         return Err("turn at least one of Tailscale and Local network on; this server would otherwise be unreachable from other devices, including this page".into());
@@ -247,7 +250,7 @@ pub fn plan(
                 .to_owned(),
         );
     }
-    if visible.local_network && running.lan_ip.is_none() {
+    if (visible.local_network || guest_enabled) && running.lan_ip.is_none() {
         warnings.push("no local network address was found".to_owned());
     }
     Ok(Plan {
@@ -349,9 +352,40 @@ mod tests {
             vec!["100.74.67.100:8787".parse().unwrap()]
         );
         assert_eq!(
-            tailnet_only.guest, None,
-            "no guest page without the local network"
+            tailnet_only.guest,
+            Some("192.168.20.225:9000".parse().unwrap())
         );
+        let tailnet = VisibleOn {
+            tailscale: true,
+            local_network: false,
+        };
+        let party = Some(GuestHttp {
+            enabled: true,
+            port: None,
+        });
+        for unavailable in [
+            None,
+            ip("0.0.0.0"),
+            ip("127.0.0.1"),
+            ip("100.74.67.100"),
+            ip("fd7a:115c:a1e0::123"),
+        ] {
+            let resolved = resolve(tailnet, party, 8787, ip("100.74.67.100"), unavailable);
+            assert_eq!(resolved.https, tailnet_only.https);
+            assert_eq!(resolved.guest, None);
+        }
+        let disabled = resolve(
+            tailnet,
+            Some(GuestHttp {
+                enabled: false,
+                port: Some(9000),
+            }),
+            8787,
+            ip("100.74.67.100"),
+            ip("192.168.20.225"),
+        );
+        assert_eq!(disabled.https, tailnet_only.https);
+        assert_eq!(disabled.guest, None);
         let lan_only = resolve(
             VisibleOn {
                 tailscale: false,
@@ -426,11 +460,11 @@ mod tests {
         assert!(set(
             dir.path(),
             &running,
-            &json!({"localNetwork": true}),
+            &json!({"guestHttp": true}),
             Some(Tier::Control)
         )
         .is_err());
-        // Never lock the page out, never a guest page without the local network.
+        // Never lock the owner out.
         assert!(set(
             dir.path(),
             &running,
@@ -438,13 +472,19 @@ mod tests {
             Some(Tier::Manage)
         )
         .is_err());
-        assert!(set(
+        let (party_only_on_lan, _) = set(
             dir.path(),
             &running,
             &json!({"guestHttp": true}),
-            Some(Tier::Manage)
+            Some(Tier::Manage),
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(party_only_on_lan["visibleOn"]["localNetwork"], false);
+        assert_eq!(party_only_on_lan["guestHttp"]["enabled"], true);
+        assert_eq!(
+            party_only_on_lan["willListenOn"],
+            json!(["100.74.67.100:8787"])
+        );
         assert!(set(
             dir.path(),
             &running,

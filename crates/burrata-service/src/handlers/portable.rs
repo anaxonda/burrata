@@ -12,7 +12,13 @@ use crate::{
     tracks::required_track,
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
-use burrata_core::portable_playlist::PlaylistExportOptions;
+use burrata_core::{
+    models::Track,
+    portable_playlist::{
+        self, ArtistCredit, PlaylistExportOptions, PlaylistInput, PlaylistPurpose, PortableEntry,
+        PortableTrack,
+    },
+};
 use burrata_engine::{
     playlist_files, playlist_hierarchy, playlist_mirror_options, playlist_sync,
     playlist_sync::{
@@ -142,6 +148,33 @@ fn remote_service(
     })
 }
 
+fn shared_export_input(name: String, tracks: Vec<Track>) -> PlaylistInput {
+    PlaylistInput {
+        name,
+        entries: tracks
+            .into_iter()
+            .map(|track| PortableEntry {
+                track: PortableTrack {
+                    title: track.title,
+                    artists: (!track.artist.trim().is_empty())
+                        .then(|| ArtistCredit {
+                            name: track.artist,
+                            role: "primary".into(),
+                            ..Default::default()
+                        })
+                        .into_iter()
+                        .collect(),
+                    album: track.album,
+                    duration_seconds: track.duration_seconds,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 pub(super) fn call<'a>(
     ctx: &'a ServiceCtx,
     name: &'a str,
@@ -153,6 +186,34 @@ pub(super) fn call<'a>(
                 let id = str_arg(&a, "collectionId", 300)?;
                 let options: PlaylistExportOptions = parse_arg(&a, "options")?;
                 let store = ctx.store.clone();
+                if super::VISIBLE_SHARED_PLAYLIST_IDS.try_with(|_| ()).is_ok() {
+                    super::require_shared_playlist(&id)?;
+                    if options.purpose != PlaylistPurpose::Share {
+                        return Err(CommandError::invalid_argument(
+                            "Guest playlist exports support Share only",
+                        ));
+                    }
+                    let input = blocking(move || {
+                        let collection = store
+                            .list_collections()?
+                            .into_iter()
+                            .find(|collection| collection.id == id)
+                            .ok_or("Playlist not found")?;
+                        let tracks = store.list_tracks("collection", Some(&id))?;
+                        Ok(shared_export_input(collection.name, tracks))
+                    })
+                    .await?;
+                    let options = PlaylistExportOptions::default();
+                    return if name == "preview_portable_playlist_export" {
+                        let preview =
+                            portable_playlist::preview_export(&input, &options).map_err(failed)?;
+                        encode(ctx, &preview)
+                    } else {
+                        let text =
+                            portable_playlist::serialize(&input, &options).map_err(failed)?;
+                        Ok(json!({"fileName":"playlist.m3u8","text":text}))
+                    };
+                }
                 if name == "preview_portable_playlist_export" {
                     encode(
                         ctx,
@@ -528,4 +589,39 @@ pub(super) fn call<'a>(
             )),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_export_preserves_duplicates_without_host_metadata() {
+        let track = Track {
+            id: "private-listing".into(),
+            provider: "jellyfin".into(),
+            provider_id: "private-provider-item".into(),
+            source_url: "https://private.example/stream".into(),
+            local_path: Some("/private/library.wav".into()),
+            artwork_url: Some("https://private.example/cover".into()),
+            favorite: true,
+            provenance: json!({"candidateUrl":"https://private.example/audio","rating":5}),
+            title: "Shared song".into(),
+            artist: "Shared artist".into(),
+            album: Some("Shared album".into()),
+            duration_seconds: Some(120.0),
+            ..Default::default()
+        };
+        let input = shared_export_input("Shared playlist".into(), vec![track.clone(), track]);
+        let text = portable_playlist::serialize(&input, &PlaylistExportOptions::default()).unwrap();
+        assert!(!text.contains("private"));
+        assert!(!text.contains("jellyfin"));
+        let parsed = portable_playlist::parse(&text).unwrap();
+        assert_eq!(parsed.name, "Shared playlist");
+        assert_eq!(parsed.entries.len(), 2);
+        assert_ne!(parsed.entries[0].id, parsed.entries[1].id);
+        assert_eq!(parsed.entries[0].track, parsed.entries[1].track);
+        assert_eq!(parsed.entries[0].track.title, "Shared song");
+        assert!(parsed.entries[0].track.rating.is_none());
+    }
 }

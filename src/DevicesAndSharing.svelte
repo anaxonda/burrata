@@ -48,8 +48,6 @@
   let known = $state<Set<string> | null>(null);
   let justAdded = $state<DeviceRow | null>(null);
   let askSync = $state(true);
-  /** True when this host answers get_server_visibility: the one "Visible on" header carries the Tailscale and Local network switches. */
-  let visibilityTools = $state(false);
   /** Servers of this Tailscale account found on the tailnet: one click, no code. */
   let tailnet = $state<{ name: string; address: string }[]>([]);
   /** After adding a server as a device: "Also use X for downloads / as your library?" */
@@ -534,13 +532,14 @@
         {/if}
       </div>
     {/if}
-    <ServerVisibility editable={!capabilities().web || transport().allows?.("set_server_visibility") !== false} name={ownName?.name ?? (inAndroidApp() ? "This phone" : capabilities().web ? "This server" : "This computer")} onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
-      {#if !visibilityTools}<div class="setting-row">
-        <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
-        <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
-      </div>{/if}
-    <details class="network-share-advanced" data-testid="share-advanced">
-      <summary>Advanced</summary>
+    <ServerVisibility editable={!capabilities().web || transport().allows?.("set_server_visibility") !== false} name={ownName?.name ?? (inAndroidApp() ? "This phone" : capabilities().web ? "This server" : "This computer")} onchanged={() => void refresh()}>
+      {#snippet fallback()}
+        <div class="setting-row">
+          <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
+          <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
+        </div>
+      {/snippet}
+      {#snippet advanced(visibilityTools)}
       {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
 
       <div class="setting-row">
@@ -555,7 +554,7 @@
           <button type="button" class="secondary" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
         {/if}
       </div>
-      {#if status.running}
+      {#if status.running && !visibilityTools}
         <label class="setting-row network-share-plain" for="network-share-plain-http">
           <span>Use plain HTTP for guest links <small>(no encryption; use only on a trusted local network)</small></span>
           <input type="checkbox" class="setting-switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
@@ -606,7 +605,8 @@
         <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
         <button type="button" class="primary" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pairAdvanced()}>Add device</button>
       </details>
-    </details>
+      {/snippet}
+    </ServerVisibility>
   </details>
   {#each sync?.incoming ?? [] as request (request.peerId)}
     <div class="devices-request" role="alertdialog" aria-label={`Sync request from ${request.name}`}>
@@ -863,7 +863,6 @@
   .devices-added { background: var(--surface); display: grid; gap: 0.4rem; text-align: left; }
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-  .network-share-advanced { margin-top: 0.6rem; }
   .sharing-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0.75rem; }
   .sharing-card { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; padding: 0.8rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
   .sharing-card :global(.sharing-title), .sharing-card :global(.sharing-actions) { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }

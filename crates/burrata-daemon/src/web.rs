@@ -857,13 +857,13 @@ impl Web {
         (url, setup["state"] == "pending")
     }
 
-    /// Where a party guest opens the party: a browser-trusted HTTPS name when
-    /// there is one, else the LAN plain-HTTP listener (when it is on), else
-    /// the usual HTTPS address. Returns the address, whether the certificate
+    /// Prefer browser-trusted HTTPS unless it is a Tailscale-only name and
+    /// the host has enabled the LAN Party listener. Returns the address, whether the certificate
     /// is still being prepared (never for plain HTTP) and whether it is plain.
     pub(crate) fn party_endpoint(&self) -> (Option<String>, bool, bool) {
         let (url, pending) = self.browser_endpoint();
-        if self.setup()["state"] == "ready" && url.is_some() {
+        let setup = self.setup();
+        if setup["state"] == "ready" && setup["kind"] != "tailscale" && url.is_some() {
             return (url, pending, false);
         }
         match self.plain_url() {
@@ -2050,6 +2050,26 @@ fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response
     Ok(())
 }
 
+// An artwork cache key carries no library or playlist identity. Explicitly scoped guests
+// use track-scoped artwork so possession of an unrelated cache key cannot widen their grant.
+fn check_unscoped_artwork(state: &WebState, headers: &HeaderMap) -> Result<(), Response> {
+    if state.remote.device(headers).is_some_and(|device| {
+        device.is_guest()
+            && state
+                .web
+                .devices
+                .guest_permissions(&device.id)
+                .is_some_and(|policy| policy.has_explicit_library_access())
+    }) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "TOKEN_SCOPE_DENIED",
+            "Use artwork for a shared track",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct SignBody {
     keys: Vec<String>,
@@ -2063,6 +2083,9 @@ async fn sign_artwork(
     body: Result<Json<SignBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     if let Err(refusal) = reader_for_post(&state, &headers) {
+        return refusal;
+    }
+    if let Err(refusal) = check_unscoped_artwork(&state, &headers) {
         return refusal;
     }
     let Ok(Json(body)) = body else {
@@ -2158,9 +2181,34 @@ async fn sign_stream(
             "party guests can stream tracks in the party queue only",
         );
     }
+    let entitled_track = match crate::stream::authorize_guest_stream(
+        &state.remote.service().ctx,
+        &state.web.devices,
+        device.as_ref(),
+        &body.track_id,
+        false,
+        true,
+    )
+    .await
+    {
+        Ok(track) => track,
+        Err(()) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "TOKEN_SCOPE_DENIED",
+                "the host has not allowed guests to play or keep this track",
+            )
+        }
+    };
     let device_id = match device {
         Some(device) => device.id,
-        None => crate::stream::LOOPBACK_DEVICE.to_owned(),
+        None if state.loopback.as_ref().is_some_and(|tokens| {
+            auth::credential_principal(&headers, &tokens.full, &tokens.read_only, false).is_some()
+        }) =>
+        {
+            crate::stream::LOOPBACK_DEVICE.to_owned()
+        }
+        None => return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
     };
     let now = now_unix();
     let signer = state.web.signer();
@@ -2175,6 +2223,7 @@ async fn sign_stream(
             &body.track_id,
             body.format.as_deref(),
             false,
+            entitled_track,
         )
         .await
         {
@@ -2201,6 +2250,9 @@ async fn artwork(
     headers: HeaderMap,
     Query(query): Query<ArtworkQuery>,
 ) -> Response {
+    if let Err(refusal) = check_unscoped_artwork(&state, &headers) {
+        return refusal;
+    }
     // Only a paired (non-guest) caller at control tier or above may make the
     // daemon fetch a URL; signed links and guests get cached/asset keys only.
     let mut may_fetch_urls = false;
@@ -2725,6 +2777,34 @@ mod tests {
             (Some("https://share.example:8787".into()), false)
         );
         assert!(web.app_link("EXAMPLE").contains("192.168.1.3"));
+    }
+
+    #[test]
+    fn lan_party_uses_its_own_endpoint_alongside_a_tailnet_browser() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let web = Web::new(None, dir.path().to_owned(), devices, false);
+        let tailnet = "https://host.example.ts.net:8787";
+        let lan = "http://192.168.1.3:8788";
+        web.set_setup(crate::chain::ChainStatus {
+            state: "ready".into(),
+            kind: Some(crate::chain::Kind::Tailscale),
+            url: Some(tailnet.into()),
+            ..Default::default()
+        });
+        assert_eq!(web.party_endpoint(), (Some(tailnet.into()), false, false));
+        web.set_plain_url(Some(lan.into()));
+        assert_eq!(web.party_endpoint(), (Some(lan.into()), false, true));
+        assert_eq!(web.primary_url().as_deref(), Some(tailnet));
+
+        let trusted = "https://share.example:8787";
+        web.set_setup(crate::chain::ChainStatus {
+            state: "ready".into(),
+            kind: Some(crate::chain::Kind::OwnDomain),
+            url: Some(trusted.into()),
+            ..Default::default()
+        });
+        assert_eq!(web.party_endpoint(), (Some(trusted.into()), false, false));
     }
 
     #[test]

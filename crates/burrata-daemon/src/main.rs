@@ -195,8 +195,17 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             port,
             ..Default::default()
         };
-        if let Some(visible) = file.visible_on {
-            let binds = visibility::resolve(visible, file.guest_http, port, tailscale_ip, lan_ip);
+        let binds = visibility::resolve(
+            file.visible_on.unwrap_or(visibility::VisibleOn {
+                tailscale: false,
+                local_network: false,
+            }),
+            file.guest_http,
+            port,
+            tailscale_ip,
+            lan_ip,
+        );
+        if file.visible_on.is_some() {
             match binds.https.split_first() {
                 Some((first, rest)) => {
                     config.listen = *first;
@@ -209,8 +218,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
                     config.allow_network = false;
                 }
             }
-            config.guest_http = binds.guest;
         }
+        config.guest_http = binds.guest;
     }
     // A device of the same Tailscale account may pair without a code (never when switched off).
     if !file.disable_tailnet_pairing && !file.disable_tailscale {

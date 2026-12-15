@@ -5,6 +5,13 @@
 export type Reach = "none" | "selected" | "all";
 export type Playback = "none" | "queue" | "full";
 
+export interface GuestLibraryAccess {
+  savedLibrary?: boolean;
+  jellyfin?: boolean;
+  subsonic?: boolean;
+  playlists?: { mode: Reach; playlists?: string[] };
+}
+
 export interface MyPermissions {
   kind: "owner" | "device" | "party" | "guest";
   name?: string;
@@ -14,6 +21,7 @@ export interface MyPermissions {
 
 export interface GuestSwitches {
   library: { mode: Reach; playlists?: string[] };
+  libraryAccess?: GuestLibraryAccess;
   searchOnline: boolean;
   playback: Playback;
   browserPlaylists: boolean;

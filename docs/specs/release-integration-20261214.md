@@ -48,6 +48,19 @@ changes local through review. Batch the approved integration for CI.
 6. Record remaining Android parity, extension, web, typed contract and
    installer results before considering publication. Do not tag this branch.
 
+## Additional sharing acceptance
+
+* From Junco's owner web client over Tailscale, start guest access on Junco's
+  local network. Verify a LAN guest can join without Tailscale and that the
+  owner can still manage Junco over Tailscale. Keep network controls under
+  the host's folded Advanced settings.
+* Allow guest access to configured library connections such as Jellyfin and
+  Subsonic independently of playlist visibility. Verify no playlists, selected
+  playlists, and all playlists both with and without a shared library source.
+  Allow playback of tracks in shared playlists, and keep unrelated tracks,
+  private account details, and credentials outside the grant. Verify the same
+  rules for library views, search, artwork, and playback.
+
 ## Multilingual identity and playback (required)
 
 Verify automatic artist linking from both the native-script and alternate-name

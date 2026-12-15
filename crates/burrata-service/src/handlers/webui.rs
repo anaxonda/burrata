@@ -525,6 +525,11 @@ pub(super) fn call<'a>(
             }
             "ui_list_tracks_page" => {
                 let args: PageArgs = parse(&a)?;
+                if view_name(&args.view) == "collection" {
+                    super::require_shared_playlist(
+                        args.collection_id.as_deref().unwrap_or_default(),
+                    )?;
+                }
                 let limit = args.limit.unwrap_or(100).clamp(1, 1000);
                 let (tracks, total, availability, sort_pending) = ctx
                     .store

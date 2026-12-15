@@ -639,6 +639,174 @@ async fn permanent_guest_entry_requires_its_own_code_and_closes_on_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let shared = seed(&source, dir.path(), "shared", false);
+    let hidden = seed(&source, dir.path(), "hidden", false);
+    let created = net
+        .owner(&owner, "create_playlist", json!({"name":"Shared"}))
+        .await;
+    let playlist = result(&created)["playlistId"].as_str().unwrap();
+    let added = net
+        .owner(
+            &owner,
+            "add_tracks_to_playlist",
+            json!({"playlistId":playlist,"trackIds":[&shared]}),
+        )
+        .await;
+    result(&added);
+    let updated = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions":{
+                "exportPlaylists":true,
+                "savePlaylistsOnServer":true,
+                "editPlaylists":{"mode":"selected","playlists":["missing-playlist"]},
+                "libraryAccess":{"playlists":{"mode":"selected","playlists":[playlist]}}
+            }}),
+        )
+        .await;
+    result(&updated);
+    let invite = host
+        .invite(InviteRequest {
+            role: Role::Guest,
+            ttl: None,
+            network_wide: None,
+        })
+        .unwrap();
+    let (status, _, cookie) = net
+        .join(invite["code"].as_str().unwrap(), "Scoped Guest", "web")
+        .await;
+    assert_eq!(status, 200);
+    let (_, lists) = net
+        .cookie_call(&cookie, "list_collections", json!({}))
+        .await;
+    assert_eq!(result(&lists).as_array().unwrap().len(), 1);
+    assert_eq!(result(&lists)[0]["id"], playlist);
+    let (status, songs) = net
+        .cookie_call(&cookie, "list_tracks_page", json!({"view":"library"}))
+        .await;
+    assert!(refused(status, &songs));
+    let (_, exported) = net
+        .cookie_call(
+            &cookie,
+            "render_portable_playlist_export",
+            json!({"collectionId":playlist,"options":{"includeMediaLinks":true}}),
+        )
+        .await;
+    let text = result(&exported)["text"].as_str().unwrap();
+    assert!(text.contains("Fixture shared"));
+    assert!(!text.contains("shared.wav"));
+    let (status, mirror) = net
+        .cookie_call(
+            &cookie,
+            "render_portable_playlist_export",
+            json!({"collectionId":playlist,"options":{"purpose":"mirror"}}),
+        )
+        .await;
+    assert!(refused(status, &mirror));
+
+    let (status, absent) = net
+        .cookie_call(
+            &cookie,
+            "add_tracks_to_playlist",
+            json!({"playlistId":"missing-playlist","trackIds":[&shared]}),
+        )
+        .await;
+    assert!(refused(status, &absent));
+    let (_, created) = net
+        .cookie_call(&cookie, "create_playlist", json!({"name":"Guest mix"}))
+        .await;
+    let own = result(&created)["playlistId"].as_str().unwrap();
+    for tool in ["add_tracks_to_playlist", "append_playlist_entries"] {
+        let (status, denied) = net
+            .cookie_call(
+                &cookie,
+                tool,
+                json!({"playlistId":own,"trackIds":[&shared,&hidden]}),
+            )
+            .await;
+        assert!(
+            refused(status, &denied),
+            "{tool} must reject the whole batch"
+        );
+    }
+    let (_, added) = net
+        .cookie_call(
+            &cookie,
+            "add_tracks_to_playlist",
+            json!({"playlistId":own,"trackIds":[&shared]}),
+        )
+        .await;
+    assert_eq!(result(&added)["added"], 1);
+
+    let sign = |track: &str| {
+        net.http
+            .post(net.url("/v1/stream/sign"))
+            .header("x-burrata-request", "1")
+            .header("origin", base(&host))
+            .header("cookie", &cookie)
+            .json(&json!({"trackId": track, "probe": true}))
+            .send()
+    };
+    assert_eq!(sign(&hidden).await.unwrap().status().as_u16(), 403);
+    let response = sign(&shared).await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let signed: Value = response.json().await.unwrap();
+    let signed_url = signed["url"].as_str().unwrap();
+    let response = net.http.head(net.url(signed_url)).send().await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let (status, body) = net.cookie_call(&cookie, "browse_jellyfin", json!({})).await;
+    assert!(refused(status, &body));
+    let artwork_sign = net
+        .http
+        .post(net.url("/v1/assets/artwork/sign"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .header("cookie", &cookie)
+        .json(&json!({"keys":["unshared-cache-key"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(artwork_sign.status().as_u16(), 403);
+
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let id = result(&access)["guests"][0]["id"].as_str().unwrap();
+    let updated = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": id, "permissions":{"libraryAccess":{}}}),
+        )
+        .await;
+    result(&updated);
+    assert_eq!(
+        net.http
+            .head(net.url(signed_url))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        403
+    );
+    assert_eq!(sign(&shared).await.unwrap().status().as_u16(), 403);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
     let dir = tempfile::tempdir().unwrap();
     let source = host_services(&dir.path().join("src")).await;

@@ -230,6 +230,10 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import OutputSelector from "./OutputSelector.svelte";
   import WebOfferBanner from "./WebOfferBanner.svelte";
   import { webDevice } from "./lib/web-device.svelte";
+  import GuestLibrary from "./GuestLibrary.svelte";
+  const guestLibraryAccess = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
+    ? webDevice.me.permissions?.libraryAccess : undefined);
+  const guestLibraryPending = $derived(webDevice.active?.guest === true && !webDevice.me);
   import { miniProgress, playbarTier, playbarInline, phoneNowPlayingInline } from "./lib/playbar-layout";
   import LoudnessSettings from "./LoudnessSettings.svelte";
   import LinkedDownloads from "./LinkedDownloads.svelte";
@@ -1103,7 +1107,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }).catch(() => {});
   }
   onMount(() => {
-    if (!desktop()) return;
+    if (!desktop() || capabilities().guest) return;
     loadMediaServerConnection("subsonic");
     loadMediaServerConnection("jellyfin");
   });
@@ -3700,6 +3704,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function loadLocalPageOnce(append = false, options = localPageOptions()) {
     if (!["library","favorites","collections"].includes(options.view)) return;
+    if (options.view === "library" && guestLibraryAccess) return;
     const request = ++localPageRequest;
     if (!append) { localPageQueryRevision++; selectedLocalOccurrences = []; localPlaylistSelectionMode = false; }
     const queryRevision = localPageQueryRevision;
@@ -8815,7 +8820,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const startupError = $derived(backupHydrationError ?? playbackStartupError);
   let startupLibraryPageSettled = $state(false);
   let startupLibraryPageMs: number | undefined;
-  const startupLibraryPagePending = $derived(desktop() && !startupLibraryPageSettled
+  const startupLibraryPagePending = $derived(desktop() && !startupLibraryPageSettled && !guestLibraryAccess
     && view === "library" && showsLocalTrackTable(view));
   let publishStartupMaintenanceReady: (() => void) | undefined;
   // Nonessential reads wait until playback and the foreground library request
@@ -10825,7 +10830,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     return null;
   });
-  const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null);
+  const phoneHomeShown = $derived(phone && phoneHome && phoneRoot !== null && !(guestLibraryPending || guestLibraryAccess));
   // These views repeat the compact shell's identity in their detail banner.
   // Keep generic route labels and provider context when they differ.
   const detailBannerName = $derived(
@@ -11262,7 +11267,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
-  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={startupPending && !startupError ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
@@ -11482,6 +11487,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </nav>
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
+    {:else if view === "library" && (guestLibraryPending || guestLibraryAccess)}
+      {#if guestLibraryAccess}
+        {@const guestHttp = webDevice.active?.http}
+        <GuestLibrary access={guestLibraryAccess} {call} {playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} {playbackFailed}
+          onNext={webDevice.allowed.queue ? track => queueArtistTracks([track], "next") : undefined}
+          onQueue={webDevice.allowed.queue ? track => queueArtistTracks([track], "append") : undefined}
+          canCreate={webDevice.me?.permissions?.savePlaylistsOnServer === true} canExport={webDevice.me?.permissions?.exportPlaylists === true}
+          editPlaylists={webDevice.me?.permissions?.editPlaylists}
+          playlistTool={guestHttp ? (tool, args) => guestHttp.callTool(tool, args) : undefined}
+          onPlaylistCreated={() => webDevice.refreshGuestPermissions()}
+          onBrowserPlaylists={webDevice.allowed.browserPlaylists ? () => window.dispatchEvent(new Event("burrata:guest-playlists")) : undefined}
+          onPlay={async (track, rows, index) => { await startPreview(track, false, false, rows, index); }} />
+      {:else}
+        <p role="status">Checking shared library access…</p>
+      {/if}
     {:else if phone && phoneRoot === "playlists"}
       {@const needle = phonePlaylistFilter.trim().toLowerCase()}
       {@const shows = (name: string) => !needle || name.toLowerCase().includes(needle)}

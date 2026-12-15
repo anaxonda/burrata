@@ -9,7 +9,9 @@
   } = $props();
 
   type Reach = { mode: "none" | "selected" | "all"; playlists: string[] };
+  type LibraryAccess = { savedLibrary: boolean; jellyfin: boolean; subsonic: boolean; playlists: Reach };
   type Perms = {
+    libraryAccess?: LibraryAccess;
     library: Reach; searchOnline: boolean; playback: "none" | "queue" | "full";
     browserPlaylists: boolean; savePlaylistsOnServer: boolean; exportPlaylists: boolean;
     editPlaylists: Reach; saveToDevice: boolean; downloadOnServer: boolean;
@@ -25,6 +27,7 @@
     spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false,
   });
 
+  let sourceControls = $state(false);
   let policy = $state<Perms | null>(null);
   let guests = $state<Guest[]>([]);
   let playlists = $state<{ id: string; name: string }[]>([]);
@@ -38,12 +41,26 @@
   let copied = $state(false);
   let permissionsOpen = $state(false);
   const saved = $derived(policy ?? minimal());
-  const selectedScope = $derived(saved.library.mode === "selected");
-  const libraryLabel = $derived(saved.library.mode === "all" ? "All music" : saved.library.mode === "selected"
-    ? saved.library.playlists.length === 1
-      ? playlists.find((list) => list.id === saved.library.playlists[0])?.name ?? "Selected playlist"
-      : saved.library.playlists.length + " playlists"
-    : "Off");
+  // Project old scopes for display only. Editing a source or playlist scope
+  // opts this policy into the new representation. No legacy grant implies a server grant.
+  function accessFor(p: Perms): LibraryAccess {
+    return p.libraryAccess ?? {
+      savedLibrary: p.library.mode === "all", jellyfin: false, subsonic: false, playlists: p.library,
+    };
+  }
+  const selectedScope = $derived((saved.libraryAccess?.playlists ?? saved.library).mode === "selected");
+  function librarySummary(p: Perms): string {
+    const access = accessFor(p);
+    const scope = access.playlists;
+    const list = scope.mode === "selected"
+      ? scope.playlists.length === 1
+        ? playlists.find((entry) => entry.id === scope.playlists[0])?.name ?? "Selected playlist"
+        : scope.playlists.length + " playlists"
+      : scope.mode === "all" ? "All playlists" : false;
+    if (!sourceControls) return scope.mode === "all" ? "All music" : list || "Off";
+    return enabled([access.savedLibrary && "Saved music", access.jellyfin && "Jellyfin", access.subsonic && "Subsonic", list]);
+  }
+  const libraryLabel = $derived(librarySummary(saved));
 
   function closePermissions() {
     permissionsOpen = false;
@@ -58,11 +75,12 @@
     const request = ++revision;
     try {
       const reply = await call<{
-        policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
+        libraryAccessVersion?: number; policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
         admission: { expiresAt: number | null; code: string | null } | null;
       }>("get_guest_access", {});
       if (request !== revision) return false;
       if (!reply || !("policy" in reply)) { loaded = false; return false; }
+      sourceControls = typeof reply.libraryAccessVersion === "number" && reply.libraryAccessVersion >= 1;
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
       if (!defaultsChanged) defaultsDraft = policy ? { ...minimal(), ...policy } : minimal();
       guests = reply.guests ?? [];
@@ -147,6 +165,10 @@
     saving = true;
     error = "";
     try {
+      if (permissions.libraryAccess) {
+        // Older readers must never interpret an explicit, narrower grant as "all".
+        permissions = { ...permissions, library: { mode: "none", playlists: [] } };
+      }
       await call("set_guest_access", guestId ? { guestId, permissions } : {
         permissions, ...(changeAdmission ? { admission: changeAdmission } : {}),
       });
@@ -168,16 +190,24 @@
     if (guestId) void save(guestId, change(p, patch));
     else if (onChange) onChange(change(p, patch));
   }}
-  {#snippet reach(label: string, key: "library" | "editPlaylists", options: string)}
+  {@const access = accessFor(p)}
+  {@const updateAccess = (patch: Partial<LibraryAccess>) => put({
+    libraryAccess: { ...access, ...patch }, library: { mode: "none", playlists: [] },
+  })}
+  {#snippet reach(label: string, scope: Reach, update: (scope: Reach) => void)}
     <label><span>{label}</span>
-      <select value={p[key].mode} onchange={(e) => put({ [key]: { mode: e.currentTarget.value, playlists: p[key].playlists } } as Partial<Perms>)}>
-        <option value="none">None</option><option value="selected">{options}</option><option value="all">All</option>
+      <select value={scope.mode} onchange={(e) => update({ mode: e.currentTarget.value as Reach["mode"], playlists: scope.playlists })}>
+        <option value="none">None</option><option value="selected">Selected playlists</option><option value="all">All</option>
       </select></label>
-    {#if p[key].mode === "selected"}
+    {#if scope.mode === "selected"}
       <div class="guest-pick">{#each playlists as list (list.id)}
-        <label><input type="checkbox" checked={p[key].playlists.includes(list.id)} onchange={() => put({ [key]: { mode: "selected", playlists: toggle(p[key].playlists, list.id) } } as Partial<Perms>)} /> {list.name}</label>
+        <label><input type="checkbox" checked={scope.playlists.includes(list.id)} onchange={() => update({ mode: "selected", playlists: toggle(scope.playlists, list.id) })} /> {list.name}</label>
       {/each}{#if !playlists.length}<span class="settings-group-hint">No playlists yet.</span>{/if}</div>
     {/if}
+  {/snippet}
+  {#snippet source(label: string, key: "savedLibrary" | "jellyfin" | "subsonic")}
+    <label><span>{label}</span>
+      <input type="checkbox" checked={access[key]} onchange={(e) => updateAccess({ [key]: e.currentTarget.checked })} /></label>
   {/snippet}
   {#snippet flag(label: string, key: keyof Perms)}
     <label><span>{label}</span>
@@ -185,8 +215,15 @@
   {/snippet}
   <fieldset disabled={saving || busy}>
     <details class="permission-group">
-      <summary><span>Library and search<small>{reachLabel(p.library)} · Online search {p.searchOnline ? "on" : "off"}</small></span></summary>
-      {@render reach("Your library", "library", "Selected playlists")}
+      <summary><span>Library and search<small>{sourceControls ? librarySummary(p) : reachLabel(p.library)} · Online search {p.searchOnline ? "on" : "off"}</small></span></summary>
+      {#if sourceControls}
+        {@render source("Saved music", "savedLibrary")}
+        {@render source("Jellyfin", "jellyfin")}
+        {@render source("Subsonic", "subsonic")}
+        {@render reach("Share playlists", access.playlists, (playlists) => updateAccess({ playlists }))}
+      {:else}
+        {@render reach("Your library", p.library, (library) => put({ library }))}
+      {/if}
       {@render flag("Search online", "searchOnline")}
     </details>
       {#if guestId && p.playback !== "none"}
@@ -203,7 +240,7 @@
       {@render flag("Own playlists in their browser", "browserPlaylists")}
       {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
       {@render flag("Export playlists", "exportPlaylists")}
-      {@render reach("Edit your playlists", "editPlaylists", "Selected playlists")}
+      {@render reach("Edit your playlists", p.editPlaylists, (editPlaylists) => put({ editPlaylists }))}
     </details>
     <details class="permission-group">
       <summary><span>Downloads<small>{enabled([p.saveToDevice && "Their device", p.downloadOnServer && "Your server"])}</small></span></summary>
@@ -285,7 +322,7 @@
             <div class="setting-row">
               <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}{guest.permissions?.canStartParty ? " · Can start a party" : ""}</span>
               <span class="guest-actions">
-                <button type="button" class="secondary" data-testid="guest-edit" onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
+                <button type="button" class="secondary" data-testid="guest-edit" aria-expanded={open === guest.id} onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
                 <button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={() => {
                   if (window.confirm(`Give ${guest.name} lasting access as one of your devices?`)) {
                     void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");

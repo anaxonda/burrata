@@ -255,10 +255,10 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <header class="kiosk-top" onclick={(event) => event.stopPropagation()}>
     <h3 class="kiosk-name" data-testid="kiosk-name">{name}</h3>
-    {#if hasLyrics}<button type="button" class="kiosk-btn" data-testid="kiosk-lyrics-toggle" aria-pressed={lyricsOn} onclick={() => setLyrics(!lyricsOn)}>Lyrics {lyricsOn ? "on" : "off"}</button>{/if}
-    {#if canFullscreen}<button type="button" class="kiosk-btn" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
-    {#if party?.active}<button type="button" class="kiosk-btn" data-testid="kiosk-qr-toggle" onclick={() => showQr = !showQr}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
-    <button class="kiosk-btn kiosk-close" type="button" aria-label="Close" onclick={onclose}>✕</button>
+    {#if hasLyrics}<button type="button" class="secondary" data-testid="kiosk-lyrics-toggle" aria-label="Lyrics" aria-pressed={lyricsOn} onclick={() => setLyrics(!lyricsOn)}>Lyrics {lyricsOn ? "on" : "off"}</button>{/if}
+    {#if canFullscreen}<button type="button" class="secondary" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
+    {#if party?.active}<button type="button" class="secondary" data-testid="kiosk-qr-toggle" aria-expanded={showQr} onclick={() => showQr = !showQr}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
+    <button class="icon-button" type="button" aria-label="Close" onclick={onclose}>✕</button>
   </header>
   {#if party?.active}
     {#if empty}
@@ -315,8 +315,8 @@
     {#if controlsShown}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div class="kiosk-controls" data-testid="kiosk-controls" onclick={(event) => event.stopPropagation()}>
-        <button type="button" class="kiosk-btn" data-testid="kiosk-playpause" onclick={() => void control("toggle")}>{isPaused ? "Play" : "Pause"}</button>
-        <button type="button" class="kiosk-btn" data-testid="kiosk-skip" onclick={() => void control("next")}>Skip</button>
+        <button type="button" class="primary" data-testid="kiosk-playpause" onclick={() => void control("toggle")}>{isPaused ? "Play" : "Pause"}</button>
+        <button type="button" class="secondary" data-testid="kiosk-skip" onclick={() => void control("next")}>Skip</button>
       </div>
     {/if}
   {:else}
@@ -329,8 +329,16 @@
   .kiosk-backdrop { position: fixed; inset: -10%; z-index: -1; background-size: cover; background-position: center; filter: blur(60px) saturate(1.4) brightness(0.45); transition: background-image 0.6s; }
   .kiosk-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; }
   .kiosk-name { margin: 0 auto 0 0; font-size: clamp(1.1rem, 2.4vw, 2.6rem); font-weight: 600; opacity: 0.9; }
-  .kiosk-btn { min-width: 44px; min-height: 44px; opacity: 0.55; background: rgba(255, 255, 255, 0.12); color: #fff; border: 0; border-radius: 999px; padding: 0 1rem; font: inherit; }
-  .kiosk-btn:hover, .kiosk-btn:focus-visible { opacity: 1; }
+  .kiosk {
+    --base: #0b0b10;
+    --surface: #181820;
+    --raised: #282832;
+    --text: #fff;
+    --accent: #f0abfc;
+    --accent-ink: #25102a;
+    --btn-height: 44px;
+  }
+  .kiosk button { min-width: var(--btn-height); min-height: var(--btn-height); }
   .kiosk-now { min-width: 0; display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); grid-template-areas: "cover info" "cover next" "lyrics lyrics"; grid-template-rows: auto auto auto; column-gap: 4vw; row-gap: 2vmin; align-content: center; align-items: center; }
   .kiosk-now img, .kiosk-cover-empty { grid-area: cover; width: min(50vh, 32vw); aspect-ratio: 1; object-fit: cover; border-radius: 1.5vmin; box-shadow: 0 2vmin 6vmin rgba(0, 0, 0, 0.6); }
   .kiosk-cover-empty { display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); font-size: 10vmin; }
@@ -363,7 +371,7 @@
   .kiosk-first .kiosk-scan { font-size: clamp(1.2rem, 2.4vw, 3rem); }
   .kiosk-first .kiosk-link { font-size: clamp(1rem, 1.8vw, 2.4rem); }
   .kiosk-controls { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 3vmin); transform: translateX(-50%); display: flex; gap: 1rem; padding: 0.6rem; border-radius: 999px; background: rgba(0, 0, 0, 0.6); }
-  .kiosk-controls .kiosk-btn { opacity: 1; min-width: 6rem; }
+  .kiosk-controls button { min-width: 6rem; }
   .kiosk-empty { grid-column: 1 / -1; text-align: center; font-size: 2rem; }
 
   /* Tablet portrait: one column, cover on top, the join code at the bottom. */

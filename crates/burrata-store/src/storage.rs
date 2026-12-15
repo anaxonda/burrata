@@ -745,6 +745,17 @@ type Result<T> = std::result::Result<T, String>;
 /// Reserved collection identity for the automatically populated Downloads view.
 /// Collection names are user-editable and therefore are not used as identity.
 pub const DOWNLOADS_COLLECTION_ID: &str = "00000000-0000-4000-8000-000000000001";
+const SHAREABLE_PLAYLISTS_SQL: &str = "SELECT c.id FROM collections c
+    WHERE c.deleted_at IS NULL
+      AND c.id NOT IN (:downloads_id,'favorites','history')
+      AND c.id NOT GLOB 'system:*'
+      AND c.id IS NOT (
+        SELECT json_extract(value,'$.favoritesPlaylistId') FROM settings
+        WHERE key='playlistPreferences.v1'
+      )
+      AND (:playlist_ids IS NULL OR c.id IN (SELECT value FROM json_each(:playlist_ids)))
+      AND NOT EXISTS(SELECT 1 FROM browser_sources b WHERE b.collection_id=c.id)";
+
 pub enum DownloadMoveCommitError {
     Rejected(String),
     Uncertain(String),
@@ -9719,6 +9730,81 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// Eligible ordinary playlist IDs for an explicit guest scope.
+    /// An absent allowlist covers all ordinary playlists.
+    pub fn shared_playlist_ids(&self, playlist_ids: Option<&[String]>) -> Result<Vec<String>> {
+        if playlist_ids.is_some_and(<[String]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        let playlist_ids = playlist_ids
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(err)?;
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn.prepare_cached(SHAREABLE_PLAYLISTS_SQL).map_err(err)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::named_params! {
+                    ":downloads_id": DOWNLOADS_COLLECTION_ID,
+                    ":playlist_ids": playlist_ids,
+                },
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)
+    }
+
+    /// Whether an exact listing is visible in a shareable playlist. None permits
+    /// all ordinary playlists and an empty selection permits none.
+    pub fn track_in_shared_playlists(
+        &self,
+        listing_id: &str,
+        playlist_ids: Option<&[String]>,
+    ) -> Result<bool> {
+        if playlist_ids.is_some_and(<[String]>::is_empty) {
+            return Ok(false);
+        }
+        let playlist_ids = playlist_ids
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(err)?;
+        static MEMBERSHIP_QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            format!(
+                "WITH shareable AS NOT MATERIALIZED ({SHAREABLE_PLAYLISTS_SQL})
+                 SELECT EXISTS(
+                    SELECT 1 FROM catalog_listings target WHERE target.id=:listing_id AND (
+                        EXISTS(SELECT 1 FROM playlist_ordered_entries e
+                               JOIN shareable c ON c.id=e.collection_id
+                               WHERE e.listing_id=target.id)
+                        OR (target.id=target.recording_id AND EXISTS(
+                            SELECT 1 FROM shareable c CROSS JOIN collection_members m
+                            WHERE m.collection_id=c.id AND m.recording_id=target.recording_id
+                              AND NOT EXISTS(
+                                SELECT 1 FROM playlist_ordered_collections o
+                                WHERE o.collection_id=c.id
+                            )
+                        ))
+                    )
+                 )"
+            )
+        });
+        let conn = self.lock_read_connection()?;
+        let mut statement = conn
+            .prepare_cached(MEMBERSHIP_QUERY.as_str())
+            .map_err(err)?;
+        statement
+            .query_row(
+                rusqlite::named_params! {
+                    ":listing_id": listing_id,
+                    ":playlist_ids": playlist_ids,
+                    ":downloads_id": DOWNLOADS_COLLECTION_ID,
+                },
+                |row| row.get(0),
+            )
+            .map_err(err)
+    }
+
     /// Return active named collections that actually contain this listing's recording.
     /// The system Downloads collection is exposed separately as local-file availability.
     pub fn track_collection_memberships(&self, track_id: &str) -> Result<Vec<(String, String)>> {
@@ -15079,6 +15165,126 @@ mod tests {
             .is_err());
         assert!(store.append_playlist_entries("missing", &[good]).is_err());
     }
+    #[test]
+    fn shared_playlists_admit_exact_ordered_and_canonical_legacy_listings() {
+        let (_dir, store) = db();
+        let ordered = store.create_collection("History").unwrap();
+        let legacy = store.create_collection("Favorites").unwrap();
+        let canonical = track("shared-canonical", "");
+        let alias = track("shared-alias", "");
+        let saved = track("saved-only", "");
+        store.save_track(&canonical).unwrap();
+        store.save_track(&alias).unwrap();
+        store.save_track(&saved).unwrap();
+        store
+            .merge_recordings(&canonical.id, std::slice::from_ref(&alias.id))
+            .unwrap();
+        store
+            .append_playlist_entries(&ordered.id, &[alias.clone(), alias.clone()])
+            .unwrap();
+        store
+            .add_to_collection(&legacy.id, std::slice::from_ref(&alias))
+            .unwrap();
+
+        let in_ordered = |id: &str| {
+            store
+                .track_in_shared_playlists(id, Some(std::slice::from_ref(&ordered.id)))
+                .unwrap()
+        };
+        let in_legacy = |id: &str| {
+            store
+                .track_in_shared_playlists(id, Some(std::slice::from_ref(&legacy.id)))
+                .unwrap()
+        };
+        assert!(in_ordered(&alias.id));
+        assert!(!in_ordered(&canonical.id));
+        assert!(in_legacy(&canonical.id));
+        assert!(!in_legacy(&alias.id));
+        assert!(!store.track_in_shared_playlists(&saved.id, None).unwrap());
+        assert!(!store
+            .track_in_shared_playlists(&alias.id, Some(&[]))
+            .unwrap());
+        store.delete_collection(&ordered.id).unwrap();
+        assert!(!store.track_in_shared_playlists(&alias.id, None).unwrap());
+        assert_eq!(store.shared_playlist_ids(None).unwrap(), vec![legacy.id]);
+        assert!(store
+            .shared_playlist_ids(Some(&[ordered.id]))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn shared_playlists_exclude_special_collection_ids_and_browser_sources() {
+        let (_dir, store) = db();
+        let favorites = store.create_collection("Favorite target").unwrap();
+        let browser = store.create_collection("Imported source").unwrap();
+        let item = track("not-a-shared-playlist-track", "");
+        store
+            .set_json_preference(
+                "playlistPreferences.v1",
+                &serde_json::json!({"favoritesPlaylistId": favorites.id}),
+            )
+            .unwrap();
+        let snapshot = store
+            .save_chart(&Chart {
+                id: "snapshot".into(),
+                provider: "fixture".into(),
+                title: "Browser chart".into(),
+                source_url: "https://example.invalid/chart".into(),
+                fetched_at: chrono::Utc::now().to_rfc3339(),
+                tracks: vec![item.clone()],
+                stale: false,
+                warning: None,
+            })
+            .unwrap();
+        {
+            let conn = store.lock_connection().unwrap();
+            for id in [
+                "favorites",
+                "history",
+                "system:fixture",
+                DOWNLOADS_COLLECTION_ID,
+            ] {
+                conn.execute(
+                    "INSERT OR IGNORE INTO collections(id,name) VALUES(?1,'Reserved')",
+                    [id],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO browser_sources(source_url,provider,kind,collection_id,latest_snapshot_id) VALUES(?1,?2,'chart',?3,?4)",
+                params![snapshot.source_url, snapshot.provider, browser.id, snapshot.id],
+            ).unwrap();
+        }
+        for id in [
+            "favorites",
+            "history",
+            "system:fixture",
+            DOWNLOADS_COLLECTION_ID,
+            &favorites.id,
+            &browser.id,
+        ] {
+            store
+                .add_to_collection(id, std::slice::from_ref(&item))
+                .unwrap();
+            assert!(!store
+                .track_in_shared_playlists(&item.id, Some(&[id.to_owned()]))
+                .unwrap());
+        }
+        assert!(!store.track_in_shared_playlists(&item.id, None).unwrap());
+        let ordinary = store.create_collection("History").unwrap();
+        assert_eq!(
+            store.shared_playlist_ids(None).unwrap(),
+            vec![ordinary.id.clone()]
+        );
+        assert_eq!(
+            store
+                .shared_playlist_ids(Some(&[favorites.id, browser.id, ordinary.id.clone()]))
+                .unwrap(),
+            vec![ordinary.id]
+        );
+    }
+
     #[test]
     fn append_playlist_entries_rejects_system_membership_targets() {
         let (_dir, store) = db();

@@ -584,15 +584,110 @@ fn resolution_error(
 const PLAN_TTL: Duration = Duration::from_secs(90);
 const PLAN_CACHE_MAX: usize = 64;
 
+/// A legacy guest keeps the existing authorization on serve. An explicitly
+/// scoped guest must authorize the same listing at sign and at serve time.
+pub(crate) async fn authorize_guest_stream(
+    ctx: &burrata_service::ServiceCtx,
+    devices: &crate::tokens::TokenStore,
+    device: Option<&crate::tokens::Device>,
+    id: &str,
+    download: bool,
+    signing: bool,
+) -> Result<Option<Track>, ()> {
+    let Some(device) = device.filter(|d| d.is_guest() && !d.is_party_guest()) else {
+        return Ok(None);
+    };
+    let Some(perms) = devices.listening_guest_permissions(&device.id).ok_or(())? else {
+        return Ok(None);
+    };
+    if perms.library_access.is_none() {
+        return (signing || crate::guest_access::may_stream(&perms, ctx, id, download))
+            .then_some(None)
+            .ok_or(());
+    }
+    let track = explicit_guest_stream_track(ctx, &perms, id, download).await?;
+    (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
+        .then_some(Some(track))
+        .ok_or(())
+}
+
+/// Check explicit guest scopes before any stream planning, including on a
+/// signed request. The playlist grant covers the exact occurrence listing.
+async fn explicit_guest_stream_track(
+    ctx: &burrata_service::ServiceCtx,
+    perms: &crate::guest_access::GuestPermissions,
+    id: &str,
+    download: bool,
+) -> Result<Track, ()> {
+    use crate::guest_access::Reach;
+
+    let access = perms.library_access.as_ref().ok_or(())?;
+    if download && !perms.save_to_device {
+        return Err(());
+    }
+    let store = ctx.store.clone();
+    let saved = access.saved_library;
+    let playlists = access.playlists.clone();
+    let listing = id.to_owned();
+    let track = tokio::task::spawn_blocking(move || {
+        if saved {
+            if let Some(track) = store.get_library_track(&listing)? {
+                return Ok(Some(track));
+            }
+        }
+        let shared = match playlists.mode {
+            Reach::None => false,
+            Reach::Selected => {
+                store.track_in_shared_playlists(&listing, Some(&playlists.playlists))?
+            }
+            Reach::All => store.track_in_shared_playlists(&listing, None)?,
+        };
+        if shared {
+            store.get_track(&listing)
+        } else {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|_| ())?
+    .map_err(|_| ())?;
+    if let Some(track) = track {
+        return (track.id == id).then_some(track).ok_or(());
+    }
+
+    let (provider, _) = id.split_once(':').ok_or(())?;
+    if !perms.shares_media_server(provider) {
+        return Err(());
+    }
+    let server =
+        burrata_service::media_server::media_server_service(&ctx.acquisition, provider).ok_or(())?;
+    // This resolver validates the canonical item ID and the currently
+    // configured account. A stale Store listing alone is insufficient.
+    tokio::time::timeout(Duration::from_secs(5), server.catalog_track(id))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?
+        .filter(|track| track.id == id && track.provider == provider)
+        .ok_or(())
+}
+
 async fn plan_for(
     service: &Arc<DaemonService>,
     id: &str,
     owner: bool,
+    entitled_track: Option<Track>,
 ) -> Result<(Track, Plan), PlanError> {
-    if let Some(hit) = service.stream.cached_plan(id) {
+    if let Some(hit) = service.stream.cached_plan(id).filter(|(cached, _)| {
+        entitled_track.as_ref().is_none_or(|track| {
+            cached.id == track.id
+                && cached.provider == track.provider
+                && cached.provider_id == track.provider_id
+                && cached.source_url == track.source_url
+        })
+    }) {
         return Ok(hit);
     }
-    let planned = plan_uncached(service, id, owner).await?;
+    let planned = plan_uncached(service, id, owner, entitled_track).await?;
     service.stream.remember_plan(id, &planned.0, &planned.1);
     Ok(planned)
 }
@@ -611,6 +706,7 @@ pub async fn probe(
     id: &str,
     format: Option<&str>,
     owner: bool,
+    entitled_track: Option<Track>,
 ) -> Result<StreamProbe, Response<Body>> {
     let Some(format) = parse_format(format) else {
         return Err(error(
@@ -619,7 +715,7 @@ pub async fn probe(
             "format must be auto, source, opus or aac",
         ));
     };
-    let (_, plan) = plan_for(service, id, owner)
+    let (_, plan) = plan_for(service, id, owner, entitled_track)
         .await
         .map_err(|PlanError(r)| r)?;
     let direct = direct_for_format(plan.direct, format);
@@ -644,6 +740,7 @@ async fn plan_uncached(
     service: &Arc<DaemonService>,
     id: &str,
     owner: bool,
+    entitled_track: Option<Track>,
 ) -> Result<(Track, Plan), PlanError> {
     let ctx = &service.ctx;
     let store = ctx.store.clone();
@@ -651,26 +748,30 @@ async fn plan_uncached(
     // A radio station is not a catalog listing until a native play caches it;
     // a browser signs `radio:<id>` directly, so rebuild it from the saved
     // station list (the same track `play_radio_station` caches).
-    let track = tokio::task::spawn_blocking(move || {
-        if let Some(track) = store.get_track(&owned_id).map_err(|_| ())? {
-            return Ok(Some(track));
-        }
-        let Some(station_id) = owned_id.strip_prefix("radio:") else {
-            return Ok(None);
-        };
-        let stations =
-            burrata_providers::radio::get_radio_stations_saved(&store).map_err(|_| ())?;
-        Ok::<_, ()>(
-            stations
-                .iter()
-                .find(|station| station.id == station_id)
-                .map(burrata_service::support::radio_station_track),
-        )
-    })
-    .await
-    .map_err(|_| unavailable())?
-    .map_err(|_| unavailable())?
-    .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?;
+    let track = if let Some(track) = entitled_track {
+        track
+    } else {
+        tokio::task::spawn_blocking(move || {
+            if let Some(track) = store.get_track(&owned_id).map_err(|_| ())? {
+                return Ok(Some(track));
+            }
+            let Some(station_id) = owned_id.strip_prefix("radio:") else {
+                return Ok(None);
+            };
+            let stations =
+                burrata_providers::radio::get_radio_stations_saved(&store).map_err(|_| ())?;
+            Ok::<_, ()>(
+                stations
+                    .iter()
+                    .find(|station| station.id == station_id)
+                    .map(burrata_service::support::radio_station_track),
+            )
+        })
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?
+        .ok_or_else(|| PlanError(error(StatusCode::NOT_FOUND, "NOT_FOUND", "No such track")))?
+    };
     let mut track = track;
     if let Err(reason) = burrata_providers::chapter_hydration::hydrate_chapter_range(&mut track) {
         return Err(resolution_error(
@@ -939,22 +1040,6 @@ async fn serve(
             "party guests can stream tracks in the party queue only",
         );
     }
-    // A guest with permission switches streams (and keeps a copy of) only what they allow.
-    if let Some(device) = caller
-        .device
-        .as_ref()
-        .filter(|device| device.is_guest() && !device.is_party_guest())
-    {
-        if let Some(perms) = state.signer.devices.guest_permissions(&device.id) {
-            if !crate::guest_access::may_stream(&perms, &state.service.ctx, &id, download) {
-                return error(
-                    StatusCode::FORBIDDEN,
-                    "TOKEN_SCOPE_DENIED",
-                    "the host has not allowed guests to play or keep this track",
-                );
-            }
-        }
-    }
     let device = caller.device.clone();
     let devices = state.signer.devices.clone();
     let response = serve_authorized(state, caller, id, query, method, headers, download).await;
@@ -1042,10 +1127,30 @@ async fn serve_authorized(
             }
         },
     };
-    let (track, plan) = match plan_for(&service, &id, caller.owner_diagnostics).await {
-        Ok(planned) => planned,
-        Err(PlanError(response)) => return response,
+    let entitled_track = match authorize_guest_stream(
+        &service.ctx,
+        &state.signer.devices,
+        caller.device.as_ref(),
+        &id,
+        download,
+        false,
+    )
+    .await
+    {
+        Ok(track) => track,
+        Err(()) => {
+            return error(
+                StatusCode::FORBIDDEN,
+                "TOKEN_SCOPE_DENIED",
+                "the host has not allowed guests to play or keep this track",
+            )
+        }
     };
+    let (track, plan) =
+        match plan_for(&service, &id, caller.owner_diagnostics, entitled_track).await {
+            Ok(planned) => planned,
+            Err(PlanError(response)) => return response,
+        };
     if let Some(device) = &caller.device {
         service.remote_audit.record(
             device,
@@ -1497,7 +1602,7 @@ pub(crate) async fn capture_slice(
     let Ok(_permit) = limits.transcodes.clone().try_acquire_owned() else {
         return Err("Too many audio conversions are running; detection will try again".into());
     };
-    let (_track, plan) = plan_for(service, id, false)
+    let (_track, plan) = plan_for(service, id, false, None)
         .await
         .map_err(|_| "No playable source is available for this recording".to_string())?;
     if plan.range.is_some_and(|(from, to)| start >= to - from) {

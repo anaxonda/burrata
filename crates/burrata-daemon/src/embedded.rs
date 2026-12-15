@@ -41,7 +41,7 @@ pub struct Listening {
     pub primary: IpAddr,
     /// The other chosen addresses, each with its own HTTPS listener on the same port.
     pub extra: Vec<IpAddr>,
-    /// The local network address, when that is chosen: the only place guests may reach plain HTTP.
+    /// The local network address available for the Party-only listener.
     /// `None` with `plain_scoped` false: nothing is known, the old any-address behaviour.
     pub lan: Option<IpAddr>,
     /// `lan` is authoritative (guest HTTP on `lan` or nowhere).
@@ -74,7 +74,7 @@ pub fn listening(
     Ok(Listening {
         primary,
         extra: ips.collect(),
-        lan: visible.local_network.then_some(lan_ip).flatten(),
+        lan: visibility::party_lan_ip(lan_ip),
         plain_scoped: true,
     })
 }
@@ -164,6 +164,9 @@ pub trait ShareControl: Send + Sync {
     fn paired_devices(&self) -> Result<Value, String>;
 }
 
+// Advertise scoped guest permissions to the sharing editor on this host.
+const GUEST_LIBRARY_ACCESS_VERSION: u8 = 1;
+
 fn parse_guest_permissions(arguments: &Value) -> Result<Option<GuestPermissions>, String> {
     match arguments.get("permissions") {
         Some(Value::Null) => Ok(None),
@@ -195,6 +198,7 @@ pub fn offline_guest_defaults(
         return Ok(json!({
             "policy": devices.guest_policy(), "guests": [],
             "link": null, "qrSvg": null, "admission": null,
+            "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
         }));
     }
     let permissions = parse_guest_permissions(arguments)?;
@@ -263,6 +267,7 @@ fn guest_access_tool(
             let qr = link.as_deref().and_then(|link| qr_svg(link).ok());
             Ok(json!({
                 "policy": devices.guest_policy(),
+                "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
                 "guests": guests,
                 "link": link,
                 "qrSvg": qr,
@@ -843,7 +848,7 @@ impl Inner {
     /// or the unspecified address: no phone can open those, so there is then
     /// no plain link at all.
     fn plain_host(&self) -> Option<IpAddr> {
-        // A "Visible on" choice: guests reach plain HTTP on the local network address or not at all.
+        // For a configured host, Party HTTP always uses the discovered physical LAN address.
         if let Some(l) = self.listening.as_ref().filter(|l| l.plain_scoped) {
             return l.lan;
         }
@@ -1725,7 +1730,9 @@ impl ShareManager {
     }
 
     fn guest_enabled(&self) -> bool {
-        self.saved()["guestHttp"]["enabled"] != false
+        self.saved()["guestHttp"]["enabled"]
+            .as_bool()
+            .unwrap_or_else(|| self.visible().local_network)
     }
 
     /// `get_server_visibility`: the same answer a headless server gives.
@@ -1759,9 +1766,11 @@ impl ShareManager {
         let object = args
             .as_object_mut()
             .ok_or_else(|| CommandError::invalid_argument("arguments must be an object"))?;
-        // Without a local network address there is no guest page.
-        if object.get("localNetwork") == Some(&json!(false)) && !object.contains_key("guestHttp") {
-            object.insert("guestHttp".into(), json!(false));
+        // Without an explicit Party preference, retain the existing visibility-based default.
+        if !object.contains_key("guestHttp") && saved["guestHttp"]["enabled"].as_bool().is_none() {
+            if let Some(local_network) = object.get("localNetwork").and_then(Value::as_bool) {
+                object.insert("guestHttp".into(), json!(local_network));
+            }
         }
         let acknowledged = saved["acknowledged"] == true
             || object.remove("acknowledged").and_then(|v| v.as_bool()) == Some(true);
@@ -2181,7 +2190,7 @@ mod listening_tests {
         let initial = get();
         assert_eq!(
             initial,
-            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null})
+            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null, "libraryAccessVersion": 1})
         );
 
         let token_file = data.join(tokens::TOKENS_FILE);
@@ -2238,7 +2247,7 @@ mod listening_tests {
             (local.primary, local.extra.len()),
             (ip("192.168.1.9").unwrap(), 0)
         );
-        // Tailscale only: the local network address is never bound and guests get no plain HTTP.
+        // Owner HTTPS stays on Tailscale, with a separate LAN address for Party HTTP.
         let tailnet = listening(
             VisibleOn {
                 tailscale: true,
@@ -2249,7 +2258,8 @@ mod listening_tests {
         )
         .unwrap();
         assert_eq!(tailnet.primary, ip("100.74.67.100").unwrap());
-        assert!(tailnet.lan.is_none() && tailnet.plain_scoped);
+        assert_eq!(tailnet.lan, ip("192.168.1.9"));
+        assert!(tailnet.extra.is_empty() && tailnet.plain_scoped);
     }
 
     #[test]

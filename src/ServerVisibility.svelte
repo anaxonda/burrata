@@ -1,7 +1,8 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { call } from "./lib/api";
 
-  /** "Visible on: Tailscale · Local network" for a headless server, with the guest page. Hidden where the host has no such setting (the desktop and phone have Share on network). */
+  /** Owner HTTPS visibility and the separate LAN Party listener. */
   type Visibility = {
     visibleOn: { tailscale: boolean; localNetwork: boolean };
     guestHttp: { enabled: boolean; port: number };
@@ -12,7 +13,7 @@
     restarting?: boolean;
     warnings?: string[];
   };
-  let { name = "", editable = true, onresolved, onchanged }: { name?: string; editable?: boolean; onresolved?: (shown: boolean) => void; onchanged?: () => void } = $props();
+  let { name = "", editable = true, fallback, advanced, onchanged }: { name?: string; editable?: boolean; fallback?: Snippet; advanced?: Snippet<[boolean]>; onchanged?: () => void } = $props();
 
   let vis = $state<Visibility | null>(null);
   let busy = $state(false);
@@ -22,7 +23,6 @@
 
   async function load(): Promise<void> {
     try { vis = await call<Visibility>("get_server_visibility"); } catch { vis = null; }
-    onresolved?.(vis !== null);
   }
   $effect(() => { void load(); });
 
@@ -95,7 +95,7 @@
     input.checked = !on;
     if (key === "localNetwork") {
       if (on) confirming = { localNetwork: true };
-      else void apply({ localNetwork: false, guestHttp: false });
+      else void apply({ localNetwork: false });
     } else {
       void apply({ [key]: on });
     }
@@ -112,26 +112,50 @@
     {#if !editable}<p class="settings-group-hint">This device can view network settings. Changes require management access on the server.</p>{/if}
     {#if confirming}
       <div class="settings-confirm" role="alertdialog" aria-label="Confirm visibility">
-        <p>{#if confirming.localNetwork}Everyone on this local network can reach the sign-in page for {name || "this server"}.{:else}People on the selected network can reach the sign-in page for {name || "this server"}.{/if} Access still requires pairing or an invitation.</p>
+        <p>{#if confirming.localNetwork}Everyone on this local network can reach the sign-in page for {name || "this server"}.{:else if confirming.guestHttp}People on this local network can reach the Party guest page for {name || "this server"}.{:else}People on the selected network can reach the sign-in page for {name || "this server"}.{/if} Access still requires pairing or an invitation.</p>
         {#if vis.canRestart && confirming.localNetwork}<p>The server may restart. This page will reconnect.</p>{/if}
         <button type="button" class="primary" disabled={busy} onclick={() => void apply({ ...confirming, acknowledged: true })}>Turn on</button>
         <button type="button" class="secondary" onclick={() => (confirming = null)}>Cancel</button>
       </div>
     {/if}
-    {#if vis.visibleOn.localNetwork}
-      <p class="settings-group-hint visibility-options">
-        <label class="visibility-option"><input type="checkbox" checked={vis.guestHttp.enabled} disabled={!editable || busy || !!pending} onchange={(event) => toggle(event.currentTarget, "guestHttp")} /> <span>Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</span></label>
-        {#if vis.running.guestHttp}<span data-testid="guest-address"> · http://{vis.running.guestHttp}</span>{/if}
-      </p>
-      {#if vis.available.localNetwork}<p class="settings-group-hint">The local address is {vis.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}
-    {/if}
     {#if !vis.canRestart}<p class="settings-group-hint">This server is not run by a service manager, so it cannot restart itself: restart it after a change.</p>{/if}
     {#if notice}<p class="settings-group-hint" role="status">{notice}</p>{/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
+{:else}
+  {@render fallback?.()}
 {/if}
 
+<details class="network-share-advanced" data-testid="share-advanced">
+  <summary>Advanced</summary>
+  {#if vis}
+    <p class="settings-group-hint visibility-options">
+      <label class="visibility-option">
+        <input type="checkbox" aria-label="LAN Party guest page" checked={vis.guestHttp.enabled}
+          disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.guestHttp.enabled)}
+          onchange={(event) => toggle(event.currentTarget, "guestHttp")} />
+        <span>LAN Party guest page</span>
+      </label>
+      {#if vis.running.guestHttp}
+        <span data-testid="guest-address">Listening at http://{vis.running.guestHttp}</span>
+      {:else if !vis.available.localNetwork}
+        <span>No local network address available</span>
+      {:else if vis.guestHttp.enabled}
+        <span>Enabled · waiting for listener on port {vis.guestHttp.port}</span>
+      {:else}
+        <span>Off</span>
+      {/if}
+    </p>
+    <p class="settings-group-hint">Party guests on this network can join over unencrypted HTTP. Use this on a trusted local network.</p>
+    {#if vis.available.localNetwork}
+      <p class="settings-group-hint">Reserve this device’s local address in your router to keep the Party link stable.</p>
+    {/if}
+  {/if}
+  {@render advanced?.(vis !== null)}
+</details>
+
 <style>
+  .network-share-advanced { margin-top: 0.6rem; }
   .visibility-options { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
   .visibility-option { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; margin: 0; min-width: 0; min-height: 2.75rem; font-size: inherit; }
   .visibility-option input { flex: none; margin: 0; }

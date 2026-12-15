@@ -646,6 +646,20 @@ impl TokenStore {
         self.persist(&mut state)
     }
 
+    /// A live listening guest can carry explicit switches or the legacy policy.
+    /// An absent, expired or different kind of device cannot fall back to the legacy policy.
+    pub(crate) fn listening_guest_permissions(&self, id: &str) -> Option<Option<GuestPermissions>> {
+        let state = self.state.lock().ok()?;
+        let record = state.file.tokens.iter().find(|record| record.id == id)?;
+        if !guest_name(&record.name)
+            || record.name.starts_with(PARTY_GUEST_PREFIX)
+            || record.expires_at.is_some_and(|at| at <= Utc::now())
+        {
+            return None;
+        }
+        Some(record.guest.clone())
+    }
+
     /// The switches of a live permissioned guest session.
     pub fn guest_permissions(&self, id: &str) -> Option<GuestPermissions> {
         let state = self.state.lock().ok()?;
@@ -911,6 +925,20 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_listening_guest_lookup_distinguishes_legacy_policy_and_revocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = TokenStore::open(dir.path()).unwrap();
+        let (legacy, _) = tokens
+            .create(&format!("{GUEST_PREFIX}legacy"), Tier::Read)
+            .unwrap();
+        let (owner, _) = tokens.create("owner", Tier::Manage).unwrap();
+        assert_eq!(tokens.listening_guest_permissions(&legacy.id), Some(None));
+        assert_eq!(tokens.listening_guest_permissions(&owner.id), None);
+        tokens.revoke(&legacy.id).unwrap();
+        assert_eq!(tokens.listening_guest_permissions(&legacy.id), None);
+    }
 
     #[test]
     fn only_the_shell_can_create_the_embedded_device_name() {

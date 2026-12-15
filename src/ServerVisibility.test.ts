@@ -13,12 +13,14 @@ vi.mock("./lib/api", () => ({
     calls.push([tool, args]);
     if (tool === "get_server_visibility") return visibility;
     if (tool === "set_server_visibility") {
-      const change = args as { acknowledged?: boolean; tailscale?: boolean; localNetwork?: boolean };
+      const change = args as { acknowledged?: boolean; tailscale?: boolean; localNetwork?: boolean; guestHttp?: boolean };
       if (requireAcknowledgement && !change.acknowledged) throw new Error("acknowledged=true is required");
       const saved = visibility.visibleOn as { tailscale: boolean; localNetwork: boolean };
+      const guest = visibility.guestHttp as { enabled: boolean; port: number };
       return {
         ...visibility,
         restarting: true,
+        guestHttp: { ...guest, enabled: change.guestHttp ?? guest.enabled },
         visibleOn: {
           tailscale: change.tailscale ?? saved.tailscale,
           localNetwork: change.localNetwork ?? saved.localNetwork,
@@ -78,11 +80,43 @@ describe("Visible on", () => {
     expect(boxes[1].checked).toBe(true);
   });
 
+  it("enables LAN Party from folded Advanced on a Tailscale-only owner", async () => {
+    visibility = base();
+    const target = await render();
+    const advanced = target.querySelector<HTMLDetailsElement>("[data-testid=share-advanced]")!;
+    expect(advanced.open).toBe(false);
+    advanced.querySelector("summary")!.click();
+    const party = advanced.querySelector<HTMLInputElement>('[aria-label="LAN Party guest page"]')!;
+    expect(party.disabled).toBe(false);
+    party.click();
+    await settle();
+
+    expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ guestHttp: true });
+    expect(target.querySelector<HTMLInputElement>('[aria-label="Local network"]')!.checked).toBe(false);
+    expect(advanced.textContent).toContain("waiting for listener");
+  });
+
+  it("keeps the LAN Party listener enabled when owner LAN HTTPS turns off", async () => {
+    visibility = {
+      ...base(),
+      visibleOn: { tailscale: true, localNetwork: true },
+      guestHttp: { enabled: true, port: 8788 },
+      running: { tailscale: true, localNetwork: true, guestHttp: "192.168.20.225:8788" },
+    };
+    const target = await render();
+    target.querySelector<HTMLInputElement>('[aria-label="Local network"]')!.click();
+    await settle();
+
+    expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ localNetwork: false });
+    expect(target.querySelector<HTMLInputElement>('[aria-label="LAN Party guest page"]')!.checked).toBe(true);
+    expect(target.querySelector('[data-testid=guest-address]')?.textContent).toContain("Listening");
+  });
+
   it("keeps network state readable on a session without management access", async () => {
     visibility = base();
     const target = await render(false);
     expect(target.textContent).toContain("management access");
-    expect(target.querySelectorAll("input:disabled")).toHaveLength(2);
+    expect(target.querySelectorAll("input:disabled")).toHaveLength(3);
     expect(target.querySelector<HTMLInputElement>("input")!.checked).toBe(true);
   });
 

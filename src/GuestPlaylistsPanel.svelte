@@ -51,6 +51,10 @@
         notice = `Exported ${list.name}.`;
       } else {
         const id = await store.saveToServer(list.id, (tool, args) => call(tool, args as Record<string, unknown>));
+        if (id) {
+          await webDevice.refreshGuestPermissions();
+          window.dispatchEvent(new Event("burrata:guest-playlists-changed"));
+        }
         notice = id ? `Saved ${list.name} on the host.` : "Could not save it on the host.";
       }
     } catch { notice = file ? "Could not export." : "The host did not allow saving this playlist."; }

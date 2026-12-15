@@ -32,6 +32,16 @@ pub struct PlaylistAccess {
     pub playlists: Vec<String>,
 }
 
+/// Explicit source access and playlist visibility for a listening guest.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GuestLibraryAccess {
+    pub saved_library: bool,
+    pub jellyfin: bool,
+    pub subsonic: bool,
+    pub playlists: PlaylistAccess,
+}
+
 impl PlaylistAccess {
     pub fn all() -> Self {
         Self {
@@ -94,9 +104,16 @@ pub enum GuestDuration {
 
 /// One guest's switches. The default is the minimal guest.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(remote = "GuestPermissions", rename_all = "camelCase", default)]
 pub struct GuestPermissions {
+    #[serde(getter = "GuestPermissions::legacy_library_projection")]
     pub library: PlaylistAccess,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_library_access",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub library_access: Option<GuestLibraryAccess>,
     /// Search online sources through the host's matching (never the host's accounts).
     pub search_online: bool,
     pub playback: PlaybackAccess,
@@ -117,13 +134,74 @@ pub struct GuestPermissions {
     pub require_code: bool,
 }
 
+fn deserialize_library_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<GuestLibraryAccess>, D::Error> {
+    GuestLibraryAccess::deserialize(deserializer).map(Some)
+}
+
+impl Serialize for GuestPermissions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for GuestPermissions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut permissions = Self::deserialize(deserializer)?;
+        if permissions.library_access.is_some() {
+            permissions.library = PlaylistAccess::default();
+        }
+        Ok(permissions)
+    }
+}
+
 impl GuestPermissions {
-    /// A party guest: searches online, may add to the queue, sees the library only when shared.
+    fn legacy_library_projection(&self) -> PlaylistAccess {
+        if self.library_access.is_some() {
+            PlaylistAccess::default()
+        } else {
+            self.library.clone()
+        }
+    }
+
+    pub fn has_explicit_library_access(&self) -> bool {
+        self.library_access.is_some()
+    }
+
+    pub fn playlists_access(&self) -> &PlaylistAccess {
+        self.library_access
+            .as_ref()
+            .map_or(&self.library, |access| &access.playlists)
+    }
+
+    pub fn shares_saved_library(&self) -> bool {
+        self.library_access
+            .as_ref()
+            .map_or(self.library.mode == Reach::All, |access| {
+                access.saved_library
+            })
+    }
+
+    pub fn shares_media_server(&self, provider: &str) -> bool {
+        self.library_access
+            .as_ref()
+            .is_some_and(|access| match provider {
+                "jellyfin" => access.jellyfin,
+                "subsonic" => access.subsonic,
+                _ => false,
+            })
+    }
+
     /// A playlist this guest just saved on the host: the guest may then see and edit that one
     /// playlist (and nothing else it was not already given).
     pub fn with_own_playlist(&self, playlist_id: &str) -> Self {
         let mut next = self.clone();
-        for access in [&mut next.library, &mut next.edit_playlists] {
+        let view = match &mut next.library_access {
+            Some(access) => &mut access.playlists,
+            None => &mut next.library,
+        };
+        for access in [view, &mut next.edit_playlists] {
             match access.mode {
                 Reach::All => {}
                 Reach::None => {
@@ -222,6 +300,114 @@ fn arg_ids(args: &Value, keys: &[&str]) -> Vec<String> {
     ids
 }
 
+pub(crate) fn playlist_write(name: &str) -> bool {
+    name == "create_playlist" || PLAYLIST_EDIT_TOOLS.contains(&name)
+}
+
+// Use the same destination the handler will edit. Ambiguous aliases, raw
+// client metadata and the handler's global replay key are never accepted.
+fn scoped_playlist_gate(
+    perms: &GuestPermissions,
+    name: &str,
+    args: &Value,
+) -> Result<(), CommandError> {
+    let refuse = || denied("Guests can only edit shared tracks in permitted playlists");
+    if args.get("idempotencyKey").is_some() || args.get("tracks").is_some() {
+        return Err(refuse());
+    }
+    if name == "create_playlist" {
+        return perms
+            .save_playlists_on_server
+            .then_some(())
+            .ok_or_else(refuse);
+    }
+    let id = match (args.get("playlistId"), args.get("collectionId")) {
+        (Some(id), None) => id,
+        (None, Some(id)) if name != "add_tracks_to_playlist" => id,
+        _ => return Err(refuse()),
+    };
+    let id = id.as_str().ok_or_else(refuse)?;
+    if id.trim() != id
+        || id.is_empty()
+        || id.chars().count() > 300
+        || !perms.edit_playlists.covers(id)
+    {
+        return Err(refuse());
+    }
+    if name != "move_playlist_entry" {
+        let ids = args["trackIds"].as_array().ok_or_else(refuse)?;
+        let max = if name == "append_playlist_entries" {
+            300
+        } else {
+            500
+        };
+        if !(1..=500).contains(&ids.len())
+            || !ids.iter().all(|v| {
+                v.as_str().is_some_and(|id| {
+                    !id.is_empty()
+                        && id.len() <= max
+                        && id.trim() == id
+                        && !id.chars().any(char::is_control)
+                })
+            })
+        {
+            return Err(refuse());
+        }
+    }
+    // The transport checks current destination eligibility and track access.
+    Ok(())
+}
+
+fn explicit_library_gate(
+    perms: &GuestPermissions,
+    name: &str,
+    args: &Value,
+) -> Result<(), CommandError> {
+    let playlists = perms.playlists_access();
+    let permitted = match name {
+        "list_playlists" | "list_collections" => playlists.mode != Reach::None,
+        "list_tracks_page" | "ui_list_tracks_page" => {
+            let private_filter = args["hasNote"].as_bool() == Some(true)
+                || args.get("addedFrom").is_some_and(|v| !v.is_null())
+                || matches!(args["sortField"].as_str(), Some("plays" | "views"));
+            !private_filter
+                && match args["view"].as_str() {
+                    Some("library") => {
+                        perms.shares_saved_library() && args["collectionId"].is_null()
+                    }
+                    Some("collection" | "collections") => args["collectionId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty() && playlists.covers(id)),
+                    _ => false,
+                }
+        }
+        _ => false,
+    };
+    if permitted {
+        Ok(())
+    } else {
+        Err(denied(
+            "The host has not shared that library view with guests",
+        ))
+    }
+}
+
+pub(crate) fn catalog_browse_provider(tool: &str) -> Option<&'static str> {
+    match tool {
+        "browse_jellyfin" => Some("jellyfin"),
+        "browse_subsonic" => Some("subsonic"),
+        _ => None,
+    }
+}
+
+pub(crate) fn catalog_artwork_provider(tool: &str) -> Option<&'static str> {
+    match tool {
+        "get_jellyfin_track_artwork" => Some("jellyfin"),
+        "get_subsonic_track_artwork" => Some("subsonic"),
+        _ => None,
+    }
+}
+
 /// Whether a guest with `perms` may call `spec` with `args`. Deny by default.
 pub fn gate(
     perms: &GuestPermissions,
@@ -231,6 +417,35 @@ pub fn gate(
     let name = spec.name.as_str();
     if BASELINE.contains(&name) {
         return Ok(());
+    }
+    if let Some(provider) = catalog_browse_provider(name) {
+        return if perms.shares_media_server(provider) {
+            Ok(())
+        } else {
+            Err(denied(
+                "The host has not shared that library source with guests",
+            ))
+        };
+    }
+    if let Some(provider) = catalog_artwork_provider(name) {
+        let playlists = perms.playlists_access();
+        let possible = perms.has_explicit_library_access()
+            && (perms.shares_media_server(provider)
+                || perms.shares_saved_library()
+                || playlists.mode == Reach::All
+                || (playlists.mode == Reach::Selected && !playlists.playlists.is_empty()));
+        let exact_id = args["trackId"].as_str().is_some_and(|id| {
+            id.len() <= 2000
+                && !id.chars().any(char::is_control)
+                && id
+                    .split_once(':')
+                    .is_some_and(|(prefix, item)| prefix == provider && !item.is_empty())
+        });
+        return if possible && exact_id {
+            Ok(()) // The transport must still check the exact track.
+        } else {
+            Err(denied("The host has not shared artwork for this track"))
+        };
     }
     if name == "party_start" {
         if !perms.can_start_party {
@@ -283,6 +498,9 @@ pub fn gate(
         return Err(denied(format!("guests cannot call {name}")));
     }
     if crate::party::is_library_read_tool(name) {
+        if perms.has_explicit_library_access() {
+            return explicit_library_gate(perms, name, args);
+        }
         return match perms.library.mode {
             Reach::None => Err(denied("The host has not shared their library with guests")),
             Reach::All => Ok(()),
@@ -325,7 +543,7 @@ pub fn gate(
             let mut rest = args.clone();
             rest["sourceIds"] = Value::Array(others.into_iter().cloned().collect());
             let settings = crate::party::PartySettings {
-                share_library: perms.library.mode == Reach::All,
+                share_library: !perms.has_explicit_library_access() && perms.shares_saved_library(),
                 ..Default::default()
             };
             if rest["sourceIds"]
@@ -359,6 +577,9 @@ pub fn gate(
             "Guests may not control the host's playback or queue",
         ));
     }
+    if perms.has_explicit_library_access() && playlist_write(name) {
+        return scoped_playlist_gate(perms, name, args);
+    }
     if name == "create_playlist" {
         return if perms.save_playlists_on_server {
             Ok(())
@@ -378,7 +599,7 @@ pub fn gate(
         let ids = arg_ids(args, &["collectionId"]);
         return if perms.export_playlists
             && !ids.is_empty()
-            && ids.iter().all(|id| perms.library.covers(id))
+            && ids.iter().all(|id| perms.playlists_access().covers(id))
         {
             Ok(())
         } else {
@@ -427,6 +648,113 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn legacy_library_policy_keeps_its_existing_scope() {
+        let legacy: GuestPermissions = serde_json::from_value(json!({
+            "library": {"mode": "all"}
+        }))
+        .unwrap();
+        assert!(!legacy.has_explicit_library_access());
+        assert!(legacy.shares_saved_library());
+        assert_eq!(legacy.playlists_access().mode, Reach::All);
+        assert!(!legacy.shares_media_server("jellyfin"));
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("libraryAccess")
+            .is_none());
+    }
+
+    #[test]
+    fn explicit_library_policy_ignores_and_never_projects_broad_legacy_grants() {
+        let mut guest: GuestPermissions = serde_json::from_value(json!({
+            "library": {"mode": "all"},
+            "libraryAccess": {
+                "jellyfin": true,
+                "playlists": {"mode": "selected", "playlists": ["shared"]}
+            }
+        }))
+        .unwrap();
+        assert_eq!(guest.library, PlaylistAccess::default());
+        assert!(!guest.shares_saved_library());
+        assert!(guest.shares_media_server("jellyfin"));
+        assert!(!guest.shares_media_server("subsonic"));
+        assert!(guest.playlists_access().covers("shared"));
+        assert!(!guest.playlists_access().covers("private"));
+
+        // A Rust caller can populate the legacy field but cannot put it on the wire.
+        guest.library = PlaylistAccess::all();
+        let output = serde_json::to_value(&guest).unwrap();
+        assert_eq!(output["library"], json!({"mode": "none", "playlists": []}));
+        assert_eq!(
+            output["libraryAccess"]["playlists"],
+            json!({"mode": "selected", "playlists": ["shared"]})
+        );
+        assert!(serde_json::from_value::<GuestPermissions>(json!({
+            "library": {"mode": "all"},
+            "libraryAccess": null
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn an_own_playlist_extends_only_the_effective_visibility_and_edit_grants() {
+        let guest: GuestPermissions = serde_json::from_value(json!({
+            "libraryAccess": {
+                "savedLibrary": true, "subsonic": true,
+                "playlists": {"mode": "selected", "playlists": ["shared"]}
+            }
+        }))
+        .unwrap();
+        let updated = guest
+            .with_own_playlist("created")
+            .with_own_playlist("created");
+        assert_eq!(updated.playlists_access().playlists, ["shared", "created"]);
+        assert_eq!(updated.edit_playlists.playlists, ["created"]);
+        assert_eq!(updated.library.mode, Reach::None);
+        assert!(updated.shares_saved_library());
+        assert!(updated.shares_media_server("subsonic"));
+    }
+
+    #[test]
+    fn scoped_guest_playlist_and_saved_library_queries_are_independent() {
+        let mut guest: GuestPermissions = serde_json::from_value(json!({
+            "libraryAccess": {
+                "playlists": {"mode": "selected", "playlists": ["shared"]}
+            }
+        }))
+        .unwrap();
+        for tool in ["list_tracks_page", "ui_list_tracks_page"] {
+            assert!(ok(
+                &guest,
+                tool,
+                json!({"view":"collections","collectionId":"shared"})
+            ));
+            assert!(!ok(
+                &guest,
+                tool,
+                json!({"view":"collections","collectionId":"private"})
+            ));
+            assert!(!ok(&guest, tool, json!({"view":"library"})));
+            assert!(!ok(
+                &guest,
+                tool,
+                json!({"view":"collections","collectionId":"shared","hasNote":true})
+            ));
+        }
+        assert!(ok(&guest, "list_playlists", json!({})));
+        assert!(!ok(&guest, "get_playlist", json!({"playlistId":"shared"})));
+        let scope = guest.library_access.as_mut().unwrap();
+        scope.saved_library = true;
+        scope.playlists.mode = Reach::None;
+        assert!(ok(&guest, "ui_list_tracks_page", json!({"view":"library"})));
+        assert!(!ok(&guest, "list_collections", json!({})));
+        assert!(!ok(
+            &guest,
+            "ui_list_tracks_page",
+            json!({"view":"collections","collectionId":"shared"})
+        ));
+    }
+
     fn spec(name: &str) -> &'static CommandSpec {
         burrata_service::catalog::registry()
             .lookup(name)
@@ -434,6 +762,29 @@ mod tests {
     }
     fn ok(perms: &GuestPermissions, name: &str, args: Value) -> bool {
         gate(perms, spec(name), &args).is_ok()
+    }
+
+    #[test]
+    fn scoped_artwork_is_track_specific_and_can_follow_a_playlist_grant() {
+        let guest = GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                playlists: PlaylistAccess {
+                    mode: Reach::Selected,
+                    playlists: vec!["shared".into()],
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let args = json!({"trackId":"jellyfin:exact"});
+        assert!(ok(&guest, "get_jellyfin_track_artwork", args.clone()));
+        assert!(!ok(&guest, "get_subsonic_track_artwork", args.clone()));
+        assert!(!ok(&guest, "browse_jellyfin", json!({})));
+        assert!(!ok(
+            &GuestPermissions::default(),
+            "get_jellyfin_track_artwork",
+            args
+        ));
     }
 
     #[test]
@@ -561,6 +912,31 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn scoped_playlist_edits_require_ids_and_reject_ambiguous_or_replayed_writes() {
+        let p = GuestPermissions {
+            library_access: Some(GuestLibraryAccess::default()),
+            save_playlists_on_server: true,
+            edit_playlists: PlaylistAccess::all(),
+            ..Default::default()
+        };
+        let append = "append_playlist_entries";
+        assert!(ok(&p, append, json!({"collectionId":"p","trackIds":["a"]})));
+        for args in [
+            json!({"collectionId":"p","tracks":[],"trackIds":["a"]}),
+            json!({"collectionId":"p","playlistId":"q","trackIds":["a"]}),
+            json!({"collectionId":"p","trackIds":[""]}),
+            json!({"collectionId":"p","trackIds":vec!["a";501]}),
+        ] {
+            assert!(!ok(&p, append, args));
+        }
+        assert!(!ok(
+            &p,
+            "create_playlist",
+            json!({"name":"New","idempotencyKey":"old"})
+        ));
     }
 
     #[test]

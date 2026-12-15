@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 
 const calls: { command: string; args?: Record<string, unknown> }[] = [];
+let libraryAccessVersion: number | undefined;
 let policy: unknown = null;
 let guestPermissions: unknown = null;
 let available = true;
@@ -14,7 +15,7 @@ vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
-    if (command === "get_guest_access") return { policy, admission, link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
+    if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
     if (command === "set_guest_access" && !args?.guestId) {
       policy = args?.permissions;
       if (args?.admission === "start") admission = { expiresAt: null, code: null };
@@ -27,7 +28,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; policy = null; guestPermissions = null; admission = null; available = true; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; available = true; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -38,6 +39,79 @@ async function render(props: Record<string, unknown>) {
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 describe("GuestAccessSection", () => {
+  const libraryGroup = (parent = "guest-defaults") => [...byId(parent)!.querySelectorAll("details")]
+    .find(group => group.querySelector("summary")?.textContent?.includes("Library and search"))!;
+  const source = (label: string, parent?: string) => [...libraryGroup(parent).querySelectorAll("label")]
+    .find(row => row.textContent?.trim() === label)!.querySelector("input")!;
+  const writes = () => calls.filter(call => call.command === "set_guest_access").map(call => call.args);
+  const none = { mode: "none", playlists: [] };
+
+  it("keeps the legacy scope editor on an older host", async () => {
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(libraryGroup().textContent).toContain("Your library");
+    expect(libraryGroup().textContent).not.toContain("Jellyfin");
+    const select = libraryGroup().querySelector("select")!;
+    select.value = "all";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()[0]?.permissions).toMatchObject({ library: { mode: "all" } });
+    expect(writes()[0]?.permissions).not.toHaveProperty("libraryAccess");
+  });
+
+  it("starts with no sources and combines one media server with selected playlists independently", async () => {
+    libraryAccessVersion = 1;
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(libraryGroup().open).toBe(false);
+    expect([...libraryGroup().querySelectorAll("input")].every(input => !input.checked)).toBe(true);
+    const select = libraryGroup().querySelector("select")!;
+    expect(select.value).toBe("none");
+    source("Jellyfin").click();
+    await settle();
+    select.value = "selected";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    source("Road").click();
+    await settle();
+    expect(libraryGroup().querySelector("summary")?.textContent).toContain("Jellyfin · Road");
+    expect(writes()).toEqual([]);
+    byId("guest-defaults-save")!.click();
+    await settle();
+    const libraryAccess = { savedLibrary: false, jellyfin: true, subsonic: false, playlists: { mode: "selected", playlists: ["p1"] } };
+    expect(writes()).toMatchObject([{ permissions: { library: none, libraryAccess, editPlaylists: none, searchOnline: false } }]);
+    expect(document.querySelector(".guest-summary")?.textContent).toContain("Jellyfin · Road");
+    byId("guest-start")!.click();
+    await settle();
+    expect(writes()[1]).toMatchObject({ admission: "start", permissions: { library: none, libraryAccess } });
+  });
+
+  it("projects existing scopes without writing until a source changes, including per-guest overrides", async () => {
+    libraryAccessVersion = 1;
+    policy = { library: { mode: "all", playlists: [] } };
+    const selected = { mode: "selected", playlists: ["p1"] };
+    guestPermissions = { library: selected };
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(source("Saved music").checked).toBe(true);
+    expect(source("Jellyfin").checked).toBe(false);
+    expect(libraryGroup().querySelector("select")?.value).toBe("all");
+    byId("guest-edit")!.click();
+    await settle();
+    expect(source("Saved music", "guest-list").checked).toBe(false);
+    expect(source("Road", "guest-list").checked).toBe(true);
+    expect(writes()).toEqual([]);
+    source("Subsonic", "guest-list").click();
+    await settle();
+    expect(writes()).toMatchObject([{ guestId: "g1", permissions: { library: none,
+      libraryAccess: { savedLibrary: false, jellyfin: false, subsonic: true, playlists: selected } } }]);
+  });
+
   it("defaults party starting off and saves the grant separately for new and connected guests", async () => {
     await render({ running: true });
     byId("guest-permissions")!.click();

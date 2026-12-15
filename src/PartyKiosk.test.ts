@@ -147,14 +147,17 @@ describe("PartyKiosk", () => {
     const toggle = q(target, "kiosk-qr-toggle") as HTMLButtonElement;
     const calls = h.calls.length;
     expect(target.querySelector("#kq")).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     toggle.click();
     await settle();
     expect(target.querySelector("#kq")).toBeNull();
     expect(toggle.textContent).toBe("Show QR");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(q(target, "kiosk-next")).not.toBeNull();
     toggle.click();
     await settle();
     expect(target.querySelector("#kq")).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(h.calls).toHaveLength(calls);
   });
 

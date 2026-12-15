@@ -247,6 +247,143 @@ fn principal_for(device: &Device, tool: &str) -> Principal {
     }
 }
 
+fn playlist_write_denied() -> CommandError {
+    CommandError::new(
+        ErrorCode::TokenScopeDenied,
+        "Guests can only edit shared tracks in permitted playlists",
+    )
+}
+
+/// The gate has already checked the edit grant and argument shape. Validate
+/// the whole batch before caching any provider result or dispatching an edit.
+async fn check_guest_playlist_edit(
+    state: &RemoteState,
+    device: &Device,
+    perms: &crate::guest_access::GuestPermissions,
+    call: &ToolCall,
+    dry_run: bool,
+) -> Result<(), CommandError> {
+    let args = &call.arguments;
+    let id = args
+        .get("playlistId")
+        .or_else(|| args.get("collectionId"))
+        .and_then(Value::as_str)
+        .ok_or_else(playlist_write_denied)?
+        .to_owned();
+    let store = state.service.ctx.store.clone();
+    let eligible = tokio::task::spawn_blocking(move || store.shared_playlist_ids(Some(&[id])))
+        .await
+        .map_err(|_| playlist_write_denied())?
+        .map_err(|_| playlist_write_denied())?;
+    if eligible.is_empty() {
+        return Err(playlist_write_denied());
+    }
+    if call.name == "move_playlist_entry" {
+        return Ok(());
+    }
+    let ids = args["trackIds"]
+        .as_array()
+        .ok_or_else(playlist_write_denied)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut tracks = Vec::new();
+    for value in ids {
+        let id = value.as_str().ok_or_else(playlist_write_denied)?;
+        if !seen.insert(id) {
+            continue;
+        }
+        let track = crate::stream::authorize_guest_stream(
+            &state.service.ctx,
+            &state.devices,
+            Some(device),
+            id,
+            false,
+            true,
+        )
+        .await
+        .map_err(|_| playlist_write_denied())?
+        .filter(|track| track.id == id)
+        .ok_or_else(playlist_write_denied)?;
+        tracks.push(track);
+    }
+    let store = state.service.ctx.store.clone();
+    let set_membership = call.name == "add_tracks_to_playlist";
+    let (missing, canonical) = tokio::task::spawn_blocking(move || {
+        let mut missing = Vec::new();
+        let mut canonical = std::collections::HashSet::new();
+        for track in tracks {
+            if let Some(row) = store.get_track(&track.id)? {
+                if row.id != track.id
+                    || row.provider != track.provider
+                    || row.provider_id != track.provider_id
+                    || row.source_url != track.source_url
+                {
+                    return Err("Listing changed".to_owned());
+                }
+                if set_membership {
+                    let recording = store.recording_id(&track.id)?;
+                    if recording != track.id {
+                        canonical.insert(recording);
+                    }
+                }
+            } else if matches!(track.provider.as_str(), "jellyfin" | "subsonic") {
+                missing.push(track);
+            } else {
+                return Err("Listing unavailable".to_owned());
+            }
+        }
+        Ok((missing, canonical))
+    })
+    .await
+    .map_err(|_| playlist_write_denied())?
+    .map_err(|_| playlist_write_denied())?;
+    // Set-based playlists expose a merged recording's canonical listing.
+    // Permission for one occurrence does not automatically cover that listing.
+    for id in canonical {
+        if !seen.contains(id.as_str())
+            && !matches!(
+                crate::stream::authorize_guest_stream(
+                    &state.service.ctx, &state.devices, Some(device), &id, false, true,
+                ).await, Ok(Some(track)) if track.id == id
+            )
+        {
+            return Err(playlist_write_denied());
+        }
+    }
+    if !dry_run && args.get("dryRun").is_none_or(|dry| dry == false) && !missing.is_empty() {
+        if state.devices.guest_permissions(&device.id).as_ref() != Some(perms)
+            || !missing
+                .iter()
+                .all(|track| perms.shares_media_server(&track.provider))
+        {
+            return Err(playlist_write_denied());
+        }
+        // Only server-resolved media listings are cached. Never overwrite
+        // saved metadata or accept a track body supplied by the guest.
+        let store = state.service.ctx.store.clone();
+        tokio::task::spawn_blocking(move || {
+            store.cache_missing_tracks(&missing)?;
+            // A concurrent writer may already have inserted the same key.
+            // Never dispatch against a different listing or recording.
+            for track in missing {
+                if !store.get_track(&track.id)?.is_some_and(|row| {
+                    row.id == track.id
+                        && row.provider == track.provider
+                        && row.provider_id == track.provider_id
+                        && row.source_url == track.source_url
+                }) || store.recording_id(&track.id)? != track.id
+                {
+                    return Err("Listing changed".to_owned());
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| playlist_write_denied())?
+        .map_err(|_| playlist_write_denied())?;
+    }
+    Ok(())
+}
+
 /// The call after the gate: dispatch (or the first step of a deletion).
 async fn gated_call(
     state: &RemoteState,
@@ -298,9 +435,16 @@ async fn gated_call(
     let mut preview_needed = false;
     // A guest with permission switches is held to exactly those (deny by default); an older
     // guest keeps the read-only guest rule.
-    let guest_perms = (device.is_guest() && !device.is_party_guest())
-        .then(|| state.devices.guest_permissions(&device.id))
-        .flatten();
+    let guest_perms = if device.is_guest() && !device.is_party_guest() {
+        state
+            .devices
+            .listening_guest_permissions(&device.id)
+            .ok_or_else(|| {
+                CommandError::new(ErrorCode::TokenScopeDenied, "The guest session has ended")
+            })?
+    } else {
+        None
+    };
     if let Some(spec) = spec {
         let verdict = match &guest_perms {
             Some(perms) => {
@@ -371,9 +515,63 @@ async fn gated_call(
             }
         }
     }
+    let guest_artwork_provider = guest_perms
+        .as_ref()
+        .filter(|perms| perms.has_explicit_library_access())
+        .and_then(|_| crate::guest_access::catalog_artwork_provider(&call.name));
+    if let Some(provider) = guest_artwork_provider.filter(|_| !dry_run) {
+        let id = call.arguments["trackId"].as_str().unwrap_or_default();
+        let authorized = crate::stream::authorize_guest_stream(
+            &state.service.ctx,
+            &state.devices,
+            Some(device),
+            id,
+            false,
+            true,
+        )
+        .await;
+        if !matches!(authorized, Ok(Some(track)) if track.provider == provider) {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "The host has not shared artwork for this track",
+            ));
+        }
+    }
+    let scoped_write = guest_perms.as_ref().filter(|perms| {
+        perms.has_explicit_library_access() && crate::guest_access::playlist_write(&call.name)
+    });
+    if let Some(perms) = scoped_write {
+        // Cached create results can re-grant an old playlist after revocation.
+        // Refuse replay keys rather than silently repeating a mutation.
+        if idempotency_key.is_some() {
+            return Err(playlist_write_denied());
+        }
+        if call.name != "create_playlist" {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(12),
+                check_guest_playlist_edit(state, device, perms, call, dry_run),
+            )
+            .await
+            .map_err(|_| playlist_write_denied())??;
+        }
+        if state.devices.guest_permissions(&device.id).as_ref() != Some(perms) {
+            return Err(playlist_write_denied());
+        }
+    }
+    let scoped_guest_export = guest_perms
+        .as_ref()
+        .is_some_and(|perms| perms.has_explicit_library_access())
+        && matches!(
+            call.name.as_str(),
+            "preview_portable_playlist_export" | "render_portable_playlist_export"
+        );
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
-        arguments: call.arguments.clone(),
+        arguments: scoped_guest_library_arguments(
+            &call.name,
+            &call.arguments,
+            guest_perms.as_ref(),
+        ),
         principal: match (&guest_perms, spec) {
             (Some(_), Some(spec)) if crate::guest_access::needs_full_principal(spec) => {
                 Principal::Full
@@ -385,6 +583,7 @@ async fn gated_call(
         // the device: one device's key never replays another's result.
         idempotency_key: idempotency_key
             .as_ref()
+            .filter(|_| guest_artwork_provider.is_none() && !scoped_guest_export)
             .map(|key| format!("{}:{key}", device.id)),
     };
     if preview_needed {
@@ -415,6 +614,35 @@ async fn gated_call(
             "next": "repeat the call without dryRun and with this confirmationToken to delete"
         }));
     }
+    let scoped_playlists = if let Some(perms) = guest_perms.as_ref().filter(|perms| {
+        perms.has_explicit_library_access()
+            && match call.name.as_str() {
+                "list_collections"
+                | "list_playlists"
+                | "get_playlist"
+                | "preview_portable_playlist_export"
+                | "render_portable_playlist_export" => true,
+                "list_tracks_page" | "ui_list_tracks_page" => call.arguments["view"] != "library",
+                _ => false,
+            }
+    }) {
+        use crate::guest_access::Reach;
+        let access = perms.playlists_access();
+        if access.mode == Reach::None {
+            Some(Vec::new())
+        } else {
+            let selected = (access.mode == Reach::Selected).then(|| access.playlists.clone());
+            let store = state.service.ctx.store.clone();
+            Some(
+                tokio::task::spawn_blocking(move || store.shared_playlist_ids(selected.as_deref()))
+                    .await
+                    .map_err(|_| CommandError::failed("Could not read shared playlists"))?
+                    .map_err(|_| CommandError::failed("Could not read shared playlists"))?,
+            )
+        }
+    } else {
+        None
+    };
     // The party tools learn who is asking from the device, never from the
     // arguments.
     let caller = burrata_service::device_sync::Caller {
@@ -436,18 +664,54 @@ async fn gated_call(
             ),
         ),
     );
-    let mut result = match &guest_perms {
-        Some(perms) if perms.library.mode == crate::guest_access::Reach::Selected => {
-            burrata_service::handlers::VISIBLE_PLAYLIST_IDS
-                .scope(perms.library.playlists.clone(), dispatch)
-                .await?
+    let result = if guest_artwork_provider.is_some() {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(8), dispatch)
+            .await
+            .map_err(|_| CommandError::failed("The shared track artwork could not be loaded"))?
+            .map_err(|_| CommandError::failed("The shared track artwork could not be loaded"))?;
+        if state.devices.guest_permissions(&device.id).as_ref() != guest_perms.as_ref() {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "The host has not shared artwork for this track",
+            ));
         }
-        _ => dispatch.await?,
+        Ok(result)
+    } else if let Some(ids) = scoped_playlists {
+        burrata_service::handlers::VISIBLE_SHARED_PLAYLIST_IDS
+            .scope(ids, dispatch)
+            .await
+    } else {
+        match &guest_perms {
+            Some(perms)
+                if !perms.has_explicit_library_access()
+                    && perms.playlists_access().mode == crate::guest_access::Reach::Selected =>
+            {
+                burrata_service::handlers::VISIBLE_PLAYLIST_IDS
+                    .scope(perms.playlists_access().playlists.clone(), dispatch)
+                    .await
+            }
+            _ => dispatch.await,
+        }
     };
+    let mut result = result.map_err(|error| {
+        if guest_perms.is_some()
+            && crate::guest_access::catalog_browse_provider(&call.name).is_some()
+        {
+            CommandError::failed("The shared library could not be loaded")
+        } else {
+            error
+        }
+    })?;
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, &mut result);
     }
     if guest_perms.is_some() && call.name == "create_playlist" && !dry_run {
+        if scoped_write.is_some()
+            && (result["reused"] != false
+                || state.devices.guest_permissions(&device.id).as_ref() != guest_perms.as_ref())
+        {
+            return Err(playlist_write_denied());
+        }
         if let Some(id) = result.get("playlistId").and_then(Value::as_str) {
             let _ = state.devices.grant_guest_own_playlist(&device.id, id);
         }
@@ -463,7 +727,88 @@ async fn gated_call(
     if device.is_guest() && call.name == "get_settings" {
         crate::remote::guest_settings(&mut result);
     }
+    if guest_perms
+        .as_ref()
+        .is_some_and(|perms| perms.has_explicit_library_access())
+    {
+        project_scoped_guest_library_response(&call.name, &mut result);
+    }
     Ok(result)
+}
+
+fn scoped_guest_library_arguments(
+    tool: &str,
+    arguments: &Value,
+    guest: Option<&crate::guest_access::GuestPermissions>,
+) -> Value {
+    let mut args = arguments.clone();
+    if guest.is_some_and(|perms| perms.has_explicit_library_access())
+        && matches!(tool, "list_tracks_page" | "ui_list_tracks_page")
+        && args["view"] == "library"
+    {
+        // The store's personal selector excludes provider catalog-only rows in
+        // SQL before the page, total and sort availability are computed.
+        args["provider"] = json!("personal");
+        if let Some(object) = args.as_object_mut() {
+            object.remove("source");
+        }
+    }
+    args
+}
+
+fn project_scoped_guest_library_response(tool: &str, result: &mut Value) {
+    fn public_playlist(row: &mut Value) {
+        if let Some(object) = row.as_object_mut() {
+            object.retain(|key, _| matches!(key.as_str(), "id" | "name" | "trackCount"));
+        }
+    }
+
+    let rows = match tool {
+        "list_collections" => result.as_array_mut(),
+        "list_playlists" => {
+            if let Some(items) = result.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items {
+                    if let Some(mut playlist) = item.get_mut("playlist").map(Value::take) {
+                        public_playlist(&mut playlist);
+                        *item = json!({ "playlist": playlist });
+                    }
+                }
+            }
+            return;
+        }
+        "list_tracks_page" => result.get_mut("items").and_then(Value::as_array_mut),
+        "ui_list_tracks_page" | "browse_jellyfin" | "browse_subsonic" => {
+            result.get_mut("tracks").and_then(Value::as_array_mut)
+        }
+        _ => return,
+    };
+    for row in rows.into_iter().flatten() {
+        if tool == "list_collections" {
+            public_playlist(row);
+        } else if let Some(track) = row.as_object_mut() {
+            track.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "id" | "provider"
+                        | "providerId"
+                        | "title"
+                        | "artist"
+                        | "album"
+                        | "albumArtist"
+                        | "durationSeconds"
+                        | "version"
+                        | "trackNumber"
+                        | "discNumber"
+                        | "genre"
+                        | "releaseDate"
+                        | "rank"
+                )
+            });
+            track.insert("sourceUrl".into(), json!(""));
+            track.insert("favorite".into(), json!(false));
+            track.insert("provenance".into(), json!({}));
+        }
+    }
 }
 
 /// A deletion an owner's own browser session may take through the preview-and-confirm two-step.
@@ -596,6 +941,52 @@ pub async fn call_response(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scoped_saved_library_forces_saved_only_before_paging() {
+        use crate::guest_access::{GuestLibraryAccess, GuestPermissions};
+        let guest = GuestPermissions {
+            library_access: Some(GuestLibraryAccess {
+                saved_library: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let supplied = serde_json::json!({
+            "view":"library","provider":"jellyfin","source":"subsonic","offset":20,"limit":10
+        });
+        for tool in ["list_tracks_page", "ui_list_tracks_page"] {
+            assert_eq!(
+                super::scoped_guest_library_arguments(tool, &supplied, Some(&guest)),
+                serde_json::json!({"view":"library","provider":"personal","offset":20,"limit":10}),
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_guest_playlist_and_track_responses_expose_display_fields_only() {
+        let mut playlists = serde_json::json!({"items":[{
+            "playlist":{"id":"shared","name":"Shared","trackCount":2,"ownerName":"Private"},
+            "sourceUrl":"private","latestSnapshotId":"private"
+        }],"total":1});
+        super::project_scoped_guest_library_response("list_playlists", &mut playlists);
+        assert_eq!(
+            playlists,
+            serde_json::json!({"items":[{
+            "playlist":{"id":"shared","name":"Shared","trackCount":2}
+        }],"total":1})
+        );
+        let mut tracks = serde_json::json!({"tracks":[{
+            "id":"member","title":"Member","sourceUrl":"private",
+            "localPath":"private","provenance":{"serverCoverArtId":"private"}
+        }],"total":1});
+        super::project_scoped_guest_library_response("ui_list_tracks_page", &mut tracks);
+        assert_eq!(
+            tracks,
+            serde_json::json!({"tracks":[{
+            "id":"member","title":"Member","sourceUrl":"","favorite":false,"provenance":{}
+        }],"total":1})
+        );
+    }
     use super::*;
     use std::time::Duration;
 

@@ -58,8 +58,10 @@
     drawerRequested = $bindable(false),
     /** Which phone sheet the drawer shows: the More groups, or only the playlists. */
     sheetMode = "more",
+    restrictedLibrary = false,
     onSettingsCategory,
   }: {
+    restrictedLibrary?: boolean;
     inert?: boolean;
     favoritesPlaylistId?: string;
     call?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -403,7 +405,7 @@
     <button type="button" class="header-settings" class:active={view === "settings"} title={settingsBadge ? "Settings: an update is available" : "Settings"} aria-label={settingsBadge ? "Settings, update available" : "Settings"} onclick={() => { onSettings(); closeDrawer(); }}>
       <SettingsIcon size={18} />{#if settingsBadge}<span class="settings-badge" aria-hidden="true"></span>{/if}
     </button>
-    {#if onToggleCollapsed || compact}
+    {#if !restrictedLibrary && (onToggleCollapsed || compact)}
       <button bind:this={toggleButton} type="button" class="rail-toggle" aria-label={toggleLabel}
         aria-expanded={expanded} aria-controls="library-sidebar-content"
         title={expanded ? "Collapse sidebar (Ctrl+B)" : "Expand sidebar"}
@@ -428,6 +430,7 @@
     </button>
   </nav>
 
+  {#if !restrictedLibrary}
   {#if drawerOpen}<button class="sidebar-scrim" aria-label="Close library menu" onclick={closeDrawer}></button>{/if}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused section heading.) -->
   <div id="library-sidebar-content" class="library-scroll" role="group" aria-label="Playlists and sources"
@@ -562,6 +565,7 @@
   {/if}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Focusable window splitter provides keyboard resizing.) -->
   <div tabindex="0" class="sidebar-resize" role="separator" aria-label="Resize library sidebar" aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={width} onpointerdown={startResize} onkeydown={(event) => { if (event.key === "ArrowLeft") { event.preventDefault(); setWidth(width - 10); } else if (event.key === "ArrowRight") { event.preventDefault(); setWidth(width + 10); } }}></div>
+  {/if}
 </aside>
 
 <style>

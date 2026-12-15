@@ -88,6 +88,9 @@ pub(super) fn call<'a>(
                         "collectionId is only valid for the collections view",
                     ));
                 }
+                if let Some(id) = &collection_id {
+                    super::require_shared_playlist(id)?;
+                }
                 let query = optional_str_arg(&a, "query", 500)?;
                 let sort_field = optional_str_arg(&a, "sortField", 32)?;
                 let sort_field = sort_field
@@ -233,10 +236,14 @@ pub(super) fn call<'a>(
                 let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
                 let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
                 let collections = ctx.store.list_collections().map_err(CommandError::failed)?;
-                let imports = ctx
-                    .store
-                    .list_browser_imports()
-                    .map_err(CommandError::failed)?;
+                let shared_scope = super::VISIBLE_SHARED_PLAYLIST_IDS.try_with(|_| ()).is_ok();
+                let imports = if shared_scope {
+                    Vec::new()
+                } else {
+                    ctx.store
+                        .list_browser_imports()
+                        .map_err(CommandError::failed)?
+                };
                 let visible = collections
                     .into_iter()
                     .filter(|collection| super::visible_playlist(&collection.id))
@@ -253,12 +260,13 @@ pub(super) fn call<'a>(
                         .iter()
                         .filter(|s| s.collection_id == c.id)
                         .collect::<Vec<_>>();
-                    v.push(json!({"playlist":c,"browserSource":ctx.store.is_browser_source_collection(&c.id).unwrap_or(false),"latestFetchedAt":snaps.first().map(|s|s.fetched_at.clone()),"sourceProvider":snaps.first().map(|s|s.provider.clone()),"sourceUrl":snaps.first().map(|s|s.source_url.clone()),"latestSnapshotId":snaps.first().map(|s|s.id.clone()),"entryCount":snaps.first().map(|s|s.captured_count),"versions":snaps.len()}));
+                    v.push(json!({"playlist":c,"browserSource":!shared_scope && ctx.store.is_browser_source_collection(&c.id).unwrap_or(false),"latestFetchedAt":snaps.first().map(|s|s.fetched_at.clone()),"sourceProvider":snaps.first().map(|s|s.provider.clone()),"sourceUrl":snaps.first().map(|s|s.source_url.clone()),"latestSnapshotId":snaps.first().map(|s|s.id.clone()),"entryCount":snaps.first().map(|s|s.captured_count),"versions":snaps.len()}));
                 }
                 json!({"items":v,"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total})
             }
             "get_playlist" => {
                 let id = str_arg(&a, "playlistId", 300)?;
+                super::require_shared_playlist(&id)?;
                 let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
                 let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
                 let collection = ctx

@@ -24,10 +24,29 @@ tokio::task_local! {
     pub static VISIBLE_PLAYLIST_IDS: Vec<String>;
 }
 
+tokio::task_local! {
+    /// Ordinary playlists permitted to an explicitly scoped guest.
+    pub static VISIBLE_SHARED_PLAYLIST_IDS: Vec<String>;
+}
+
 fn visible_playlist(id: &str) -> bool {
-    VISIBLE_PLAYLIST_IDS
+    VISIBLE_SHARED_PLAYLIST_IDS
         .try_with(|ids| ids.iter().any(|visible| visible == id))
+        .or_else(|_| VISIBLE_PLAYLIST_IDS.try_with(|ids| ids.iter().any(|visible| visible == id)))
         .unwrap_or(true)
+}
+
+fn require_shared_playlist(id: &str) -> Result<(), CommandError> {
+    if matches!(
+        VISIBLE_SHARED_PLAYLIST_IDS.try_with(|ids| ids.iter().any(|visible| visible == id)),
+        Ok(false)
+    ) {
+        return Err(CommandError::new(
+            crate::ErrorCode::NotFound,
+            "Playlist was not found",
+        ));
+    }
+    Ok(())
 }
 
 mod library;
@@ -162,6 +181,7 @@ async fn run_off_workers(
     let caller = crate::device_sync::CALLER.try_with(Clone::clone).ok();
     // Preserve even an empty allowlist. Missing scope means unrestricted visibility.
     let visible = VISIBLE_PLAYLIST_IDS.try_with(Clone::clone).ok();
+    let shared = VISIBLE_SHARED_PLAYLIST_IDS.try_with(Clone::clone).ok();
     let carried: Vec<(&'static TaskContext, Box<dyn std::any::Any + Send>)> = task_contexts()
         .iter()
         .filter_map(|c| (c.capture)().map(|v| (*c, v)))
@@ -170,6 +190,9 @@ async fn run_off_workers(
         let mut work: BoxFuture<'_, Result<Value, CommandError>> = call(&ctx, &name, arguments);
         if let Some(ids) = visible {
             work = Box::pin(VISIBLE_PLAYLIST_IDS.scope(ids, work));
+        }
+        if let Some(ids) = shared {
+            work = Box::pin(VISIBLE_SHARED_PLAYLIST_IDS.scope(ids, work));
         }
         for (context, value) in carried {
             work = (context.wrap)(value, work);

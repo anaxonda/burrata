@@ -35,6 +35,7 @@ class WebDevice {
   private dismissed = readDismissals();
   private expiry: ReturnType<typeof setTimeout> | undefined;
   private request = 0;
+  private permissionsRequest = 0;
   private stop: (() => void) | null = null;
 
   attach(player: WebPlayer, http: HttpTransport, guest: boolean): void {
@@ -43,10 +44,18 @@ class WebDevice {
     const refresh = () => { if (!document.hidden) void this.refreshOther(); };
     void this.refreshOther();
     this.me = null;
-    if (guest) void loadMyPermissions((tool, args) => http.callTool(tool, args as Record<string, unknown>)).then((me) => { if (this.active?.http === http) this.me = me; });
+    if (guest) void this.refreshGuestPermissions();
     document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, 15_000);
     this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); };
+  }
+
+  async refreshGuestPermissions() {
+    const active = this.active;
+    if (!active?.guest) return;
+    const request = ++this.permissionsRequest;
+    const me = await loadMyPermissions((tool, args) => active.http.callTool(tool, args as Record<string, unknown>));
+    if (request === this.permissionsRequest && this.active?.http === active.http && me) this.me = me;
   }
 
   detach(): void {
