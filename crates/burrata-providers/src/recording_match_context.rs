@@ -17,6 +17,7 @@ use std::{collections::HashMap, sync::Arc};
 pub struct AssessmentContext {
     flexible_options: recording_match::FlexibleMatchingOptions,
     primary_credit_override: Option<Vec<String>>,
+    occurrence_titles: Option<(Track, crate::lyrics_aliases::PlaybackRecordingTitles)>,
     artist_profiles: ArtistProfileLookupMemo,
     verified_artist_aliases:
         HashMap<(String, String), crate::artist_credit_aliases::VerifiedPlaybackArtistAliases>,
@@ -281,6 +282,7 @@ fn close_to_release_runtime(candidate: f64, release: f64) -> bool {
 
 fn scoped_occurrence_title_alias(
     track: &Track,
+    explicit_recording_titles: &crate::lyrics_aliases::PlaybackRecordingTitles,
     candidate: &Candidate,
     variant: &crate::artist_alias_discovery::VerifiedReleaseRuntimeVariant,
 ) -> Option<String> {
@@ -293,6 +295,9 @@ fn scoped_occurrence_title_alias(
                 .or(metadata["track"].as_str())
         })
         .unwrap_or(&candidate.title);
+    if explicit_recording_titles.matches(&variant.recording_id, candidate_title) {
+        return Some(candidate_title.to_owned());
+    }
     (crate::artist_alias_discovery::recording_title_variant_compatible(
         &track.title,
         &variant.recording_title,
@@ -1188,6 +1193,98 @@ mod tests {
         );
         assert_eq!(exact.relationship, MatchRelationship::Probable);
         assert_eq!(exact.action, MatchAction::Inspect);
+    }
+
+    #[test]
+    fn resolved_cross_script_title_requires_the_cached_alias_and_recording_code() {
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("script.sqlite")).unwrap();
+        let release_id = "1f602996-f661-3611-b25a-93c3337fd76e";
+        let recording_id = "32f1893e-8c1b-4640-a001-54cf66971988";
+        let artist_id = "80fb9c75-af15-4a6b-9528-715f9ef4ebea";
+        let track_id = "1ffea9ee-597f-3c9d-8859-85b991c7e067";
+        let code = "USNO18716506";
+        let credits = json!([{"name":"Quartet","artist":{"id":artist_id,"name":"Quartet"}}]);
+        let recording = json!({
+            "id":recording_id, "title":"Shiroi Hana", "length":96000,
+            "isrcs":[code], "artist-credit":credits,
+        });
+        let release = json!({
+            "id":release_id, "title":"Quartet Album", "artist-credit":credits,
+            "media":[{"position":1,"tracks":[{
+                "id":track_id, "position":1, "number":"1", "title":"Shiroi Hana",
+                "length":96000, "recording":recording,
+            }]}],
+        });
+        let requested = crate::artists::parse_musicbrainz_release_tracks(
+            &release,
+            release_id,
+            &format!("https://musicbrainz.org/release/{release_id}"),
+            false,
+            None,
+        )
+        .remove(0);
+        store
+            .set_retained_provider_cache("artists.release-tracks.musicbrainz", release_id, &release)
+            .unwrap();
+        let mut candidate = Candidate {
+            id: "monochrome:verified-row".into(),
+            provider: "monochrome".into(),
+            title: "白い花".into(),
+            duration_seconds: Some(90.0),
+            source_metadata: Some(json!({
+                "provider":"monochrome", "trackId":"verified-row",
+                "catalogTitle":"白い花", "artistNames":["Quartet"], "isrc":code,
+            })),
+            ..Candidate::default()
+        };
+        let variant = crate::artist_alias_discovery::VerifiedReleaseRuntimeVariant {
+            recording_id: recording_id.into(),
+            release_id: release_id.into(),
+            isrc: code.into(),
+            source_isrcs: vec![code.into()],
+            recording_title: "Shiroi Hana".into(),
+            release_track_title: "Shiroi Hana".into(),
+            release_artist_credit: "Quartet".into(),
+            release_artist_names: vec!["Quartet".into()],
+            release_artist_ids: vec![artist_id.into()],
+            duration_seconds: 90.0,
+        };
+        let assess = |candidate: &Candidate| {
+            assess_with_aliases_and_context(
+                &store,
+                &requested,
+                candidate,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+                &[],
+                &[],
+                Some(code),
+                std::slice::from_ref(&variant),
+                &mut AssessmentContext::default(),
+            )
+        };
+        assert_ne!(assess(&candidate).action, MatchAction::Accept);
+
+        let mut with_alias = recording;
+        with_alias["aliases"] = json!([{"name":"白い花"}]);
+        store
+            .set_retained_provider_cache(
+                "lyrics.alias-recording.musicbrainz.v1",
+                recording_id,
+                &with_alias,
+            )
+            .unwrap();
+        let matched = assess(&candidate);
+        assert_eq!(matched.action, MatchAction::Accept);
+        assert!(matched
+            .evidence
+            .unwrap()
+            .recording_scoped_title_alias
+            .is_some());
+        candidate.source_metadata.as_mut().unwrap()["isrc"] = json!("CH1648980010");
+        assert_ne!(assess(&candidate).action, MatchAction::Accept);
     }
 
     #[test]
@@ -2439,7 +2536,19 @@ fn assess_with_aliases_and_context_impl(
     // or an alternate catalog spelling. Keep this path tied to both ISRCs and
     // the validated release runtime; it does not promote a title alias into
     // globally reusable identity evidence.
-    if let Some(candidate_code) = candidate_isrc(candidate) {
+    if let Some(candidate_code) = candidate_isrc(candidate).filter(|_| !runtime_variants.is_empty())
+    {
+        if context
+            .occurrence_titles
+            .as_ref()
+            .is_none_or(|(request, _)| request != track)
+        {
+            context.occurrence_titles = Some((
+                track.clone(),
+                crate::lyrics_aliases::cached_playback_titles(store, track),
+            ));
+        }
+        let (_, explicit_recording_titles) = context.occurrence_titles.as_ref().unwrap();
         for variant in runtime_variants.iter().filter(|variant| {
             requested
                 .isrc
@@ -2459,7 +2568,8 @@ fn assess_with_aliases_and_context_impl(
                     .iter()
                     .all(|name| !name.trim().is_empty() && name.len() <= 256)
         }) {
-            let Some(candidate_title) = scoped_occurrence_title_alias(track, candidate, variant)
+            let Some(candidate_title) =
+                scoped_occurrence_title_alias(track, explicit_recording_titles, candidate, variant)
             else {
                 continue;
             };

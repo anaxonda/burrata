@@ -885,6 +885,7 @@ impl SourceTrace {
 
     fn with_occurrence_search_titles(
         &self,
+        store: &Store,
         track: &Track,
         occurrences: &[crate::artist_alias_discovery::VerifiedReleaseRuntimeVariant],
     ) -> Self {
@@ -894,15 +895,21 @@ impl SourceTrace {
             return trace;
         }
         let mut seen = std::collections::HashSet::new();
-        trace.verified_search_titles = occurrences
+        let recording_titles = crate::lyrics_aliases::cached_playback_titles(store, track);
+        trace.verified_search_titles = recording_titles
+            .titles()
             .iter()
-            .filter(|occurrence| {
-                crate::artist_alias_discovery::recording_title_variant_compatible(
-                    &track.title,
-                    &occurrence.recording_title,
-                )
-            })
-            .map(|occurrence| &occurrence.release_track_title)
+            .chain(
+                occurrences
+                    .iter()
+                    .filter(|occurrence| {
+                        crate::artist_alias_discovery::recording_title_variant_compatible(
+                            &track.title,
+                            &occurrence.recording_title,
+                        )
+                    })
+                    .map(|occurrence| &occurrence.release_track_title),
+            )
             .filter(|title| {
                 !crate::recording_match::same_retrieval_title(&track.title, title)
                     && crate::youtube_web_search::safe_query_part(title).is_ok()
@@ -8026,8 +8033,11 @@ async fn resolve_serial(
     };
     trace.event("alias_cache_lookup_end", &track.provider, json!({"durationMs":cache_started.elapsed().as_secs_f64()*1000.0,"aliases":verified_artist_aliases.tracks().len(),"verifiedCreditSets":verified_artist_aliases.has_verified_credit_sets()}));
     let alternate_search_artists = verified_artist_aliases.search_artist_candidates();
-    let trace_with_search_titles = trace
-        .with_occurrence_search_titles(track, verified_artist_aliases.release_runtime_variants());
+    let trace_with_search_titles = trace.with_occurrence_search_titles(
+        store,
+        track,
+        verified_artist_aliases.release_runtime_variants(),
+    );
     let trace = &trace_with_search_titles;
     let mut candidates = Vec::new();
     let selected_candidate_present = selected.is_some();

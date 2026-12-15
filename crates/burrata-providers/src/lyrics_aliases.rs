@@ -21,6 +21,8 @@ fn add(values: &mut Vec<String>, text: &str, limit: usize) {
     }
 }
 
+const RECORDING_CACHE: &str = "lyrics.alias-recording.musicbrainz.v1";
+
 fn recording_titles(
     occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
     raw: &Value,
@@ -68,6 +70,72 @@ fn recording_titles(
         }
     }
     titles
+}
+
+#[derive(Default)]
+pub(crate) struct PlaybackRecordingTitles {
+    recording_id: String,
+    titles: Vec<String>,
+}
+
+impl PlaybackRecordingTitles {
+    pub(crate) fn titles(&self) -> &[String] {
+        &self.titles
+    }
+
+    pub(crate) fn matches(&self, recording_id: &str, candidate: &str) -> bool {
+        self.recording_id == recording_id && contains_playback_title(&self.titles, candidate)
+    }
+}
+
+/// Playback may reuse titles from the retained exact recording lookup. This
+/// works only for a source anchored independently to the release occurrence.
+pub(crate) fn cached_playback_titles(store: &Store, track: &Track) -> PlaybackRecordingTitles {
+    if track.provenance["manualFields"]["title"] == true {
+        return PlaybackRecordingTitles::default();
+    }
+    let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track)
+    else {
+        return PlaybackRecordingTitles::default();
+    };
+    let Some(raw) = store
+        .get_provider_cache(RECORDING_CACHE, &occurrence.recording_id)
+        .ok()
+        .flatten()
+    else {
+        return PlaybackRecordingTitles::default();
+    };
+    let titles = playback_titles(&occurrence, &raw);
+    PlaybackRecordingTitles {
+        recording_id: occurrence.recording_id,
+        titles,
+    }
+}
+
+fn playback_titles(
+    occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
+    raw: &Value,
+) -> Vec<String> {
+    recording_titles(occurrence, raw)
+        .into_iter()
+        .filter(|title| safe_playback_title(title))
+        .collect()
+}
+
+fn safe_playback_title(title: &str) -> bool {
+    let parsed = crate::recording_identity::parse_recording_text(title);
+    !parsed.parsing_incomplete && parsed.annotations.is_empty()
+}
+
+fn contains_playback_title(titles: &[String], candidate: &str) -> bool {
+    if !safe_playback_title(candidate) {
+        return false;
+    }
+    let normalized = crate::matching::normalize_title_ignoring_intraword_apostrophes(candidate);
+    !normalized.is_empty()
+        && titles.iter().any(|title| {
+            crate::matching::normalize_title_ignoring_intraword_apostrophes(title) == normalized
+        })
 }
 
 fn artist_renderings(raw: &Value, profiles: &[Value]) -> Vec<String> {
@@ -165,7 +233,7 @@ pub async fn requests(
                     "recording/{}?inc=aliases+artist-credits+isrcs",
                     occurrence.recording_id
                 ),
-                "lyrics.alias-recording.musicbrainz.v1",
+                RECORDING_CACHE,
                 &occurrence.recording_id,
                 None,
             ),
@@ -258,6 +326,45 @@ mod tests {
                 recording_titles(&occurrence, &changed).is_empty(),
                 "{field}"
             );
+        }
+    }
+
+    #[test]
+    fn playback_requires_explicit_cross_script_titles_from_the_bound_recording() {
+        for (title, alias, near) in [
+            ("Kalimankou Denkou", "Калиманку Денку", "Калиманку Денко"),
+            ("Sakura", "さくら", "サクラ"),
+            ("El Hob", "الحُب", "الحب"),
+        ] {
+            let mut occurrence = artist_credit_aliases::VerifiedMusicBrainzOccurrence {
+                release_id: "release".into(),
+                recording_id: "recording".into(),
+                track_guid: "track".into(),
+                title: title.into(),
+                duration_seconds: 90.0,
+                artist_ids: vec!["artist".into()],
+                isrcs: vec!["BGABC1234567".into()],
+            };
+            let raw = json!({
+                "id":"recording", "title":title, "length":90000,
+                "artist-credit":[{"artist":{"id":"artist"}}],
+                "isrcs":["BGABC1234567"],
+                "aliases":[
+                    {"name":alias},
+                    {"name":near,"type":"Search hint"},
+                    {"name":format!("{alias} (Live)")},
+                ],
+            });
+            let titles = PlaybackRecordingTitles {
+                recording_id: occurrence.recording_id.clone(),
+                titles: playback_titles(&occurrence, &raw),
+            };
+            assert!(titles.matches("recording", alias));
+            assert!(!titles.matches("recording", near));
+            assert!(!titles.matches("recording", &format!("{alias} (Live)")));
+            assert!(!titles.matches("different-occurrence-recording", alias));
+            occurrence.recording_id = "different-occurrence-recording".into();
+            assert!(playback_titles(&occurrence, &raw).is_empty());
         }
     }
 
