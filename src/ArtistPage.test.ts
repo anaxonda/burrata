@@ -915,7 +915,7 @@ describe("ArtistPage", () => {
     const controls = topTracksSection.querySelector(".artist-list-controls.sticky-toolbar");
     expect(controls?.querySelector('[aria-label="Filter artist top tracks"]')).toBeTruthy();
     expect(topTracksSection.querySelector("h2")?.nextElementSibling).toBe(controls);
-    expect(controls?.nextElementSibling?.classList.contains("track-list-viewport")).toBe(true);
+    expect(controls?.nextElementSibling?.matches(".track-list-viewport.external-scroll")).toBe(true);
     const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort artist top tracks"]')!;
     sort.value = "duration"; sort.dispatchEvent(new Event("change", { bubbles: true }));
     const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum artist top track duration"]')!;
@@ -1597,7 +1597,7 @@ describe("ArtistPage", () => {
     target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const rows = target.querySelectorAll(".shared-track-list li");
     expect(rows[0].textContent).toContain("Alpha");
-    expect(rows[0].closest(".track-list-viewport")?.classList.contains("playlist")).toBe(true);
+    expect(rows[0].closest(".track-list-viewport.playlist.external-scroll")?.parentElement).toBe(target.querySelector(".artist-page"));
     rows[0].querySelector<HTMLButtonElement>(".position-slot .row-play")!.click(); await settle();
     expect(onPlayTrack).toHaveBeenLastCalledWith(songs[1], [songs[1], songs[2], songs[0]], 0);
     const search = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded tracks"]')!;

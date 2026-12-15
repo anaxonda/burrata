@@ -261,6 +261,51 @@ describe("RemotePlaylistDetail", () => {
     expect([...target.querySelectorAll(".track-position")].map(node => node.textContent)).toEqual(["1", "2", "3"]);
   });
 
+  it("scrolls and restores a virtual playlist through the banner and filter's scroll container", async () => {
+    const rows = Array.from({ length: 240 }, (_, index) => track(`scroll-${index}`));
+    const call = vi.fn(async (command: string) => {
+      if (command === "get_managed_provider_session_status") return { accountRevisions: { spotify: 7 }, spotifyAccountId: "fixture-account" };
+      if (command === "browse_remote_playlist") return { provider: "spotify", playlistId: "remote-id", title: "Long mix", tracks: rows, total: rows.length, complete: true };
+      throw new Error(`Unexpected command ${command}`);
+    });
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const scroller = this.closest(".remote-playlist-detail");
+      if (scroller === this) return { top: 0 } as DOMRect;
+      if (scroller && this.classList.contains("track-list-viewport")) return { top: 180 - scroller.scrollTop } as DOMRect;
+      return rect.call(this);
+    });
+    const firstIndex = (list: Element) => Number(list.querySelector<HTMLElement>("[data-track-index]")?.dataset.trackIndex);
+    try {
+      const original = render(call);
+      await settle();
+      const scroller = original.querySelector<HTMLElement>(".remote-playlist-detail")!;
+      const controls = scroller.querySelector(".remote-detail-tools.sticky-toolbar")!;
+      const list = scroller.querySelector(".track-list-viewport.virtualized.external-scroll")!;
+      expect(scroller.querySelector(".remote-detail-header")?.compareDocumentPosition(controls)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(controls.parentElement).toBe(scroller);
+      expect(list.parentElement).toBe(scroller);
+      expect(firstIndex(list)).toBe(0);
+      scroller.scrollTop = 6180;
+      scroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      const restoredIndex = firstIndex(list);
+      expect(restoredIndex).toBeGreaterThan(50);
+      unmountCurrent();
+
+      const restored = render(call);
+      await settle();
+      const restoredScroller = restored.querySelector<HTMLElement>(".remote-playlist-detail")!;
+      expect(restoredScroller.scrollTop).toBe(6180);
+      restoredScroller.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(firstIndex(restoredScroller.querySelector(".track-list-viewport.external-scroll")!)).toBe(restoredIndex);
+      expect(call.mock.calls.filter(([command]) => command === "browse_remote_playlist")).toHaveLength(1);
+    } finally {
+      geometry.mockRestore();
+    }
+  });
+
   it("restores loaded pages and playlist controls only for the same provider account revision", async () => {
     const url = "https://open.spotify.com/playlist/navigation-snapshot";
     const rows = [track("snapshot-a", "Blue song"), track("snapshot-b", "Red song")];
