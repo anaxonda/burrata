@@ -427,16 +427,6 @@ pub(super) fn find_with_keys(
     Ok(found)
 }
 
-pub(super) fn selected(
-    hooks: &dyn crate::hooks::StoreHooks,
-    conn: &Connection,
-    request: &Track,
-    settings: &Settings,
-) -> Result<Option<SelectedHydrationAsset>> {
-    let keyed = ensure_asset_keys(conn).is_ok();
-    selected_with_keys(hooks, conn, request, settings, keyed)
-}
-
 pub(super) fn selected_with_keys(
     hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,

@@ -1315,6 +1315,8 @@ impl Store {
                 .map_err(err)?
         };
         let mut updated = 0;
+        // This transaction only updates listing projections and match dependencies.
+        let mut asset_match_keys_ready = false;
         for (id, raw, asset_count, compact, effective_metadata) in rows {
             let (fields, cached_projection, search_text, (dup_key, dup_pref)) = if asset_count == 0
             {
@@ -1339,7 +1341,12 @@ impl Store {
                 (fields, Some(effective_metadata), search_text, duplicate)
             } else if asset_count == 1 {
                 let decoded: Track = decode(raw)?;
-                let effective = hydrate(self.hooks.as_ref(), &tx, decoded)?;
+                let effective = hydrate_with_match_keys(
+                    self.hooks.as_ref(),
+                    &tx,
+                    decoded,
+                    &mut asset_match_keys_ready,
+                )?;
                 let projection = sort_metadata_projection(&effective);
                 let fields = crate::track_sort_sql::available_fields(&projection);
                 let credits_source = serde_json::json!({
@@ -12012,9 +12019,18 @@ fn recover_asset_duration(track: &mut Track, asset: &LocalAsset) {
 }
 
 fn hydrate(hooks: &dyn crate::hooks::StoreHooks, conn: &Connection, track: Track) -> Result<Track> {
+    hydrate_with_match_keys(hooks, conn, track, &mut false)
+}
+
+fn hydrate_with_match_keys(
+    hooks: &dyn crate::hooks::StoreHooks,
+    conn: &Connection,
+    track: Track,
+    asset_match_keys_ready: &mut bool,
+) -> Result<Track> {
     let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
     let (track, manual) = apply_hydration_metadata(track, values)?;
-    let selected = match load_hydration_asset(hooks, conn, &track, true)? {
+    let selected = match load_hydration_asset(hooks, conn, &track, Some(asset_match_keys_ready))? {
         HydrationAsset::Found(selected) => selected,
         HydrationAsset::NeedsWriter => unreachable!("writer hydration always matches files"),
     };
@@ -12032,7 +12048,7 @@ fn hydrate_read_only(
 ) -> Result<Option<Track>> {
     let values: RecordingHydration = conn.query_row("SELECT r.favorite,r.disposition,r.manual_metadata FROM recordings r JOIN catalog_listings l ON l.recording_id=r.id WHERE l.id=?1", [&track.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
     let (track, manual) = apply_hydration_metadata(track, values)?;
-    match load_hydration_asset(hooks, conn, &track, false)? {
+    match load_hydration_asset(hooks, conn, &track, None)? {
         HydrationAsset::Found(selected) => {
             finish_hydration(hooks, track, manual, selected).map(Some)
         }
@@ -12092,7 +12108,7 @@ fn load_hydration_asset(
     hooks: &dyn crate::hooks::StoreHooks,
     conn: &Connection,
     request: &Track,
-    allow_local_match: bool,
+    asset_match_keys_ready: Option<&mut bool>,
 ) -> Result<HydrationAsset> {
     let listing_id = request.id.as_str();
     let mut asset_stmt = conn
@@ -12125,12 +12141,20 @@ fn load_hydration_asset(
         .as_ref()
         .is_none_or(|row| !burrata_core::local_source::is_file_without_host(Path::new(&row.1)))
     {
-        if !allow_local_match {
+        let Some(asset_match_keys_ready) = asset_match_keys_ready else {
             return Ok(HydrationAsset::NeedsWriter);
+        };
+        let settings = current_matching_settings(conn);
+        if !*asset_match_keys_ready {
+            *asset_match_keys_ready = local_matches::ensure_asset_keys(conn).is_ok();
         }
-        if let Some(selected) =
-            local_matches::selected(hooks, conn, request, &current_matching_settings(conn))?
-        {
+        if let Some(selected) = local_matches::selected_with_keys(
+            hooks,
+            conn,
+            request,
+            &settings,
+            *asset_match_keys_ready,
+        )? {
             return Ok(HydrationAsset::Found(Some(selected)));
         }
     }
