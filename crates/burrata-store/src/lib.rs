@@ -1,5 +1,7 @@
 //! Tauri-free persistence layer for Burrata. Depends only on `burrata-core`.
 
+#[cfg(all(target_os = "android", debug_assertions))]
+pub mod android_sync_io;
 pub mod change_feed;
 pub mod hooks;
 pub mod playlist_incremental;

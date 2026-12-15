@@ -732,9 +732,21 @@ impl Store {
                 .lock()
                 .is_ok_and(|state| state.clean == Some(stamp))
         });
-        let snapshot = self.sync_snapshot(skip_saved_tracks, skip_playlist_entries)?;
+        let snapshot = {
+            #[cfg(all(target_os = "android", debug_assertions))]
+            let _sync_io =
+                crate::android_sync_io::sample_collect_detail(if skip_playlist_entries {
+                    "collect_snapshot_entries_clean"
+                } else {
+                    "collect_snapshot_entries_dirty"
+                });
+            self.sync_snapshot(skip_saved_tracks, skip_playlist_entries)?
+        };
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
+            #[cfg(all(target_os = "android", debug_assertions))]
+            let _sync_io =
+                crate::android_sync_io::sample_collect_detail("collect_existing_fingerprints");
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
                 .prepare("SELECT kind,key,fp,deleted FROM sync_records WHERE kind IN (SELECT value FROM json_each(?1))")
@@ -952,6 +964,8 @@ impl Store {
         categories: &[String],
         limit: usize,
     ) -> Result<(Vec<SyncOp>, bool)> {
+        #[cfg(all(target_os = "android", debug_assertions))]
+        let _sync_io = crate::android_sync_io::sample_collect_detail("initiator_select_ops");
         // Read-only: a WAL reader, so a batch listing never holds the writer.
         let conn = self.lock_read_connection()?;
         ops_for_in(&conn, peer_vv, categories, limit)

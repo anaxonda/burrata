@@ -6,9 +6,9 @@ pub mod seal;
 pub mod session_sign_ins;
 
 #[cfg(all(target_os = "android", debug_assertions))]
-mod android_sync_io;
+use burrata_store::android_sync_io;
 #[cfg(all(target_os = "android", debug_assertions))]
-pub use android_sync_io::enable_android_sync_io;
+pub use burrata_store::android_sync_io::enable_android_sync_io;
 
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
@@ -2641,7 +2641,7 @@ impl DeviceSyncService {
                 let send = self.peer_categories(link, &pv, permissions, receive.clone())?;
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     #[cfg(all(target_os = "android", debug_assertions))]
-                    let _sync_io = android_sync_io::sample("initiator_collect_select");
+                    let _sync_io = android_sync_io::sample_initiator(first);
                     s.sync_apply_peer_with(&peer, permissions.connections, &[], &receive, first)?;
                     let (mut ops, more) = s.sync_ops_for(&pv, &send, BATCH)?;
                     // Refresh the responder's switch before uploading library. If a
