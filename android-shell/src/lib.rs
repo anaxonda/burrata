@@ -95,6 +95,12 @@ async fn start_daemon(
             }
         }
     }
+    #[cfg(all(target_os = "android", debug_assertions))]
+    if std::env::var("BURRATA_SYNC_IO_DIAG").as_deref() == Ok("1") {
+        burrata_service::device_sync::enable_android_sync_io(|phase, elapsed_us, rchar, syscr| {
+            log::info!("[burrata-sync-io] phase={phase} elapsed_us={elapsed_us} rchar={rchar} syscr={syscr}");
+        });
+    }
     // One CA bundle for every child process (yt-dlp's Python and ffmpeg's OpenSSL both read it).
     match ytdlp.ensure_ca_bundle() {
         Ok(n) => {

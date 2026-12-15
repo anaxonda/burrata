@@ -5,6 +5,11 @@ pub mod connections;
 pub mod seal;
 pub mod session_sign_ins;
 
+#[cfg(all(target_os = "android", debug_assertions))]
+mod android_sync_io;
+#[cfg(all(target_os = "android", debug_assertions))]
+pub use android_sync_io::enable_android_sync_io;
+
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
@@ -1932,6 +1937,8 @@ impl DeviceSyncService {
         let categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
         let peer = id.clone();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
+            #[cfg(all(target_os = "android", debug_assertions))]
+            let _sync_io = android_sync_io::sample("responder_apply");
             s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, first)
         })
         .await?;
@@ -1969,6 +1976,8 @@ impl DeviceSyncService {
             self.peer_categories(&link, &peer_vv, permissions, send_categories)?;
         let wire_peer_vv = peer_vv.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
+            #[cfg(all(target_os = "android", debug_assertions))]
+            let _sync_io = android_sync_io::sample("responder_select");
             let (out, more) = s.sync_ops_for(&peer_vv, &send_categories, BATCH)?;
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
@@ -2631,6 +2640,8 @@ impl DeviceSyncService {
                 let receive = self.peer_library_categories(link, &pv, permissions.library)?;
                 let send = self.peer_categories(link, &pv, permissions, receive.clone())?;
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
+                    #[cfg(all(target_os = "android", debug_assertions))]
+                    let _sync_io = android_sync_io::sample("initiator_collect_select");
                     s.sync_apply_peer_with(&peer, permissions.connections, &[], &receive, first)?;
                     let (mut ops, more) = s.sync_ops_for(&pv, &send, BATCH)?;
                     // Refresh the responder's switch before uploading library. If a
@@ -2701,6 +2712,8 @@ impl DeviceSyncService {
                     || (!supported_library_cursor && supports_library_cursor(&vv))
                     || (!supported_playlist_sections && supports_playlist_sections(&vv)));
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
+                #[cfg(all(target_os = "android", debug_assertions))]
+                let _sync_io = android_sync_io::sample("initiator_apply_progress");
                 let outcome = s.sync_apply_peer_with(
                     &peer_id,
                     permissions.connections,
@@ -2740,6 +2753,8 @@ impl DeviceSyncService {
         {
             let _gate = Arc::clone(&self.gate).lock_owned().await;
             inline(|| {
+                #[cfg(all(target_os = "android", debug_assertions))]
+                let _sync_io = android_sync_io::sample("post_exchange_membership");
                 self.sweep_admissions();
                 self.apply_removals();
                 let _ = self.publish_device();
@@ -2750,13 +2765,20 @@ impl DeviceSyncService {
         // held the record (an older build, a record that came first) adopts it too.
         {
             let gate = Arc::clone(&self.gate).lock_owned().await;
-            let _ = on_store_gated(&self.store, gate, |s| s.sync_reconcile_favorites()).await;
+            let _ = on_store_gated(&self.store, gate, |s| {
+                #[cfg(all(target_os = "android", debug_assertions))]
+                let _sync_io = android_sync_io::sample("post_exchange_favorites");
+                s.sync_reconcile_favorites()
+            })
+            .await;
         }
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
         {
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let _ = on_store_gated(&self.store, gate, |s| {
+                #[cfg(all(target_os = "android", debug_assertions))]
+                let _sync_io = android_sync_io::sample("post_exchange_compact");
                 let _ = s.sync_retry_unmaterialized();
                 let _ = s.sync_compact();
                 s.sync_expire_unconfirmed(7 * 24 * 3600 * 1000)
