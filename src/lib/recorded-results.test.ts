@@ -13,11 +13,6 @@ const NOT_YET_RECORDED = [
   "review_autotag_candidate",
   "request_browser_import",
   "delete_track_bookmark",
-  "add_custom_radio_station",
-  "add_radio_station",
-  "edit_radio_station_url",
-  "remove_radio_station",
-  "rename_radio_station",
   "get_chart_memberships",
   "resolve_portable_playback_candidate",
   "start_slskd_search",
@@ -34,6 +29,24 @@ const NOT_YET_RECORDED = [
   "enqueue_download",
   "update_track",
 ];
+
+const directoryStation = {
+  id: "rb:71a61cd2-c9f7-47d8-aba8-6379ccc16698",
+  isCustom: false,
+  name: "Fixture Station",
+  provider: "radio_browser",
+  sourceUrl: "https://stream.example.test/radio.mp3",
+  streamUrl: "https://stream.example.test/radio.mp3",
+};
+const customStation = {
+  id: "custom:97df258fd650907e",
+  isCustom: true,
+  name: "Custom Fixture",
+  provider: "custom",
+  sourceUrl: "https://stream.example.test/custom.mp3",
+  streamUrl: "https://stream.example.test/custom.mp3",
+};
+const editedStation = { ...customStation, streamUrl: "https://stream.example.test/replacement.mp3" };
 
 // Expected client values for the checked-in recordings, including empty lists and
 // projections that must not expose a native path or retain the server wrapper.
@@ -59,6 +72,11 @@ const expected: Record<string, unknown> = {
   inspect_candidate: { id: "c1", title: "T" },
   get_radio_stations: [{ id: "main", name: "Radio Paradise", streamUrl: "https://example.test/s" }],
   search_radio_stations: [],
+  add_radio_station: [directoryStation],
+  rename_radio_station: [{ ...directoryStation, name: "Renamed Fixture" }],
+  add_custom_radio_station: [customStation],
+  edit_radio_station_url: [editedStation],
+  remove_radio_station: [editedStation],
   get_release_tracks: [{ id: "t1", title: "T" }],
 };
 
