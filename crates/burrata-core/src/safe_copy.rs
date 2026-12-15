@@ -399,7 +399,13 @@ pub fn remove_staging_entry(
 
 pub fn durable(path: &Path, hash: &str) -> Result<(), String> {
     let meta = regular(path)?.ok_or("Missing publication")?;
-    let file = File::open(path).map_err(fail)?;
+    let mut options = File::options();
+    options.read(true);
+    // Windows FlushFileBuffers needs a write-capable handle even when
+    // the caller has no changes to write.
+    #[cfg(windows)]
+    options.write(true);
+    let file = options.open(path).map_err(fail)?;
     file.sync_all().map_err(fail)?;
     sync_tree(path.parent().unwrap())?;
     let mut reopened = File::open(path).map_err(fail)?;
@@ -621,6 +627,29 @@ fn rename_in(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn durable_syncs_owned_file_without_changing_read_only_survivor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("survivor");
+        fs::write(&path, b"original audio").unwrap();
+        let hash = digest(&path).unwrap();
+        durable(&path, &hash).unwrap();
+        assert_eq!(digest(&path).unwrap(), hash);
+
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let result = durable(&path, &hash);
+        let still_read_only = fs::metadata(&path).unwrap().permissions().readonly();
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+
+        assert!(result.is_err());
+        assert!(still_read_only);
+        assert_eq!(digest(&path).unwrap(), hash);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn checkpoint_precedes_visibility_and_identifies_the_published_inode() {

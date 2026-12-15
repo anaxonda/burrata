@@ -62,7 +62,10 @@ impl ExternalKeyCredentialStore {
                 write_journal("copy")?;
                 let tmp = target.with_extension("enc.tmp");
                 std::fs::copy(old, &tmp).map_err(|e| e.to_string())?;
-                std::fs::File::open(&tmp)
+                // Windows requires a write-capable handle to flush the copied file.
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&tmp)
                     .and_then(|file| file.sync_all())
                     .map_err(|e| e.to_string())?;
                 std::fs::rename(&tmp, target).map_err(|e| e.to_string())?;
