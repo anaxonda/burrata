@@ -68,7 +68,14 @@ fn negative_cache_key(original: &Track, hydrated: &Track) -> Option<String> {
         // later artist-ID/ISRC enrichment cannot inherit an older negative.
         let identity = crate::artist_credit_aliases::spotify_artist_credit_fingerprint(hydrated)?;
         let bytes = serde_json::to_vec(&identity).ok()?;
-        Some(format!("spotify:{:x}", Sha256::digest(bytes)))
+        // Prior misses may have skipped recording-title discovery after all
+        // artist IDs mapped. Leave no-ISRC keys on their existing version.
+        let scope = if identity.isrc.is_some() {
+            "spotify-isrc-v2"
+        } else {
+            "spotify"
+        };
+        Some(format!("{scope}:{:x}", Sha256::digest(bytes)))
     } else {
         Some(fingerprint(original))
     }

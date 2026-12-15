@@ -1335,6 +1335,13 @@ mod tests {
             ),
             ("坂本 龍一", "Ryuichi Sakamoto", "Ryūichi Sakamoto"),
             ("Bulat Okudzhava", "Булат Окуджава", "Булат Акуджава"),
+            ("El Hob Quartet", "فرقة الحُب", "فرقة الحب"),
+            (
+                "밤하늘 앙상블",
+                "Bam Haneul Ensemble",
+                "Bam Haneul Orchestra",
+            ),
+            ("नीला आसमान समूह", "Neela Aasman Group", "Nila Aasman Group"),
         ] {
             let to_mb = Seed {
                 artist: yt.clone(),

@@ -45,6 +45,18 @@ changes local through review. Batch the approved integration for CI.
 6. Record remaining Android parity, extension, web, typed contract and
    installer results before considering publication. Do not tag this branch.
 
+## Multilingual identity and playback (required)
+
+Verify automatic artist linking from both the native-script and alternate-name
+provider pages. Use verified catalog aliases and independent artist evidence
+across writing systems, including Greek, Cyrillic, Japanese, Arabic, Hangul,
+and Devanagari. Preserve the original names and scripts in the UI.
+
+For playback, qualify alternate titles on a fresh profile without preloading
+lyrics. Bind each alias to the exact recording and applicable edition. Test
+that a similar spelling, ambiguous alias, or different performance cannot
+select audio on its own.
+
 ## Mandatory resource efficiency gate (open)
 
 Block publication until the candidate passes matched tests on Junco, desktop,

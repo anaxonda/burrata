@@ -22,6 +22,7 @@ fn add(values: &mut Vec<String>, text: &str, limit: usize) {
 }
 
 const RECORDING_CACHE: &str = "lyrics.alias-recording.musicbrainz.v1";
+const PLAYBACK_RECORDING_CACHE_TTL: u64 = 24 * 60 * 60;
 
 fn recording_titles(
     occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
@@ -114,6 +115,61 @@ pub(crate) fn cached_playback_titles(store: &Store, track: &Track) -> PlaybackRe
         recording_id: occurrence.recording_id,
         titles,
     }
+}
+
+/// Prepare the same raw recording evidence used by lyrics during an exact
+/// MusicBrainz occurrence's demand lookup. Use the discovery request budget
+/// and leave time for the other playback evidence.
+pub(crate) async fn discover_playback_titles(store: &Store, track: &Track) -> Result<(), String> {
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        cache_playback_recording_with(store, track, |recording_id| async move {
+            let url = format!("https://musicbrainz.org/ws/2/recording/{recording_id}");
+            crate::artist_alias_discovery::fetch(
+                &url,
+                &[
+                    ("fmt", "json".into()),
+                    ("inc", "aliases+artist-credits+isrcs".into()),
+                ],
+            )
+            .await
+        }),
+    )
+    .await
+    .unwrap_or(Ok(()))
+}
+
+pub(crate) async fn cache_playback_recording_with<F>(
+    store: &Store,
+    track: &Track,
+    fetch_recording: impl FnOnce(String) -> F,
+) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
+    if track.provenance["manualFields"]["title"] == true {
+        return Ok(());
+    }
+    let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track)
+    else {
+        return Ok(());
+    };
+    if store
+        .get_provider_cache(RECORDING_CACHE, &occurrence.recording_id)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let raw = fetch_recording(occurrence.recording_id.clone()).await?;
+    if !recording_titles(&occurrence, &raw).is_empty() {
+        store.set_provider_cache(
+            RECORDING_CACHE,
+            &occurrence.recording_id,
+            &raw,
+            PLAYBACK_RECORDING_CACHE_TTL,
+        )?;
+    }
+    Ok(())
 }
 
 fn playback_titles(
@@ -364,6 +420,8 @@ mod tests {
             ("Kalimankou Denkou", "Калиманку Денку", "Калиманку Денко"),
             ("Sakura", "さくら", "サクラ"),
             ("El Hob", "الحُب", "الحب"),
+            ("Bam Haneul", "밤하늘", "밤바다"),
+            ("Neela Aasman", "नीला आसमान", "निला आसमान"),
         ] {
             let mut occurrence = artist_credit_aliases::VerifiedMusicBrainzOccurrence {
                 release_id: "release".into(),

@@ -1201,8 +1201,8 @@ mod tests {
         assert_eq!(exact.action, MatchAction::Inspect);
     }
 
-    #[test]
-    fn resolved_cross_script_title_requires_the_cached_alias_and_recording_code() {
+    #[tokio::test]
+    async fn resolved_cross_script_title_requires_the_cached_alias_and_recording_code() {
         let directory = tempfile::tempdir().unwrap();
         let store =
             crate::test_support::open_store(&directory.path().join("script.sqlite")).unwrap();
@@ -1275,14 +1275,30 @@ mod tests {
 
         let mut with_alias = recording;
         with_alias["aliases"] = json!([{"name":"白い花"}]);
-        store
-            .set_provider_cache(
-                "lyrics.alias-recording.musicbrainz.v1",
-                recording_id,
-                &with_alias,
-                3600,
-            )
-            .unwrap();
+        let mut wrong_recording = with_alias.clone();
+        wrong_recording["id"] = json!("00000000-0000-4000-8000-000000000009");
+        crate::lyrics_aliases::cache_playback_recording_with(&store, &requested, |_| async {
+            Ok(wrong_recording)
+        })
+        .await
+        .unwrap();
+        assert_ne!(assess(&candidate).action, MatchAction::Accept);
+
+        crate::lyrics_aliases::cache_playback_recording_with(
+            &store,
+            &requested,
+            |requested_recording| async move {
+                assert_eq!(requested_recording, recording_id);
+                Ok(with_alias)
+            },
+        )
+        .await
+        .unwrap();
+        crate::lyrics_aliases::cache_playback_recording_with(&store, &requested, |_| async {
+            panic!("reusing the verified recording cache must not refetch")
+        })
+        .await
+        .unwrap();
         let matched = assess(&candidate);
         assert_eq!(matched.action, MatchAction::Accept);
         assert!(matched

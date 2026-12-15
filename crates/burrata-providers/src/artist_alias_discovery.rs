@@ -42,6 +42,7 @@ impl Drop for RequestTrace {
 }
 
 const EVIDENCE: &str = "artists.alias-discovery.wikidata-evidence.v1";
+const SPOTIFY_TITLE_SEARCH_MISS: &str = "artists.alias-discovery.spotify-title-search-miss.v1";
 const SCOPED_NAME_SEARCH: &str = "artists.alias-discovery.scoped-name-search.v2";
 
 fn scoped_name_profile_query(name: &str) -> String {
@@ -504,24 +505,39 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
                 "recordings+artist-credits+isrcs",
             )
             .await?;
-            // Album-wide credits can contain many unrelated performers. Only
-            // enrich artists bound to this exact requested occurrence before
-            // playback; other album rows must not consume its lookup budget.
+        }
+        let existing_evidence = async {
+            // Only enrich artists bound to this exact requested occurrence.
             for id in verified_occurrence_artist_ids(store, track) {
                 hydrate_artist(store, &id, "artists.profile.musicbrainz").await?;
             }
-        }
-        discover_musicbrainz_occurrence_runtime_variants(store, track).await?;
-        return Ok(());
+            discover_musicbrainz_occurrence_runtime_variants(store, track).await
+        };
+        // Look up the exact title aliases once the release row is cached.
+        // Give independent artist and runtime evidence the same overall
+        // deadline even if the optional recording detail request fails.
+        let (result, _) = tokio::join!(
+            existing_evidence,
+            crate::lyrics_aliases::discover_playback_titles(store, track),
+        );
+        return result;
     }
     let Some(fingerprint) = aliases::spotify_artist_credit_fingerprint(track) else {
         return Ok(());
     };
     let freshness_key = serde_json::to_string(&fingerprint)
         .map_err(|_| "Artist fingerprint serialization failed")?;
-    if store
-        .get_provider_cache("artists.alias-discovery.verified-fresh.v1", &freshness_key)?
-        .is_some()
+    // A Spotify artist URL mapping says nothing about a recording's title.
+    let search_for_titles = fingerprint.isrc.is_some()
+        && saved_spotify_playback_title_source_matches(store, track, &fingerprint)
+        && store
+            .get_provider_cache(SPOTIFY_TITLE_SEARCH_MISS, &freshness_key)?
+            .is_none()
+        && cached_spotify_playback_titles(store, track).is_none();
+    if !search_for_titles
+        && store
+            .get_provider_cache("artists.alias-discovery.verified-fresh.v1", &freshness_key)?
+            .is_some()
         && !aliases::cached_verified_playback_artist_alias_tracks(store, track).is_empty()
     {
         return Ok(());
@@ -537,7 +553,7 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
             Ok(false) | Err(_) => mapped = false,
         }
     }
-    if mapped {
+    if mapped && !search_for_titles {
         return Ok(());
     }
     // Search text only locates candidates; the existing verifier requires the
@@ -654,6 +670,16 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
             &freshness_key,
             &json!({"verified":true}),
             TTL,
+        )?;
+    }
+    // Cache a completed miss briefly. Request errors and incomplete searches
+    // return before this point so the next playback can retry them.
+    if search_for_titles && cached_spotify_playback_titles(store, track).is_none() {
+        store.set_provider_cache(
+            SPOTIFY_TITLE_SEARCH_MISS,
+            &freshness_key,
+            &json!({"completed":true}),
+            24 * 60 * 60,
         )?;
     }
     Ok(())
@@ -1820,6 +1846,29 @@ async fn discover_musicbrainz_occurrence_runtime_variants(
     Ok(())
 }
 
+fn saved_spotify_playback_title_source_matches(
+    store: &Store,
+    track: &Track,
+    source: &aliases::SpotifyArtistCreditFingerprint,
+) -> bool {
+    let owns_title_or_isrc = |track: &Track| {
+        track.provenance["manualFields"]["title"] == true
+            || track.provenance["manualFields"]["isrc"] == true
+    };
+    if owns_title_or_isrc(track) {
+        return false;
+    }
+    let Some(saved) = store.get_library_track(&track.id).ok().flatten() else {
+        return false;
+    };
+    if owns_title_or_isrc(&saved) {
+        return false;
+    }
+    let hydrated_saved = crate::remote_playlists::read_alias_hydrated_track(store, &saved);
+    aliases::spotify_artist_credit_fingerprint(hydrated_saved.as_ref().unwrap_or(&saved)).as_ref()
+        == Some(source)
+}
+
 /// A bounded retained ISRC search must still select one recording when
 /// revalidated against the unchanged saved Spotify occurrence and current
 /// profile evidence. A title rendering alone never locates the recording.
@@ -1842,12 +1891,7 @@ pub(crate) fn cached_spotify_playback_titles(
     let track = hydrated.as_ref().unwrap_or(track);
     let source = aliases::spotify_artist_credit_fingerprint(track)?;
     source.isrc.as_deref()?;
-    let saved = store.get_library_track(&track.id).ok()??;
-    let hydrated_saved = crate::remote_playlists::read_alias_hydrated_track(store, &saved);
-    if aliases::spotify_artist_credit_fingerprint(hydrated_saved.as_ref().unwrap_or(&saved))
-        .as_ref()
-        != Some(&source)
-    {
+    if !saved_spotify_playback_title_source_matches(store, track, &source) {
         return None;
     }
     if binding["fingerprint"] != serde_json::to_value(&source).ok()? {
@@ -2840,6 +2884,18 @@ mod recording_proof_tests {
         };
         store.save_track(&track).unwrap();
         let fingerprint = aliases::spotify_artist_credit_fingerprint(&track).unwrap();
+        assert!(saved_spotify_playback_title_source_matches(
+            &store,
+            &track,
+            &fingerprint
+        ));
+        let mut manual = track.clone();
+        manual.provenance["manualFields"] = json!({"title":true});
+        assert!(!saved_spotify_playback_title_source_matches(
+            &store,
+            &manual,
+            &fingerprint
+        ));
         let credits = json!([{
             "name":"四重奏団","joinphrase":"","artist":{"id":artist_id,"name":"四重奏団"}
         }]);
