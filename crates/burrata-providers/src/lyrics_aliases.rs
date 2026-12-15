@@ -24,10 +24,20 @@ fn add(values: &mut Vec<String>, text: &str, limit: usize) {
 const RECORDING_CACHE: &str = "lyrics.alias-recording.musicbrainz.v1";
 const PLAYBACK_RECORDING_CACHE_TTL: u64 = 24 * 60 * 60;
 
-fn recording_titles(
+fn recording_alias_names(raw: &Value) -> impl Iterator<Item = &str> {
+    raw["aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter(|alias| alias["type"].as_str() != Some("Search hint"))
+        .filter_map(|alias| alias["name"].as_str())
+}
+
+fn recording_matches_occurrence(
     occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
     raw: &Value,
-) -> Vec<String> {
+) -> bool {
     let ids = raw["artist-credit"].as_array().and_then(|credits| {
         credits
             .iter()
@@ -42,7 +52,7 @@ fn recording_titles(
                 || (milliseconds / 1000.0 - occurrence.duration_seconds).abs() > 2.0
         })
     {
-        return Vec::new();
+        return false;
     }
     if !occurrence.isrcs.is_empty()
         && !raw["isrcs"].as_array().is_some_and(|codes| {
@@ -53,22 +63,25 @@ fn recording_titles(
                 .any(|code| occurrence.isrcs.contains(&code))
         })
     {
+        return false;
+    }
+    true
+}
+
+fn recording_titles(
+    occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
+    raw: &Value,
+) -> Vec<String> {
+    if !recording_matches_occurrence(occurrence, raw) {
         return Vec::new();
     }
     let mut titles = Vec::new();
-    if let Some(title) = raw["title"].as_str() {
-        add(&mut titles, title, 4);
-    }
-    for alias in raw["aliases"]
-        .as_array()
+    for title in raw["title"]
+        .as_str()
         .into_iter()
-        .flatten()
-        .take(64)
-        .filter(|alias| alias["type"].as_str() != Some("Search hint"))
+        .chain(recording_alias_names(raw))
     {
-        if let Some(name) = alias["name"].as_str() {
-            add(&mut titles, name, 4);
-        }
+        add(&mut titles, title, 4);
     }
     titles
 }
@@ -176,35 +189,52 @@ fn playback_titles(
     occurrence: &artist_credit_aliases::VerifiedMusicBrainzOccurrence,
     raw: &Value,
 ) -> Vec<String> {
-    recording_titles(occurrence, raw)
-        .into_iter()
-        .filter(|title| safe_playback_title(title))
-        .collect()
+    if !recording_matches_occurrence(occurrence, raw) {
+        return Vec::new();
+    }
+    collect_playback_titles(
+        raw["title"]
+            .as_str()
+            .into_iter()
+            .chain(recording_alias_names(raw)),
+        4,
+    )
 }
 
 pub(crate) fn explicit_playback_titles(raw: &Value) -> Vec<String> {
-    let mut titles = Vec::new();
-    for alias in raw["aliases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(64)
-        .filter(|alias| alias["type"].as_str() != Some("Search hint"))
-    {
-        if let Some(name) = alias["name"]
-            .as_str()
-            .filter(|name| safe_playback_title(name))
-        {
-            add(&mut titles, name, 8);
-        }
-    }
-    titles
+    collect_playback_titles(recording_alias_names(raw), 8)
+}
+
+fn collect_playback_titles<'a>(
+    candidates: impl Iterator<Item = &'a str>,
+    limit: usize,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    candidates
+        .filter(|title| playback_title_key(title).is_some_and(|key| seen.insert(key)))
+        .take(limit)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(crate) fn add_playback_title(titles: &mut Vec<String>, title: &str) {
-    if safe_playback_title(title) {
-        add(titles, title, 9);
+    if titles.len() < 9
+        && playback_title_key(title).is_some_and(|key| {
+            !titles.iter().any(|previous| {
+                crate::matching::normalize_title_ignoring_intraword_apostrophes(previous) == key
+            })
+        })
+    {
+        titles.push(title.to_owned());
     }
+}
+
+fn playback_title_key(title: &str) -> Option<String> {
+    if !valid(title) || !safe_playback_title(title) {
+        return None;
+    }
+    let key = crate::matching::normalize_title_ignoring_intraword_apostrophes(title);
+    (!key.is_empty()).then_some(key)
 }
 
 pub(crate) fn safe_playback_title(title: &str) -> bool {
@@ -453,6 +483,50 @@ mod tests {
             occurrence.recording_id = "different-occurrence-recording".into();
             assert!(playback_titles(&occurrence, &raw).is_empty());
         }
+    }
+
+    #[test]
+    fn playback_filters_and_compares_thai_aliases_before_the_title_limit() {
+        let occurrence = artist_credit_aliases::VerifiedMusicBrainzOccurrence {
+            release_id: "release".into(),
+            recording_id: "recording".into(),
+            track_guid: "track".into(),
+            title: "Khuen Fon Tok".into(),
+            duration_seconds: 180.0,
+            artist_ids: vec!["artist".into()],
+            isrcs: vec!["THABC1234567".into()],
+        };
+        let raw = json!({
+            "id":"recording", "title":"Khuen Fon Tok", "length":180000,
+            "artist-credit":[{"artist":{"id":"artist"}}], "isrcs":["THABC1234567"],
+            "aliases":[
+                {"name":"Khuen Fon Tok (Live)"},
+                {"name":"Khuen Fon Tok (Cover)"},
+                {"name":"Khuen Fon Tok (Radio Edit)"},
+                {"name":"คืนฝนพรำ","type":"Search hint"},
+                {"name":"คืนฝนตก"},
+                {"name":"คืนฝนตก ★"},
+                {"name":"คืนฝนตก ☆"},
+                {"name":"คืนฝันตก","type":"Search hint"},
+            ],
+        });
+        assert_eq!(
+            recording_titles(&occurrence, &raw),
+            [
+                "Khuen Fon Tok",
+                "Khuen Fon Tok (Live)",
+                "Khuen Fon Tok (Cover)",
+                "Khuen Fon Tok (Radio Edit)"
+            ]
+        );
+        let titles = playback_titles(&occurrence, &raw);
+        assert_eq!(titles, ["Khuen Fon Tok", "คืนฝนตก", "คืนฝนตก ★", "คืนฝนตก ☆"]);
+        assert!(contains_playback_title(&titles, "คืนฝนตก"));
+        assert!(!contains_playback_title(&titles, "คืนฝนพรำ"));
+        assert!(!contains_playback_title(&titles, "คืนฝันตก"));
+        assert!(!contains_playback_title(&titles, "คืนฝนต๊ก"));
+        assert!(!contains_playback_title(&titles, "คืนฝนตก (Live)"));
+        assert_eq!(explicit_playback_titles(&raw).as_slice(), &titles[1..]);
     }
 
     #[test]
