@@ -1236,16 +1236,24 @@ pub fn verify_spotify_artist_credit_recording<R: crate::storage::CachedProviderR
     track: &Track,
     recording_id: &str,
 ) -> Option<(SpotifyArtistCreditFingerprint, String, usize)> {
+    verify_spotify_recording_credit_binding(store, track, recording_id, false)
+}
+
+pub(crate) fn verify_spotify_recording_credit_binding<
+    R: crate::storage::CachedProviderRead + ?Sized,
+>(
+    store: &R,
+    track: &Track,
+    recording_id: &str,
+    allow_explicit_title_alias: bool,
+) -> Option<(SpotifyArtistCreditFingerprint, String, usize)> {
     if !valid_mbid(recording_id) {
         return None;
     }
     let fingerprint = spotify_artist_credit_fingerprint(track)?;
     let recording =
         store.cached_provider_value(SPOTIFY_RECORDING_CREDIT_RAW_CACHE, recording_id)?;
-    if recording.get("id").and_then(Value::as_str) != Some(recording_id)
-        || crate::matching::normalize(recording.get("title").and_then(Value::as_str)?)
-            != crate::matching::normalize(&fingerprint.title)
-    {
+    if recording.get("id").and_then(Value::as_str) != Some(recording_id) {
         return None;
     }
     let duration_ms = recording.get("length").and_then(Value::as_u64)?;
@@ -1310,6 +1318,22 @@ pub fn verify_spotify_artist_credit_recording<R: crate::storage::CachedProviderR
         None if normalized_isrcs.len() == 1 => normalized_isrcs.remove(0),
         None => return None,
     };
+    let canonical_title = recording.get("title").and_then(Value::as_str)?;
+    let exact = crate::matching::normalize(canonical_title)
+        == crate::matching::normalize(&fingerprint.title);
+    if !exact
+        && !(allow_explicit_title_alias
+            && track.provenance["manualFields"]["title"] != true
+            && track.provenance["manualFields"]["isrc"] != true
+            && fingerprint.isrc.is_some()
+            && crate::lyrics_aliases::safe_playback_title(canonical_title)
+            && crate::lyrics_aliases::contains_playback_title(
+                &crate::lyrics_aliases::explicit_playback_titles(&recording),
+                &fingerprint.title,
+            ))
+    {
+        return None;
+    }
     Some((fingerprint, verified_isrc, credits.len()))
 }
 

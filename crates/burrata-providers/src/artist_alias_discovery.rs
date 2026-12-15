@@ -572,6 +572,7 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
         return Ok(());
     }
     let mut verified = BTreeSet::new();
+    let mut recordings_with_explicit_titles = BTreeSet::new();
     for hit in search["recordings"]
         .as_array()
         .into_iter()
@@ -584,14 +585,30 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
         else {
             continue;
         };
-        let raw = mb(
-            store,
-            aliases::spotify_recording_credit_raw_cache_namespace(),
-            id,
-            "recording",
-            "artist-credits+isrcs",
-        )
-        .await?;
+        let raw_namespace = aliases::spotify_recording_credit_raw_cache_namespace();
+        let raw = if fingerprint.isrc.is_some() {
+            // A distinct freshness key ensures that a still-fresh response
+            // fetched without aliases cannot suppress the alias-inclusive read.
+            let raw = mb(
+                store,
+                "artists.alias-discovery.spotify-recording-with-aliases.v1",
+                id,
+                "recording",
+                "aliases+artist-credits+isrcs",
+            )
+            .await?;
+            store.set_retained_provider_cache(raw_namespace, id, &raw)?;
+            raw
+        } else {
+            mb(
+                store,
+                raw_namespace,
+                id,
+                "recording",
+                "artist-credits+isrcs",
+            )
+            .await?
+        };
         let mut ids = BTreeSet::new();
         collect_artist_ids(&raw, &mut ids);
         for artist in ids.into_iter().take(16) {
@@ -602,7 +619,10 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
             )
             .await?;
         }
-        if aliases::verify_spotify_artist_credit_recording(store, track, id).is_some()
+        if !crate::lyrics_aliases::explicit_playback_titles(&raw).is_empty() {
+            recordings_with_explicit_titles.insert(id);
+        }
+        if aliases::verify_spotify_recording_credit_binding(store, track, id, true).is_some()
             || isrc_authority_variants(store, track, id, Some(&search)).is_some()
         {
             verified.insert(id.to_owned());
@@ -618,9 +638,15 @@ async fn discover_inner(store: &Store, track: &Track) -> Result<(), String> {
     }
     if hits.len() <= 5 && verified.len() == 1 {
         let recording_id = verified.iter().next().expect("one verified recording");
-        if aliases::verify_spotify_artist_credit_recording(store, track, recording_id).is_some() {
+        let exact_credit_binding =
+            aliases::verify_spotify_artist_credit_recording(store, track, recording_id).is_some();
+        if exact_credit_binding {
             aliases::write_verified_spotify_artist_credit_recording(store, track, recording_id)?;
-        } else {
+        }
+        if !exact_credit_binding
+            || fingerprint.isrc.is_some()
+                && recordings_with_explicit_titles.contains(recording_id.as_str())
+        {
             store.set_retained_provider_cache(ISRC_BINDING,&track.provider_id,&json!({"version":1,"fingerprint":fingerprint,"recordingId":recording_id,"search":search,"fetchedAt":chrono::Utc::now().timestamp()}))?;
         }
         store.set_provider_cache(
@@ -1794,6 +1820,72 @@ async fn discover_musicbrainz_occurrence_runtime_variants(
     Ok(())
 }
 
+/// A bounded retained ISRC search must still select one recording when
+/// revalidated against the unchanged saved Spotify occurrence and current
+/// profile evidence. A title rendering alone never locates the recording.
+pub(crate) fn cached_spotify_playback_titles(
+    store: &Store,
+    track: &Track,
+) -> Option<crate::lyrics_aliases::PlaybackRecordingTitles> {
+    if track.provenance["manualFields"]["title"] == true
+        || track.provenance["manualFields"]["isrc"] == true
+    {
+        return None;
+    }
+    let binding = store
+        .get_provider_cache(ISRC_BINDING, &track.provider_id)
+        .ok()??;
+    if binding["version"] != 1 || binding["ambiguous"] == true {
+        return None;
+    }
+    let hydrated = crate::remote_playlists::read_alias_hydrated_track(store, track);
+    let track = hydrated.as_ref().unwrap_or(track);
+    let source = aliases::spotify_artist_credit_fingerprint(track)?;
+    source.isrc.as_deref()?;
+    let saved = store.get_library_track(&track.id).ok()??;
+    let hydrated_saved = crate::remote_playlists::read_alias_hydrated_track(store, &saved);
+    if aliases::spotify_artist_credit_fingerprint(hydrated_saved.as_ref().unwrap_or(&saved))
+        .as_ref()
+        != Some(&source)
+    {
+        return None;
+    }
+    if binding["fingerprint"] != serde_json::to_value(&source).ok()? {
+        return None;
+    }
+    let recording_id = binding["recordingId"].as_str()?;
+    let search = &binding["search"];
+    let hits = search["recordings"].as_array()?;
+    if hits.len() > 5 || search["count"].as_u64() != Some(hits.len() as u64) {
+        return None;
+    }
+    let mut supported = hits
+        .iter()
+        .filter_map(|hit| hit["id"].as_str())
+        .filter(|id| {
+            aliases::verify_spotify_recording_credit_binding(store, track, id, true).is_some()
+                || isrc_authority_variants(store, track, id, Some(search)).is_some()
+        });
+    if supported.next() != Some(recording_id) || supported.next().is_some() {
+        return None;
+    }
+    aliases::verify_spotify_recording_credit_binding(store, track, recording_id, true)?;
+    let raw = store
+        .get_provider_cache(
+            aliases::spotify_recording_credit_raw_cache_namespace(),
+            recording_id,
+        )
+        .ok()??;
+    let mut titles = crate::lyrics_aliases::explicit_playback_titles(&raw);
+    if let Some(title) = raw["title"].as_str() {
+        crate::lyrics_aliases::add_playback_title(&mut titles, title);
+    }
+    Some(crate::lyrics_aliases::PlaybackRecordingTitles {
+        recording_id: recording_id.to_owned(),
+        titles,
+    })
+}
+
 /// A release occurrence may document a distinct physical/digital runtime for
 /// the same exact recording. Return only a uniquely bound recording and a
 /// release occurrence whose full ordered MB artist IDs match that recording.
@@ -1842,10 +1934,7 @@ pub fn cached_isrc_authority_runtime_variants(
     else {
         return Vec::new();
     };
-    if recording["id"].as_str() != Some(recording_id)
-        || crate::matching::normalize(recording["title"].as_str().unwrap_or_default())
-            != crate::matching::normalize(&source.title)
-    {
+    if recording["id"].as_str() != Some(recording_id) {
         return Vec::new();
     }
     let Some(isrcs) = recording["isrcs"].as_array() else {
@@ -1861,7 +1950,10 @@ pub fn cached_isrc_authority_runtime_variants(
     // Spotify artist IDs and MusicBrainz artist IDs are different namespaces.
     // Validate their exact ordered crosswalk through the cached owning profile
     // relations rather than comparing the raw identifiers directly.
-    if aliases::verify_spotify_artist_credit_recording(store, &hydrated, recording_id).is_none() {
+    if aliases::verify_spotify_artist_credit_recording(store, &hydrated, recording_id).is_none()
+        && !cached_spotify_playback_titles(store, &hydrated)
+            .is_some_and(|titles| titles.recording_id == recording_id)
+    {
         return Vec::new();
     }
     let Some(credits) = recording["artist-credit"].as_array() else {
@@ -2710,6 +2802,155 @@ mod recording_proof_tests {
             .unwrap()
             .recording_scoped_isrc_membership
             .is_none());
+    }
+
+    #[test]
+    fn spotify_isrc_needs_one_recording_with_an_explicit_cross_script_title() {
+        use crate::models::Candidate;
+        use crate::recording_match::{MatchAction, MatchLevel, MatchStage};
+
+        let directory = tempfile::tempdir().unwrap();
+        let store =
+            crate::test_support::open_store(&directory.path().join("scripts.sqlite")).unwrap();
+        let track_id = "bbbbbbbbbbbbbbbbbbbbbb";
+        let spotify_artist_id = "aaaaaaaaaaaaaaaaaaaaaa";
+        let artist_id = "00000000-0000-4000-8000-000000000002";
+        let recording_id = "00000000-0000-4000-8000-000000000001";
+        let other_recording_id = "00000000-0000-4000-8000-000000000006";
+        let release_id = "00000000-0000-4000-8000-000000000004";
+        let release_track_id = "00000000-0000-4000-8000-000000000005";
+        let code = "USABC2600001";
+        let artists = json!([{"provider":"spotify","id":spotify_artist_id,"name":"Quartet"}]);
+        let track = Track {
+            id: format!("spotify:{track_id}"),
+            provider: "spotify".into(),
+            provider_id: track_id.into(),
+            source_url: format!("https://open.spotify.com/track/{track_id}"),
+            title: "Shiroi Hana".into(),
+            artist: "Quartet".into(),
+            duration_seconds: Some(180.0),
+            isrc: Some(code.into()),
+            provenance: json!({
+                "catalog":{"verified":true,"provider":"spotify","providerId":track_id,
+                    "artistCount":1,"artists":artists},
+                "remoteCatalog":{"trackId":track_id,"title":"Shiroi Hana","artist":"Quartet",
+                    "durationSeconds":180.0,"isrc":code,"artistCount":1,"artistRefs":artists},
+            }),
+            ..Track::default()
+        };
+        store.save_track(&track).unwrap();
+        let fingerprint = aliases::spotify_artist_credit_fingerprint(&track).unwrap();
+        let credits = json!([{
+            "name":"四重奏団","joinphrase":"","artist":{"id":artist_id,"name":"四重奏団"}
+        }]);
+        let recording = json!({
+            "id":recording_id,"title":"白い花","length":180000,"isrcs":[code],
+            "artist-credit":credits,"aliases":[{"name":"Shiroi Hana"}],
+        });
+        let profile = json!({
+            "id":artist_id,"name":"四重奏団","aliases":[{"name":"Quartet"}],
+            "relations":[{"url":{"resource":format!("https://open.spotify.com/artist/{spotify_artist_id}")}}],
+        });
+        store
+            .set_retained_provider_cache(
+                aliases::spotify_recording_credit_profile_cache_namespace(),
+                artist_id,
+                &profile,
+            )
+            .unwrap();
+        let cache_recording = |id, raw: &Value| {
+            store
+                .set_retained_provider_cache(
+                    aliases::spotify_recording_credit_raw_cache_namespace(),
+                    id,
+                    raw,
+                )
+                .unwrap();
+        };
+        let hit = json!({
+            "id":recording_id,
+            "releases":[{
+                "id":release_id,"artist-credit":credits,
+                "media":[{"track":[{
+                    "id":release_track_id,"recording":{"id":recording_id},
+                    "title":"白い花","length":174000,
+                }]}],
+            }],
+        });
+        let cache_hits = |hits: Vec<Value>| {
+            store
+                .set_retained_provider_cache(
+                    ISRC_BINDING,
+                    &track.provider_id,
+                    &json!({"version":1,"fingerprint":fingerprint,"recordingId":recording_id,
+                    "search":{"count":hits.len(),"recordings":hits}}),
+                )
+                .unwrap();
+        };
+        cache_hits(vec![hit.clone()]);
+        let candidate = Candidate {
+            id: "monochrome:verified-row".into(),
+            provider: "monochrome".into(),
+            title: "白い花".into(),
+            duration_seconds: Some(174.0),
+            source_metadata: Some(json!({
+                "provider":"monochrome","trackId":"verified-row","catalogTitle":"白い花",
+                "track":"白い花","artistNames":["四重奏団"],"isrc":code,
+            })),
+            ..Candidate::default()
+        };
+        let assess = || {
+            crate::recording_match_context::assess(
+                &store,
+                &track,
+                &candidate,
+                MatchLevel::Balanced,
+                MatchStage::Resolved,
+            )
+        };
+
+        let mut search_hint = recording.clone();
+        search_hint["aliases"][0]["type"] = json!("Search hint");
+        cache_recording(recording_id, &search_hint);
+        assert!(cached_spotify_playback_titles(&store, &track).is_none());
+        assert!(cached_isrc_authority_runtime_variants(&store, &track).is_empty());
+        assert_ne!(assess().action, MatchAction::Accept);
+
+        cache_recording(recording_id, &recording);
+        assert!(
+            aliases::verify_spotify_artist_credit_recording(&store, &track, recording_id).is_none()
+        );
+        let titles = cached_spotify_playback_titles(&store, &track).unwrap();
+        assert!(titles.matches(recording_id, "白い花"));
+        let runtime = cached_isrc_authority_runtime_variants(&store, &track);
+        assert_eq!(runtime.len(), 1);
+        assert_eq!(runtime[0].recording_id, recording_id);
+        assert_eq!(runtime[0].duration_seconds, 174.0);
+        assert_eq!(runtime[0].release_artist_names, vec!["四重奏団"]);
+        let matched = assess();
+        assert_eq!(matched.action, MatchAction::Accept);
+        assert!(matched
+            .evidence
+            .unwrap()
+            .recording_scoped_title_alias
+            .is_some());
+
+        // A second, distinct recording satisfies the same ISRC, artist,
+        // runtime and explicit alias checks. The cached choice cannot win.
+        let mut competing_recording = recording.clone();
+        competing_recording["id"] = json!(other_recording_id);
+        cache_recording(other_recording_id, &competing_recording);
+        assert!(aliases::verify_spotify_recording_credit_binding(
+            &store,
+            &track,
+            other_recording_id,
+            true,
+        )
+        .is_some());
+        cache_hits(vec![hit, json!({"id":other_recording_id})]);
+        assert!(cached_spotify_playback_titles(&store, &track).is_none());
+        assert!(cached_isrc_authority_runtime_variants(&store, &track).is_empty());
+        assert_ne!(assess().action, MatchAction::Accept);
     }
 
     #[test]

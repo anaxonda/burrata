@@ -74,8 +74,8 @@ fn recording_titles(
 
 #[derive(Default)]
 pub(crate) struct PlaybackRecordingTitles {
-    recording_id: String,
-    titles: Vec<String>,
+    pub(crate) recording_id: String,
+    pub(crate) titles: Vec<String>,
 }
 
 impl PlaybackRecordingTitles {
@@ -93,6 +93,10 @@ impl PlaybackRecordingTitles {
 pub(crate) fn cached_playback_titles(store: &Store, track: &Track) -> PlaybackRecordingTitles {
     if track.provenance["manualFields"]["title"] == true {
         return PlaybackRecordingTitles::default();
+    }
+    if track.provider == "spotify" {
+        return crate::artist_alias_discovery::cached_spotify_playback_titles(store, track)
+            .unwrap_or_default();
     }
     let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track)
     else {
@@ -122,12 +126,37 @@ fn playback_titles(
         .collect()
 }
 
-fn safe_playback_title(title: &str) -> bool {
+pub(crate) fn explicit_playback_titles(raw: &Value) -> Vec<String> {
+    let mut titles = Vec::new();
+    for alias in raw["aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+        .filter(|alias| alias["type"].as_str() != Some("Search hint"))
+    {
+        if let Some(name) = alias["name"]
+            .as_str()
+            .filter(|name| safe_playback_title(name))
+        {
+            add(&mut titles, name, 8);
+        }
+    }
+    titles
+}
+
+pub(crate) fn add_playback_title(titles: &mut Vec<String>, title: &str) {
+    if safe_playback_title(title) {
+        add(titles, title, 9);
+    }
+}
+
+pub(crate) fn safe_playback_title(title: &str) -> bool {
     let parsed = crate::recording_identity::parse_recording_text(title);
     !parsed.parsing_incomplete && parsed.annotations.is_empty()
 }
 
-fn contains_playback_title(titles: &[String], candidate: &str) -> bool {
+pub(crate) fn contains_playback_title(titles: &[String], candidate: &str) -> bool {
     if !safe_playback_title(candidate) {
         return false;
     }
