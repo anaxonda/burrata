@@ -565,6 +565,112 @@ async fn a_phone_catches_up_from_the_hub_alone_and_edits_converge_through_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn duplicate_playlist_section_assignments_and_unassignment_relay_through_the_hub() {
+    use burrata_core::playlist_hierarchy::{PlaylistHierarchy, PlaylistSection};
+
+    async fn exchange(node: &Node) {
+        let service = node.sync();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            service.sync_now(Some("Home server")),
+        )
+        .await
+        .expect("hub exchange timed out")
+        .unwrap();
+        let peers = result["peers"].as_array().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0]["ok"], true, "hub exchange failed: {result}");
+    }
+
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Home server", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, json!(["library"])).await;
+    join(&phone, &hub, json!(["library"])).await;
+    let hub_id = hub.sync().device_id().unwrap();
+    for device in [&desktop, &phone] {
+        let peers = device.store().sync_peers().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].peer_id, hub_id);
+    }
+
+    let pid = desktop
+        .store()
+        .create_collection("Section relay mix")
+        .unwrap()
+        .id;
+    let duplicate = desktop.track("duplicate");
+    desktop
+        .store()
+        .replace_playlist_entries(&pid, &[duplicate.clone(), duplicate])
+        .unwrap();
+    let read_hierarchy = |device: &Node| -> PlaylistHierarchy {
+        serde_json::from_value(
+            device
+                .store()
+                .get_json_preference("playlistHierarchy.v1")
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let section_id = uuid::Uuid::new_v4().to_string();
+    let mut hierarchy = read_hierarchy(&desktop);
+    let playlist = hierarchy
+        .playlists
+        .iter_mut()
+        .find(|p| p.collection_id == pid)
+        .unwrap();
+    playlist.sections.push(PlaylistSection {
+        id: section_id.clone(),
+        name: "Intro".into(),
+        position: 0,
+    });
+    playlist.occurrences[1].section_id = Some(section_id.clone());
+    desktop.store().save_playlist_hierarchy(&hierarchy).unwrap();
+
+    // Desktop uploads to the hub. The phone only has a link to the hub.
+    exchange(&desktop).await;
+    exchange(&phone).await;
+    assert_eq!(
+        phone.playlist_ids(&pid),
+        ["fixture:duplicate", "fixture:duplicate"]
+    );
+    let mut hierarchy = read_hierarchy(&phone);
+    let playlist = hierarchy
+        .playlists
+        .iter_mut()
+        .find(|p| p.collection_id == pid)
+        .unwrap();
+    assert_eq!(playlist.occurrences[0].section_id, None);
+    assert_eq!(
+        playlist.occurrences[1].section_id.as_deref(),
+        Some(section_id.as_str())
+    );
+    playlist.occurrences[1].section_id = None;
+    phone.store().save_playlist_hierarchy(&hierarchy).unwrap();
+
+    // The reverse route must relay the explicit null as an edit by the phone.
+    exchange(&phone).await;
+    exchange(&desktop).await;
+    let hierarchy = read_hierarchy(&desktop);
+    let playlist = hierarchy
+        .playlists
+        .iter()
+        .find(|p| p.collection_id == pid)
+        .unwrap();
+    assert_eq!(playlist.occurrences.len(), 2);
+    assert!(playlist
+        .occurrences
+        .iter()
+        .all(|entry| entry.section_id.is_none()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn concurrent_edits_on_desktop_and_phone_converge_through_the_hub_with_trash_restore() {
     let (desktop, phone, hub) = (
         node("Desktop", false).await,
