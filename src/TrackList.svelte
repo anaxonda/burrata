@@ -729,7 +729,6 @@
       <span class="artwork placeholder" aria-hidden="true"><ArtworkImage urls={trackArtworkSources(track)} artworkLookup={trackArtworkLookup(track)} /></span>
       {#if presentation !== "playlist"}{@render playbackStatus()}{/if}
       <div class="track-copy">
-        {#if jellyfinMatch}<button class="artist-link" onclick={() => onPlay?.(jellyfinMatch, [jellyfinMatch], 0)}>Available in Jellyfin</button>{/if}
         {#snippet creditLinks(credits: ClassicalCredit[])}
           {#each credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
             {@const name = displayLinkedCredit?.(credit.name, credit.artist) ?? credit.name}
@@ -740,7 +739,17 @@
         {#snippet titleButton(label: string)}
           <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : onPlay ? `Play ${track.title}` : track.title} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
             <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
-          </button>{#if noteSets.get(noteKey(track, notePosition(track)))?.version}<NoteMark kind="version" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if radioMarking.on && !hideNeedsSource && radioSongNeedsSource(track)}<small class="needs-source" title="Burrata could not find a playable source for this song. Play it and choose a source.">Needs a source</small>{/if}</span>
+          </button>
+          {#if jellyfinMatch}
+            {#if onPlay}
+              <button type="button" class="jellyfin-availability" title="Available in Jellyfin"
+                aria-label={`Play ${track.title} from Jellyfin`}
+                onclick={() => onPlay?.(jellyfinMatch, [jellyfinMatch], 0)}>Jellyfin</button>
+            {:else}
+              <span class="jellyfin-availability" title="Available in Jellyfin">Jellyfin</span>
+            {/if}
+          {/if}
+          {#if noteSets.get(noteKey(track, notePosition(track)))?.version}<NoteMark kind="version" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.track}<NoteMark kind="track" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if radioMarking.on && !hideNeedsSource && radioSongNeedsSource(track)}<small class="needs-source" title="Burrata could not find a playable source for this song. Play it and choose a source.">Needs a source</small>{/if}</span>
         {/snippet}
         {#if classicalRow}
           <div class="classical-heading">
@@ -828,6 +837,21 @@
   .title-line { display:flex; align-items:center; min-width:0; max-width:100%; }
   .needs-source { margin-left:.5em; padding:0 .4em; border:1px solid currentColor; border-radius:.6em; font-size:.7em; opacity:.7; white-space:nowrap; }
   .title-line .track-title { flex:0 1 auto; min-width:0; }
+  .title-line .jellyfin-availability {
+    flex:none;
+    margin-inline-start:.5em;
+    padding:0 .4em;
+    border:1px solid var(--line);
+    border-radius:.6em;
+    background:transparent;
+    color:var(--muted);
+    font-size:10px;
+    line-height:1.5;
+    white-space:nowrap;
+  }
+  button.jellyfin-availability { min-width:44px; min-height:24px; }
+  button.jellyfin-availability:hover, button.jellyfin-availability:focus-visible { color:var(--text); }
+  button.jellyfin-availability:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .track-list-viewport{min-width:0}.track-list-viewport.virtualized{max-height:70vh;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-gutter:stable}.track-list-viewport.virtualized.external-scroll{max-height:none;overflow:visible;overflow-anchor:auto;overscroll-behavior:auto;scrollbar-gutter:auto}.track-list-viewport:is(.virtualized,.fixed-rows) .shared-track-list li:not(.virtual-spacer){box-sizing:border-box;height:var(--track-row-height,88px);max-height:var(--track-row-height,88px);overflow:hidden}.track-list-viewport.virtualized .track-subtitle{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;white-space:normal;overflow:hidden;text-overflow:ellipsis}.track-list-viewport.virtualized .track-time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.track-list-viewport .virtual-spacer{display:block;padding:0!important;border:0!important;pointer-events:none}
   .shared-track-list{list-style:none;margin:0;padding:0;min-width:0;container-type:inline-size}.shared-track-list li{display:flex;align-items:center;gap:12px;min-width:0;padding:8px 4px;border-bottom:1px solid var(--line);transition:background 120ms ease}.shared-track-list li:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}.shared-track-list li.current{background:color-mix(in srgb,var(--accent) 12%,transparent)}.shared-track-list li.focused-history-occurrence{outline:2px solid var(--accent);outline-offset:-2px;background:color-mix(in srgb,var(--accent) 16%,var(--surface))}.track-position{flex:0 0 24px;text-align:right;color:var(--muted);font-size:12px}.playback-state{display:grid;place-items:center;flex:0 0 22px;color:var(--accent);font-size:15px;font-weight:700}.playback-state.status-buffering-has-play{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}.artwork{flex:0 0 42px;width:42px;height:42px;object-fit:cover;border-radius:5px;background:var(--raised)}.placeholder{display:grid;place-items:center;color:var(--muted)}.track-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0}.classical-heading{display:flex;align-items:baseline;gap:8px;min-width:0;max-width:100%}.classical-heading .track-title{flex:0 1 auto}.classical-heading>.track-composer,.classical-heading>.artist-link{flex:0 1 auto;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.track-title{display:block;max-width:100%;min-width:0;padding:0;border:0;background:transparent;color:var(--text);text-align:left}.track-title strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600}.track-title small{color:var(--muted);font-weight:400}.track-subtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:11px}.artist-link,.album-link{padding:0;border:0;background:transparent;color:inherit;text-decoration:none;text-underline-offset:2px;font:inherit;cursor:pointer}@media(hover:hover){.artist-link:hover,.album-link:hover{text-decoration:underline}}.artist-link:focus-visible,.album-link:focus-visible{text-decoration:underline}.track-time{color:var(--muted);font-size:10px}.duration{flex:0 0 38px;text-align:right;color:var(--muted);font-size:11px}.row-actions{display:flex;flex:0 0 auto;align-items:center;gap:4px}.icon-action,.more-trigger{display:grid;place-items:center;width:36px;height:36px;padding:0;border:1px solid var(--line);border-radius:50%;background:transparent;color:var(--muted);font-size:18px;cursor:pointer;touch-action:manipulation}.icon-action:hover,.more-trigger:hover{color:var(--accent);border-color:var(--accent)}.icon-action.play{color:var(--accent)}.icon-action.favorite.active{color:#f1768d}.icon-action.play.buffering{position:relative;color:transparent}.icon-action.play.buffering::before{content:"";position:absolute;width:17px;height:17px;box-sizing:border-box;border:2px solid color-mix(in srgb,var(--accent) 38%,transparent);border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;animation:track-row-buffering 850ms linear infinite;pointer-events:none}.row-play.buffering{display:grid;place-items:center;box-sizing:border-box;opacity:1}
   @keyframes track-row-buffering{to{transform:rotate(360deg)}}

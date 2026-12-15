@@ -7,6 +7,7 @@ import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS } from "./lib/track-ac
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import TrackList from "./TrackList.svelte";
+import { downloadLink } from "./lib/download-link.svelte";
 import * as api from "./lib/api";
 import { SOURCE_OPENER } from "./lib/source-opening";
 import { OPEN_CREDIT_ARTIST } from "./lib/track-display";
@@ -40,6 +41,26 @@ function render(props: Record<string, unknown> = {}) {
 }
 
 describe("TrackList", () => {
+  it.each([true, false])("keeps verified Jellyfin availability compact and inline with onPlay=%s", async (playable) => {
+    const match = { ...tracks[0]!, id: "jellyfin:fixture", provider: "jellyfin" };
+    vi.spyOn(downloadLink, "match").mockImplementation(track => track.id === tracks[0]!.id ? match : undefined);
+    const onPlay = vi.fn();
+    const target = render(playable ? { onPlay } : {});
+    await tick();
+
+    const availability = target.querySelectorAll(".title-line > .jellyfin-availability");
+    expect(availability).toHaveLength(1);
+    const badge = availability[0] as HTMLElement;
+    expect(badge.textContent?.trim()).toBe("Jellyfin");
+    expect(badge.title).toBe("Available in Jellyfin");
+    expect(badge.tagName).toBe(playable ? "BUTTON" : "SPAN");
+    if (playable) {
+      expect(badge.getAttribute("aria-label")).toBe("Play Song Title from Jellyfin");
+      badge.click();
+      expect(onPlay).toHaveBeenCalledWith(match, [match], 0);
+    }
+  });
+
   it("uses the shared selection bar and menu: standard actions in order, a whole-selection menu inside the selection, single row outside", async () => {
     const rows = Array.from({ length: 6 }, (_, i) => ({ ...tracks[0]!, id: `m-${i}`, providerId: `m-${i}`, title: `Mix ${i}` }));
     const handlers = { onPlay: vi.fn(), onNext: vi.fn(), onQueue: vi.fn(), onFavorite: vi.fn(), onDownload: vi.fn(), onAddSelectedToPlaylist: vi.fn(), onRemoveSelected: vi.fn() };
