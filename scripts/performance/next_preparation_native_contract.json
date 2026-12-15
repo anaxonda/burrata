@@ -8,7 +8,8 @@
         "\"candidate\":self.candidate",
         "\"generation\":self.generation",
         "\"quality\":self.quality",
-        "value[\"queueEntryIds\"] = json!(self.entries);"
+        "value[\"queue\"] = json!(self.queue[..count]);",
+        "value[\"queueEntryIds\"] = json!(self.entries[..count]);"
       ]
     },
     {
