@@ -13,6 +13,10 @@ export interface SpeakerStatus {
   owner: { deviceId: string; deviceName: string } | null;
 }
 
+export function hasOtherPlaybackOutput(status: SpeakerStatus | null | undefined): boolean {
+  return Boolean(status?.available && !status.ownDevice);
+}
+
 export type OutputTarget = "device" | "daemon";
 
 /** The slice of the HTTP transport the output controller needs. */

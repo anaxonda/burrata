@@ -16,6 +16,7 @@ function fakeOutput(status: unknown, target: "device" | "daemon" = "device") {
     lastError: null as string | null,
     onChange: (h: () => void) => { listeners.add(h); return () => listeners.delete(h); },
     refresh: vi.fn(async () => status),
+    updateStatus: (next: unknown) => { output.speakers = next; listeners.forEach((handler) => handler()); },
     useDaemon: vi.fn(async () => { output.current = "daemon"; listeners.forEach((h) => h()); }),
     useDevice: vi.fn(async () => { output.current = "device"; listeners.forEach((h) => h()); }),
   };
@@ -25,7 +26,7 @@ function fakeOutput(status: unknown, target: "device" | "daemon" = "device") {
 let mounted: unknown = null;
 afterEach(() => { if (mounted) unmount(mounted as never); mounted = null; document.body.innerHTML = ""; });
 
-function render(output: ReturnType<typeof fakeOutput>, variant: "bar" | "phone" = "bar") {
+function render(output: ReturnType<typeof fakeOutput>, variant: "bar" | "phone" | "menu" = "bar") {
   mounted = mount(OutputSelector, { target: document.body, props: { output: output as never, variant } });
   flushSync();
 }
@@ -37,16 +38,21 @@ describe("OutputSelector", () => {
     expect(options).toEqual(["This device", "studio speakers"]);
   });
 
-  it("labels the embedded server as this phone, with no server wording", () => {
+  it("hides the output picker for the embedded server on the same device", () => {
     render(fakeOutput({ available: true, reason: null, serverName: "Burrata server", ownDevice: "This phone", owner: null }, "daemon"));
-    expect([...document.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["This phone"]);
-    expect(document.body.textContent).not.toMatch(/server/i);
+    expect(document.querySelector(".output-icon, select")).toBeNull();
   });
 
-  it("hides the option and says why when the server has no usable speakers", () => {
-    render(fakeOutput({ available: false, reason: "The server has no audio output device", serverName: "studio", owner: null }));
-    expect(document.querySelector("select")).toBeNull();
-    expect(document.body.textContent).toContain("The server has no audio output device");
+  it.each(["bar", "menu", "phone"] as const)("only shows the %s picker for available remote speakers", variant => {
+    const output = fakeOutput({ available: false, reason: "No audio device", serverName: "studio" });
+    render(output, variant);
+    expect(document.querySelector(".output-icon, .output-selector")).toBeNull();
+    output.updateStatus({ available: true, serverName: "studio" });
+    flushSync();
+    expect(document.querySelector('[aria-label="Playback output"]')).not.toBeNull();
+    output.updateStatus(null);
+    flushSync();
+    expect(document.querySelector(".output-icon, .output-selector")).toBeNull();
   });
 
   it("shows nothing before the server has answered", () => {
@@ -63,21 +69,15 @@ describe("OutputSelector", () => {
     await Promise.resolve(); flushSync();
     expect(output.useDaemon).toHaveBeenCalled();
     expect(document.querySelector(".output-remote")?.textContent).toMatch(/Controlling/);
+    output.updateStatus({ available: false, reason: "No audio device", serverName: "studio" });
+    flushSync();
+    expect(select.querySelector<HTMLOptionElement>('option[value="daemon"]')?.disabled).toBe(true);
     select.value = "device";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await Promise.resolve(); flushSync();
     expect(output.useDevice).toHaveBeenCalled();
   });
 
-  it("phone variant is one speaker control, and unavailable speakers explain themselves on tap", () => {
-    render(fakeOutput({ available: true, reason: null, serverName: "studio", owner: null }), "phone");
-    expect(document.querySelector(".output-phone select")).not.toBeNull();
-    unmount(mounted as never); document.body.innerHTML = "";
-    render(fakeOutput({ available: false, reason: "No audio device", serverName: "studio", owner: null }), "phone");
-    expect(document.querySelector(".output-phone-reason")).toBeNull();
-    document.querySelector<HTMLButtonElement>(".output-phone-unavailable button")!.click(); flushSync();
-    expect(document.querySelector(".output-phone-reason")?.textContent).toContain("No audio device");
-  });
 });
 
 it("opens the phone output sheet with only playback outputs (no sharing or party entries)", () => {
@@ -96,14 +96,22 @@ it("opens the phone output sheet with only playback outputs (no sharing or party
   expect(document.querySelector("dialog")?.textContent).not.toMatch(/Share on network|party/i);
 });
 
-it.each(["This phone", "This computer"])("uses the own-device label %s in the tooltip and output sheet", ownDevice => {
-  const output = fakeOutput({ available: true, serverName: "Burrata server", ownDevice }, "daemon");
+it("offers phone output only while a distinct server reports available speakers", () => {
+  const output = fakeOutput(null);
   mounted = mount(PhoneOutput, { target: document.body, props: { output } });
   flushSync();
+  expect(document.querySelector(".device-chip")).toBeNull();
+  output.updateStatus({ available: true, serverName: "Local Burrata", ownDevice: "This phone" });
+  flushSync();
+  expect(document.querySelector(".device-chip")).toBeNull();
+  output.updateStatus({ available: true, serverName: "Studio" });
+  flushSync();
   const chip = document.querySelector<HTMLButtonElement>(".device-chip")!;
-  expect(chip.title).toBe(ownDevice);
   chip.click();
   flushSync();
-  expect(document.querySelector("dialog option")?.textContent).toBe(ownDevice);
-  expect(document.querySelector("dialog")?.textContent).not.toMatch(/server/i);
+  expect(document.querySelector('dialog[aria-label="Play on"]')).not.toBeNull();
+  output.updateStatus({ available: false, serverName: "Studio", reason: "No audio device" });
+  flushSync();
+  expect(document.querySelector(".device-chip, dialog")).toBeNull();
+  expect(output.refresh).not.toHaveBeenCalled();
 });

@@ -61,7 +61,11 @@ describe("every overlay can be closed", () => {
   });
 
   it("the Play on dialog lists only playback outputs and closes with Done and on cancel", async () => {
-    const target = render(PhoneOutput, { output: null });
+    const target = render(PhoneOutput, { output: {
+      speakers: { available: true, serverName: "Studio" },
+      current: "device",
+      onChange: () => () => {},
+    } });
     await settle();
     target.querySelector<HTMLButtonElement>(".device-chip")!.click();
     await settle();

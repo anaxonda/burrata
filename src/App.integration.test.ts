@@ -14525,7 +14525,7 @@ describe("narrow phone navigation", () => {
     footer.querySelector<HTMLButtonElement>(".now-playing-open")!.click();
     await settle();
     expect(footer.querySelector(".now-playing .player-heart")).not.toBeNull();
-    expect(footer.querySelector(".device-chip")).not.toBeNull();
+    expect(footer.querySelector(".device-chip")).toBeNull();
     expect(document.querySelector(".phone-player-tabs")).not.toBeNull();
   });
   it.each([
