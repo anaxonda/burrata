@@ -622,24 +622,34 @@ pub(super) fn call<'a>(
                 if let Some(provider) = optional_str_arg(&a, "providerId", 32)? {
                     let track = crate::tracks::track_arg(&ctx.store, &a)?;
                     let request_id = optional_str_arg(&a, "requestId", 64)?;
-                    let (guard, cancel) = match (&ctx.provider_reads, request_id) {
+                    let (guard, cancel, cancel_keepalive) = match (&ctx.provider_reads, request_id)
+                    {
                         (Some(reads), Some(id)) => {
                             let guard = reads.begin(id).map_err(CommandError::failed)?;
                             let cancel = guard.cancellation();
-                            (Some(guard), cancel)
+                            (Some(guard), cancel, None)
                         }
-                        _ => (None, tokio::sync::watch::channel(false).1),
+                        _ => {
+                            let (sender, cancel) = tokio::sync::watch::channel(false);
+                            (None, cancel, Some(sender))
+                        }
                     };
-                    let deadline = burrata_providers::playback_sources::PlaybackDeadline::after(
-                        std::time::Duration::from_secs(22),
-                    );
-                    let found = ctx
-                        .acquisition
-                        .find_download_candidates_with_cached_aliases(
-                            &track, &provider, &settings, cancel, deadline,
-                        )
-                        .await;
+                    let found = if provider == "slskd" {
+                        ctx.acquisition
+                            .find_slskd_candidates_for_track_with_cancel(&track, cancel)
+                            .await
+                    } else {
+                        let deadline = burrata_providers::playback_sources::PlaybackDeadline::after(
+                            std::time::Duration::from_secs(22),
+                        );
+                        ctx.acquisition
+                            .find_download_candidates_with_cached_aliases(
+                                &track, &provider, &settings, cancel, deadline,
+                            )
+                            .await
+                    };
                     drop(guard);
+                    drop(cancel_keepalive);
                     let found = found.map_err(CommandError::failed)?;
                     return Ok(json!({"items": found
                         .iter()

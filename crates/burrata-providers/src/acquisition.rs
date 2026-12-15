@@ -450,6 +450,129 @@ pub fn artifact_track_for_match(
     Ok(artifact)
 }
 
+/// Keep the user's catalog credit when the selected peer filename and runtime
+/// independently corroborate that requested catalog entry. Peer embedded tags
+/// alone never establish a recording identity.
+pub fn retain_explicit_catalog_credit(
+    requested: &Track,
+    candidate: &Candidate,
+    mut artifact: Track,
+) -> Track {
+    let provider = requested.provenance["catalogProvider"].as_str();
+    let verified_catalog = requested.provenance["sourceKind"] == "catalog"
+        && matches!(
+            provider,
+            Some(
+                "musicbrainz"
+                    | "discogs"
+                    | "monochrome"
+                    | "youtube-music"
+                    | "spotify"
+                    | "beatport"
+                    | "traxsource"
+            )
+        )
+        && requested.id == format!("{}:{}", requested.provider, requested.provider_id)
+        && !requested.artist.trim().is_empty()
+        && !requested.title.trim().is_empty();
+    let filename_reported = candidate
+        .source_metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata["sourceMetadataOrigin"] == "slskdFilename");
+    let exact_peer_file = candidate.provider == "slskd"
+        && matches!(
+            candidate.source.as_ref(),
+            Some(CandidateSource::Soulseek { .. })
+        )
+        && filename_reported
+        && explicit_download_source(requested, candidate);
+    let runtime_agrees = requested
+        .duration_seconds
+        .zip(candidate.duration_seconds)
+        .is_some_and(|(expected, found)| {
+            expected.is_finite()
+                && expected > 0.0
+                && found.is_finite()
+                && found > 0.0
+                && (expected - found).abs() <= 5.0
+        });
+    if !verified_catalog || !exact_peer_file || !runtime_agrees {
+        return artifact;
+    }
+    let source_tokens = significant_identity_tokens(&candidate.title);
+    let title_and_credits_agree = [
+        requested.title.as_str(),
+        requested.artist.as_str(),
+        requested.version.as_deref().unwrap_or(""),
+    ]
+    .into_iter()
+    .filter(|value| !value.trim().is_empty())
+    .all(|value| {
+        let tokens = significant_identity_tokens(value);
+        !tokens.is_empty() && tokens.iter().all(|token| source_tokens.contains(token))
+    });
+    let requested_identity = significant_identity_tokens(&format!(
+        "{} {}",
+        requested.title,
+        requested.version.as_deref().unwrap_or("")
+    ));
+    let unrequested_mix_cue = [
+        "acoustic",
+        "demo",
+        "edit",
+        "extended",
+        "instrumental",
+        "live",
+        "mono",
+        "remaster",
+        "remastered",
+        "remix",
+        "stereo",
+        "studio",
+        "take",
+    ]
+    .iter()
+    .any(|cue| {
+        source_tokens.iter().any(|token| token == cue)
+            && !requested_identity.iter().any(|token| token == cue)
+    });
+
+    if title_and_credits_agree && !unrequested_mix_cue {
+        artifact.artist = requested.artist.clone();
+        artifact.title = requested.title.clone();
+        if requested
+            .version
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            artifact.version = requested.version.clone();
+        }
+        if requested
+            .album
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            artifact.album = requested.album.clone();
+        }
+        if requested
+            .album_artist
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            artifact.album_artist = requested.album_artist.clone();
+        }
+    }
+    artifact
+}
+
+fn significant_identity_tokens(value: &str) -> Vec<String> {
+    burrata_core::text_fold::search_fold(value)
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Promote only missing descriptive tags from a current, accepted Monochrome
 /// catalog result. Recording identity fields (title, artist, provider, ID) are
 /// never rewritten here; the assessment gate and stable catalog ID bind these
@@ -8845,6 +8968,117 @@ pub struct SoulseekAlbumAssignment {
     pub expected_tracks: usize,
 }
 
+fn slskd_manual_search_queries(track: &Track) -> Vec<String> {
+    let precise = [
+        track.artist.as_str(),
+        track.title.as_str(),
+        track.version.as_deref().unwrap_or(""),
+    ]
+    .into_iter()
+    .map(str::trim)
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    if precise.is_empty() {
+        return Vec::new();
+    }
+    // Keep the first query exact. Compact token selection is limited to Latin
+    // script input so Soulseek's existing Unicode search behavior is unchanged.
+    if track
+        .artist
+        .chars()
+        .chain(track.title.chars())
+        .chain(track.version.as_deref().unwrap_or("").chars())
+        .any(|character| character.is_alphanumeric() && !is_latin_or_ascii(character))
+    {
+        return vec![precise];
+    }
+
+    let title_words = track
+        .title
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    let catalog_number = final_catalog_identifier(&title_words);
+    let mut compact_parts = if catalog_number.is_some() {
+        classical_credit_surnames(&track.artist)
+    } else {
+        vec![track.artist.trim().to_owned()]
+    };
+    if let Some(number) = catalog_number {
+        compact_parts.push(number.to_owned());
+    } else {
+        let stop_words = [
+            "a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to",
+            "with",
+        ];
+        let mut selected = 0usize;
+        for word in title_words {
+            let normalized = word.to_lowercase();
+            if word.chars().count() < 3 || stop_words.contains(&normalized.as_str()) {
+                continue;
+            }
+            compact_parts.push(word.to_owned());
+            selected += 1;
+            if selected == 3 {
+                break;
+            }
+        }
+    }
+    let compact = compact_parts
+        .into_iter()
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if compact.is_empty() || compact.eq_ignore_ascii_case(&precise) {
+        vec![precise]
+    } else {
+        vec![precise, compact]
+    }
+}
+
+fn is_latin_or_ascii(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || ('\u{00C0}'..='\u{024F}').contains(&character)
+        || ('\u{1E00}'..='\u{1EFF}').contains(&character)
+}
+
+fn classical_credit_surnames(artist: &str) -> Vec<String> {
+    let groups = artist.split(',').map(str::trim).collect::<Vec<_>>();
+    if groups.len() < 2 {
+        return vec![artist.trim().to_owned()];
+    }
+    groups
+        .into_iter()
+        .rev()
+        .filter_map(|group| {
+            group
+                .split_whitespace()
+                .filter(|word| word.chars().any(char::is_alphanumeric))
+                .last()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn final_catalog_identifier<'a>(words: &'a [&'a str]) -> Option<&'a str> {
+    const MARKERS: &[&str] = &[
+        "bwv", "buxwv", "hob", "hwv", "k", "l", "op", "opus", "rv", "twv", "wq",
+    ];
+    words.iter().enumerate().rev().find_map(|(index, word)| {
+        if !MARKERS
+            .iter()
+            .any(|marker| word.eq_ignore_ascii_case(marker))
+        {
+            return None;
+        }
+        words.get(index + 1).copied().filter(|number| {
+            !number.is_empty() && number.chars().all(|character| character.is_ascii_digit())
+        })
+    })
+}
+
 impl AcquisitionManager {
     pub fn new(
         host: Arc<dyn AcquisitionHost>,
@@ -9627,13 +9861,15 @@ impl AcquisitionManager {
             }),
         );
         // Keep recording identity/confidence unchanged; availability orders peer copies only.
-        let history = self.inner.store.list_jobs()?;
-        candidates.sort_by_key(|candidate| {
-            (
-                slskd_peer_failure_order(candidate, &history),
-                slskd_availability_order(candidate),
-            )
-        });
+        if !candidates.is_empty() {
+            let history = self.inner.store.list_jobs()?;
+            candidates.sort_by_key(|candidate| {
+                (
+                    slskd_peer_failure_order(candidate, &history),
+                    slskd_availability_order(candidate),
+                )
+            });
+        }
         let tracks = candidates
             .iter()
             .map(slskd_candidate_track)
@@ -9680,21 +9916,98 @@ impl AcquisitionManager {
         &self,
         track: &Track,
     ) -> Result<Vec<Candidate>, String> {
-        let query = [
-            track.artist.as_str(),
-            track.title.as_str(),
-            track.version.as_deref().unwrap_or(""),
-        ]
-        .into_iter()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-        let id = self.start_slskd_search_ephemeral(&query).await?;
-        let deadline = Instant::now() + Duration::from_secs(18);
+        let (_keep_alive, cancel) = watch::channel(false);
+        self.find_slskd_candidates_for_track_with_cancel(track, cancel)
+            .await
+    }
+
+    /// Soulseek source lookup for the manual picker. The caller's request
+    /// cancellation stops polling and cancels the ephemeral slskd search.
+    pub async fn find_slskd_candidates_for_track_with_cancel(
+        &self,
+        track: &Track,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<Vec<Candidate>, String> {
+        if *cancel.borrow() {
+            return Err("Cancelled".into());
+        }
+        let queries = slskd_manual_search_queries(track);
+        if queries.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Keep the entire provider-read budget for a single precise query. If
+        // a compact retry exists, reserve time for it without extending the
+        // existing total 22s bound.
+        let deadline = Instant::now() + Duration::from_secs(22);
+        let first_deadline = if queries.len() == 1 {
+            deadline
+        } else {
+            (Instant::now() + Duration::from_secs(10)).min(deadline)
+        };
+        for (index, query) in queries.iter().enumerate() {
+            if *cancel.borrow() {
+                return Err("Cancelled".into());
+            }
+            let query_deadline = if index == 0 { first_deadline } else { deadline };
+            let candidates = self
+                .find_slskd_candidates_for_query(track, query, &mut cancel, query_deadline)
+                .await?;
+            // Any candidate gives the user something to review. Broaden only
+            // when the precise search returned no rows.
+            if !candidates.is_empty() || index + 1 == queries.len() || Instant::now() >= deadline {
+                return Ok(candidates);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    async fn find_slskd_candidates_for_query(
+        &self,
+        track: &Track,
+        query: &str,
+        cancel: &mut watch::Receiver<bool>,
+        deadline: Instant,
+    ) -> Result<Vec<Candidate>, String> {
+        let id = tokio::select! {
+            biased;
+            _ = cancel.changed() => return Err("Cancelled".into()),
+            _ = tokio::time::sleep_until(deadline.into()) => return Ok(Vec::new()),
+            result = self.start_slskd_search_ephemeral(query) => result?,
+        };
         let mut seen = HashMap::<String, Candidate>::new();
         loop {
-            let page = self.poll_slskd_search(&id).await?;
+            if *cancel.borrow() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), self.cancel_slskd_search(&id))
+                    .await;
+                return Err("Cancelled".into());
+            }
+            let page = tokio::select! {
+                biased;
+                _ = cancel.changed() => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        self.cancel_slskd_search(&id),
+                    ).await;
+                    return Err("Cancelled".into());
+                }
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        self.cancel_slskd_search(&id),
+                    ).await;
+                    return self.sort_slskd_manual_candidates(seen);
+                }
+                result = self.poll_slskd_search(&id) => match result {
+                    Ok(page) => page,
+                    Err(error) => {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            self.cancel_slskd_search(&id),
+                        ).await;
+                        return Err(error);
+                    }
+                },
+            };
             for mut candidate in page.candidates {
                 let availability = candidate
                     .reasons
@@ -9709,38 +10022,41 @@ impl AcquisitionManager {
                 seen.insert(candidate.id.clone(), candidate);
             }
             if page.complete {
-                let mut candidates = seen.into_values().collect::<Vec<_>>();
-                let history = self.inner.store.list_jobs()?;
-                // This is a tie-breaker after retaining all identity scores:
-                // peers with an open upload slot are more likely to start now.
-                candidates.sort_by(|a, b| {
-                    b.score
-                        .total_cmp(&a.score)
-                        .then_with(|| {
-                            slskd_peer_failure_order(a, &history)
-                                .cmp(&slskd_peer_failure_order(b, &history))
-                        })
-                        .then_with(|| slskd_availability_order(a).cmp(&slskd_availability_order(b)))
-                });
-                return Ok(candidates);
+                return self.sort_slskd_manual_candidates(seen);
             }
-            if Instant::now() >= deadline {
-                let _ = self.cancel_slskd_search(&id).await;
-                let mut candidates = seen.into_values().collect::<Vec<_>>();
-                let history = self.inner.store.list_jobs()?;
-                candidates.sort_by(|a, b| {
-                    b.score
-                        .total_cmp(&a.score)
-                        .then_with(|| {
-                            slskd_peer_failure_order(a, &history)
-                                .cmp(&slskd_peer_failure_order(b, &history))
-                        })
-                        .then_with(|| slskd_availability_order(a).cmp(&slskd_availability_order(b)))
-                });
-                return Ok(candidates);
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        self.cancel_slskd_search(&id),
+                    ).await;
+                    return Err("Cancelled".into());
+                }
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {},
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+
+    fn sort_slskd_manual_candidates(
+        &self,
+        seen: HashMap<String, Candidate>,
+    ) -> Result<Vec<Candidate>, String> {
+        let mut candidates = seen.into_values().collect::<Vec<_>>();
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let history = self.inner.store.list_jobs()?;
+        candidates.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then_with(|| {
+                    slskd_peer_failure_order(a, &history)
+                        .cmp(&slskd_peer_failure_order(b, &history))
+                })
+                .then_with(|| slskd_availability_order(a).cmp(&slskd_availability_order(b)))
+        });
+        Ok(candidates)
     }
 
     /// Search Soulseek once for an album, then retain only files that form a
@@ -12937,6 +13253,11 @@ impl AcquisitionManager {
             selected_assessment.relationship,
             separate_source_identity,
         )?;
+        let artifact_track = if separate_source_identity {
+            retain_explicit_catalog_credit(&job.track, &job.candidate, artifact_track)
+        } else {
+            artifact_track
+        };
         let mut source = media::finalize_download_with_lyrics(
             &path,
             &artifact_track,
@@ -15175,6 +15496,109 @@ mod tests {
             manually_tagged.artwork_url.as_deref(),
             Some("https://example.test/manual-cover.jpg")
         );
+    }
+
+    #[test]
+    fn explicit_file_keeps_verified_requested_catalog_credit_for_publication() {
+        let mut requested = Track {
+            id: "catalog:musicbrainz:release:1:track:1".into(),
+            provider: "catalog".into(),
+            provider_id: "musicbrainz:release:1:track:1".into(),
+            title: "Sonata in C Major L. 305/K 251".into(),
+            artist: "Domenico Scarlatti, Sergio & Odair Assad".into(),
+            album: Some("Rameau, Scarlatti, Couperin, Bach".into()),
+            album_artist: Some("Sérgio & Odair Assad".into()),
+            duration_seconds: Some(166.666),
+            provenance: serde_json::json!({
+                "sourceKind":"catalog",
+                "catalogProvider":"musicbrainz",
+                "userSelectedSource":true
+            }),
+            ..Track::default()
+        };
+        let candidate = Candidate {
+            id: "slskd:chosen-peer-file".into(),
+            provider: "slskd".into(),
+            url: "slskd://peer/album/track.flac".into(),
+            title: "Sérgio & Odair Assad - Domenico Scarlatti_ Sonata in C Major L.305, K.251"
+                .into(),
+            duration_seconds: Some(167.0),
+            source_metadata: Some(serde_json::json!({"sourceMetadataOrigin":"slskdFilename"})),
+            source: Some(CandidateSource::Soulseek {
+                username: "peer".into(),
+                filename: "album/track.flac".into(),
+                size_bytes: 4096,
+                bitrate_kbps: Some(1411),
+                batch_id: None,
+                search_id: None,
+                transfer_id: None,
+            }),
+            ..Candidate::default()
+        };
+        snapshot_user_selected_source(&mut requested, &candidate);
+        let peer_labeled = artifact_track_for_match(
+            &requested,
+            &candidate,
+            crate::recording_match::MatchRelationship::Alternative,
+            true,
+        )
+        .unwrap();
+        assert_eq!(peer_labeled.artist, "");
+        let artifact = retain_explicit_catalog_credit(&requested, &candidate, peer_labeled.clone());
+        assert_eq!(artifact.artist, "Domenico Scarlatti, Sergio & Odair Assad");
+        assert_eq!(artifact.title, "Sonata in C Major L. 305/K 251");
+        assert_eq!(
+            artifact.album.as_deref(),
+            Some("Rameau, Scarlatti, Couperin, Bach")
+        );
+        assert_eq!(
+            artifact.album_artist.as_deref(),
+            Some("Sérgio & Odair Assad")
+        );
+        assert_eq!(
+            media::publication_directory(
+                Path::new("/library"),
+                &artifact,
+                crate::models::DownloadLayout::ArtistAlbum,
+                None,
+            ),
+            Path::new("/library")
+                .join("Sérgio & Odair Assad")
+                .join("Rameau, Scarlatti, Couperin, Bach")
+        );
+        assert_eq!(artifact.provider, "slskd");
+        assert_eq!(artifact.provider_id, "chosen-peer-file");
+
+        let conflicting = Candidate {
+            title: "Various Artists - Unrelated Sonata K 251".into(),
+            ..candidate.clone()
+        };
+        let unchanged =
+            retain_explicit_catalog_credit(&requested, &conflicting, peer_labeled.clone());
+        assert_eq!(unchanged.artist, peer_labeled.artist);
+        assert_eq!(unchanged.title, peer_labeled.title);
+        assert_eq!(unchanged.album, peer_labeled.album);
+        assert_eq!(unchanged.album_artist, peer_labeled.album_artist);
+
+        let mut studio_request = requested.clone();
+        studio_request.version = Some("Studio".into());
+        let studio_file = Candidate {
+            title: format!("{} Studio", candidate.title),
+            ..candidate.clone()
+        };
+        let studio_artifact =
+            retain_explicit_catalog_credit(&studio_request, &studio_file, peer_labeled.clone());
+        assert_eq!(studio_artifact.artist, studio_request.artist);
+        assert_eq!(studio_artifact.version.as_deref(), Some("Studio"));
+
+        let live_remix_file = Candidate {
+            title: format!("{} Studio Live Remix", candidate.title),
+            ..candidate
+        };
+        let conflicted =
+            retain_explicit_catalog_credit(&studio_request, &live_remix_file, peer_labeled.clone());
+        assert_eq!(conflicted.artist, peer_labeled.artist);
+        assert_eq!(conflicted.title, peer_labeled.title);
     }
 
     #[test]
@@ -25640,5 +26064,212 @@ mod ytdlp_js_option_gate_tests {
             assert_eq!(args.iter().any(|a| a == "--no-remote-components"), expected);
             assert_eq!(args.iter().any(|a| a == "--js-runtimes"), expected);
         }
+    }
+}
+
+#[cfg(test)]
+mod manual_soulseek_tests {
+    use super::*;
+
+    #[test]
+    fn slskd_manual_terms_compact_classical_catalogs_and_preserve_other_scripts() {
+        let scarlatti = Track {
+            artist: "Domenico Scarlatti, Sergio & Odair Assad".into(),
+            title: "Sonata in C Major L. 305/K 251".into(),
+            album: Some("Rameau, Scarlatti, Couperin, Bach".into()),
+            duration_seconds: Some(166.666),
+            ..Track::default()
+        };
+        assert_eq!(
+            slskd_manual_search_queries(&scarlatti),
+            vec![
+                "Domenico Scarlatti, Sergio & Odair Assad Sonata in C Major L. 305/K 251",
+                "Assad Scarlatti 251"
+            ]
+        );
+
+        let song = Track {
+            artist: "Elton John".into(),
+            title: "I'm Still Standing".into(),
+            ..Track::default()
+        };
+        assert_eq!(
+            slskd_manual_search_queries(&song),
+            vec!["Elton John I'm Still Standing", "Elton John Still Standing"]
+        );
+
+        for (artist, title, compact) in [
+            ("J.S. Bach", "Cello Suite No. 1 BWV 1007", "J.S. Bach 1007"),
+            (
+                "Ludwig van Beethoven",
+                "Symphony Op. 67",
+                "Ludwig van Beethoven 67",
+            ),
+        ] {
+            let classical = Track {
+                artist: artist.into(),
+                title: title.into(),
+                ..Track::default()
+            };
+            assert_eq!(
+                slskd_manual_search_queries(&classical)
+                    .last()
+                    .map(String::as_str),
+                Some(compact)
+            );
+        }
+
+        let non_latin = Track {
+            artist: "Иван Иванов".into(),
+            title: "Песня K 251".into(),
+            version: Some("Живое исполнение".into()),
+            ..Track::default()
+        };
+        assert_eq!(
+            slskd_manual_search_queries(&non_latin),
+            vec!["Иван Иванов Песня K 251 Живое исполнение"]
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_slskd_candidates_use_soulseek_results_and_cancel_the_search() {
+        use axum::{
+            extract::Path,
+            routing::{get, post},
+            Json, Router,
+        };
+        use serde_json::json;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        let complete = Arc::new(AtomicBool::new(true));
+        let cancelled = Arc::new(Mutex::new(Vec::<String>::new()));
+        let poll_started = Arc::new(tokio::sync::Notify::new());
+        let app = Router::new()
+            .route(
+                "/api/v0/searches",
+                post(|| async { (axum::http::StatusCode::CREATED, Json(json!({}))) }),
+            )
+            .route(
+                "/api/v0/searches/{id}",
+                get({
+                    let complete = complete.clone();
+                    let poll_started = poll_started.clone();
+                    move |Path(id): Path<String>| {
+                        let complete = complete.clone();
+                        let poll_started = poll_started.clone();
+                        async move {
+                            let is_complete = complete.load(Ordering::SeqCst);
+                            if !is_complete {
+                                poll_started.notify_one();
+                            }
+                            Json(json!({
+                                "id": id,
+                                "state": if is_complete { "Completed" } else { "InProgress" },
+                                "isComplete": is_complete,
+                                "responseCount": if is_complete { 1 } else { 0 },
+                                "fileCount": if is_complete { 1 } else { 0}
+                            }))
+                        }
+                    }
+                })
+                .put({
+                    let cancelled = cancelled.clone();
+                    move |Path(id): Path<String>| {
+                        let cancelled = cancelled.clone();
+                        async move {
+                            cancelled.lock().unwrap().push(id);
+                            axum::http::StatusCode::NO_CONTENT
+                        }
+                    }
+                })
+                .delete(|| async { axum::http::StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/v0/searches/{id}/responses",
+                get(|Path(_id): Path<String>| async {
+                    Json(json!([{
+                        "username":"peer",
+                        "hasFreeUploadSlot":true,
+                        "files":[{"filename":"Album/Artist - Title.flac","size":4096,"bitRate":320,"length":210.0}]
+                    }]))
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            crate::test_support::open_store(&directory.path().join("slskd-picker.sqlite")).unwrap(),
+        );
+        let connections = Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+        let mut connection_settings = connections.settings().unwrap();
+        connection_settings.slskd.enabled = true;
+        connection_settings.slskd.base_url = format!("http://{address}");
+        connections
+            .update(crate::connections::ConnectionUpdate {
+                settings: connection_settings,
+                slskd_api_key: Some("fixture-key".into()),
+                session_only: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let manager = AcquisitionManager::new_for_playback_test(store, connections);
+        let track = Track {
+            id: "fixture:track".into(),
+            provider: "fixture".into(),
+            provider_id: "track".into(),
+            artist: "Artist".into(),
+            title: "Title".into(),
+            ..Track::default()
+        };
+        let (_keep_alive, cancel) = tokio::sync::watch::channel(false);
+        let found = manager
+            .find_slskd_candidates_for_track_with_cancel(&track, cancel)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].provider, "slskd");
+        assert_eq!(found[0].confidence, "review");
+        assert!(matches!(
+            found[0].source.as_ref(),
+            Some(burrata_core::models::CandidateSource::Soulseek {
+                username,
+                filename,
+                ..
+            })
+                if username == "peer" && filename == "Album/Artist - Title.flac"
+        ));
+
+        complete.store(false, Ordering::SeqCst);
+        let (cancel_sender, cancel) = tokio::sync::watch::channel(false);
+        let manager_for_search = manager.clone();
+        let track_for_search = track.clone();
+        let poll_started_signal = poll_started.clone();
+        let poll_started_wait = poll_started_signal.notified();
+        let search = tokio::spawn(async move {
+            manager_for_search
+                .find_slskd_candidates_for_track_with_cancel(&track_for_search, cancel)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(2), poll_started_wait)
+            .await
+            .expect("the second Soulseek search reached polling");
+        cancel_sender.send(true).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), search)
+                .await
+                .expect("cancellation should finish promptly")
+                .unwrap()
+                .unwrap_err(),
+            "Cancelled"
+        );
+        assert_eq!(cancelled.lock().unwrap().len(), 1);
+        server.abort();
     }
 }
