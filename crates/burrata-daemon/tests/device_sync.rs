@@ -2718,3 +2718,125 @@ async fn an_existing_member_adopts_the_groups_favorites_at_its_next_exchange() {
     junco.sync().sync_now(None).await.unwrap();
     assert_eq!(load(&junco.store()).unwrap().favorites_playlist_id, mine);
 }
+
+fn set_peer_connections(host: &Node, peer_name: &str, enabled: bool) {
+    let token = host
+        .daemon
+        .devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == peer_name)
+        .unwrap();
+    let mut permissions = token.permissions;
+    permissions.sync_library = true;
+    permissions.sync_connections = enabled;
+    host.daemon
+        .devices
+        .set_permissions(&token.id, permissions)
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peer_connections_switch_preserves_library_and_resumes_both_directions() {
+    let (desktop, phone, tablet) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Tablet", false).await,
+    );
+    phone.pair_to(&desktop, Tier::Manage);
+    tablet.pair_to(&desktop, Tier::Manage);
+    join(&phone, &desktop, all()).await;
+    join(&tablet, &desktop, all()).await;
+    set_peer_connections(&desktop, "Phone", false);
+    desktop.keyring.set("slskd", "fixture-desktop-key").unwrap();
+    phone.keyring.set("lastfm", "fixture-phone-key").unwrap();
+    sync_all(&[&phone, &tablet, &desktop]).await;
+    desktop
+        .store()
+        .set_note(
+            "artist",
+            "name:permission",
+            "Permission",
+            "library still flows",
+            None,
+        )
+        .unwrap();
+    phone
+        .store()
+        .set_note("artist", "name:phone", "Phone", "phone library flows", None)
+        .unwrap();
+    sync_all(&[&phone, &tablet, &desktop]).await;
+    assert!(phone.keyring.get("slskd").unwrap().is_none());
+    assert!(desktop.keyring.get("lastfm").unwrap().is_none());
+    assert_eq!(
+        tablet.keyring.get("slskd").unwrap().as_deref(),
+        Some("fixture-desktop-key")
+    );
+    assert!(phone
+        .store()
+        .get_note("artist", "name:permission")
+        .unwrap()
+        .is_some());
+    assert!(desktop
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_some());
+    // No connection is edited again: restoration must replay what the library cursor passed.
+    set_peer_connections(&desktop, "Phone", true);
+    sync_all(&[&phone, &tablet, &desktop]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("fixture-desktop-key")
+    );
+    assert_eq!(
+        desktop.keyring.get("lastfm").unwrap().as_deref(),
+        Some("fixture-phone-key")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hub_connection_permission_withholds_envelopes_and_replays_after_library_progress() {
+    let (desktop, phone, hub) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Hub", true).await,
+    );
+    desktop.pair_to(&hub, Tier::Manage);
+    phone.pair_to(&hub, Tier::Manage);
+    join(&desktop, &hub, all()).await;
+    join(&phone, &hub, all()).await;
+    sync_all(&[&desktop, &phone, &hub]).await;
+    set_peer_connections(&hub, "Phone", false);
+    desktop
+        .keyring
+        .set("slskd", "fixture-hub-relay-key")
+        .unwrap();
+    sync_all(&[&desktop, &phone, &hub]).await;
+    desktop
+        .store()
+        .set_note(
+            "artist",
+            "name:hub-permission",
+            "Hub",
+            "newer than the envelope",
+            None,
+        )
+        .unwrap();
+    sync_all(&[&desktop, &phone, &hub]).await;
+    assert!(phone.keyring.get("slskd").unwrap().is_none());
+    assert!(hub.keyring.get("slskd").unwrap().is_none());
+    assert!(phone
+        .store()
+        .get_note("artist", "name:hub-permission")
+        .unwrap()
+        .is_some());
+    set_peer_connections(&hub, "Phone", true);
+    sync_all(&[&desktop, &phone, &hub]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("fixture-hub-relay-key")
+    );
+    assert!(hub.keyring.get("slskd").unwrap().is_none());
+}

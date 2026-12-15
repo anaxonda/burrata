@@ -166,6 +166,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             PRIMARY KEY(kind,key));
          CREATE INDEX IF NOT EXISTS sync_records_hlc ON sync_records(hlc);
          CREATE TABLE IF NOT EXISTS sync_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sync_connection_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_peers(
             peer_id TEXT PRIMARY KEY,name TEXT NOT NULL,categories TEXT NOT NULL,state TEXT NOT NULL,
             role TEXT NOT NULL,vv TEXT NOT NULL DEFAULT '{}',
@@ -522,6 +523,53 @@ impl Store {
         Ok(())
     }
 
+    /// The saved-track projection depends only on listings and recording metadata.
+    /// TEMP triggers observe writes on this connection (including raw SQL); SQLite's
+    /// data_version observes other connections. Never compare pooled-reader versions.
+    fn sync_saved_track_stamp(&self) -> Result<(i64, i64, i64)> {
+        let conn = self.lock_connection()?;
+        let schema: i64 = conn
+            .query_row("PRAGMA main.schema_version", [], |r| r.get(0))
+            .map_err(err)?;
+        let previous = *self.sync_saved_tracks_clean.lock().map_err(err)?;
+        if previous.is_none_or(|(_, _, old_schema)| old_schema != schema) {
+            conn.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS sync_saved_track_revision(value INTEGER NOT NULL);
+                 INSERT INTO sync_saved_track_revision SELECT 0 WHERE NOT EXISTS(SELECT 1 FROM sync_saved_track_revision);",
+            ).map_err(err)?;
+            for table in ["catalog_listings", "recordings", "sync_records"] {
+                for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                    let guard = if table == "sync_records" {
+                        if event == "UPDATE" {
+                            "WHEN OLD.kind='saved_track' OR NEW.kind='saved_track'".to_owned()
+                        } else {
+                            format!("WHEN {row}.kind='saved_track'")
+                        }
+                    } else {
+                        String::new()
+                    };
+                    conn.execute_batch(&format!(
+                        "CREATE TEMP TRIGGER IF NOT EXISTS sync_saved_track_{table}_{event}
+                         AFTER {event} ON main.{table} {guard} BEGIN
+                         UPDATE sync_saved_track_revision SET value=value+1; END;"
+                    ))
+                    .map_err(err)?;
+                }
+            }
+        }
+        let revision = conn
+            .query_row(
+                "SELECT value FROM temp.sync_saved_track_revision",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        let external = conn
+            .query_row("PRAGMA main.data_version", [], |r| r.get(0))
+            .map_err(err)?;
+        Ok((revision, external, schema))
+    }
+
     /// Diff the live tables against the last synced state and log a local op
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
@@ -529,15 +577,18 @@ impl Store {
         // short transactions of COLLECT_CHUNK records each, so one big local
         // change never holds the writer (and every request behind it) for seconds.
         const COLLECT_CHUNK: usize = 100;
-        let snapshot = self.sync_snapshot()?;
+        let saved_track_stamp = self.sync_saved_track_stamp()?;
+        let skip_saved_tracks =
+            *self.sync_saved_tracks_clean.lock().map_err(err)? == Some(saved_track_stamp);
+        let snapshot = self.sync_snapshot(skip_saved_tracks)?;
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
-                .prepare("SELECT kind,key,fp,deleted FROM sync_records")
+                .prepare("SELECT kind,key,fp,deleted FROM sync_records WHERE kind IN (SELECT value FROM json_each(?1))")
                 .map_err(err)?;
             let rows = stmt
-                .query_map([], |r| {
+                .query_map([serde_json::to_string(&snapshot.kinds).map_err(err)?], |r| {
                     Ok((
                         (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
                         (r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0),
@@ -670,13 +721,32 @@ impl Store {
         // An older build can already hold the group selection while still using
         // its independent local list. Capture any local edits before adopting.
         let _ = self.sync_reconcile_favorites();
+        // Publish only a revision that remained stable throughout the comparison.
+        // Our own writes deliberately require one final full comparison next time.
+        if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
+            *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
+        }
         Ok(changed)
     }
 
     /// This device's version vector: per origin, the highest clock seen.
     pub fn sync_vv(&self) -> Result<BTreeMap<String, String>> {
         let conn = self.lock_connection()?;
-        vv_in(&conn)
+        let mut vv = vv_in(&conn)?;
+        // Reserved map entries negotiate independent connection cursors without adding
+        // request fields that older command schemas reject. Legacy peers ignore them.
+        vv.insert("@connections-v1".into(), "1".into());
+        let mut stmt = conn
+            .prepare("SELECT origin,hlc FROM sync_connection_vv")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(err)?;
+        for row in rows {
+            let (origin, hlc) = row.map_err(err)?;
+            vv.insert(format!("@connections:{origin}"), hlc);
+        }
+        Ok(vv)
     }
 
     /// Records the peer has not seen, in clock order (so a version vector
@@ -1045,10 +1115,17 @@ impl Store {
         let mut removed = 0;
         for (kind, key, hlc, origin) in dead {
             let expired = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff);
+            // A later library edit cannot acknowledge a withheld sign-out.
+            let connection_key = format!("@connections:{origin}");
             let acked = expired
-                && peers
-                    .iter()
-                    .all(|p| p.vv.get(&origin).is_some_and(|seen| *seen >= hlc));
+                && peers.iter().all(|p| {
+                    let cursor = if kind == KIND_SEALED {
+                        &connection_key
+                    } else {
+                        &origin
+                    };
+                    p.vv.get(cursor).is_some_and(|seen| *seen >= hlc)
+                });
             if acked {
                 removed += conn
                     .execute(
@@ -1070,6 +1147,79 @@ impl Store {
     /// `collect` folds local edits into the change log first. A session that pages through a large
     /// library collects once, on its first batch: diffing the whole library for every 500 records
     /// made a first sync O(library x batches).
+    /// Apply a mixed-category exchange without losing withheld connection records to
+    /// the shared version vector. Ciphertext from a denied link is durably quarantined
+    /// before acknowledgment; it is neither materialized nor relayed. Re-enabling
+    /// merges that backlog under its original clocks. Connection cursors are advanced
+    /// only by accepted connection records, independently of library progress.
+    /// The caller serializes this with other exchanges on its service gate.
+    pub fn sync_apply_peer_with(
+        &self,
+        peer: &str,
+        connections_allowed: bool,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+    ) -> Result<ApplyOutcome> {
+        let includes_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
+        if !includes_connections {
+            return self.sync_apply_with(ops, categories, collect);
+        }
+        let pending_key = format!("connections-withheld:{peer}");
+        if (!connections_allowed && !ops.iter().any(|op| op.kind == KIND_SEALED))
+            || (connections_allowed && self.sync_meta(&pending_key)?.is_none())
+        {
+            return self.sync_apply_with(ops, categories, collect);
+        }
+        let mut incoming = Vec::new();
+        {
+            let mut conn = self.lock_connection()?;
+            let tx = conn.transaction().map_err(err)?;
+            let mut held: BTreeMap<String, SyncOp> = meta_get(&tx, &pending_key)?
+                .map(|v| serde_json::from_str(&v).map_err(err))
+                .transpose()?
+                .unwrap_or_default();
+            if connections_allowed {
+                incoming.extend(held.into_values());
+                incoming.extend_from_slice(ops);
+            } else {
+                for op in ops {
+                    if op.kind != KIND_SEALED {
+                        incoming.push(op.clone());
+                        continue;
+                    }
+                    if validate_op(op).is_err() {
+                        continue;
+                    }
+                    let (wall, _, origin) = parse_hlc(&op.hlc).expect("validated");
+                    if origin != op.origin
+                        || wall - chrono::Utc::now().timestamp_millis() > MAX_CLOCK_SKEW_MS
+                    {
+                        continue;
+                    }
+                    if held.get(&op.key).map_or(true, |old| old.hlc < op.hlc) {
+                        held.insert(op.key.clone(), op.clone());
+                    }
+                    Self::observe_hlc(&tx, &op.hlc)?;
+                    vv_bump(&tx, &op.origin, &op.hlc)?;
+                }
+                // Store ciphertext before acknowledging its shared clock.
+                tx.execute("INSERT INTO sync_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=?2",
+                    params![pending_key, serde_json::to_string(&held).map_err(err)?]).map_err(err)?;
+            }
+            tx.commit().map_err(err)?;
+        }
+        let outcome = self.sync_apply_with(&incoming, categories, collect)?;
+        if connections_allowed {
+            // Original operation clocks remain intact. The separate connection cursor
+            // acknowledges the backlog, even when the shared cursor had already passed it.
+            let conn = self.lock_connection()?;
+            conn.execute("DELETE FROM sync_meta WHERE key=?1", [&pending_key])
+                .map_err(err)?;
+        }
+        Ok(outcome)
+    }
+
     pub fn sync_apply_with(
         &self,
         ops: &[SyncOp],
@@ -1116,6 +1266,10 @@ impl Store {
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
                 vv_bump(&tx, &op.origin, &op.hlc)?;
+                if op.kind == KIND_SEALED {
+                    tx.execute("INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2) ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2",
+                        params![op.origin, op.hlc]).map_err(err)?;
+                }
                 let fp = if op.deleted {
                     String::new()
                 } else {
@@ -1409,8 +1563,10 @@ impl Store {
             let limit = chrono::Utc::now().timestamp_millis() + MAX_CLOCK_SKEW_MS;
             let vv: BTreeMap<String, String> = vv
                 .iter()
-                .filter(|(_, h)| {
-                    parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER)
+                .filter(|(key, h)| match key.as_str() {
+                    "@connections-v1" => matches!(h.as_str(), "1" | "~1"),
+                    "@connections-enabled" => matches!(h.as_str(), "0" | "1" | "~0" | "~1"),
+                    _ => parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER),
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
@@ -1450,33 +1606,70 @@ fn vv_bump(conn: &Connection, origin: &str, hlc: &str) -> Result<()> {
     Ok(())
 }
 
+const OPS_FOR_SQL: &str = "SELECT kind,key,hlc,origin,deleted,payload FROM sync_records INDEXED BY sync_records_hlc
+    WHERE kind!='sealed_secret' AND hlc>?1
+    UNION ALL
+    SELECT kind,key,hlc,origin,deleted,payload FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
+    WHERE kind='sealed_secret' AND hlc>?2 AND ?3
+    ORDER BY hlc";
+
 fn ops_for_in(
     conn: &Connection,
     peer_vv: &BTreeMap<String, String>,
     categories: &[String],
     limit: Option<usize>,
 ) -> Result<(Vec<SyncOp>, bool)> {
-    // A record can be older than the peer's oldest vv entry only for an origin
-    // it has never heard of; if it misses any origin we hold, scan everything.
+    // Keep the two streams independent: a withheld connection must not force a
+    // scan of an otherwise caught-up library. Only origins we hold affect floors.
     let ours = vv_in(conn)?;
-    let floor = if ours.keys().all(|o| peer_vv.contains_key(o)) {
-        peer_vv.values().min().cloned().unwrap_or_default()
+    let separate_connections = peer_vv
+        .get("@connections-v1")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
+    let has_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
+    let library_floor = ours
+        .keys()
+        .map(|o| peer_vv.get(o))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|clocks| clocks.into_iter().min().cloned())
+        .unwrap_or_default();
+    let connection_floor = if separate_connections && has_connections {
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT origin FROM sync_records WHERE kind=?1")
+            .map_err(err)?;
+        let origins = stmt
+            .query_map([KIND_SEALED], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        origins
+            .iter()
+            .map(|o| peer_vv.get(&format!("@connections:{o}")))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|clocks| clocks.into_iter().min().cloned())
+            .unwrap_or_default()
     } else {
-        String::new()
+        library_floor.clone()
     };
-    let mut stmt = conn
-        .prepare("SELECT kind,key,hlc,origin,deleted,payload FROM sync_records WHERE hlc>?1 ORDER BY hlc")
+    // UNION ALL preserves original HLC order. Existing indexes bound the library
+    // by its clock and restrict the small connection stream by kind; no startup
+    // index build is needed. Never scan the library at the connection floor.
+    let mut stmt = conn.prepare(OPS_FOR_SQL).map_err(err)?;
+    let mut rows = stmt
+        .query(params![library_floor, connection_floor, has_connections])
         .map_err(err)?;
-    // Pages walk earlier rows again. Read only the small routing columns first so peer-known
-    // records and records outside this link's categories do not allocate their keys or payloads.
-    let mut rows = stmt.query([floor]).map_err(err)?;
     let mut ops = Vec::new();
     let mut bytes = 0usize;
     while let Some(row) = rows.next().map_err(err)? {
         let kind: String = row.get(0).map_err(err)?;
         let hlc: String = row.get(2).map_err(err)?;
         let origin: String = row.get(3).map_err(err)?;
-        if peer_vv.get(&origin).is_some_and(|seen| *seen >= hlc) || !kind_allowed(&kind, categories)
+        let cursor_key = if kind == KIND_SEALED && separate_connections {
+            format!("@connections:{origin}")
+        } else {
+            origin.clone()
+        };
+        if peer_vv.get(&cursor_key).is_some_and(|seen| *seen >= hlc)
+            || !kind_allowed(&kind, categories)
         {
             continue;
         }
@@ -1592,13 +1785,17 @@ fn write_record(
     )
     .map_err(err)?;
     vv_bump(conn, origin, hlc)?;
+    if kind == KIND_SEALED {
+        conn.execute("INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2) ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2",
+            params![origin, hlc]).map_err(err)?;
+    }
     Ok(())
 }
 
 // ------------------------------------------------------------ adapters: read
 
 impl Store {
-    fn sync_snapshot(&self) -> Result<Snapshot> {
+    fn sync_snapshot(&self, skip_saved_tracks: bool) -> Result<Snapshot> {
         let mut snap = Snapshot::default();
         // settings
         let settings = serde_json::to_value(self.settings()?).map_err(err)?;
@@ -1700,8 +1897,10 @@ impl Store {
             }
         }
         // saved single tracks (provider tracks only; files stay on their device)
-        snap.kinds.insert(KIND_SAVED_TRACK);
-        {
+        // Other kinds remain live: preferences, externally owned history and
+        // time-based playback-source expiry must never inherit this shortcut.
+        if !skip_saved_tracks {
+            snap.kinds.insert(KIND_SAVED_TRACK);
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
                 .prepare(
@@ -3615,6 +3814,145 @@ mod tests {
         );
     }
 
+    fn warm_saved_track_collection(store: &Store) {
+        for _ in 0..4 {
+            store.sync_collect().unwrap();
+        }
+        let stamp = store.sync_saved_track_stamp().unwrap();
+        assert_eq!(*store.sync_saved_tracks_clean.lock().unwrap(), Some(stamp));
+    }
+
+    #[test]
+    fn sync_collect_idle_saved_tracks_skips_projection_but_collects_preferences() {
+        let (_dir, store) = open();
+        store.save_library_tracks(&[track("idle")]).unwrap();
+        warm_saved_track_collection(&store);
+        let before = store.sync_saved_track_stamp().unwrap();
+        store
+            .sync_peer_activate("idle-peer", "Peer", &all(), "initiator")
+            .unwrap();
+        store
+            .sync_peer_progress("idle-peer", None, 0, None)
+            .unwrap();
+        store
+            .set_json_preference(
+                "radioStations.v1",
+                &json!([{"id":"idle-radio","name":"Radio"}]),
+            )
+            .unwrap();
+        assert_eq!(before, store.sync_saved_track_stamp().unwrap());
+        let snapshot = store.sync_snapshot(true).unwrap();
+        assert!(!snapshot.kinds.contains(KIND_SAVED_TRACK));
+        assert!(!snapshot
+            .records
+            .keys()
+            .any(|(kind, _)| kind == KIND_SAVED_TRACK));
+        assert!(store.sync_collect().unwrap() > 0);
+        assert!(store
+            .sync_record(KIND_RADIO, "idle-radio")
+            .unwrap()
+            .is_some());
+        assert_eq!(*store.sync_saved_tracks_clean.lock().unwrap(), Some(before));
+        let history = Arc::new(Words(std::sync::Mutex::new(BTreeMap::new())));
+        store.register_sync_domain(history.clone()).unwrap();
+        history
+            .0
+            .lock()
+            .unwrap()
+            .insert("idle-play".into(), json!({"title":"Played elsewhere"}));
+        assert!(store.sync_collect().unwrap() > 0);
+        assert!(store
+            .sync_record(KIND_HISTORY, "idle-play")
+            .unwrap()
+            .is_some());
+        assert_eq!(before, store.sync_saved_track_stamp().unwrap());
+    }
+
+    #[test]
+    fn sync_collect_idle_saved_tracks_observes_same_connection_and_external_edits() {
+        let (dir, store) = open();
+        let song = track("idle-edit");
+        store
+            .save_library_tracks(std::slice::from_ref(&song))
+            .unwrap();
+        warm_saved_track_collection(&store);
+        let before = store.sync_saved_track_stamp().unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE recordings SET manual_metadata=?1 WHERE id=?2",
+                params![json!({"title":"Local edit"}).to_string(), song.id],
+            )
+            .unwrap();
+        assert_ne!(before, store.sync_saved_track_stamp().unwrap());
+        // Saved-track identity deliberately excludes metadata: invalidation must
+        // recheck it without inventing an operation for a display-only edit.
+        assert_eq!(store.sync_collect().unwrap(), 0);
+        let deleted = || {
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![KIND_SAVED_TRACK, song.id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+        };
+        // Removal and re-addition really change membership. Check both directions
+        // after warming the skip path, not merely a revision counter increment.
+        for in_library in [0, 1] {
+            warm_saved_track_collection(&store);
+            let before = store.sync_saved_track_stamp().unwrap();
+            store
+                .lock_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE catalog_listings SET in_library=?1 WHERE id=?2",
+                    params![in_library, song.id],
+                )
+                .unwrap();
+            assert_ne!(before, store.sync_saved_track_stamp().unwrap());
+            assert!(store.sync_collect().unwrap() > 0);
+            assert_eq!(deleted(), in_library == 0);
+        }
+        let external = Connection::open(dir.path().join("l.sqlite")).unwrap();
+        for in_library in [0, 1] {
+            warm_saved_track_collection(&store);
+            let before = store.sync_saved_track_stamp().unwrap();
+            external
+                .execute(
+                    "UPDATE catalog_listings SET in_library=?1 WHERE id=?2",
+                    params![in_library, song.id],
+                )
+                .unwrap();
+            assert_ne!(before, store.sync_saved_track_stamp().unwrap());
+            assert!(store.sync_collect().unwrap() > 0);
+            assert_eq!(deleted(), in_library == 0);
+        }
+    }
+
+    #[test]
+    fn sync_collect_idle_saved_tracks_invalidates_restore_and_record_removal() {
+        let (_dir, store) = open();
+        store.save_library_tracks(&[track("idle-restore")]).unwrap();
+        warm_saved_track_collection(&store);
+        let permit = store.try_restore_permit().unwrap();
+        store.with_restore_connection(&permit, |_| Ok(())).unwrap();
+        assert!(store.sync_saved_tracks_clean.lock().unwrap().is_none());
+        drop(permit);
+        warm_saved_track_collection(&store);
+        let before = store.sync_saved_track_stamp().unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM sync_records WHERE kind=?1", [KIND_SAVED_TRACK])
+            .unwrap();
+        assert_ne!(before, store.sync_saved_track_stamp().unwrap());
+        assert!(store.sync_collect().unwrap() > 0);
+    }
+
     #[test]
     fn sync_collect_reads_track_metadata_without_touching_assets_or_rewriting_occurrence_ids() {
         let (_dir, store) = open();
@@ -4104,6 +4442,243 @@ mod tests {
     fn via_hub(x: &Store, hub: &Store) {
         push(x, hub);
         push(hub, x);
+    }
+
+    #[test]
+    fn independent_connection_query_uses_separate_existing_indexes() {
+        let (_dir, store) = open();
+        let conn = store.lock_connection().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {OPS_FOR_SQL}"))
+            .unwrap();
+        let plan = stmt
+            .query_map(params!["", "", true], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("SEARCH sync_records USING INDEX sync_records_hlc (hlc>?)"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("SEARCH sync_records USING INDEX sqlite_autoindex_sync_records_1 (kind=?)"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN sync_records"), "{plan}");
+    }
+
+    #[test]
+    fn independent_connection_floor_ignores_unrelated_peer_origins() {
+        let (_dir, store) = open();
+        let origin = store.sync_device_id().unwrap();
+        store
+            .sync_put_local(
+                KIND_SEALED,
+                "slskd/recipient",
+                &json!({"from": origin, "sealed": "fixture"}),
+            )
+            .unwrap();
+        let connection = store
+            .sync_ops_for(&BTreeMap::new(), &all(), 100)
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|op| op.kind == KIND_SEALED)
+            .unwrap();
+        store
+            .set_note("artist", "name:later", "Later", "library", None)
+            .unwrap();
+        store.sync_collect().unwrap();
+        let mut vv = store.sync_vv().unwrap();
+        vv.insert("@connections-v1".into(), "~1".into());
+        vv.insert("@connections-enabled".into(), "~1".into());
+        vv.insert(
+            "unknown-peer-origin".into(),
+            "0000000000000-000000-unknown".into(),
+        );
+        vv.remove(&format!("@connections:{origin}"));
+        let (ops, more) = store.sync_ops_for(&vv, &all(), 1).unwrap();
+        assert_eq!(ops, vec![connection]);
+        assert!(!more);
+        store
+            .sync_peer_activate("modern", "Modern", &all(), "initiator")
+            .unwrap();
+        store
+            .sync_peer_progress("modern", Some(&vv), 0, None)
+            .unwrap();
+        assert_eq!(store.sync_peer("modern").unwrap().unwrap().vv, vv);
+    }
+
+    #[test]
+    fn library_progress_cannot_acknowledge_a_withheld_sign_out() {
+        let (_dir, store) = open();
+        let origin = store.sync_device_id().unwrap();
+        store
+            .sync_peer_activate("phone", "Phone", &all(), "initiator")
+            .unwrap();
+        store
+            .sync_put_local(
+                KIND_SEALED,
+                "slskd/recipient",
+                &json!({"from": origin,"sealed":"fixture"}),
+            )
+            .unwrap();
+        store
+            .sync_delete_local(KIND_SEALED, "slskd/recipient")
+            .unwrap();
+        let mut vv = store.sync_vv().unwrap();
+        let clock = vv.remove(&format!("@connections:{origin}")).unwrap();
+        vv.insert("@connections-enabled".into(), "0".into());
+        store
+            .sync_peer_progress("phone", Some(&vv), 0, None)
+            .unwrap();
+        assert_eq!(store.sync_peer("phone").unwrap().unwrap().vv, vv);
+        assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 0);
+        vv.insert(format!("@connections:{origin}"), clock);
+        vv.insert("@connections-enabled".into(), "1".into());
+        store
+            .sync_peer_progress("phone", Some(&vv), 0, None)
+            .unwrap();
+        assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 1);
+    }
+
+    #[test]
+    fn withheld_connections_survive_shared_cursor_progress_and_reenable() {
+        let (_da, a) = open();
+        let (db, b) = open();
+        let (_dc, c) = open();
+        a.sync_put_local(
+            KIND_SEALED,
+            "slskd/recipient",
+            &json!({"from": a.sync_device_id().unwrap(), "sealed": "fixture"}),
+        )
+        .unwrap();
+        let (envelopes, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100_000).unwrap();
+        b.sync_apply_peer_with("a", false, &envelopes, &all(), false)
+            .unwrap();
+        assert!(b
+            .sync_record(KIND_SEALED, "slskd/recipient")
+            .unwrap()
+            .is_none());
+        assert!(b
+            .sync_ops_for(&BTreeMap::new(), &all(), 100_000)
+            .unwrap()
+            .0
+            .iter()
+            .all(|op| op.kind != KIND_SEALED));
+        // Advancing the shared cursor acknowledges the ciphertext only after durable quarantine.
+        assert_eq!(
+            b.sync_vv().unwrap().get(&a.sync_device_id().unwrap()),
+            a.sync_vv().unwrap().get(&a.sync_device_id().unwrap())
+        );
+        assert!(!b
+            .sync_vv()
+            .unwrap()
+            .contains_key(&format!("@connections:{}", a.sync_device_id().unwrap())));
+        a.set_note("artist", "name:later", "Later", "library", None)
+            .unwrap();
+        a.sync_collect().unwrap();
+        let (later, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        b.sync_apply_peer_with("a", false, &later, &all(), false)
+            .unwrap();
+        assert!(b.get_note("artist", "name:later").unwrap().is_some());
+        drop(b);
+        let b = Store::open(
+            &db.path().join("l.sqlite"),
+            Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        b.sync_apply_peer_with("a", true, &[], &all(), false)
+            .unwrap();
+        assert!(b
+            .sync_record(KIND_SEALED, "slskd/recipient")
+            .unwrap()
+            .is_some());
+        // A receiver whose library cursor has advanced still requests the original envelope.
+        let mut cursor = a.sync_vv().unwrap();
+        cursor.remove(&format!("@connections:{}", a.sync_device_id().unwrap()));
+        let legacy_cursor = cursor
+            .iter()
+            .filter(|(key, _)| !key.starts_with('@'))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        assert!(
+            a.sync_ops_for(&legacy_cursor, &all(), 100_000)
+                .unwrap()
+                .0
+                .iter()
+                .all(|op| op.kind != KIND_SEALED),
+            "legacy shared vectors cannot recover the withheld category"
+        );
+        let (replayed, _) = a.sync_ops_for(&cursor, &all(), 100_000).unwrap();
+        let replay = replayed.iter().find(|op| op.kind == KIND_SEALED).unwrap();
+        assert_eq!(
+            replay,
+            envelopes.iter().find(|op| op.kind == KIND_SEALED).unwrap()
+        );
+        c.sync_apply_with(&replayed, &all(), false).unwrap();
+        assert!(c
+            .sync_record(KIND_SEALED, "slskd/recipient")
+            .unwrap()
+            .is_some());
+        assert!(a
+            .sync_ops_for(&c.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap()
+            .0
+            .iter()
+            .all(|op| op.kind != KIND_SEALED));
+    }
+
+    #[test]
+    fn independent_connection_cursor_pages_original_records_and_tombstones() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let from = a.sync_device_id().unwrap();
+        for provider in ["slskd", "lastfm", "discogs"] {
+            a.sync_put_local(
+                KIND_SEALED,
+                &format!("{provider}/recipient"),
+                &json!({"from": from, "provider": provider, "sealed": "fixture"}),
+            )
+            .unwrap();
+        }
+        a.sync_delete_local(KIND_SEALED, "lastfm/recipient")
+            .unwrap();
+        a.set_note("artist", "name:after", "After", "after all envelopes", None)
+            .unwrap();
+        a.sync_collect().unwrap();
+        let library = vec![CATEGORY_LIBRARY.to_owned()];
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &library, 100_000)
+            .unwrap();
+        b.sync_apply_with(&ops, &library, false).unwrap();
+        let mut count = 0;
+        loop {
+            let (ops, more) = a.sync_ops_for(&b.sync_vv().unwrap(), &all(), 1).unwrap();
+            count += ops.iter().filter(|op| op.kind == KIND_SEALED).count();
+            b.sync_apply_with(&ops, &all(), false).unwrap();
+            if !more {
+                break;
+            }
+            assert!(count <= 3, "connection replay made no forward progress");
+        }
+        assert_eq!(count, 3);
+        assert!(b
+            .sync_record(KIND_SEALED, "slskd/recipient")
+            .unwrap()
+            .is_some());
+        assert!(b
+            .sync_record(KIND_SEALED, "lastfm/recipient")
+            .unwrap()
+            .is_none());
+        assert!(a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 1)
+            .unwrap()
+            .0
+            .is_empty());
     }
 
     #[test]

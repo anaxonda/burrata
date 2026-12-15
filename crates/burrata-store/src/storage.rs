@@ -273,6 +273,8 @@ pub struct Store {
     /// Extra device-sync record kinds owned by crates above the store (play history).
     sync_domains: Mutex<Vec<Arc<dyn device_sync::SyncDomain>>>,
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
+    /// Last fully compared saved-track revision, external data version and schema version.
+    sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,
@@ -1892,6 +1894,7 @@ impl Store {
             next_reader: AtomicU64::new(0),
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
+            sync_saved_tracks_clean: Mutex::new(None),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
             connection_wait_metrics: ConnectionWaitMetrics::default(),
@@ -1956,6 +1959,8 @@ impl Store {
             return Err("Restore permit belongs to another library profile".into());
         }
         let connection = self.lock_connection()?;
+        // A SQLite restore can replace pages without firing row triggers.
+        *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
         operation(&connection)
     }
     pub fn freeze_for_restore(
@@ -2116,6 +2121,8 @@ impl Store {
         operation: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         let connection = self.lock_connection()?;
+        // A SQLite restore can replace pages without firing row triggers.
+        *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
         operation(&connection)
     }
     /// Opt-in diagnostic for Store connection locks. Read-pool operations

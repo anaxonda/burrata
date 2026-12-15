@@ -131,6 +131,18 @@ impl burrata_service::device_sync::TokenMinter for OwnerMinter {
         Ok((info.id, token))
     }
 
+    fn sync_connections_allowed(&self, token_id: &str) -> bool {
+        self.0
+            .list()
+            .ok()
+            .and_then(|tokens| tokens.into_iter().find(|t| t.id == token_id))
+            .is_some_and(|t| {
+                t.permissions.sync_connections
+                    && t.expires_at
+                        .map_or(true, |expires| expires > chrono::Utc::now())
+            })
+    }
+
     fn token_age_seconds(&self, token_id: &str) -> Option<i64> {
         self.0
             .list()

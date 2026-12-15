@@ -129,6 +129,10 @@ pub trait TokenMinter: Send + Sync {
     fn revoke(&self, token_id: &str) -> Result<(), String>;
     /// `(token id, token)`; the token is returned once and never stored here.
     fn mint_owner(&self, name: &str) -> Result<(String, String), String>;
+    /// Current per-peer permission, read from the authoritative token store.
+    fn sync_connections_allowed(&self, _token_id: &str) -> bool {
+        false
+    }
     /// Seconds since this device token was issued (`None` when unknown). A token issued a moment
     /// ago by redeeming a pairing code shows an owner added this device on purpose.
     fn token_age_seconds(&self, _token_id: &str) -> Option<i64> {
@@ -501,6 +505,36 @@ fn clean_categories(value: &Value) -> Result<Vec<String>, CommandError> {
 
 fn intersect(a: &[String], b: &[String]) -> Vec<String> {
     a.iter().filter(|c| b.contains(c)).cloned().collect()
+}
+
+/// Old peers take the minimum of every vector value, including unknown keys.
+/// Advertise support with a high-sorting value, and send independent clocks only
+/// once the other endpoint advertises support. Never alter operation HLCs.
+fn connection_wire_vv(
+    mut vv: BTreeMap<String, String>,
+    peer_vv: &BTreeMap<String, String>,
+    allowed: bool,
+) -> BTreeMap<String, String> {
+    let modern = peer_vv
+        .get("@connections-v1")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
+    if !modern {
+        vv.retain(|key, _| !key.starts_with("@connections:"));
+    }
+    // Preserve interoperability with peers using the initial cursor encoding.
+    let draft = peer_vv.get("@connections-v1").is_some_and(|v| v == "1");
+    vv.insert(
+        "@connections-v1".into(),
+        if draft { "1" } else { "~1" }.into(),
+    );
+    let enabled = match (draft, allowed) {
+        (true, true) => "1",
+        (true, false) => "0",
+        (false, true) => "~1",
+        (false, false) => "~0",
+    };
+    vv.insert("@connections-enabled".into(), enabled.into());
+    vv
 }
 
 impl DeviceSyncService {
@@ -1817,8 +1851,10 @@ impl DeviceSyncService {
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
         let categories = link.categories.clone();
+        let connections_allowed = self.peer_connections_allowed(&id)?;
+        let peer = id.clone();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
-            s.sync_apply_with(&ops, &categories, first)
+            s.sync_apply_peer_with(&peer, connections_allowed, &ops, &categories, first)
         })
         .await?;
         gate = next;
@@ -1847,13 +1883,15 @@ impl DeviceSyncService {
             // publish_device writes its record directly. A second snapshot
             // here needlessly rescans every playlist while other peers wait.
         }
-        let categories = link.categories.clone();
+        let categories = self.peer_categories(&link, &peer_vv)?;
+        let wire_peer_vv = peer_vv.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             let (out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
         .await?;
         let (out, more, vv) = served.map_err(fail)?;
+        let vv = connection_wire_vv(vv, &wire_peer_vv, connections_allowed);
         self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
             eprintln!(
@@ -2508,17 +2546,29 @@ impl DeviceSyncService {
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
-                let (pv, categories) = (peer_vv.clone(), link.categories.clone());
+                let (pv, categories) = (peer_vv.clone(), self.peer_categories(link, &peer_vv)?);
+                let peer = link.peer_id.clone();
+                let original_categories = link.categories.clone();
+                let connections_allowed = self.peer_connections_allowed(&peer)?;
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
-                    if first {
-                        s.sync_collect()?;
-                    }
+                    s.sync_apply_peer_with(
+                        &peer,
+                        connections_allowed,
+                        &[],
+                        &original_categories,
+                        first,
+                    )?;
                     let (ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
                     Ok::<_, String>((ops, more, s.sync_vv()?))
                 })
                 .await?;
                 result.map_err(fail)?
             };
+            let our_vv = connection_wire_vv(
+                our_vv,
+                &peer_vv,
+                self.peer_connections_allowed(&link.peer_id)?,
+            );
             let ops_sent = ops.len();
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
             if round > 0 && !older_peer {
@@ -2562,8 +2612,15 @@ impl DeviceSyncService {
                 peer_vv.clone(),
                 link.categories.clone(),
             );
+            let connections_allowed = self.peer_connections_allowed(&peer_id)?;
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
-                let outcome = s.sync_apply_with(&incoming, &categories, false)?;
+                let outcome = s.sync_apply_peer_with(
+                    &peer_id,
+                    connections_allowed,
+                    &incoming,
+                    &categories,
+                    false,
+                )?;
                 s.sync_peer_progress(&peer_id, Some(&vv), outcome.conflicts as i64, None)?;
                 Ok::<_, String>(outcome.skewed > 0)
             })
@@ -2663,6 +2720,53 @@ impl DeviceSyncService {
         Ok(())
     }
 
+    /// Outbound-only links have no local token: the accepting host enforces its own
+    /// switch. For locally bound peers, a missing/revoked token fails closed.
+    fn peer_connections_allowed(&self, peer: &str) -> Result<bool, CommandError> {
+        let Some(token) = self
+            .store
+            .sync_meta(&format!("link:{peer}"))
+            .map_err(fail)?
+        else {
+            return Ok(true);
+        };
+        Ok(self
+            .minter
+            .get()
+            .is_some_and(|m| m.sync_connections_allowed(&token)))
+    }
+
+    fn peer_categories(
+        &self,
+        link: &SyncPeer,
+        peer_vv: &BTreeMap<String, String>,
+    ) -> Result<Vec<String>, CommandError> {
+        let mut categories = link.categories.clone();
+        let local_allowed = self.peer_connections_allowed(&link.peer_id)?;
+        let replay_key = format!("connections-needs-v1:{}", link.peer_id);
+        if !local_allowed {
+            self.store.sync_set_meta(&replay_key, "1").map_err(fail)?;
+        }
+        let supports_cursor = peer_vv
+            .get("@connections-v1")
+            .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
+        if local_allowed && supports_cursor {
+            self.store.sync_delete_meta(&replay_key).map_err(fail)?;
+        }
+        // Legacy peers keep working until a connection category has been withheld.
+        // Thereafter library sync continues, but connections require a peer upgrade:
+        // its shared cursor cannot prove receipt of those original-clock envelopes.
+        let awaiting_upgrade =
+            !supports_cursor && self.store.sync_meta(&replay_key).map_err(fail)?.is_some();
+        let remote_allowed = peer_vv
+            .get("@connections-enabled")
+            .map_or(true, |v| matches!(v.as_str(), "1" | "~1"));
+        if !local_allowed || !remote_allowed || awaiting_upgrade {
+            categories.retain(|c| c != CATEGORY_CONNECTIONS);
+        }
+        Ok(categories)
+    }
+
     fn connection_links_exist(&self) -> bool {
         self.store
             .sync_peers()
@@ -2691,6 +2795,7 @@ impl DeviceSyncService {
         for (device, member) in self.trusted_devices()? {
             if device == me
                 || !member.receives
+                || !self.peer_connections_allowed(&device)?
                 || self.store.sync_device_removed(&device).map_err(fail)?
             {
                 continue;
@@ -2770,6 +2875,9 @@ impl DeviceSyncService {
                 continue;
             }
             let from = payload["from"].as_str().unwrap_or_default();
+            if !self.peer_connections_allowed(from)? {
+                continue; // Retry without an applied marker if permission is restored.
+            }
             // Only a secret signed by a trusted member is opened at all.
             let signed = trusted.get(from).is_some_and(|sender| {
                 seal::verify(
@@ -2914,6 +3022,18 @@ impl DeviceSyncService {
                 .ok()
                 .flatten()
                 .map(|_| CLOCK_MESSAGE);
+            let connections_warning = (self.peer_connections_allowed(&p.peer_id)?
+                && p.vv
+                    .get("@connections-v1")
+                    .map_or(true, |v| !matches!(v.as_str(), "1" | "~1"))
+                && self
+                    .store
+                    .sync_meta(&format!("connections-needs-v1:{}", p.peer_id))
+                    .map_err(fail)?
+                    .is_some())
+            .then_some(
+                "Update this device to resume sharing connections. Library sync can continue.",
+            );
             let blocked =
                 blocked_reason(&p.role, &p.state, p.last_error.as_deref(), not_listening());
             let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
@@ -2953,9 +3073,10 @@ impl DeviceSyncService {
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
-                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
+                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())).or_else(|| connections_warning.map(str::to_owned)),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
+                "connectionsWarning": connections_warning,
                 "syncing": self.progress_of(&p.peer_id),
                 // Why a stopped link stopped, and what can be done about it.
                 "stoppedBy": (p.state == "stopped").then(|| self.stopped_by(&p.peer_id)),
@@ -3227,6 +3348,32 @@ mod tailnet_tests {
 #[cfg(test)]
 mod exchange_tests {
     use super::*;
+
+    #[test]
+    fn connection_advertisement_does_not_lower_legacy_floor() {
+        let library_clock = "1700000000000-000005-device".to_owned();
+        let connection_clock = "1600000000000-000001-device".to_owned();
+        let vv = BTreeMap::from([
+            ("device".into(), library_clock.clone()),
+            ("@connections-v1".into(), "1".into()),
+            ("@connections:device".into(), connection_clock.clone()),
+        ]);
+        for allowed in [false, true] {
+            let wire = connection_wire_vv(vv.clone(), &BTreeMap::new(), allowed);
+            assert_eq!(wire.values().min(), Some(&library_clock));
+            assert!(!wire.contains_key("@connections:device"));
+            assert_eq!(
+                wire["@connections-enabled"],
+                if allowed { "~1" } else { "~0" }
+            );
+            for capability in ["1", "~1"] {
+                let peer = BTreeMap::from([("@connections-v1".into(), capability.into())]);
+                let modern = connection_wire_vv(vv.clone(), &peer, allowed);
+                assert_eq!(modern["device"], library_clock);
+                assert_eq!(modern["@connections:device"], connection_clock);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn expired_waiters_leave_the_next_exchange_unblocked() {
