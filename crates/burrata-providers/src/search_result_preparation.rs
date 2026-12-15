@@ -68,15 +68,16 @@ pub fn remember_prepared_source(
 
 /// The source prepared for exactly this request (same recording identity
 /// and matching level), consumed once. A later replay uses the ordinary
-/// verified locator and stream caches.
+/// verified locator and stream caches. The caller's settings and override
+/// lookup only runs for an eligible request.
 pub fn take_prepared_source(
     track: &Track,
-    settings: &crate::models::Settings,
+    settings: impl FnOnce() -> Option<crate::models::Settings>,
 ) -> Option<(crate::playback_sources::ResolvedSource, Duration)> {
     if !eligible(track) || track.asset_id.is_some() {
         return None;
     }
-    let key = cache_key(track, settings)?;
+    let key = cache_key(track, &settings()?)?;
     let mut rows = prepared_sources().lock().ok()?;
     rows.retain(|row| row.prepared_at.elapsed() < PREPARED_SOURCE_TTL);
     let index = rows
@@ -309,6 +310,26 @@ mod tests {
     }
 
     #[test]
+    fn ineligible_tracks_skip_prepared_source_store_reads() {
+        let station = Track {
+            id: "radio:fixture".into(),
+            provider: "radio".into(),
+            provider_id: "fixture".into(),
+            ..recording(902)
+        };
+        let local_recording = Track {
+            asset_id: Some("fixture-asset".into()),
+            ..recording(903)
+        };
+        for track in [station, local_recording] {
+            assert!(take_prepared_source(&track, || {
+                panic!("an ineligible request must not read settings or overrides")
+            })
+            .is_none());
+        }
+    }
+
+    #[test]
     fn a_successful_preparation_is_redone_when_its_stream_is_no_longer_held() {
         let directory = tempfile::tempdir().unwrap();
         let store = crate::test_support::open_store(&directory.path().join("library.db")).unwrap();
@@ -334,7 +355,7 @@ mod tests {
         };
         remember_prepared_source(&track, &settings, source);
         assert!(has_prepared_source(&track, &settings));
-        assert!(take_prepared_source(&track, &settings).is_some());
+        assert!(take_prepared_source(&track, || Some(settings.clone())).is_some());
         assert!(!has_prepared_source(&track, &settings));
     }
 

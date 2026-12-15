@@ -2173,7 +2173,6 @@ fn prepared_search_result_source(
         || !failed.is_empty()
         || preload
         || bypass_local
-        || track.local_path.is_some()
         || trace
             .native_operation_id
             .as_deref()
@@ -2181,16 +2180,17 @@ fn prepared_search_result_source(
     {
         return None;
     }
-    if store
-        .user_chosen_playback_source(&track.id)
-        .ok()
-        .flatten()
-        .is_some()
-    {
-        return None;
-    }
-    let settings = store_settings_blocking(store).ok()?;
-    let (source, age) = crate::search_result_preparation::take_prepared_source(track, &settings)?;
+    let (source, age) = crate::search_result_preparation::take_prepared_source(track, || {
+        if store
+            .user_chosen_playback_source(&track.id)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return None;
+        }
+        store_settings_blocking(store).ok()
+    })?;
     trace.event(
         "search_result_prepared_source",
         source

@@ -3763,7 +3763,8 @@ impl Store {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(err)?;
             let (raws, positions): (Vec<String>, Vec<i64>) = values.into_iter().unzip();
-            let tracks = self.hydrate_reading(&conn, raws)?;
+            drop(stmt);
+            let tracks = self.hydrate_reading(conn, raws)?;
             return Ok(tracks
                 .into_iter()
                 .zip(positions)
@@ -3789,24 +3790,29 @@ impl Store {
                 .collect::<std::result::Result<_, _>>()
                 .map_err(err)?
         };
-        self.hydrate_reading(&conn, values)
+        drop(stmt);
+        self.hydrate_reading(conn, values)
     }
 
     /// Hydrate decoded listings on the reader; the few whose file matching needs the writer's TEMP tables
     /// are finished on the writer afterwards, so the common case never takes it.
-    fn hydrate_reading(&self, reader: &Connection, raws: Vec<String>) -> Result<Vec<Track>> {
+    fn hydrate_reading(
+        &self,
+        reader: MeasuredConnectionGuard<'_>,
+        raws: Vec<String>,
+    ) -> Result<Vec<Track>> {
         if self.read_connections.is_empty() {
             // No reader pool (in-memory database): `reader` is the writer itself.
             return raws
                 .into_iter()
-                .map(|raw| hydrate(self.hooks.as_ref(), reader, decode(raw)?))
+                .map(|raw| hydrate(self.hooks.as_ref(), &reader, decode(raw)?))
                 .collect();
         }
         let mut out: Vec<Option<Track>> = Vec::with_capacity(raws.len());
         let mut later: Vec<(usize, Track)> = Vec::new();
         for (index, raw) in raws.into_iter().enumerate() {
             let track: Track = decode(raw)?;
-            match hydrate_read_only(self.hooks.as_ref(), reader, track.clone())? {
+            match hydrate_read_only(self.hooks.as_ref(), &reader, track.clone())? {
                 Some(done) => out.push(Some(done)),
                 None => {
                     out.push(None);
@@ -3814,6 +3820,9 @@ impl Store {
                 }
             }
         }
+        // A fallback may wait for the writer. Keep the WAL reader available
+        // to other callers for the entire writer phase.
+        drop(reader);
         // Tracks the reader cannot finish need the writer's file matching. Take the writer a few tracks at a
         // time, never for the whole page: a big listing holding it for seconds starves every other writer
         // (a device sync batch waited minutes behind repeated library listings).
@@ -3822,8 +3831,14 @@ impl Store {
         while later.peek().is_some() {
             {
                 let writer = self.lock_connection()?;
+                let mut asset_match_keys_ready = false;
                 for (index, track) in later.by_ref().take(WRITER_CHUNK) {
-                    out[index] = Some(hydrate(self.hooks.as_ref(), &writer, track)?);
+                    out[index] = Some(hydrate_with_match_keys(
+                        self.hooks.as_ref(),
+                        &writer,
+                        track,
+                        &mut asset_match_keys_ready,
+                    )?);
                 }
             }
             // std mutexes are not fair: let a waiting writer take its turn.
@@ -23170,6 +23185,63 @@ mod tests {
             store.get_library_track(&request.id).unwrap().unwrap().id,
             request.id
         );
+    }
+
+    #[test]
+    fn deferred_list_hydration_releases_the_reader_before_waiting_for_writer() {
+        let (_dir, store) = db();
+        assert_eq!(store.read_connections.len(), 2);
+        let request = Track {
+            id: "spotify:0123456789012345678901".into(),
+            provider: "spotify".into(),
+            provider_id: "0123456789012345678901".into(),
+            title: "Example recording".into(),
+            artist: "Example artist".into(),
+            duration_seconds: Some(180.),
+            ..Track::default()
+        };
+        store.save_track(&request).unwrap();
+        let raw = serde_json::to_string(&request).unwrap();
+        let writer = store.lock_connection().unwrap();
+        assert!(
+            hydrate_read_only(store.hooks.as_ref(), &writer, request.clone())
+                .unwrap()
+                .is_none()
+        );
+
+        let (reused, hydrated) = std::thread::scope(|scope| {
+            let occupied = store.read_connections[1].lock().unwrap();
+            let (started, observed) = std::sync::mpsc::channel();
+            let store = &store;
+            let worker = scope.spawn(move || {
+                let reader = store.lock_read_connection().unwrap();
+                started.send(()).unwrap();
+                store.hydrate_reading(reader, vec![raw])
+            });
+            let reused = if observed
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok()
+            {
+                let deadline = Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    if store.read_connections[0].try_lock().is_ok() {
+                        break true;
+                    }
+                    if Instant::now() >= deadline {
+                        break false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            } else {
+                false
+            };
+            drop(occupied);
+            drop(writer);
+            (reused, worker.join().unwrap().unwrap())
+        });
+        assert!(reused, "deferred hydration pinned the available WAL reader");
+        assert_eq!(hydrated.len(), 1);
+        assert_eq!(hydrated[0].id, request.id);
     }
 
     #[test]
