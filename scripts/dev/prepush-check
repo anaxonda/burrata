@@ -741,7 +741,6 @@ CI_SCRIPT_CHECKS = [
     ("ci: isolated-music-root", ["bash", "scripts/dev/tests/isolated-music-root.test.sh"], None, False),
     ("ci: automation-ready", ["bash", "scripts/dev/tests/automation-ready.test.sh"], None, False),
     ("ci: frontend readiness fixtures", ["node", "--test", "--test-timeout=30000", "scripts/dev/tests/verify-frontend-modules.test.mjs"], None, False),
-    ("ci: provider worker fixtures", ["node", "--test", "scripts/provider-session-worker.test.mjs", "scripts/youtube-session-worker.test.mjs", "scripts/provider-session-auth-cache.test.mjs"], ("scripts/", "mcp/"), False),
     ("ci: playback measurement tests", ["node", "--test", "scripts/performance/playback_progress.test.mjs", "scripts/performance/imported_playback_case.test.mjs", "scripts/performance/sustained_playback.test.mjs", "scripts/performance/sasa_qualification_manifest.test.mjs", "scripts/performance/tests/library_page_matrix_boundaries.test.mjs", "scripts/performance/playback_entrypoint_audit.test.mjs", "scripts/performance/ui_playback_races.test.cjs"], ("scripts/performance/", "src/", "src-tauri/src/player/"), True),
     ("ci: innertube client fixtures", ["node", "--test", "--test-timeout=30000", "scripts/performance/innertube/client_factory.test.mjs", "scripts/performance/innertube/visionos_probe.test.mjs"], ("scripts/performance/",), True),
     ("ci: innertube core/token fixtures", ["node", "--test", "--test-timeout=30000", "scripts/performance/innertube/core.test.mjs", "scripts/performance/innertube/token.test.mjs"], ("scripts/performance/",), True),

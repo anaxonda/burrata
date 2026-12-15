@@ -126,7 +126,7 @@ class Modes(unittest.TestCase):
             ]}
 
             def output(args, cwd, check=True):
-                if args[:2] == ["cargo", "metadata"]:
+                if args[:3] == ["scripts/dev/heavy", "cargo", "metadata"]:
                     return json.dumps(metadata)
                 if args[-1] == "*Cargo.toml":
                     return "scripts/x/Cargo.toml"
@@ -151,7 +151,7 @@ class Modes(unittest.TestCase):
         self.assertIn(["heavy", "npx", "vitest", "run"], cmds)
         self.assertIn(["heavy", "python3", "scripts/burrata-dev", "check"], cmds)
         for package in ("burrata", "core"):
-            self.assertIn(["heavy", "cargo", "test", "--locked", "-p", package], cmds)
+            self.assertIn(["heavy", "cargo", "test", "--locked", "--no-fail-fast", "-p", package], cmds)
         self.assertIn(["heavy", "cargo", "test", "--manifest-path", "scripts/x/Cargo.toml"], cmds)
         self.assertFalse(any("--lib" in cmd or "related" in cmd for cmd in cmds))
 
