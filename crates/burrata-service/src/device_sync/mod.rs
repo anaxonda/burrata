@@ -96,8 +96,10 @@ const PROGRESS_IDLE: Duration = Duration::from_secs(10);
 pub struct Caller {
     pub device_id: String,
     pub name: String,
-    /// Non-guest token of the manage tier or above.
+    /// Non-guest token with owner or sync authorization.
     pub owner: bool,
+    /// The token only opens a direct Connections link and cannot introduce hubs.
+    pub connections_only: bool,
     /// A person at that device itself: its own browser session or an admin
     /// token minted on it. A remote bearer manage token is not.
     pub local: bool,
@@ -1333,6 +1335,9 @@ impl DeviceSyncService {
             return Err(denied("device sync needs an owner-tier paired device"));
         }
         let op = args["op"].as_str().unwrap_or_default().to_owned();
+        if caller.connections_only && matches!(op.as_str(), "hubs" | "admit" | "receive_hub") {
+            return Err(denied("this token can only sync connections directly"));
+        }
         match op.as_str() {
             "hello" => {
                 let keys = self.keys()?;
@@ -1729,6 +1734,9 @@ impl DeviceSyncService {
             return Err(CommandError::invalid_argument("invalid request"));
         };
         let categories = clean_categories(&a["categories"])?;
+        if caller.connections_only && categories.iter().any(|c| c != CATEGORY_CONNECTIONS) {
+            return Err(denied("this token can only sync connections"));
+        }
         let (pubkey, sigkey) = (
             a["pubkey"]
                 .as_str()
@@ -1848,6 +1856,14 @@ impl DeviceSyncService {
         if !req.accepted {
             return Err(fail("waiting for the other device to accept"));
         }
+        let categories = match &req.narrowed {
+            Some(n) => intersect(&req.categories, n),
+            None => req.categories.clone(),
+        };
+        // The host may have narrowed the token after the request was made.
+        if caller.connections_only && categories.iter().any(|c| c != CATEGORY_CONNECTIONS) {
+            return Err(denied("this token can only sync connections"));
+        }
         req.attempts += 1;
         let vouched = req.admitted && presented == "admitted";
         if vouched {
@@ -1881,10 +1897,6 @@ impl DeviceSyncService {
                 theirs.clone()
             }
             (None, None) => self.store.sync_group_id().map_err(fail)?,
-        };
-        let categories = match &req.narrowed {
-            Some(n) => intersect(&req.categories, n),
-            None => req.categories.clone(),
         };
         self.store
             .sync_peer_activate(&req.peer_id, &req.name, &categories, "responder")

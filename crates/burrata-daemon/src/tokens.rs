@@ -183,6 +183,17 @@ pub(crate) fn guest_name(name: &str) -> bool {
 }
 
 impl Device {
+    pub(crate) fn connections_only_sync(&self) -> bool {
+        self.tier == Tier::Read
+            && self.sync_allowed
+            && self.device_type != DeviceType::Browser
+            && !self.is_guest()
+            && self
+                .permissions
+                .as_ref()
+                .is_some_and(|p| p.sync_connections && !p.sync_library)
+    }
+
     /// A browser guest session: read-only and kept away from server
     /// configuration (see [`crate::remote::guest_allows`]).
     pub fn is_guest(&self) -> bool {

@@ -209,6 +209,10 @@ impl RemotePolicy {
                 format!("guests cannot call {}", spec.name),
             ));
         }
+        // A Connections-only token remains read-tier outside the peer protocol.
+        if spec.name == "device_sync_peer" && device.connections_only_sync() {
+            return Ok(Verdict::Allow);
+        }
         // One device the owner allowed to sync may use the sync tools without
         // the global remoteManage switch; nothing else of the manage scope. A web browser never
         // syncs: it uses the host's library directly and must not receive synced connections.

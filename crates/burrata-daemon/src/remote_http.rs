@@ -236,7 +236,9 @@ pub fn listing_response(
 fn principal_for(device: &Device, tool: &str) -> Principal {
     // A party guest's token is read-only, but the party tools it may call
     // are control-scoped (the policy gate already allowed exactly those).
-    if device.is_party_guest() && crate::party::is_guest_tool(tool) {
+    if (device.is_party_guest() && crate::party::is_guest_tool(tool))
+        || (tool == "device_sync_peer" && device.connections_only_sync())
+    {
         Principal::Full
     } else if device.tier == Tier::Read {
         Principal::ReadOnly
@@ -421,6 +423,7 @@ async fn gated_call(
         // Owner tier: a manage or admin token that is not a guest session.
         owner: (device.tier >= Tier::Manage || device.sync_allowed) && !device.is_guest(),
         local: local && !device.is_guest(),
+        connections_only: device.connections_only_sync(),
     };
     let dispatch = burrata_service::device_sync::CALLER.scope(
         caller,

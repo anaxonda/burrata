@@ -3239,6 +3239,66 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connections_only_token_can_pair_and_exchange_without_unrelated_access() {
+    use burrata_daemon::device_access::DevicePermissions;
+
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let (directory_id, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
+    let device = desktop.daemon.devices.authenticate(&token).unwrap();
+    let restricted = desktop
+        .daemon
+        .devices
+        .set_permissions(
+            &device.id,
+            DevicePermissions {
+                sync_connections: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(restricted.tier, Tier::Read);
+    assert!(restricted.sync_allowed);
+
+    assert!(phone
+        .sync()
+        .start(&directory_id, cats(all()), false)
+        .await
+        .is_err());
+    assert_eq!(desktop.sync().status().unwrap()["incoming"], json!([]));
+
+    desktop
+        .store()
+        .set_note("artist", "name:desktop", "Desktop", "private", None)
+        .unwrap();
+    desktop
+        .keyring
+        .set("slskd", "fixture-connection-key")
+        .unwrap();
+    let joined = join_with_status(&phone, &desktop, json!(["connections"])).await;
+    assert_eq!(joined["categories"], json!(["connections"]));
+    sync_all(&[&phone]).await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("fixture-connection-key")
+    );
+    assert!(phone
+        .store()
+        .get_note("artist", "name:desktop")
+        .unwrap()
+        .is_none());
+
+    let client = remote_client(&desktop, &token);
+    assert!(client
+        .call_tool("get_device_sync_status", json!({}))
+        .await
+        .is_err());
+    assert!(client
+        .call_tool("device_sync_peer", json!({"op":"hubs", "have":[]}))
+        .await
+        .is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn peer_library_switch_preserves_connections_and_resumes_both_directions() {
     let (desktop, phone, tablet) = (
         node("Desktop", false).await,
