@@ -8,6 +8,17 @@ function snapshot(revision:number,generation=2):NativePlaybackSnapshot {
 }
 
 describe("native transition ownership", () => {
+  it("keeps a bounded queue page and logical count on state-only updates", () => {
+    const bridge = new NativePlaybackBridge(vi.fn() as never, vi.fn() as never);
+    const page = {...snapshot(1), currentIndex: 18700, queueRevision: 4, entryId: "selected",
+      queueEntryIds: ["selected"], queueTotal: 19736, queueOffset: 18700, queueLimit: 1, queueHasMore: true};
+    expect(bridge.acceptSnapshot(page)).toBe(true);
+    const tick = {...snapshot(2), currentIndex: 18700, entryId: "selected", queueRevision: 4, queue: undefined};
+    expect(bridge.acceptSnapshot(tick)).toBe(true);
+    expect(bridge.snapshot).toMatchObject({queue: [track], queueEntryIds: ["selected"], queueTotal: 19736,
+      queueOffset: 18700, queueLimit: 1, queueHasMore: true, currentIndex: 18700});
+  });
+
   it("hydrates a changed queue even when a newer position arrives before the full response", async () => {
     const handlers=new Map<string,(event:{payload:unknown})=>void>();
     let respond!: (value:NativePlaybackSnapshot)=>void;

@@ -8301,6 +8301,46 @@ describe("saved recording navigation", () => {
     expect(persisted).toMatchObject({ theme: "light", compactPlaybackBar: false, musicDirectory: "/saved/music" });
   });
 
+  it.each([false, true])("opens Devices & Sharing from the web playback bar only for owners (guest = %s)", async guest => {
+    mocks.http = new HttpTransport({ guest, fetch: async () => Response.json({ structuredContent: { result: {} } }) });
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_network_share") return { running: true, clients: [] };
+      return originalCall(command, args);
+    });
+    const previousScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    try {
+      const instance = mount(App, { target: document.body });
+      unmountApp = () => { void unmount(instance); };
+      await settle();
+      if (guest) {
+        expect(document.querySelector(".share-indicator-button")).toBeNull();
+        document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
+        await settle();
+        [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
+          .find(button => button.textContent?.trim() === "Connections")!.click();
+        await settle();
+        expect(document.querySelector("#devices-sharing-title")).toBeNull();
+      } else {
+        const indicator = document.querySelector<HTMLButtonElement>(".share-indicator-button")!;
+        expect(indicator).not.toBeNull();
+        indicator.click();
+        await settle();
+        expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent?.trim()).toBe("Connections");
+        const heading = document.querySelector("#devices-sharing-title");
+        expect(heading).not.toBeNull();
+        expect(document.activeElement).toBe(heading);
+        expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+      }
+    } finally {
+      mocks.http = undefined;
+      if (previousScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", previousScrollIntoView);
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
   it("opens the AcoustID connection from download settings", async () => {
     const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
@@ -11748,6 +11788,125 @@ describe("native playback frontend", () => {
     expect(mocks.call.mock.calls.some(([command])=>command==="playback_command")).toBe(false);
   });
 
+  it("keeps a bounded page of a 19,736-track native queue aligned with its occurrence IDs", async () => {
+    const total = 19736;
+    const limit = 50;
+    const currentIndex = 18700;
+    const queueRevision = 41;
+    const playing = { ...savedTrack, id: "manifest-current", title: "Playing deep in queue" };
+    const page = (offset: number): NativePlaybackSnapshot => makeNativeSnapshot({
+      revision: 100, generation: 10, queueRevision, status: "playing", paused: false, position: 14, duration: 200, canSeek: true,
+      track: playing, trackId: playing.id, entryId: `occurrence-${currentIndex}`, currentIndex,
+      queue: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => {
+        const absolute = offset + index;
+        return absolute === currentIndex || absolute === currentIndex + 1
+          ? playing
+          : { ...secondTrack, id: `manifest-track-${absolute}`, title: `Manifest track ${absolute}` };
+      }),
+      queueEntryIds: Array.from({ length: Math.min(limit, total - offset) }, (_, index) => `occurrence-${offset + index}`),
+      queueUserQueuedEntryIds: offset === currentIndex ? [`occurrence-${currentIndex + 1}`] : [],
+      queueOffset: offset, queueTotal: total, queueLimit: limit, queueHasMore: offset + limit < total,
+    });
+    const initial = page(0);
+    const original = mocks.call.getMockImplementation()!;
+    let resolvePage: (snapshot: NativePlaybackSnapshot) => void = () => {};
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "playback_state") return new Promise<NativePlaybackSnapshot>(resolve => { resolvePage = resolve; });
+      if (command === "playback_command" && (args?.command as { action?: string })?.action === "reorder") {
+        return { queueRevision: queueRevision + 1 };
+      }
+      return original(command, args);
+    });
+    mountNative(initial);
+    await settle();
+
+    document.querySelector<HTMLButtonElement>('[aria-label="Show playback queue and chapters"]')!.click();
+    await settle();
+    const rows = () => [...document.querySelectorAll<HTMLElement>(".queue-list article")];
+    const pages = document.querySelector<HTMLElement>('[aria-label="Queue pages"]')!;
+    const pageRequests = () => mocks.call.mock.calls.filter(([command]) => command === "playback_state");
+    expect(rows()).toHaveLength(limit);
+    expect(rows().some(row => row.hasAttribute("aria-current"))).toBe(false);
+    expect(pages.textContent).toContain("Tracks 1–50 of 19736");
+    expect(pageRequests()).toEqual([]);
+
+    [...pages.querySelectorAll("button")].find(button => button.textContent === "Show current track")!.click();
+    await settle();
+    const state: Partial<NativePlaybackSnapshot> = { ...initial };
+    delete state.queue;
+    delete state.queueEntryIds;
+    delete state.queueUserQueuedEntryIds;
+    eventHandlers.get("native-playback-state")!({ event: "native-playback-state", id: 101,
+      payload: { ...state, revision: 101, position: 15 } });
+    await settle();
+    resolvePage(page(currentIndex));
+    await settle();
+
+    expect(pageRequests()).toEqual([["playback_state", { offset: currentIndex, limit }]]);
+    expect(rows()).toHaveLength(limit);
+    expect(rows()[0]?.getAttribute("aria-current")).toBe("true");
+    expect(rows()[1]?.dataset.queueOrigin).toBe("userQueued");
+    expect(pages.textContent).toContain("Tracks 18701–18750 of 19736");
+    const seek = document.querySelector<HTMLInputElement>('[aria-label="Playback position"]')!;
+    expect(seek.value).toBe("15");
+    const grip = rows()[1]!.querySelector<HTMLButtonElement>(".queue-drag-select")!;
+    grip.click();
+    emitNative({ ...initial, revision: 102, position: 16 });
+    await settle();
+    expect(seek.value).toBe("16");
+    expect(rows()[0]?.getAttribute("aria-current")).toBe("true");
+    expect(rows()[1]?.dataset.queueOrigin).toBe("userQueued");
+    expect(grip.getAttribute("aria-pressed")).toBe("true");
+
+    rows()[1]!.querySelector<HTMLButtonElement>(".track-select")!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: {
+      action: "select", index: currentIndex + 1, expectedQueueRevision: queueRevision,
+      expectedEntryId: `occurrence-${currentIndex + 1}`, trackSelection: true,
+    } });
+    grip.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: {
+      // The planner fills the destination order by moving the following row up one slot.
+      action: "reorder", from: currentIndex + 2, to: currentIndex + 1, expectedQueueRevision: queueRevision,
+    } });
+    document.querySelector<HTMLButtonElement>('#burrata-playback-controls [aria-label="Next recording"]')!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "next" } });
+
+    const rowAction = async (localIndex: number, label: string) => {
+      rows()[localIndex]!.querySelector<HTMLElement>(".queue-more summary")!.click();
+      await settle();
+      [...document.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")]
+        .find(button => button.textContent?.trim() === label)!.click();
+      await settle();
+    };
+    await rowAction(1, "Remove from queue");
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: {
+      action: "remove_many", indices: [currentIndex + 1], expectedQueueRevision: queueRevision,
+    } });
+    await rowAction(limit - 1, "Clear below");
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: {
+      action: "remove_many",
+      indices: Array.from({ length: total - currentIndex - limit }, (_, index) => total - 1 - index),
+      expectedQueueRevision: queueRevision,
+    } });
+    const clear = () => document.querySelector<HTMLButtonElement>(".queue-header .clear-queue")!;
+    if (clear().textContent === "Clear selection") {
+      clear().click();
+      await settle();
+    }
+    clear().click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: {
+      action: "remove_many",
+      indices: Array.from({ length: total }, (_, index) => total - 1 - index).filter(index => index !== currentIndex),
+      expectedQueueRevision: queueRevision,
+    } });
+    expect(pageRequests()).toHaveLength(1);
+    expect(mocks.call.mock.calls.filter(([command]) => command === "get_playback_snapshot")).toHaveLength(1);
+  });
+
   it("preserves exact queue-entry IDs when the queue panel moves a duplicate occurrence", async () => {
     const queue = [savedTrack, savedTrack, secondTrack];
     const entryIds = ["entry-first", "entry-duplicate", "entry-next"];
@@ -12472,6 +12631,26 @@ describe("native playback frontend", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("search_playback_history",{options:expect.objectContaining({provider:"radio",stationId:"station-1"})});
     expect(document.body.textContent).toContain("Older unrelated station song");
+  });
+
+  it.each([
+    ["► Fixture Album | Test Artist", "Fixture Album"],
+    ["▶ Fixture Album | Another Artist", "▶ Fixture Album | Another Artist"],
+    ["Fixture Album | Test Artist", "Fixture Album | Test Artist"],
+  ])("shows the phone Now Playing album caption for %s", async (album, expected) => {
+    mocks.webPhone = true;
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    vi.stubGlobal("innerWidth", 390);
+    const track = { ...savedTrack, artist: "Test Artist", album };
+    mountNative(makeNativeSnapshot({ status: "playing", track, trackId: track.id, queue: [track], currentIndex: 0, paused: false }));
+    await settle();
+    document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
+    await settle();
+    const links = document.querySelector("footer .phone-recording-links");
+    expect(links?.querySelector(".artist-link")?.textContent).toBe(track.artist);
+    const albumLink = links?.querySelector(".album-link");
+    expect(albumLink?.textContent).toBe(expected);
+    expect(albumLink?.getAttribute("title")).toBe(expected);
   });
 
   it.each(["row", "Now Playing"])("opens artist and album pages from the web phone %s", async (surface) => {
@@ -13913,6 +14092,47 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector("main")?.dataset.view).toBe("history");
     expect(main.scrollTop).toBe(420);
+  });
+
+  it("shows the same source playlist order on desktop and phone when only desktop has receipts", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    const shared = [
+      { id: "alpha", name: "Alpha", trackCount: 1, sourceProvider: "beatport" },
+      { id: "beta", name: "Beta", trackCount: 1, sourceProvider: "beatport" },
+      { id: "zulu", name: "Zulu", trackCount: 1, sourceProvider: "beatport" },
+    ];
+    const organization = {
+      folders: [],
+      playlists: [{ collectionId: "zulu", position: 10 }, { collectionId: "alpha", position: 0 }],
+      orderedRootIds: ["zulu"],
+    };
+    const betaReceipt = { ...latestImport, collectionId: "beta", title: "Beta receipt" };
+    const duplicate = { ...betaReceipt, id: "duplicate-receipt", sourceUrl: "https://example.test/another-chart" };
+    let onDesktop = true;
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_collections") return onDesktop ? shared : [...shared].reverse();
+      if (command === "get_playlist_hierarchy") return organization;
+      if (command === "list_browser_imports") return onDesktop ? [betaReceipt, duplicate] : [];
+      return original(command, args);
+    });
+
+    const desktop = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(desktop); };
+    await settle();
+    const desktopGroup = document.querySelector(".source-heading.beatport")!.closest("details")!;
+    const desktopTitles = [...desktopGroup.querySelectorAll(".imported-card strong")].map(row => row.textContent?.trim());
+    expect(desktopTitles).toEqual(["Zulu", "Alpha", "Beta receipt"]);
+    expect(desktopGroup.querySelector("summary small")?.textContent).toBe("3");
+    await unmount(desktop);
+    unmountApp = undefined;
+
+    onDesktop = false;
+    await mountPhone();
+    await openHome("Playlists");
+    const phoneGroup = document.querySelector('.phone-playlists-page [data-source="beatport"]')!;
+    const phoneTitles = [...phoneGroup.querySelectorAll(".phone-playlist-title")].map(row => row.textContent?.trim());
+    expect(phoneTitles).toEqual(["Zulu", "Alpha", "Beta"]);
+    expect(phoneGroup.querySelector("summary small")?.textContent).toBe("3");
   });
 
   it("shows playlist artwork on the phone Playlists page like the desktop sidebar", async () => {

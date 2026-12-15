@@ -23,7 +23,7 @@
   import {PLAYLIST_SECTION_DRAG_TYPE,type PlaylistSection} from "./lib/playlist-sections";
   const downloadsId="00000000-0000-4000-8000-000000000001";
 
-  type Collection = { id: string; name: string; trackCount: number; durationSeconds?: number | null; device?: string | null; offline?: boolean; artworkUrl?: string | null; sourceProvider?: string; sourceUrl?: string; provenance?: unknown; ownerName?: string | null; ownerId?: string | null };
+  type Collection = { id: string; name: string; trackCount: number; durationSeconds?: number | null; sortName?: string; device?: string | null; offline?: boolean; artworkUrl?: string | null; sourceProvider?: string; sourceUrl?: string; provenance?: unknown; ownerName?: string | null; ownerId?: string | null };
   type BrowserImport = { id: string; provider: string; title: string; collectionId: string; sourceUrl: string; ownerName?: string | null; ownerId?: string | null };
 
   let {
@@ -312,7 +312,8 @@
   const organized = $derived(organizePlaylists(collections, organization, sections, assignments, downloadsId, favoritesPlaylistId));
   const grouped = $derived(groupPlaylistsBySource({
     collections: organized.ordered.filter(item => !organized.moved.has(item.id)),
-    browserImports: browserImports.filter(item => !organized.moved.has(item.collectionId)).sort((a, b) => organized.compareIds(a.collectionId, b.collectionId)),
+    browserImports: browserImports.filter(item => !organized.moved.has(item.collectionId)),
+    compareIds: organized.compareIds,
     localPlaylistIds, sections, assignments, downloadsId, favoritesPlaylistId,
   }));
   const sourceGroups = $derived(grouped.groups);
@@ -326,15 +327,10 @@
   const favoritesCollection = $derived(collections.find((item) => item.id === favoritesPlaylistId));
   const personalCollections = $derived(grouped.personal);
   const filteredPersonalCollections = $derived(personalCollections.filter(item => matchesPlaylist(item.name, item.ownerName, item.ownerId)));
-  function matchesImportedPlaylist(imported: BrowserImport) {
-    const collection = collections.find(item => item.id === imported.collectionId);
-    return matchesPlaylist(playlistNames[imported.collectionId], imported.title, collection?.name, imported.provider, imported.ownerName, imported.ownerId, collection?.ownerName, collection?.ownerId);
-  }
-  function matchesSourceCollection(collection: Collection, sourceLabel: string) {
-    return matchesPlaylist(playlistNames[collection.id], collection.name, sourceLabel, collection.ownerName, collection.ownerId);
-  }
-  function hasMatchingSourceItems(imports: BrowserImport[], sourceCollections: Collection[], sourceLabel: string) {
-    return imports.some(matchesImportedPlaylist) || sourceCollections.some(collection => matchesSourceCollection(collection, sourceLabel));
+  function matchesSourcePlaylist(row: (typeof sourceGroups)[number]["rows"][number], sourceLabel: string) {
+    const { id, imported, collection } = row;
+    return matchesPlaylist(playlistNames[id], imported?.title, collection?.name, sourceLabel,
+      imported?.ownerName, imported?.ownerId, collection?.ownerName, collection?.ownerId);
   }
   function matchesPlaylist(...values: (string | null | undefined)[]) {
     const query = searchFold(playlistFilter.trim());
@@ -518,6 +514,7 @@
       {@render playlistFolders(null)}
       <div class="source-groups" aria-label="Imported playlists by source">
         {#snippet sourceGroup(source: (typeof sourceGroups)[number])}
+          {@const matchingRows = source.rows.filter(row => matchesSourcePlaylist(row, source.label))}
           <details class="source-group" open={!collapseDefaults && source.count > 0}>
             <summary class={`source-heading ${source.id}`}>
               <span class={`source-mark ${source.id}`} aria-hidden="true"><ProviderLogo provider={source.id}/></span>
@@ -526,22 +523,17 @@
               <span class="disclosure" aria-hidden="true">⌄</span>
             </summary>
             <div class="source-playlists">
-              {#each source.imports.filter(matchesImportedPlaylist) as imported (imported.id)}
-                {@const collection = collections.find((item) => item.id === imported.collectionId)}
-                <button draggable="true" ondragstart={(event)=>dragPlaylist(event,imported.collectionId)} class="playlist-card collection-card imported-card" class:active={activeCollectionId === imported.collectionId} onclick={() => { onPlaylist(imported.collectionId); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(imported.collectionId, event); closeDrawer(); } }}>
-                  <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection?.artworkUrl} urls={playlistArtwork[imported.collectionId] ?? []} /></span>
-                  <span class="playlist-copy"><strong>{playlistTitle(playlistNames[imported.collectionId] || imported.title || collection?.name || "Imported playlist",imported.provider)}</strong><small>{collection?.trackCount ?? 0} {(collection?.trackCount ?? 0) === 1 ? "track" : "tracks"}</small></span>
-                </button>
-              {/each}
-              {#each source.collections.filter(collection => matchesSourceCollection(collection, source.label)) as collection (collection.id)}
-                <button draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card imported-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
-                  <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} /></span>
-                  <span class="playlist-copy"><strong>{collection.name}{#if notedPlaylists.has(collection.id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{collection.trackCount} {collection.trackCount === 1 ? "track" : "tracks"}</small></span>
+              {#each matchingRows as { id, imported, collection } (id)}
+                {@const title = imported ? playlistTitle(playlistNames[id] || imported.title || collection?.name || "Imported playlist", imported.provider) : collection?.name}
+                {@const count = collection?.trackCount ?? 0}
+                <button draggable="true" ondragstart={(event)=>dragPlaylist(event,id)} class="playlist-card collection-card imported-card" class:active={activeCollectionId === id} onclick={() => { onPlaylist(id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(id, event); closeDrawer(); } }}>
+                  <span class="playlist-glyph collection-glyph" aria-hidden="true"><PlaylistArtwork coverUrl={collection?.artworkUrl} urls={playlistArtwork[id] ?? []} /></span>
+                  <span class="playlist-copy"><strong>{title}{#if !imported && notedPlaylists.has(id)}<span class="playlist-note-badge" role="img" aria-label="Has a note" title="Has a note">✎</span>{/if}</strong><small>{count} {count === 1 ? "track" : "tracks"}</small></span>
                 </button>
               {/each}
               {#if call && (source.id === "spotify" || source.id === "youtube")}<AccountPlaylistSidebar provider={source.id} enabled={Boolean(showAccountPlaylists[source.id])} {call} importedUrls={browserImports.map(item => item.sourceUrl)} filter={playlistFilter} onOpen={(url) => {onRemotePlaylist(source.id as "spotify" | "youtube",url);closeDrawer();}} />{/if}
               {#if ["spotify","youtube"].includes(source.id)}<button class="browse-source" aria-label={`Search ${source.label} playlists`} onclick={()=>{onSource(source.id);closeDrawer();}}>Search playlists ↗</button>{/if}{#if ["beatport", "traxsource", "shazam", "lastfm", "bandcamp"].includes(source.id)}<button class="browse-source" aria-label={`Browse ${source.label} ${source.id === "bandcamp" ? "music" : "charts"}`} onclick={() => { onSource(source.id); closeDrawer(); }}>{source.id === "bandcamp" ? "Browse music" : "Browse charts"} ↗</button>{/if}
-              {#if playlistFilter.trim() && source.count > 0 && !hasMatchingSourceItems(source.imports, source.collections, source.label)}<p class="source-empty">No imported playlists match this filter.</p>{:else if !playlistFilter.trim() && source.count === 0}<p class="source-empty">No playlists yet</p>{/if}
+              {#if playlistFilter.trim() && source.count > 0 && matchingRows.length === 0}<p class="source-empty">No imported playlists match this filter.</p>{:else if !playlistFilter.trim() && source.count === 0}<p class="source-empty">No playlists yet</p>{/if}
             </div>
           </details>
         {/snippet}

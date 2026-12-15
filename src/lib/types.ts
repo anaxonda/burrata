@@ -137,6 +137,12 @@ export interface NativePlaybackSnapshot {
   candidate: Candidate | null;
   queue: Track[];
   queueRevision?: number;
+  /** Global index of the first row in `queue`. */
+  queueOffset?: number;
+  /** Total logical queue size; `queue` may contain only a bounded page. */
+  queueTotal?: number;
+  queueLimit?: number;
+  queueHasMore?: boolean;
   queueEntryIds?: string[];
   queueLoudnessContexts?: Record<string, LoudnessResourceIdentity>;
   /** Occurrences added with Play next / Add to queue ("Next up"). */

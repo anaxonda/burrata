@@ -122,6 +122,7 @@ const UI_REQUESTS: Record<string, Record<string, unknown>> = {
   get_live_playback_estimates: {},
   get_loudness_settings: {},
   get_playback_snapshot: {},
+  playback_state: {offset: 50, limit: 50},
   get_playlist_artwork: { collectionIds: ["c1", "c2"] },
   get_playlist_hierarchy: {},
   get_settings: {},

@@ -17,7 +17,7 @@ export function playbackOperationTrace(): PlaybackOperationTrace {
 export type NativeCommand = NativeCommandPayload & Partial<PlaybackOperationTrace>;
 /** Playlist the list being played came from, with each row's 0-based playlist position (null if unknown). */
 /** A list the host expands into the queue itself: the list-page arguments plus the track to start. */
-export interface PlayFromView extends Record<string, unknown> { view: string; startTrackId?: string; startItemId?: string }
+export interface PlayFromView extends Record<string, unknown> { view: string; startTrackId?: string; startIndex?: number; startItemId?: string }
 export interface QueueSourceRequest { playlistId: string; positions: (number | null)[] }
 type NativeCommandPayload =
   | { action: "play"; tracks: Track[]; index: number; candidate?: Candidate; candidateOnly?: boolean; position?: number; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean; contextName?: string | null; queueSource?: QueueSourceRequest; fromView?: PlayFromView }
@@ -157,13 +157,15 @@ export class NativePlaybackBridge {
     }
     const entryIds = snapshot.queueEntryIds ?? (this.snapshot && snapshot.queueRevision === this.snapshot.queueRevision ? this.snapshot.queueEntryIds : undefined);
     const queue = Array.isArray(snapshot.queue) ? snapshot.queue : this.snapshot?.queue;
-    const owned = queue && entryIds && queue.length === entryIds.length && Number.isSafeInteger(snapshot.currentIndex) && entryIds[snapshot.currentIndex] === snapshot.entryId;
+    const owned = queue && entryIds && queue.length === entryIds.length && Number.isSafeInteger(snapshot.currentIndex) && entryIds[snapshot.currentIndex - (snapshot.queueOffset ?? this.snapshot?.queueOffset ?? 0)] === snapshot.entryId;
     snapshot = {...snapshot, queueEntryIds:entryIds, transition:owned ? nativePlaybackTransition(snapshot.transition, snapshot.entryId, entryIds) : null};
     if (!Array.isArray(snapshot.queue)) {
       this.stateRevision = snapshot.revision;
       // Queue-scoped fields arrive with the queue; keep them for this revision.
       const previous = this.snapshot!;
       this.snapshot = {...snapshot,queue:previous.queue,
+        queueOffset:previous.queueOffset,queueTotal:previous.queueTotal,queueLimit:previous.queueLimit,queueHasMore:previous.queueHasMore,
+        queueLoudnessContexts:snapshot.queueLoudnessContexts ?? previous.queueLoudnessContexts,
         queueUserQueuedEntryIds:snapshot.queueUserQueuedEntryIds ?? previous.queueUserQueuedEntryIds,
         queueContextName:snapshot.queueContextName !== undefined ? snapshot.queueContextName : previous.queueContextName};
     } else {

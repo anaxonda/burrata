@@ -12,13 +12,12 @@ describe("groupPlaylistsBySource", () => {
     const { groups, personal } = groupPlaylistsBySource({ ...base, collections, browserImports, localPlaylistIds: ["c5"] });
     expect(personal.map(item => item.id)).toEqual(["c1"]);
     const byId = Object.fromEntries(groups.map(group => [group.id, group]));
-    expect(byId.spotify.collections.map(item => item.id)).toEqual(["c2"]);
-    expect(byId.jellyfin.collections.map(item => item.id)).toEqual(["c3"]);
-    expect(byId.youtube.imports.map(item => item.collectionId)).toEqual(["c6"]);
-    expect(byId.youtube.collections).toEqual([]);
-    expect(byId.local.collections.map(item => item.id)).toEqual(["c5"]);
+    expect(byId.spotify.rows.map(item => item.id)).toEqual(["c2"]);
+    expect(byId.jellyfin.rows.map(item => item.id)).toEqual(["c3"]);
+    expect(byId.youtube.rows).toEqual([{ id: "c6", collection: collections[7], imported: browserImports[0] }]);
+    expect(byId.local.rows.map(item => item.id)).toEqual(["c5"]);
     // folder members, Downloads and Liked Songs never appear in any group
-    const all = [...personal, ...groups.flatMap(group => group.collections)].map(item => item.id);
+    const all = [...personal, ...groups.flatMap(group => group.rows)].map(item => item.id);
     expect(all).not.toContain("c4");
     expect(all).not.toContain("dl");
     expect(all).not.toContain("fav");
@@ -37,16 +36,22 @@ describe("groupPlaylistsBySource", () => {
     });
     expect(personal).toEqual([]);
     expect(Object.fromEntries(groups.filter(group => group.count)
-      .map(group => [group.id, group.collections.map(collection => collection.id)]))).toEqual({
+      .map(group => [group.id, group.rows.map(row => row.id)]))).toEqual({
         youtube: ["browser"], spotify: ["provider"], local: ["mirror"],
       });
   });
 
-  it("keeps the sidebar's order: the collection order, never re-sorted, within every group", () => {
-    const collections = [{ id: "z" }, { id: "b", sourceProvider: "spotify" }, { id: "a" }, { id: "y", sourceProvider: "spotify" }, { id: "m" }];
-    const { groups, personal } = groupPlaylistsBySource({ ...base, assignments: {}, collections, browserImports: [], localPlaylistIds: [] });
-    expect(personal.map(item => item.id)).toEqual(["z", "a", "m"]);
-    expect(groups.find(group => group.id === "spotify")!.collections.map(item => item.id)).toEqual(["b", "y"]);
+  it("orders source rows by the shared name and then ID when positions tie", () => {
+    const collections = [
+      { id: "z" }, { id: "b", name: "Edited Beta", sortName: "Shared title", sourceProvider: "spotify" },
+      { id: "a" }, { id: "y", name: "Edited Alpha", sortName: "Shared title", sourceProvider: "spotify" },
+      { id: "m" },
+    ];
+    const { groups, personal } = groupPlaylistsBySource({
+      ...base, assignments: {}, collections: [...collections].reverse(), browserImports: [], localPlaylistIds: [],
+    });
+    expect(personal.map(item => item.id)).toEqual(["m", "a", "z"]);
+    expect(groups.find(group => group.id === "spotify")!.rows.map(item => item.id)).toEqual(["b", "y"]);
   });
 });
 

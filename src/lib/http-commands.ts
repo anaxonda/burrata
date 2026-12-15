@@ -83,6 +83,7 @@ export const EXACT_TOOLS = [
   "start_device_sync",
   "stop_device_sync",
   "get_playback_snapshot",
+  "playback_state",
   "get_playlist_artwork",
   "get_playlist_hierarchy",
   "get_settings",
@@ -197,7 +198,7 @@ export const COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Object.freez
  */
 export const CORE_COMMANDS: readonly string[] = [
   // playback + queue
-  "get_playback_snapshot", "playback_command", "get_live_playback_estimates",
+  "get_playback_snapshot", "playback_state", "playback_command", "get_live_playback_estimates",
   // library
   "list_tracks", "list_tracks_page", "get_tracks", "get_track_details", "list_assets",
   "list_assets_by_ids", "get_asset_by_id", "count_assets", "list_genres",

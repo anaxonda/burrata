@@ -79,6 +79,29 @@ describe("PlaybackQueuePanel during a party", () => {
 });
 
 describe("PlaybackQueuePanel", () => {
+  it("shows bounded page range and requests previous/next offsets", async () => {
+    const onPageChange = vi.fn();
+    const rows = Array.from({length: 50}, (_, index) => ({...track, id:`page-${index}`, title:`Track ${index}`}));
+    const target = render({tracks:rows, queueOffset:50, queueTotal:120, onPageChange});
+    await tick();
+    expect(target.querySelector('[aria-label="Queue pages"]')?.textContent).toContain("Tracks 51–100 of 120");
+    const buttons = target.querySelectorAll<HTMLButtonElement>('[aria-label="Queue pages"] button');
+    buttons[0]!.click(); buttons[1]!.click();
+    expect(onPageChange.mock.calls).toEqual([[0], [100]]);
+  });
+
+  it("uses the stable page limit when navigating back from a partial final page", async () => {
+    const onPageChange=vi.fn();
+    const rows=Array.from({length:20},(_,index)=>({...track,id:`last-${index}`,title:`Last ${index}`}));
+    const target=render({tracks:rows,queueOffset:100,queueTotal:120,queueLimit:50,onPageChange});
+    await tick();
+    const buttons=target.querySelectorAll<HTMLButtonElement>('[aria-label="Queue pages"] button');
+    expect(target.querySelector('[aria-label="Queue pages"]')?.textContent).toContain("Tracks 101–120 of 120");
+    expect(buttons[1]!.disabled).toBe(true);
+    buttons[0]!.click();
+    expect(onPageChange).toHaveBeenCalledWith(50);
+  });
+
   it("groups unplayed user-queued tracks under Next up above the list context", async () => {
     const rows = ["current", "queued-a", "queued-b", "context-a", "context-b"].map(id => ({...track, id, providerId:id, title:id}));
     const target = render({tracks:rows, entryIds:["e0","e1","e2","e3","e4"], userQueuedEntryIds:["e1","e2"], contextName:"Road trip"});

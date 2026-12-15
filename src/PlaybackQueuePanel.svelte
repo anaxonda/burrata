@@ -30,6 +30,10 @@
   let {
     phone = false, inline = false,
     tracks,
+    queueOffset = 0,
+    queueTotal = tracks.length,
+    queueLimit = 50,
+    onPageChange,
     entryIds = undefined,
     partyItems = {},
     onPartyBlock,
@@ -59,6 +63,8 @@
     onSortUpcoming,
     onRemove,
     onRemoveMany,
+    onClearQueue,
+    onClearBelow,
     onSeek,
     onInspectChapters,
     chaptersByTrack = {},
@@ -92,6 +98,11 @@
     phone?: boolean;
     inline?: boolean;
     tracks: Track[];
+    /** Global offset and total for this bounded queue page. */
+    queueOffset?: number;
+    queueTotal?: number;
+    queueLimit?: number;
+    onPageChange?: (offset: number) => void;
     /** Occurrence IDs aligned with `tracks`. */
     entryIds?: string[];
     /** During a party: who added each queued entry (by entry id), shown on the row. */
@@ -129,6 +140,8 @@
     onSortUpcoming?: (field: TrackSortField, direction: SortDirection) => void;
     onRemove: (index: number) => void;
     onRemoveMany?: (indices: number[]) => void | Promise<void>;
+    onClearQueue?: () => void | Promise<void>;
+    onClearBelow?: (index: number) => void | Promise<void>;
     onSeek: (seconds: number) => void;
     onToggleShuffle: () => void;
     onCycleRepeat: () => void;
@@ -207,14 +220,15 @@
   async function moveSelection(indices: number[], target: number, focusOrigin?: HTMLElement, synthetic=false,baseRevision=queueRevision) {
     if(movingRows)return;
     const plan=planQueueSelectionMove(tracks.length,indices,target);
+    const offset = queueOffset;
     const signal=synthetic?interactionSignal:undefined;
     if(signal?.aborted)return;
     let expectedRevision=baseRevision;
     movingRows=true;moveError="";
     try { for(const [from,to] of plan.moves) { if(signal?.aborted)throw new Error("Queue interaction cancelled");if(signal&&onInteractionMove)await onInteractionMove(from,to);else {
-      const acknowledgement=await (expectedRevision===undefined?onMove(from,to):onMove(from,to,expectedRevision));
+      const acknowledgement=await (expectedRevision===undefined?onMove(from + offset,to + offset):onMove(from + offset,to + offset,expectedRevision));
       if(expectedRevision!==undefined){if(acknowledgement?.queueRevision!==expectedRevision+1)throw new Error("Queue revision acknowledgement changed");expectedRevision=acknowledgement.queueRevision;}
-    } } if(signal?.aborted)throw new Error("Queue interaction cancelled"); selectedRows=plan.selected;selectionAnchor=selectedRows[0]??-1;
+    } } if(signal?.aborted)throw new Error("Queue interaction cancelled"); selectedRows=queueOffset===offset?plan.selected:[];selectionAnchor=selectedRows[0]??-1;
       if (focusOrigin) {
         await tick();
         // Keep repeated arrow presses on the moved occurrence, without stealing focus.
@@ -233,7 +247,7 @@
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
     const picked = () => selectedRows.map(index => tracks[index]!).filter(Boolean);
     const movable = () => selectedRows.filter(index => index !== currentIndex);
-    if (!movingRows && movable().length) actions.next = () => moveSelection(movable(), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length);
+    if (!movingRows && currentIndex >= -1 && currentIndex < tracks.length && movable().length) actions.next = () => moveSelection(movable(), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length);
     if (onSelectionAction) {
       actions.playlist = () => onSelectionAction("playlist", picked());
       actions.like = () => onSelectionAction("like", picked());
@@ -345,10 +359,11 @@
   let expanded: Record<string, boolean> = $state({});
   let sortField = $state<TrackSortField>("title");
   let sortDirection = $state<SortDirection>("asc");
-  const upcomingTracks = $derived(tracks.slice(currentIndex + 1));
+  const upcomingTracks = $derived(tracks.slice(Math.max(0, currentIndex + 1)));
   const sortAvailability = $derived(trackSortAvailability(upcomingTracks));
+  const currentChapterTrack = $derived((tracks[currentIndex] ?? activePlaybackTrack) as RangedTrack | undefined);
   const currentChapter = $derived.by(() => {
-    const track = tracks[currentIndex] as RangedTrack | undefined;
+    const track = currentChapterTrack;
     const absolutePosition = chapterPosition ?? (track?.playbackRange
       ? track.playbackRange.startTime + chapterRelativePosition(track, position)
       : position);
@@ -437,15 +452,15 @@
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
   <header class="queue-header">
     {#if phone}
-      <strong>{inline ? "" : "Queue · "}{visibleQueueRows.length}{downloadAvailability === "all" ? "" : " of " + tracks.length} {tracks.length === 1 ? "track" : "tracks"}</strong>
+      <strong>{inline ? "" : "Queue · "}{downloadAvailability === "all" ? queueTotal : visibleQueueRows.length + " of " + queueTotal} {queueTotal === 1 ? "track" : "tracks"}</strong>
       <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}>⋯</button>
     {:else}
-      <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{tracks.length}</span></h2></div>
+      <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{queueTotal}</span></h2></div>
       {@render identifyControl()}
       {#if selectedRows.length}
         <button type="button" class="clear-queue" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
       {:else if tracks.length}
-        <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)} onclick={() => removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
+        <button type="button" class="clear-queue" title="Keeps the currently playing track" disabled={movingRows || queueTotal <= 1} onclick={() => onClearQueue ? void onClearQueue() : removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
       {/if}
     {/if}
     {#if !inline}<button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>{/if}
@@ -485,8 +500,8 @@
       <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>
       {@render sortControls()}
       {@render identifyControl()}
-      <button class="clear-queue" disabled={movingRows || !tracks.some((_, index) => index !== currentIndex)}
-        onclick={() => { queueToolsOpen = false; selecting = false; removeQueueRows(tracks.map((_, index) => index)); }}>Clear queue</button>
+      <button class="clear-queue" disabled={movingRows || queueTotal <= 1}
+        onclick={() => { queueToolsOpen = false; selecting = false; if(onClearQueue)void onClearQueue();else removeQueueRows(tracks.map((_, index) => index)); }}>Clear queue</button>
       <button onclick={() => queueToolsOpen = false}>Done</button>
     </dialog>
   {/if}
@@ -500,6 +515,16 @@
   {#snippet queueOptions()}<TrackDownloadFilter bind:value={downloadAvailability} />{/snippet}
   <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" options={queueOptions} activeCount={Number(downloadAvailability !== "all")} onClear={() => downloadAvailability = "all"} />
   <div class="queue-content">
+    {#if queueTotal > tracks.length && onPageChange}
+      <nav class="queue-page-controls" aria-label="Queue pages">
+        <button type="button" disabled={movingRows || queueOffset <= 0} onclick={() => onPageChange?.(Math.max(0, queueOffset - queueLimit))}>Previous</button>
+        <span>Tracks {queueTotal ? queueOffset + 1 : 0}–{Math.min(queueTotal, queueOffset + tracks.length)} of {queueTotal}</span>
+        {#if queueOffset + currentIndex >= 0 && (currentIndex < 0 || currentIndex >= tracks.length)}
+          <button type="button" disabled={movingRows} onclick={() => onPageChange?.(queueOffset + currentIndex)}>Show current track</button>
+        {/if}
+        <button type="button" disabled={movingRows || queueOffset + tracks.length >= queueTotal} onclick={() => onPageChange?.(queueOffset + queueLimit)}>Next</button>
+      </nav>
+    {/if}
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">
         {#if moveError}<p role="alert">{moveError}</p>{/if}
@@ -516,9 +541,9 @@
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
           <article data-queue-index={index} use:touchGestures={rowGestures(index)} oncontextmenu={event => openRowMenu(event, `queue:${index}`)} onkeydown={event => openRowMenu(event, `queue:${index}`)} use:observeQueueTrack={track} class:user-queued={userQueuedRows.has(index) && index > currentIndex} class:party-added={Boolean(partyAdd?.addedBy)} data-queue-origin={userQueuedRows.has(index) ? "userQueued" : "context"} class:queue-selected={selectedRows.includes(index)} ondragover={event=>{if(draggedRows.length&&!movingRows)event.preventDefault();}} ondrop={event=>{event.preventDefault();if(draggedRows.length){const rows=draggedRows;draggedRows=[];void moveSelection(rows,index-rows.filter(at=>at<index).length,undefined,!event.isTrusted,draggedRevision);}}} class:current={index === currentIndex} class:paused={index === currentIndex && paused} class:buffering={index === currentIndex && buffering} aria-current={index === currentIndex ? "true" : undefined} aria-busy={index === currentIndex && buffering ? "true" : undefined}>
-            <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${index+1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>{phone ? "≡" : "⠿"}</button>
+            <button onkeydown={event=>moveSelectionKey(event,index)} use:touchReorder={index} class="queue-drag-select" draggable={!movingRows} aria-label={`Select queue occurrence ${queueOffset + index + 1}: ${track.title}`} aria-pressed={selectedRows.includes(index)} title="Drag to reorder; Ctrl or Shift click to select; arrow keys move selection" onclick={event=>selectQueueRow(index,event)} ondragstart={event=>{if(movingRows){event.preventDefault();return;}draggedRevision=queueRevision;draggedRows=selectedRows.includes(index)?[...selectedRows]:[index];selectedRows=draggedRows;event.dataTransfer?.setData("text/plain","burrata-queue-row");if(event.dataTransfer)event.dataTransfer.effectAllowed="move";}} ondragend={()=>draggedRows=[]}>{phone ? "≡" : "⠿"}</button>
             <QueueRow {track} phoneRow={phone} current={index === currentIndex} addedBy={partyAdd?.addedBy}
-              playback={{ index, paused, buffering, onKey: event => moveSelectionKey(event, index),
+              playback={{ index: index + queueOffset, paused, buffering, onKey: event => moveSelectionKey(event, index),
                 onClick: event => (phone && selecting) || event.ctrlKey || event.metaKey || event.shiftKey ? selectQueueRow(index, event) : onPlay(index) }}>
               {#snippet actions()}
                 {#if favoriteIds ? favoriteIds.has(track.id) : track.favorite}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
@@ -536,7 +561,7 @@
               {:else if onInspectChapters && !track.playbackRange && ["youtube","soundcloud"].includes(track.provider)}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInspectChapters?.(track))}><MenuIcon name="search"/><span>Check for chapters</span></button>{/if}
               {#if partyAdd?.addedById && onPartyBlock}<button class="menu-section destructive party-block" onclick={(event) => runMenuAction(event, () => onPartyBlock?.(partyAdd.addedById!, partyAdd.addedBy ?? "guest"))}><MenuIcon name="remove"/><span>Block guest {partyAdd.addedBy ?? ""}</span></button>{/if}
               <button class="menu-section destructive" disabled={index === currentIndex} title={index === currentIndex ? "Current track" : "Remove from queue"} onclick={(event) => runMenuAction(event, () => onRemove(index))}><MenuIcon name="remove"/><span>Remove from queue</span></button>
-              <button class="destructive" disabled={index === tracks.length - 1} title={index === tracks.length - 1 ? "No tracks below" : "Clear tracks below this one"} onclick={(event) => runMenuAction(event, () => removeQueueRows(Array.from({ length: tracks.length - index - 1 }, (_, offset) => index + offset + 1)))}><MenuIcon name="remove"/><span>Clear below</span></button>
+              <button class="destructive" disabled={queueOffset + index >= queueTotal - 1} title={queueOffset + index >= queueTotal - 1 ? "No tracks below" : "Clear tracks below this one"} onclick={(event) => runMenuAction(event, () => onClearBelow ? onClearBelow(index) : removeQueueRows(Array.from({ length: tracks.length - index - 1 }, (_, offset) => index + offset + 1)))}><MenuIcon name="remove"/><span>Clear below</span></button>
             </ActionMenu>{/if}</details>
           </article>
           {#if trackDetections.length}
@@ -617,10 +642,10 @@
           <div role="group" class="chapter-row" oncontextmenu={event => openRowMenu(event, `current:${chapter.id}`)} onkeydown={event => openRowMenu(event, `current:${chapter.id}`)}><button class="chapter-play" class:active={currentChapter?.id === chapter.id} class:paused={currentChapter?.id === chapter.id && paused} class:buffering={currentChapter?.id === chapter.id && buffering} aria-label={currentChapter?.id === chapter.id ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} chapter ${chapter.title}` : "Seek to chapter " + chapter.title} aria-current={currentChapter?.id === chapter.id ? "time" : undefined} aria-busy={currentChapter?.id === chapter.id && buffering ? "true" : undefined} onclick={() => onSeek(chapter.startTime)}>
             <span>{time(chapter.startTime)}</span><strong>{chapter.title}</strong><span class="chapter-play-icon" aria-hidden="true">{currentChapter?.id === chapter.id ? buffering ? "…" : paused ? "Ⅱ" : "♫" : "▶"}</span>
           </button><details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `current:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `current:${chapter.id}`} title="Chapter actions">⋯</summary>{#if activeMenuKey === `current:${chapter.id}`}<ActionMenu anchorRect={menuAnchor} playerHeight={menuPlayerHeight} label={"Actions for chapter " + chapter.title} title={chapter.title} role="menu" class="queue-more-menu" onClose={closeOpenMenu}>
-            {#if onAddChapterToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddChapterToPlaylist?.(tracks[currentIndex]!, chapter, currentIndex))}><MenuIcon name="plus"/><span>Add chapter to playlist</span></button>{/if}
-            {#if onQueueChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onQueueChapter?.(tracks[currentIndex]!, chapter, currentIndex))}><MenuIcon name="queue"/><span>Queue chapter</span></button>{/if}
-            {#if onDownloadChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onDownloadChapter?.(tracks[currentIndex]!, chapter, currentIndex))}><MenuIcon name="download"/><span>Download chapter</span></button>{/if}
-            {#if onInfoChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInfoChapter?.(tracks[currentIndex]!, chapter, currentIndex))}><MenuIcon name="search"/><span>Search for more info</span></button>{/if}
+            {#if currentChapterTrack && onAddChapterToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddChapterToPlaylist?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="plus"/><span>Add chapter to playlist</span></button>{/if}
+            {#if currentChapterTrack && onQueueChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onQueueChapter?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="queue"/><span>Queue chapter</span></button>{/if}
+            {#if currentChapterTrack && onDownloadChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onDownloadChapter?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="download"/><span>Download chapter</span></button>{/if}
+            {#if currentChapterTrack && onInfoChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInfoChapter?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="search"/><span>Search for more info</span></button>{/if}
           </ActionMenu>{/if}</details></div>
         {/each}
       </section>
