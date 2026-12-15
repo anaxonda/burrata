@@ -11,6 +11,29 @@ use super::*;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct PlaylistEntryStamp {
+    revision: i64,
+    external_version: i64,
+    schema: i64,
+    restore_generation: u64,
+}
+
+#[derive(Default)]
+pub(super) struct PlaylistEntrySnapshotState {
+    clean: Option<PlaylistEntryStamp>,
+    trigger_schema: Option<i64>,
+    restore_generation: u64,
+}
+
+impl PlaylistEntrySnapshotState {
+    pub(super) fn invalidate(&mut self) {
+        self.clean = None;
+        self.trigger_schema = None;
+        self.restore_generation += 1;
+    }
+}
+
 pub const KIND_SETTING: &str = "setting";
 pub const KIND_BOOKMARK: &str = "bookmark";
 pub const KIND_NOTE: &str = "note";
@@ -608,6 +631,90 @@ impl Store {
         Ok((revision, external, schema))
     }
 
+    /// Scope the warm shortcut to the expensive ordered-entry projection.
+    /// Check this on the writer: TEMP triggers see same-connection mutations;
+    /// data_version is only comparable on that same connection.
+    fn sync_playlist_entry_stamp(&self) -> Result<PlaylistEntryStamp> {
+        let mut conn = self.lock_connection()?;
+        let schema = conn
+            .query_row("PRAGMA main.schema_version", [], |r| r.get(0))
+            .map_err(err)?;
+        let mut state = self.sync_playlist_entries_clean.lock().map_err(err)?;
+        if state.trigger_schema != Some(schema) {
+            state.invalidate();
+            let install = conn.savepoint().map_err(err)?;
+            install.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS sync_playlist_entry_revision(value INTEGER NOT NULL);
+                 INSERT INTO sync_playlist_entry_revision SELECT 0
+                    WHERE NOT EXISTS(SELECT 1 FROM sync_playlist_entry_revision);",
+            )
+            .map_err(err)?;
+            // Column-specific UPDATE triggers avoid invalidation from unrelated
+            // collection names, sort projections, and other derived metadata.
+            for (table, update_columns, row_filter) in [
+                ("playlist_ordered_entries", "", ""),
+                ("playlist_ordered_collections", "", ""),
+                ("collection_members", "", ""),
+                ("collections", " OF id,deleted_at", ""),
+                ("catalog_listings", " OF id,recording_id,metadata", ""),
+                (
+                    "recordings",
+                    " OF id,favorite,disposition,manual_metadata",
+                    "",
+                ),
+                ("sync_entry_ids", "", ""),
+                ("sync_records", "", "{row}.kind='playlist_entry'"),
+                (
+                    "sync_meta",
+                    "",
+                    "({row}.key GLOB 'unmat:playlist_entry|*'
+                      OR {row}.key GLOB 'unmat:entries|*'
+                      OR {row}.key GLOB 'replaced|*')",
+                ),
+            ] {
+                for (event, update, rows) in [
+                    ("INSERT", "", &["NEW"][..]),
+                    ("UPDATE", update_columns, &["OLD", "NEW"][..]),
+                    ("DELETE", "", &["OLD"][..]),
+                ] {
+                    let guard = if row_filter.is_empty() {
+                        String::new()
+                    } else {
+                        let predicates: Vec<_> = rows
+                            .iter()
+                            .map(|row| row_filter.replace("{row}", row))
+                            .collect();
+                        format!("WHEN {}", predicates.join(" OR "))
+                    };
+                    install
+                        .execute_batch(&format!(
+                            "DROP TRIGGER IF EXISTS temp.sync_playlist_entry_{table}_{event};
+                         CREATE TEMP TRIGGER sync_playlist_entry_{table}_{event}
+                         AFTER {event}{update} ON main.{table} {guard} BEGIN
+                         UPDATE sync_playlist_entry_revision SET value=value+1; END;"
+                        ))
+                        .map_err(err)?;
+                }
+            }
+            install.commit().map_err(err)?;
+            state.trigger_schema = Some(schema);
+        }
+        Ok(PlaylistEntryStamp {
+            revision: conn
+                .query_row(
+                    "SELECT value FROM temp.sync_playlist_entry_revision",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(err)?,
+            external_version: conn
+                .query_row("PRAGMA main.data_version", [], |r| r.get(0))
+                .map_err(err)?,
+            schema,
+            restore_generation: state.restore_generation,
+        })
+    }
+
     /// Diff the live tables against the last synced state and log a local op
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
@@ -619,7 +726,13 @@ impl Store {
         let skip_saved_tracks =
             *self.sync_saved_tracks_clean.lock().map_err(err)? == Some(saved_track_stamp);
         let seeded_assignments = self.seed_playlist_section_assignments()?;
-        let snapshot = self.sync_snapshot(skip_saved_tracks)?;
+        let playlist_entry_stamp = self.sync_playlist_entry_stamp().ok();
+        let skip_playlist_entries = playlist_entry_stamp.is_some_and(|stamp| {
+            self.sync_playlist_entries_clean
+                .lock()
+                .is_ok_and(|state| state.clean == Some(stamp))
+        });
+        let snapshot = self.sync_snapshot(skip_saved_tracks, skip_playlist_entries)?;
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
             let conn = self.lock_read_connection()?;
@@ -767,6 +880,15 @@ impl Store {
         // Our own writes deliberately require one final full comparison next time.
         if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
             *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
+        }
+        if let Some(stamp) = playlist_entry_stamp.filter(|_| !skip_playlist_entries) {
+            if self.sync_playlist_entry_stamp().ok() == Some(stamp) {
+                if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
+                    if state.restore_generation == stamp.restore_generation {
+                        state.clean = Some(stamp);
+                    }
+                }
+            }
         }
         Ok(changed)
     }
@@ -2089,7 +2211,11 @@ fn category_vv_bump(conn: &Connection, kind: &str, origin: &str, hlc: &str) -> R
 // ------------------------------------------------------------ adapters: read
 
 impl Store {
-    fn sync_snapshot(&self, skip_saved_tracks: bool) -> Result<Snapshot> {
+    fn sync_snapshot(
+        &self,
+        skip_saved_tracks: bool,
+        skip_playlist_entries: bool,
+    ) -> Result<Snapshot> {
         let mut snap = Snapshot::default();
         // settings
         let settings = serde_json::to_value(self.settings()?).map_err(err)?;
@@ -2226,7 +2352,7 @@ impl Store {
                 snap.put(domain.kind(), key, payload);
             }
         }
-        self.snapshot_playlists(&mut snap)?;
+        self.snapshot_playlists(&mut snap, skip_playlist_entries)?;
         self.snapshot_notes(&mut snap)?;
         Ok(snap)
     }
@@ -2527,9 +2653,8 @@ impl Store {
             .collect())
     }
 
-    fn snapshot_playlists(&self, snap: &mut Snapshot) -> Result<()> {
+    fn snapshot_playlists(&self, snap: &mut Snapshot, skip_entries: bool) -> Result<()> {
         snap.kinds.insert(KIND_PLAYLIST);
-        snap.kinds.insert(KIND_ENTRY);
         // Even removing the last local binding must be observed as a deletion.
         snap.kinds.insert(KIND_PLAYLIST_SOURCE);
         let legacy: Vec<String> = {
@@ -2590,6 +2715,12 @@ impl Store {
                 snap.put(KIND_PLAYLIST, id, json!({"name":name}));
             }
         }
+        if skip_entries && !snap.kinds.contains(KIND_ENTRY) {
+            // Omitting the kind also prevents the comparison from treating
+            // entries absent from this partial snapshot as local deletions.
+            return Ok(());
+        }
+        snap.kinds.insert(KIND_ENTRY);
         let mut entries = conn.prepare(
             "SELECT e.collection_id,COALESCE(m.entry_id,e.occurrence_id),l.id,
                     json_extract(s.fp,'$.pos'),l.metadata,r.favorite,r.disposition,r.manual_metadata
@@ -4631,7 +4762,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(before, store.sync_saved_track_stamp().unwrap());
-        let snapshot = store.sync_snapshot(true).unwrap();
+        let snapshot = store.sync_snapshot(true, false).unwrap();
         assert!(!snapshot.kinds.contains(KIND_SAVED_TRACK));
         assert!(!snapshot
             .records
@@ -4741,6 +4872,153 @@ mod tests {
             .unwrap();
         assert_ne!(before, store.sync_saved_track_stamp().unwrap());
         assert!(store.sync_collect().unwrap() > 0);
+    }
+
+    fn warm_playlist_entry_collection(store: &Store) -> PlaylistEntryStamp {
+        for _ in 0..3 {
+            store.sync_collect().unwrap();
+        }
+        let stamp = store.sync_playlist_entry_stamp().unwrap();
+        assert_eq!(
+            store.sync_playlist_entries_clean.lock().unwrap().clean,
+            Some(stamp)
+        );
+        stamp
+    }
+
+    #[test]
+    fn idle_playlist_entry_snapshot_rechecks_local_raw_and_external_changes() {
+        let (dir, store) = open();
+        let playlist = playlist_with(&store, &["first", "second"]);
+        let original = store.list_playlist_occurrences(&playlist).unwrap();
+        let first = format!("{playlist}/{}", original[0].occurrence_id);
+        let stamp = warm_playlist_entry_collection(&store);
+        assert_eq!(store.sync_collect().unwrap(), 0);
+        let skipped = store.sync_snapshot(true, true).unwrap();
+        assert!(!skipped.kinds.contains(KIND_ENTRY));
+        assert!(skipped
+            .records
+            .contains_key(&(KIND_PLAYLIST.into(), playlist.clone())));
+        assert_eq!(store.sync_playlist_entry_stamp().unwrap(), stamp);
+
+        store.move_playlist_occurrence(&playlist, 0, 1).unwrap();
+        assert_ne!(store.sync_playlist_entry_stamp().unwrap(), stamp);
+        assert!(store.sync_collect().unwrap() > 0);
+        let stamp = warm_playlist_entry_collection(&store);
+
+        let external = Connection::open(dir.path().join("l.sqlite")).unwrap();
+        external
+            .execute(
+                "UPDATE recordings SET manual_metadata=?1 WHERE id=?2",
+                params![
+                    json!({"title":"External fixture edit"}).to_string(),
+                    original[0].listing_id
+                ],
+            )
+            .unwrap();
+        assert_ne!(store.sync_playlist_entry_stamp().unwrap(), stamp);
+        // Entry metadata by itself does not manufacture a new ordering op.
+        assert_eq!(store.sync_collect().unwrap(), 0);
+        let stamp = warm_playlist_entry_collection(&store);
+        store
+            .lock_connection()
+            .unwrap()
+            .execute(
+                "DELETE FROM sync_records WHERE kind=?1 AND key=?2",
+                params![KIND_ENTRY, first],
+            )
+            .unwrap();
+        assert_ne!(store.sync_playlist_entry_stamp().unwrap(), stamp);
+        assert!(store.sync_collect().unwrap() > 0);
+        assert!(store.sync_record(KIND_ENTRY, &first).unwrap().is_some());
+
+        let stamp = warm_playlist_entry_collection(&store);
+        store
+            .set_json_preference(
+                "radioStations.v1",
+                &json!([{"id":"fixture-radio","name":"Still collected"}]),
+            )
+            .unwrap();
+        assert_eq!(store.sync_playlist_entry_stamp().unwrap(), stamp);
+        assert!(store.sync_collect().unwrap() > 0);
+        let stamp = warm_playlist_entry_collection(&store);
+
+        store.delete_collection(&playlist).unwrap();
+        assert_ne!(store.sync_playlist_entry_stamp().unwrap(), stamp);
+        assert!(store.sync_collect().unwrap() > 0);
+        assert_eq!(
+            store
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![KIND_ENTRY, first],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn idle_playlist_entry_snapshot_respects_held_entries_until_retry_or_release() {
+        let (_dir, source) = open();
+        let (_dr, receiver) = open();
+        let playlist = playlist_with(&source, &["held"]);
+        source.sync_collect().unwrap();
+        let entry = source
+            .sync_ops_for(&BTreeMap::new(), &all(), 100)
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|op| op.kind == KIND_ENTRY)
+            .unwrap();
+
+        let stamp = warm_playlist_entry_collection(&receiver);
+        assert_eq!(
+            receiver
+                .sync_apply(&[entry.clone()], &all())
+                .unwrap()
+                .applied,
+            1
+        );
+        assert_ne!(receiver.sync_playlist_entry_stamp().unwrap(), stamp);
+        let stamp = warm_playlist_entry_collection(&receiver);
+        assert!(receiver
+            .sync_record(KIND_ENTRY, &entry.key)
+            .unwrap()
+            .is_some());
+
+        receiver
+            .sync_delete_meta(&format!("unmat:entries|{playlist}"))
+            .unwrap();
+        assert_ne!(receiver.sync_playlist_entry_stamp().unwrap(), stamp);
+        assert_eq!(receiver.sync_collect().unwrap(), 1);
+        assert_eq!(
+            receiver
+                .lock_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT deleted FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![KIND_ENTRY, entry.key],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            1
+        );
+
+        let stamp = warm_playlist_entry_collection(&receiver);
+        let permit = receiver.try_restore_permit().unwrap();
+        receiver
+            .with_restore_connection(&permit, |_| Ok(()))
+            .unwrap();
+        assert_ne!(receiver.sync_playlist_entry_stamp().unwrap(), stamp);
+        assert!(receiver
+            .sync_playlist_entries_clean
+            .lock()
+            .unwrap()
+            .clean
+            .is_none());
     }
 
     #[test]

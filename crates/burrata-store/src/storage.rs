@@ -277,6 +277,7 @@ pub struct Store {
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
+    sync_playlist_entries_clean: Mutex<device_sync::PlaylistEntrySnapshotState>,
     playback_view_leases:
         Mutex<HashMap<String, std::sync::Weak<playback_views::PlaybackViewLease>>>,
     library_barrier: LibraryWriteBarrier,
@@ -1906,6 +1907,7 @@ impl Store {
             sync_domains: Mutex::new(Vec::new()),
             sync_verifier: Mutex::new(None),
             sync_saved_tracks_clean: Mutex::new(None),
+            sync_playlist_entries_clean: Mutex::new(Default::default()),
             playback_view_leases: Mutex::new(HashMap::new()),
             library_barrier: Arc::new(RwLock::new(())),
             connection_metrics_enabled: db_wait_metrics_enabled(),
@@ -1973,6 +1975,9 @@ impl Store {
         let connection = self.lock_connection()?;
         // A SQLite restore can replace pages without firing row triggers.
         *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
+        if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
+            state.invalidate();
+        }
         operation(&connection)
     }
     pub fn freeze_for_restore(
@@ -2135,6 +2140,9 @@ impl Store {
         let connection = self.lock_connection()?;
         // A SQLite restore can replace pages without firing row triggers.
         *self.sync_saved_tracks_clean.lock().map_err(err)? = None;
+        if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
+            state.invalidate();
+        }
         operation(&connection)
     }
     /// Opt-in diagnostic for Store connection locks. Read-pool operations
