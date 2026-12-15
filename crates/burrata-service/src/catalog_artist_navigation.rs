@@ -433,28 +433,30 @@ fn referenced_artists(provider: &str, seed: &Seed) -> Vec<ArtistRef> {
         }
     );
     let mut seen = std::collections::HashSet::new();
-    seed.catalog
-        .external_urls
-        .iter()
-        .filter_map(|url| {
-            let id = if provider == "bandcamp" {
-                burrata_providers::bandcamp_artist_http::native_artist_origin(url)?
-                    .origin()
-                    .ascii_serialization()
-            } else {
-                corroboration::canonical_external_url(url)?
-                    .strip_prefix(&prefix)?
-                    .to_owned()
-            };
-            if !provider_identity(provider, &id) || !seen.insert(id.clone()) {
-                return None;
-            }
-            Some(ArtistRef {
-                provider: provider.to_owned(),
-                id,
-            })
+    corroboration::artist_reference_urls(
+        &seed.catalog.external_urls,
+        Some(&seed.artist.provider),
+        provider,
+    )
+    .filter_map(|url| {
+        let id = if provider == "bandcamp" {
+            burrata_providers::bandcamp_artist_http::native_artist_origin(url)?
+                .origin()
+                .ascii_serialization()
+        } else {
+            corroboration::canonical_external_url(url)?
+                .strip_prefix(&prefix)?
+                .to_owned()
+        };
+        if !provider_identity(provider, &id) || !seen.insert(id.clone()) {
+            return None;
+        }
+        Some(ArtistRef {
+            provider: provider.to_owned(),
+            id,
         })
-        .collect()
+    })
+    .collect()
 }
 
 fn vetted_alias_match(seed: &Seed, row: &ArtistSearchResult, anchor_aliases: &[String]) -> bool {

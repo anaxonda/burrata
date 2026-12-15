@@ -22,8 +22,15 @@ fn canonical_provider_id(artist: &ArtistRef) -> Option<String> {
     }
 }
 
-fn allowed_relation_types(provider: &str) -> &'static [&'static str] {
+fn allowed_relation_types(provider: &str, resource: &str) -> &'static [&'static str] {
     match provider {
+        "youtube-music"
+            if resource
+                .strip_prefix("https://music.youtube.com/channel/")
+                .is_some_and(crate::youtube_music::catalog::valid_artist_id) =>
+        {
+            &["free streaming", "streaming", "youtube", "youtube music"]
+        }
         "spotify" | "youtube-music" | "youtube" => &["free streaming", "streaming", "youtube"],
         "bandcamp" => &["bandcamp"],
         "discogs" => &["discogs"],
@@ -224,7 +231,6 @@ where
         return vec![];
     }
 
-    let allowed = allowed_relation_types(&artist.provider);
     let mut all_not_found = true;
     for resource in resource_url_variants(&artist.provider, &canonical_id) {
         match service.musicbrainz_url_artist_rels(&resource).await {
@@ -233,7 +239,7 @@ where
                 let Some(matches) = crate::artist_alias_discovery::url_artist_relation_matches(
                     &body,
                     &resource,
-                    Some(allowed),
+                    Some(allowed_relation_types(&artist.provider, &resource)),
                 ) else {
                     return vec![];
                 };
@@ -537,6 +543,33 @@ pub async fn expand_youtube_links(links: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reverse_lookup_accepts_youtube_music_type_only_for_native_channel_urls() {
+        let native = "https://music.youtube.com/channel/UCfWELfxrSN1ryuNWZtXqR3g";
+        let general = "https://www.youtube.com/channel/UCfWELfxrSN1ryuNWZtXqR3g";
+        let mbid = "a7f7df4a-77d8-4f12-8acd-5c60c93f4de8";
+        let matches = |resource| {
+            crate::artist_alias_discovery::url_artist_relation_matches(
+                &serde_json::json!({
+                    "resource": resource,
+                    "relations": [{
+                        "type": "youtube music",
+                        "target-type": "artist",
+                        "artist": {"id": mbid},
+                    }],
+                }),
+                resource,
+                Some(allowed_relation_types("youtube-music", resource)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            matches(native),
+            vec![(mbid.into(), Some("youtube music".into()))]
+        );
+        assert!(matches(general).is_empty());
+    }
+
     #[test]
     fn relationships_require_exact_typed_provider_ids() {
         let artist = ArtistRef {

@@ -422,6 +422,39 @@ pub fn canonical_external_url(raw: &str) -> Option<String> {
     Some(format!("https://{host}{path}"))
 }
 
+// A MusicBrainz YouTube upload channel and its YouTube Music catalog artist
+// may have different IDs. Use valid catalog URLs when the artist has supplied
+// them, while retaining general channel links as evidence for the same ID.
+pub fn artist_reference_urls<'a>(
+    urls: &'a [String],
+    source_provider: Option<&str>,
+    target_provider: &str,
+) -> impl Iterator<Item = &'a str> {
+    let mut native_ids = BTreeSet::new();
+    if source_provider == Some("musicbrainz") && target_provider == "youtube-music" {
+        native_ids.extend(urls.iter().filter_map(|raw| {
+            let url = Url::parse(raw.trim()).ok()?;
+            if url.scheme() != "https"
+                || url.host_str() != Some("music.youtube.com")
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.port().is_some()
+            {
+                return None;
+            }
+            let id = url.path().trim_end_matches('/').strip_prefix("/channel/")?;
+            crate::youtube_music::catalog::valid_artist_id(id).then(|| id.to_owned())
+        }));
+    }
+    urls.iter().map(String::as_str).filter(move |raw| {
+        native_ids.is_empty()
+            || canonical_external_url(raw).is_none_or(|key| {
+                key.strip_prefix("youtube-music:channel:")
+                    .is_none_or(|id| native_ids.contains(id))
+            })
+    })
+}
+
 fn artist_canonical_key(artist: &ArtistRef) -> Option<String> {
     if artist.id.is_empty() {
         return None;
@@ -452,11 +485,13 @@ fn cross_reference_sources(
     candidate_shared_releases_r2: usize,
 ) -> Vec<String> {
     let mut hits = BTreeSet::new();
-    let seed_urls = seed
-        .external_urls
-        .iter()
-        .filter_map(|u| canonical_external_url(u))
-        .collect::<BTreeSet<_>>();
+    let seed_urls = artist_reference_urls(
+        &seed.external_urls,
+        seed_artist.map(|artist| artist.provider.as_str()),
+        &candidate.artist.provider,
+    )
+    .filter_map(canonical_external_url)
+    .collect::<BTreeSet<_>>();
     let cand_urls = candidate
         .catalog
         .as_ref()
@@ -1166,6 +1201,72 @@ mod tests {
 
     fn resolve_fixture(name: &str, seed: &CatalogEvidence, candidates: &[Candidate]) -> Resolution {
         resolve(name, &[], "youtube-music", true, false, seed, candidates)
+    }
+
+    #[test]
+    fn musicbrainz_prefers_direct_youtube_music_channel_evidence() {
+        let anchor = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "a7f7df4a-77d8-4f12-8acd-5c60c93f4de8".into(),
+        };
+        let upload = "UCjAFg9QWPzjRgFI7RpLVu_A";
+        let music = "UCfWELfxrSN1ryuNWZtXqR3g";
+        let mut upload_candidate = candidate(upload, "Ryuichi Sakamoto", vec![]);
+        upload_candidate.verified_alias_match = true;
+        let mut music_candidate = candidate(music, "Ryuichi Sakamoto", vec![]);
+        music_candidate.verified_alias_match = true;
+        let candidates = [upload_candidate, music_candidate];
+        let mut seed = CatalogEvidence {
+            external_urls: vec![
+                format!(" http://www.youtube.com/channel/{upload} "),
+                format!(" https://music.youtube.com/channel/{music} "),
+            ],
+            ..CatalogEvidence::default()
+        };
+        let resolve = |seed: &CatalogEvidence| {
+            resolve_with_settings(
+                "坂本龍一",
+                &["Ryūichi Sakamoto".into()],
+                Some(&anchor),
+                "youtube-music",
+                true,
+                false,
+                seed,
+                &candidates,
+                &ArtistLinkingSettings::default(),
+            )
+        };
+        assert_eq!(
+            artist_reference_urls(&seed.external_urls, Some("musicbrainz"), "youtube-music")
+                .collect::<Vec<_>>(),
+            vec![seed.external_urls[1].as_str()]
+        );
+        assert!(matches!(
+            resolve(&seed),
+            Resolution::Linked { artist, evidence: Proof::X { .. } } if artist.id == music
+        ));
+
+        seed.external_urls
+            .push(format!("https://www.youtube.com/channel/{music}"));
+        assert_eq!(
+            artist_reference_urls(&seed.external_urls, Some("musicbrainz"), "youtube-music")
+                .count(),
+            2
+        );
+        seed.external_urls
+            .push(format!("https://music.youtube.com/channel/{upload}"));
+        assert_eq!(
+            artist_reference_urls(&seed.external_urls, Some("musicbrainz"), "youtube-music")
+                .count(),
+            4
+        );
+        assert!(matches!(resolve(&seed), Resolution::Possible { .. }));
+
+        seed.external_urls.truncate(1);
+        assert!(matches!(
+            resolve(&seed),
+            Resolution::Linked { artist, evidence: Proof::X { .. } } if artist.id == upload
+        ));
     }
 
     #[test]
