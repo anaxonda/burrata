@@ -104,10 +104,10 @@
 
 {#if vis}
   <div class="server-visibility" data-testid="server-visibility">
-    <p class="settings-group-hint">
-      {#if name}<strong>{name}</strong> · {/if}Visible on:
-      <label><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={!editable || busy || !!pending || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> Tailscale</label>
-      <label><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> Local network <span aria-hidden="true">· {vis.running.localNetwork ? "On" : "Off"}</span></label>
+    <p class="settings-group-hint visibility-options">
+      <span>{#if name}<strong>{name}</strong> · {/if}Visible on:</span>
+      <label class="visibility-option"><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={!editable || busy || !!pending || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> <span>Tailscale</span></label>
+      <label class="visibility-option"><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> <span>Local network <span aria-hidden="true">· {vis.running.localNetwork ? "On" : "Off"}</span></span></label>
     </p>
     {#if !editable}<p class="settings-group-hint">This device can view network settings. Changes require management access on the server.</p>{/if}
     {#if confirming}
@@ -119,14 +119,20 @@
       </div>
     {/if}
     {#if vis.visibleOn.localNetwork}
-      <p class="settings-group-hint">
-        <label><input type="checkbox" checked={vis.guestHttp.enabled} disabled={!editable || busy || !!pending} onchange={(event) => toggle(event.currentTarget, "guestHttp")} /> Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</label>
+      <p class="settings-group-hint visibility-options">
+        <label class="visibility-option"><input type="checkbox" checked={vis.guestHttp.enabled} disabled={!editable || busy || !!pending} onchange={(event) => toggle(event.currentTarget, "guestHttp")} /> <span>Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</span></label>
         {#if vis.running.guestHttp}<span data-testid="guest-address"> · http://{vis.running.guestHttp}</span>{/if}
       </p>
-      {#if vis.available.localNetwork}<p class="settings-group-hint">This server's local address is {vis.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}
+      {#if vis.available.localNetwork}<p class="settings-group-hint">The local address is {vis.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}
     {/if}
     {#if !vis.canRestart}<p class="settings-group-hint">This server is not run by a service manager, so it cannot restart itself: restart it after a change.</p>{/if}
     {#if notice}<p class="settings-group-hint" role="status">{notice}</p>{/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
 {/if}
+
+<style>
+  .visibility-options { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+  .visibility-option { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; margin: 0; min-width: 0; min-height: 2.75rem; font-size: inherit; }
+  .visibility-option input { flex: none; margin: 0; }
+</style>
