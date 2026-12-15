@@ -2945,6 +2945,128 @@ fn set_peer_sync_permissions(host: &Node, peer_name: &str, library: bool, connec
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_jellyfin_sign_in_waits_for_connection_permission() {
+    use axum::{
+        http::HeaderMap,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::collections::HashSet;
+
+    const USER: &str = "fixture-user";
+    const PASSWORD: &str = "fake-fixture-jellyfin-password";
+    let signed_in_devices = Arc::new(Mutex::new(HashSet::new()));
+    let sign_ins = signed_in_devices.clone();
+    let mock = Router::new()
+        .route(
+            "/Users/AuthenticateByName",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let sign_ins = sign_ins.clone();
+                async move {
+                    assert_eq!(body, json!({"Username": USER, "Pw": PASSWORD}));
+                    let authorization = headers["authorization"].to_str().unwrap();
+                    let device = authorization
+                        .split_once("DeviceId=\"")
+                        .unwrap()
+                        .1
+                        .split('"')
+                        .next()
+                        .unwrap();
+                    assert!(!device.is_empty());
+                    sign_ins.lock().unwrap().insert(device.to_owned());
+                    Json(json!({
+                        "User": {"Id": "11111111111111111111111111111111"},
+                        "ServerId": "22222222222222222222222222222222",
+                        "AccessToken": "fake-fixture-jellyfin-access-token"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/Items",
+            get(|| async { Json(json!({"Items":[],"TotalRecordCount":0})) }),
+        );
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", upstream.local_addr().unwrap());
+    let mock = tokio::spawn(async move { axum::serve(upstream, mock).await.unwrap() });
+
+    let (sender, receiver) = (node("Sender", false).await, node("Receiver", false).await);
+    receiver.pair_to(&sender, Tier::Manage);
+    join(&receiver, &sender, all()).await;
+    assert_eq!(sender.store().sync_peers().unwrap().len(), 1);
+    assert_eq!(receiver.store().sync_peers().unwrap().len(), 1);
+    set_peer_connections(&sender, "Receiver", false);
+
+    let jellyfin = |device: &Node| {
+        burrata_service::media_server::media_server_service(
+            &device.daemon.service.ctx.acquisition,
+            "jellyfin",
+        )
+        .unwrap()
+    };
+    let sender_jellyfin = jellyfin(&sender);
+    let receiver_jellyfin = jellyfin(&receiver);
+    sender_jellyfin
+        .connect(&endpoint, USER, PASSWORD.into())
+        .await
+        .unwrap();
+    assert!(sender_jellyfin.sync_has());
+    assert!(sender_jellyfin.sync_export().unwrap().is_password());
+
+    async fn exchange_direct(sender: &Node, receiver: &Node) {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            // The responder's post-exchange work seals newly allowed sign-ins.
+            sender.sync().sync_now(None).await.unwrap();
+            let result = receiver.sync().sync_now(Some("Sender")).await.unwrap();
+            let peers = result["peers"].as_array().unwrap();
+            assert_eq!(peers.len(), 1);
+            assert_eq!(peers[0]["ok"], true, "direct exchange did not succeed");
+        })
+        .await
+        .expect("direct exchange timed out");
+    }
+
+    for (device, key) in [
+        (&sender, "name:sender-note"),
+        (&receiver, "name:receiver-note"),
+    ] {
+        device
+            .store()
+            .set_note("artist", key, "Fixture", "library sync while denied", None)
+            .unwrap();
+    }
+    exchange_direct(&sender, &receiver).await;
+    assert!(receiver
+        .store()
+        .get_note("artist", "name:sender-note")
+        .unwrap()
+        .is_some());
+    assert!(sender
+        .store()
+        .get_note("artist", "name:receiver-note")
+        .unwrap()
+        .is_some());
+    assert!(!receiver_jellyfin.sync_has());
+    assert_eq!(signed_in_devices.lock().unwrap().len(), 1);
+
+    set_peer_connections(&sender, "Receiver", true);
+    // The sender has made no new sign-in or credential write since denial.
+    exchange_direct(&sender, &receiver).await;
+    let received = receiver_jellyfin
+        .sync_export()
+        .expect("Jellyfin sign-in arrived after the grant");
+    assert!(received.is_password());
+    assert!(
+        received.secret == PASSWORD,
+        "recipient did not store the test sign-in"
+    );
+    assert_eq!(received.settings["endpoint"], endpoint);
+    assert_eq!(received.settings["username"], USER);
+    assert_eq!(signed_in_devices.lock().unwrap().len(), 2);
+    mock.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn peer_connections_switch_preserves_library_and_resumes_both_directions() {
     let (desktop, phone, tablet) = (
         node("Desktop", false).await,
