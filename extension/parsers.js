@@ -334,7 +334,9 @@ function bandcampTrack(doc,url){
  const album=bandcampAlbum(doc,page),path=new URL(page).pathname;
  const matches=album.entries.filter(item=>item.sourceUrl&&new URL(item.sourceUrl).pathname===path);
  if(matches.length!==1)throw new Error('Bandcamp did not expose metadata for this exact public track.');
- return {...album,kind:'chart',title:matches[0].title,sourceUrl:page,complete:true,expectedTotal:1,warnings:[],entries:[{...matches[0],position:1,rank:null}]};
+ // A single Bandcamp track comes from an album tracklist, not a ranked chart.
+ // Keep the album kind so the complete one-entry capture is not forced to invent a rank.
+ return {...album,title:matches[0].title,sourceUrl:page,complete:true,expectedTotal:1,warnings:[],entries:[{...matches[0],position:1,rank:null}]};
 }
 function bandcampCollection(doc,url){
   const rows=[...doc.querySelectorAll('#track_table .track_row_view,.track_row_view,[data-testid="track-row"]')],entries=[];

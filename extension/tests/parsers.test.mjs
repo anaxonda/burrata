@@ -373,6 +373,26 @@ test('Bandcamp mobile pages join numeric track IDs with an explicit artist for t
  assert.throws(()=>extract(uncited,trackUrl),/album artist metadata was unavailable/);
 });
 
+test('Bandcamp mobile track is complete without inventing rank; an unranked chart stays partial',()=>{
+ const base='https://dannygatton.bandcamp.com',trackUrl=`${base}/track/sunnymoon-for-two`,albumName='Danny Gatton In Concert 9/9/94';
+ const track={id:567564088,title:'Sunnymoon For Two',title_link:'/track/sunnymoon-for-two',track_num:1};
+ const metadata={'@type':'MusicRecording','@id':trackUrl,name:track.title,byArtist:{'@type':'MusicGroup',name:'Danny Gatton'},inAlbum:{name:albumName}};
+ const mobile=doc(`<script type="application/ld+json">${JSON.stringify(metadata)}</script><script data-tralbum>${JSON.stringify({current:{title:track.title},trackinfo:[track]})}</script>`,trackUrl);
+ const trackResult=mergeSnapshots([extract(mobile,trackUrl)]);
+ assert.equal(trackResult.provider,'bandcamp');assert.equal(trackResult.kind,'album');
+ assert.equal(trackResult.complete,true);assert.deepEqual(trackResult.warnings,[]);
+ assert.equal(trackResult.expectedTotal,1);assert.equal(trackResult.entries.length,1);
+ assert.equal(trackResult.entries[0].providerId,'567564088');assert.equal(trackResult.entries[0].sourceUrl,trackUrl);
+ assert.equal(trackResult.entries[0].position,1);assert.equal(trackResult.entries[0].rank,null);
+
+ const chartPage=doc('<h1>Deep House Top 1</h1><div class="trk-row"><div class="title"><a href="/track/123/hello">Hello</a></div><div class="artists"><a>Artist</a></div></div>','https://www.traxsource.com/genre/13/deep-house/top');
+ const chart=extract(chartPage,'https://www.traxsource.com/genre/13/deep-house/top-1');
+ const chartResult=mergeSnapshots([chart]);
+ assert.equal(chart.kind,'chart');assert.equal(chart.expectedTotal,1);assert.deepEqual(chart.entries.map(e=>[e.position,e.rank]),[[1,null]]);
+ assert.equal(chartResult.complete,false);
+ assert.ok(chartResult.warnings.some(warning=>/Captured 1 of 1 entries/.test(warning)));
+});
+
 test('Bandcamp Discover captures only rendered artist album URLs, not track/card text',()=>{
  const page=doc(`<main><div class="result"><a href="https://daupe.bandcamp.com/album/beemer-on-broadway?from=discover_page">Beemer on Broadway</a><a href="/track/fake-song">Song card</a></div><a href="https://bandcamp.com/album/not-an-artist-album">Bad root</a><a href="https://evil.invalid/album/no">Bad host</a></main>`, 'https://bandcamp.com/discover/hip-hop-rap');
  const result=extract(page,'https://bandcamp.com/discover/hip-hop-rap');

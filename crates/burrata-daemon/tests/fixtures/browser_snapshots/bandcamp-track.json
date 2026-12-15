@@ -1,15 +1,13 @@
 {
   "schemaVersion": 1,
   "provider": "bandcamp",
-  "kind": "chart",
+  "kind": "album",
   "title": "Song",
   "sourceUrl": "https://artist.bandcamp.com/track/song",
   "capturedAt": "2026-12-13T12:00:00Z",
-  "complete": false,
+  "complete": true,
   "expectedTotal": 1,
-  "warnings": [
-    "Captured 1 of 1 entries; import may be incomplete."
-  ],
+  "warnings": [],
   "entries": [
     {
       "providerId": "77",
