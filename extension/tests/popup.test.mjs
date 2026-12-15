@@ -6,13 +6,26 @@ import vm from 'node:vm';
 const source=readFileSync(new URL('../popup.js',import.meta.url),'utf8');
 const markup=readFileSync(new URL('../popup.html',import.meta.url),'utf8');
 
-function popup(statusResult){
+function popup(statusResult,permissionApi){
   const ids=['status','enable','import','show-settings','show-import','import-view','settings-view','import-heading','settings-heading','youtube-pairing-code','youtube-consent','youtube-check-account','youtube-account','youtube-account-consent-label','youtube-account-consent','youtube-handoff','diagnostic','context-playlist-select','refresh-target-playlists','context-playlist-status','app-link-address','app-link-code','app-link-connect','app-link-disconnect','app-link-status'];
   const elements=Object.fromEntries(ids.map(id=>[id,{id,disabled:false,checked:false,hidden:false,value:'',textContent:'',onclick:null,oninput:null,onchange:null,focus(){this.focused=true;}}]));
   elements['context-playlist-select'].options=[];elements['context-playlist-select'].appendChild=function(option){this.options.push(option);};elements['context-playlist-select'].replaceChildren=function(){this.options=[];};
   elements['settings-view'].hidden=true;
   const messages=[],permissionRequests=[];
-  const api={runtime:{sendMessage:async message=>{messages.push(message);if(message.type==='status'&&statusResult)return {ok:true,...statusResult};if(message.type==='youtubeCheckHandoffAccount')return {ok:true,account:{accountId:'UCaaaaaaaaaaaaaaaaaaaaaa',displayName:'Fixture Channel'}};if(message.type==='youtubeSessionHandoff')return {ok:true,account:{displayName:'Fixture Channel'}};if(message.type==='listTargetCollections')return {ok:true,collections:[{id:'collection-1',name:'Morning Mix'}]};if(message.type==='setTargetCollection')return {ok:true,targetCollectionId:message.collectionId};return {ok:true,enabled:message.type==='enable'?message.enabled:false,connected:true,targetCollectionId:'',lastContextAction:''};}},tabs:{query:async()=>[{id:1,url:'https://www.youtube.com/feed/playlists'}]},permissions:{contains:async()=>true,request:async request=>{permissionRequests.push(request);return true;}}};
+  const api={
+    runtime:{sendMessage:async message=>{
+      messages.push(message);
+      if(message.type==='linkApp')return {ok:true,linkBase:'http://127.0.0.1:7438'};
+      if(message.type==='status'&&statusResult)return {ok:true,...statusResult};
+      if(message.type==='youtubeCheckHandoffAccount')return {ok:true,account:{accountId:'UCaaaaaaaaaaaaaaaaaaaaaa',displayName:'Fixture Channel'}};
+      if(message.type==='youtubeSessionHandoff')return {ok:true,account:{displayName:'Fixture Channel'}};
+      if(message.type==='listTargetCollections')return {ok:true,collections:[{id:'collection-1',name:'Morning Mix'}]};
+      if(message.type==='setTargetCollection')return {ok:true,targetCollectionId:message.collectionId};
+      return {ok:true,enabled:message.type==='enable'?message.enabled:false,connected:true,targetCollectionId:'',lastContextAction:''};
+    }},
+    tabs:{query:async()=>[{id:1,url:'https://www.youtube.com/feed/playlists'}]},
+    permissions:permissionApi??{contains:async()=>true,request:async request=>{permissionRequests.push(request);return true;}},
+  };
   const context=vm.createContext({browser:api,URL,console,Blob,setTimeout,document:{querySelector:selector=>elements[selector.slice(1)],createElement:()=>({value:'',textContent:''})}});
   vm.runInContext(source,context);
   return {elements,messages,permissionRequests};
@@ -52,6 +65,34 @@ test('browser-assisted access asks for provider permissions only when enabled',a
   assert.ok(permissionRequests[0].origins.includes('https://open.spotify.com/*'));
   assert.ok(permissionRequests[0].origins.includes('https://www.youtube.com/*'));
 });
+
+for(const granted of [true,false]){
+  test(`Firefox local linking ${granted?'uses':'does not send a code without'} a loopback host grant`,async()=>{
+    let activated=true;
+    const {elements:e,messages}=popup(undefined,{
+      contains:async()=>false,
+      request:async({origins})=>{
+        if(!activated)throw new Error('permissions.request may only be called from a user input handler');
+        assert.equal(origins.join(','),'http://127.0.0.1/*');
+        return granted;
+      },
+    });
+    await new Promise(resolve=>setImmediate(resolve));
+    e['app-link-address'].value='127.0.0.1:7438';
+    e['app-link-code'].value='12345678';
+    queueMicrotask(()=>{activated=false;});
+    await e['app-link-connect'].onclick();
+    const link=messages.find(message=>message.type==='linkApp');
+    if(granted){
+      assert.equal(link?.code,'12345678');
+      assert.equal(e['app-link-code'].value,'');
+      assert.match(e['app-link-status'].textContent,/^Linked to the Burrata app/);
+    }else{
+      assert.equal(link,undefined);
+      assert.match(e['app-link-status'].textContent,/Access to that address was declined/);
+    }
+  });
+}
 
 test('extension settings choose and persist the context-menu target playlist',async()=>{
   const {elements:e,messages}=popup();
