@@ -2090,15 +2090,19 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
     join(&phone, &desktop, all()).await;
 
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Release the load callers and observers together when the exchange starts.
+    let exchange_start = Arc::new(std::sync::Barrier::new(5));
     let heavy: Vec<_> = (0..2)
         .map(|n| {
             let done = done.clone();
+            let exchange_start = exchange_start.clone();
             let (port, fingerprint, token) = (
                 desktop.daemon.network_addr.unwrap().port(),
                 desktop.daemon.tls_fingerprint.clone(),
                 token.clone(),
             );
             std::thread::spawn(move || {
+                exchange_start.wait();
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -2128,20 +2132,19 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
         .collect();
     let probe = {
         let done = done.clone();
-        let responder = desktop.sync();
+        let exchange_start = exchange_start.clone();
         let (port, fingerprint) = (
             desktop.daemon.network_addr.unwrap().port(),
             desktop.daemon.tls_fingerprint.clone(),
         );
         std::thread::spawn(move || {
+            exchange_start.wait();
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
             let mut slowest = std::time::Duration::ZERO;
             let mut all = Vec::new();
-            let mut probes = 0;
-            let mut saw_progress = false;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
                 let started = std::time::Instant::now();
                 let client = burrata_remote::RemoteClient::new(&burrata_remote::Connection {
@@ -2166,27 +2169,40 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
                 }
                 slowest = slowest.max(first);
                 all.push(first);
-                probes += 1;
-                // The status shows what the running sync has moved so far (read in-process: the remote
-                // status also dials candidate devices, which is slow and not what is being checked).
-                let status = responder.status().unwrap();
-                saw_progress |= status["peers"]
-                    .as_array()
-                    .is_some_and(|peers| peers.iter().any(|p| p["syncing"]["received"].is_u64()));
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
-            all.sort();
-            let p90 = all[(all.len() * 9 / 10).min(all.len().saturating_sub(1))];
-            (probes, slowest, p90, saw_progress)
+            (slowest, all)
         })
     };
+    let progress = {
+        let done = done.clone();
+        let exchange_start = exchange_start.clone();
+        let responder = desktop.sync();
+        std::thread::spawn(move || {
+            exchange_start.wait();
+            // Keep status reads off the connection probe's schedule. They can wait on the store.
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                let status = responder.status().unwrap();
+                if status["peers"]
+                    .as_array()
+                    .is_some_and(|peers| peers.iter().any(|p| p["syncing"]["received"].is_u64()))
+                {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            false
+        })
+    };
+    exchange_start.wait();
     let started = std::time::Instant::now();
     let report = phone.sync().sync_now(None).await.unwrap().to_string();
     let elapsed = started.elapsed();
     done.store(true, std::sync::atomic::Ordering::Relaxed);
-    let (probes, slowest, p90, saw_progress) = probe.join().unwrap();
+    let (slowest, mut samples) = probe.join().unwrap();
+    let probes = samples.len();
     assert!(
-        saw_progress,
+        progress.join().unwrap(),
         "the status never showed the sync's progress: report {report}; desktop {}; phone {}",
         desktop.sync().status().unwrap()["peers"],
         phone.sync().status().unwrap()["peers"]
@@ -2201,11 +2217,13 @@ async fn a_two_worker_daemon_accepts_new_connections_during_a_large_sync() {
         !report.contains("\"ok\":false"),
         "the sync itself failed: {report}"
     );
+    assert!(probes >= 3, "the sync was too short to probe ({probes})");
+    samples.sort();
+    let p90 = samples[probes * 9 / 10];
     eprintln!(
         "{probes} new connections during the sync; p90 {p90:?}, slowest {slowest:?}; 4,800 entries in {elapsed:?} ({:.0}/s)",
         4800.0 / elapsed.as_secs_f64()
     );
-    assert!(probes >= 3, "the sync was too short to probe ({probes})");
     // Starved accept workers make most new connections wait (the old code: every one for seconds); a busy
     // shared host only adds the odd outlier, so the check is on the 90th percentile, with a hard cap well under the 4.9 s stall of the old code.
     assert!(

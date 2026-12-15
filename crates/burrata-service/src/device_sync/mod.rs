@@ -2430,7 +2430,7 @@ impl DeviceSyncService {
             .map(|p| {
                 json!({"peerId": p.peer_id, "ok": true, "alreadySyncing": true, "error": null,
                     "note": "Already syncing with this device",
-                    "syncing": self.progress_of(&p.peer_id)})
+                    "syncing": self.progress_of(&p.peer_id, None)})
             })
             .collect()
     }
@@ -2443,7 +2443,7 @@ impl DeviceSyncService {
             .unwrap_or(false)
     }
 
-    fn progress_of(&self, peer_id: &str) -> Value {
+    fn progress_of(&self, peer_id: &str, pending: Option<i64>) -> Value {
         let found = self
             .progress
             .lock()
@@ -2453,7 +2453,8 @@ impl DeviceSyncService {
             Some(p) if p.active || p.touched.is_some_and(|t| t.elapsed() < PROGRESS_IDLE) => {
                 // `toSend` is what is still waiting to go to this device, so a first sync of
                 // thousands of records shows how far along it is.
-                let to_send = self.store.sync_pending_for(peer_id).unwrap_or(0);
+                let to_send =
+                    pending.unwrap_or_else(|| self.store.sync_pending_for(peer_id).unwrap_or(0));
                 json!({"received": p.received, "sent": p.sent, "rounds": p.rounds, "toSend": to_send, "active": p.active})
             }
             _ => Value::Null,
@@ -3117,7 +3118,6 @@ impl DeviceSyncService {
     /// `show_codes` is false for remote callers: a pairing code is shown to a
     /// person at the device, never to a remote token.
     pub fn status_for(&self, show_codes: bool) -> Result<Value, CommandError> {
-        let inner = self.inner.lock().map_err(|_| fail("busy"))?;
         let devices: BTreeMap<String, Value> = self
             .store
             .sync_records_of_kind(KIND_DEVICE)
@@ -3125,16 +3125,14 @@ impl DeviceSyncService {
             .into_iter()
             .map(|(k, _, p)| (k, p))
             .collect();
-        let hubs: Vec<String> = self
-            .store
-            .sync_peers()
-            .map_err(fail)?
+        let sync_peers = self.store.sync_peers().map_err(fail)?;
+        let hubs: Vec<String> = sync_peers
             .iter()
             .filter(|p| p.state == "active" && self.is_hub(&p.peer_id))
             .map(|p| p.name.clone())
             .collect();
         let mut peers = Vec::new();
-        for p in self.store.sync_peers().map_err(fail)? {
+        for p in sync_peers {
             let hub = self.is_hub(&p.peer_id);
             let clock_warning = self
                 .store
@@ -3207,7 +3205,7 @@ impl DeviceSyncService {
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": connections_warning,
-                "syncing": self.progress_of(&p.peer_id),
+                "syncing": self.progress_of(&p.peer_id, Some(pending)),
                 // Why a stopped link stopped, and what can be done about it.
                 "stoppedBy": (p.state == "stopped").then(|| self.stopped_by(&p.peer_id)),
                 "canLinkAgain": p.state == "stopped",
@@ -3226,6 +3224,24 @@ impl DeviceSyncService {
             })
             .collect();
         let (conflict_total, conflict_items) = self.store.sync_conflict_log(20).map_err(fail)?;
+        let (connections, incoming, outgoing) = {
+            let inner = self.inner.lock().map_err(|_| fail("busy"))?;
+            let connections: Vec<_> = inner
+                .outcomes
+                .iter()
+                .map(|(k, v)| json!({"provider": k, "outcome": v}))
+                .collect();
+            let incoming: Vec<_> = inner.incoming.values().map(|i| json!({
+                "peerId": i.peer_id, "name": i.name, "categories": i.categories,
+                "accepted": i.accepted,
+                "code": (i.accepted && show_codes).then_some(i.code.clone()),
+                "expiresInSeconds": i.expires.saturating_duration_since(Instant::now()).as_secs(),
+            })).collect();
+            let outgoing: Vec<_> = inner.outgoing.values().map(|o| json!({
+                "peerId": o.peer_id, "name": o.name, "categories": o.categories, "hub": o.hub, "state": "awaiting-code",
+            })).collect();
+            (connections, incoming, outgoing)
+        };
         Ok(json!({
             "deviceId": self.device_id()?, "name": self.own_name(), "hub": self.hub,
             "peers": peers,
@@ -3241,16 +3257,9 @@ impl DeviceSyncService {
             "syncedVia": hubs,
             "receivesConnections": self.receives_connections(),
             "connectionsEnabled": self.connections_enabled(),
-            "connections": inner.outcomes.iter().map(|(k, v)| json!({"provider": k, "outcome": v})).collect::<Vec<_>>(),
-            "incoming": inner.incoming.values().map(|i| json!({
-                "peerId": i.peer_id, "name": i.name, "categories": i.categories,
-                "accepted": i.accepted,
-                "code": (i.accepted && show_codes).then_some(i.code.clone()),
-                "expiresInSeconds": i.expires.saturating_duration_since(Instant::now()).as_secs(),
-            })).collect::<Vec<_>>(),
-            "outgoing": inner.outgoing.values().map(|o| json!({
-                "peerId": o.peer_id, "name": o.name, "categories": o.categories, "hub": o.hub, "state": "awaiting-code",
-            })).collect::<Vec<_>>(),
+            "connections": connections,
+            "incoming": incoming,
+            "outgoing": outgoing,
         }))
     }
 

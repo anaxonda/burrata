@@ -45,7 +45,12 @@ pub(super) fn call<'a>(
                 })?)
             }
             "get_device_sync_status" => {
-                let mut status = service.status_for(service.caller_is_local())?;
+                let show_codes = service.caller_is_local();
+                let status_service = service.clone();
+                let mut status =
+                    tokio::task::spawn_blocking(move || status_service.status_for(show_codes))
+                        .await
+                        .map_err(|_| CommandError::failed("Could not read device sync status"))??;
                 status["candidates"] = json!(service.candidates().await);
                 Ok(status)
             }
