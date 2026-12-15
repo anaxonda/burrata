@@ -10,6 +10,7 @@ export interface DeviceRow {
   client: ShareClient | null;
   /** The device-sync link. */
   peer: SyncPeerRow | null;
+  /** Whether syncing is enabled, independent of connectivity or progress. */
   syncing: boolean;
   /** The device may control playback here (control tier or above). */
   control: boolean;
@@ -77,22 +78,19 @@ export function statusTip(row: Omit<DeviceRow, "status">): string {
   return tips.join(" ");
 }
 
+/** A scoped permission response supersedes the old all-or-nothing grant. */
+export function clientSyncEnabled(client: ShareClient): boolean {
+  const p = client.access?.permissions;
+  return p ? Boolean(p.syncLibrary || p.syncConnections) : Boolean(client.syncAllowed);
+}
+
 function statusLine(row: Omit<DeviceRow, "status">): string {
+  if (row.client?.access) return row.client.access.summary;
   const parts: string[] = [];
   if (!row.client) parts.push("Remote");
-  if (row.blocked) parts.push("Paused");
-  else if (row.offline) parts.push("Offline");
-  else {
-    // A device with switches shows what is switched on; an older answer falls back to the words below.
-    if (row.client?.access) {
-      parts.push(row.client.access.summary);
-      return parts.join(" · ");
-    }
-    if (row.syncing) parts.push("Syncing");
-    if (row.control) parts.push(row.client?.tier === "manage" || row.client?.tier === "admin" ? "Full access" : "Can play music here");
-    if (!row.syncing && !row.control && row.client) parts.push(row.client.connected ? "Connected" : "Paired");
-    if (!row.syncing && !row.control && !row.client) parts.push("Not syncing");
-  }
+  if (row.syncing || row.peer || row.syncSwitchable) parts.push(row.syncing ? "Sync on" : "Sync off");
+  if (row.control) parts.push(row.client?.tier === "manage" || row.client?.tier === "admin" ? "Full access" : "Can play music here");
+  if (!parts.length) parts.push(row.client?.connected ? "Connected" : "Paired");
   return parts.join(" · ");
 }
 
@@ -119,7 +117,7 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
   for (const client of clients.filter((c) => !c.guest)) {
     const peer = peers.get(norm(client.name)) ?? null;
     if (peer) used.add(norm(client.name));
-    const syncing = Boolean(client.syncAllowed) || (peer !== null && peer.state !== "stopped");
+    const syncing = clientSyncEnabled(client) || (peer !== null && peer.state !== "stopped");
     const base = {
       key: `client:${client.id}`,
       name: client.name,
@@ -141,7 +139,7 @@ export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus |
       name: peer.name,
       client: null,
       peer,
-      syncing: peer.state !== "stopped" && peer.state !== "offline" && peer.state !== "paused",
+      syncing: peer.state !== "stopped",
       control: false,
       controlSwitchable: false,
       syncSwitchable: false,

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, unmount } from "../node_modules/svelte/src/index-client.js";
+import { createRawSnippet } from "svelte";
 import { expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import SettingsDisclosure from "./SettingsDisclosure.svelte";
 import SettingsNavigation from "./SettingsNavigation.svelte";
 
 it("labels troubleshooting clearly while preserving the advanced category", () => {
@@ -47,5 +49,29 @@ it("marks Troubleshooting when YouTube support needs attention", () => {
   expect(button.querySelector('[aria-label="update available"]')).not.toBeNull();
   expect(target.querySelector("select")!.textContent).toContain("Troubleshooting (update available)");
   expect([...target.querySelectorAll(".settings-nav > button")].filter(item => item.querySelector(".nav-badge"))).toHaveLength(1);
+  unmount(instance);
+});
+
+it("keeps a settings section closed initially and preserves inputs across toggles", () => {
+  const target = document.createElement("div");
+  const children = createRawSnippet(() => ({
+    render: () => '<label>Device name<input value="Original"></label>',
+  }));
+  const instance = mount(SettingsDisclosure, {
+    target, props: { title: "Device settings", headingId: "device-settings-title", children },
+  });
+  const details = target.querySelector("details")!;
+  const summary = details.querySelector("summary")!;
+  const input = details.querySelector("input")!;
+  expect(details.open).toBe(false);
+  expect(summary.querySelector("h2")?.textContent).toBe("Device settings");
+  summary.click();
+  expect(details.open).toBe(true);
+  input.value = "Edited";
+  summary.click();
+  expect(details.open).toBe(false);
+  summary.click();
+  expect(details.open).toBe(true);
+  expect(input.value).toBe("Edited");
   unmount(instance);
 });

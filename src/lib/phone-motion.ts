@@ -7,8 +7,6 @@
  */
 export const MOTION_MS = 150;
 export const FADE_MS = 100;
-/** The button Back slide-out is waited for before the page changes: keep it short. */
-export const BACK_OUT_MS = 90;
 export const EASING = "cubic-bezier(0.2, 0, 0, 1)";
 
 export function prefersReducedMotion(): boolean {
@@ -152,17 +150,4 @@ export function edgeSwipeBack(page: () => HTMLElement | null, handlers: { enable
     window.removeEventListener("pointerdown", down, true); window.removeEventListener("pointermove", move, true);
     window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", cancel, true);
   };
-}
-
-/**
- * Slide the current page out to the right (button Back, matching the edge-swipe). Resolves when it has left, with a
- * `release` function to call once the previous page is in place (the page stays out until then, so it never flashes back).
- */
-export function slideOutPage(element: HTMLElement | null, reduced = prefersReducedMotion()): Promise<() => void> {
-  if (!element || reduced || !touchPageMotionEnabled() || typeof element.animate !== "function") return Promise.resolve(() => {});
-  return new Promise(resolve => {
-    const animation = element.animate([{ transform: "translate3d(0,0,0)", opacity: 1 }, { transform: "translate3d(100%,0,0)", opacity: 0.6 }], { duration: BACK_OUT_MS, easing: EASING, fill: "forwards" });
-    const release = () => animation.cancel();
-    animation.onfinish = () => resolve(release); animation.oncancel = () => resolve(release);
-  });
 }

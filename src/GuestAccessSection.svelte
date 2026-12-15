@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SharingSheet from "./SharingSheet.svelte";
   import { call } from "./lib/api";
   import { dismissWhile } from "./lib/dismiss";
 
@@ -13,7 +14,7 @@
     browserPlaylists: boolean; savePlaylistsOnServer: boolean; exportPlaylists: boolean;
     editPlaylists: Reach; saveToDevice: boolean; downloadOnServer: boolean;
     spotify: "off" | "matching" | "search" | "playlists"; youtube: "off" | "playlists";
-    duration: "oneHour" | "today" | "untilStopped"; requireCode: boolean;
+    duration: "oneHour" | "today" | "untilStopped"; requireCode: boolean; canStartParty: boolean;
   };
   type Guest = { id: string; name: string; expiresAt?: number | null; lastUsedAt?: number | null; permissions: Perms | null };
 
@@ -21,7 +22,7 @@
     library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none",
     browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false,
     editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false,
-    spotify: "off", youtube: "off", duration: "today", requireCode: false,
+    spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false,
   });
 
   let policy = $state<Perms | null>(null);
@@ -35,6 +36,25 @@
   let qrSvg = $state<string | null>(null);
   let admission = $state<{ expiresAt: number | null; code: string | null } | null>(null);
   let copied = $state(false);
+  let permissionsOpen = $state(false);
+  const saved = $derived(policy ?? minimal());
+  const libraryLabel = $derived(saved.library.mode === "all" ? "All music" : saved.library.mode === "selected"
+    ? saved.library.playlists.length === 1
+      ? playlists.find((list) => list.id === saved.library.playlists[0])?.name ?? "Selected playlist"
+      : saved.library.playlists.length + " playlists"
+    : "Off");
+
+  function closePermissions() {
+    permissionsOpen = false;
+    open = null;
+    defaultsChanged = false;
+    defaultsDraft = { ...saved };
+  }
+
+  async function enablePermissions() {
+    closePermissions();
+    if (await ensureSharing?.()) permissionsOpen = true;
+  }
 
   async function refresh(): Promise<void> {
     try {
@@ -54,7 +74,7 @@
     } catch { loaded = false; }
   }
   $effect(() => {
-    if (!running) return;
+    if (!running) { loaded = false; admission = null; return; }
     void refresh();
     const timer = setInterval(() => void refresh(), 5000);
     return () => clearInterval(timer);
@@ -128,6 +148,10 @@
     <h4>Playback</h4>
     <button type="button" class="danger" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
   {/if}
+  <h4>Party</h4>
+  {@render flag("Allow guests to start a party", "canStartParty")}
+  <p class="settings-group-hint">A guest can start a party using your saved Party permissions. Party guests can search your library if you enabled library access for the party.</p>
+  <details><summary>Playlists, downloads and sign-ins</summary>
   <h4>Playlists</h4>
   {@render flag("Own playlists in their browser", "browserPlaylists")}
   {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
@@ -149,9 +173,31 @@
     <select value={p.youtube} onchange={(e) => put({ youtube: e.currentTarget.value as Perms["youtube"] })}>
       <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
     </select></label>
+  </details>
   </fieldset>
 {/snippet}
 {#if running && loaded}
+  <small class="guest-summary">
+    {admission ? "Access on" : "Saved permissions"} · Library {libraryLabel} · Search {saved.searchOnline ? "on" : "off"}<br />
+    {saved.duration === "oneHour" ? "1 hour" : saved.duration === "untilStopped" ? "Until stopped" : "Today"} · {saved.requireCode ? "Code required" : "No code"}{saved.canStartParty ? " · Can start a party" : ""}
+  </small>
+{:else if !running}
+  <small class="guest-summary">Guest access off</small>
+{:else}
+  <small class="guest-summary">Guest permissions unavailable</small>
+{/if}
+<div class="sharing-actions">
+  <button type="button" class="primary" disabled={busy} onclick={async () => {
+    if (running || await ensureSharing?.()) showLink = true;
+  }}>{admission ? "Show invite" : "Invite guests"}</button>
+  <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" onclick={() => (permissionsOpen = true)}>Permissions</button>
+</div>
+{#if permissionsOpen}
+  <SharingSheet title="Guest permissions" onclose={closePermissions}>
+  {#if !running && ensureSharing}
+    <p class="settings-group-hint">Turn on network visibility to load guest permissions. Guests still need an invitation.</p>
+    <button type="button" class="primary" disabled={busy} onclick={() => void enablePermissions()}>Turn on network visibility</button>
+  {:else if running && loaded}
   <div class="guest-access" data-testid="guest-access">
     <div class="setting-row">
       <span>{admission ? "Guest access on" : "Guest access off"}</span>
@@ -159,8 +205,8 @@
         <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
       {/if}
     </div>
-    <details class="guest-defaults" data-testid="guest-defaults">
-      <summary>Guest permissions · {defaultsDraft.duration === "oneHour" ? "1 hour" : defaultsDraft.duration === "untilStopped" ? "Until stopped" : "Today"} · {defaultsDraft.requireCode ? "Code required" : "No code"}</summary>
+    <details open class="guest-defaults" data-testid="guest-defaults">
+      <summary>Guest permissions · {defaultsDraft.duration === "oneHour" ? "1 hour" : defaultsDraft.duration === "untilStopped" ? "Until stopped" : "Today"} · {defaultsDraft.requireCode ? "Code required" : "No code"}{defaultsDraft.canStartParty ? " · Can start a party" : ""}</summary>
       <p class="settings-group-hint">{admission ? "Stop guest sharing to change defaults." : "Applies to new guests."}</p>
       <fieldset disabled={saving || busy || Boolean(admission)}>
         <label class="setting-row"><span>Link duration</span>
@@ -187,7 +233,7 @@
         {#each guests as guest (guest.id)}
           <li>
             <div class="setting-row">
-              <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}</span>
+              <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}{guest.permissions?.canStartParty ? " · Can start a party" : ""}</span>
               <span class="guest-actions">
                 <button type="button" class="secondary" data-testid="guest-edit" onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
                 <button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={() => {
@@ -205,6 +251,10 @@
     {/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
+  {:else}
+    <p class="settings-group-hint">Guest permissions are unavailable.</p>
+  {/if}
+  </SharingSheet>
 {/if}
 {#if showLink}
   <div class="guest-link" role="dialog" aria-modal="true" aria-labelledby="guest-link-title" use:dismissWhile={{ open: true, onDismiss: () => (showLink = false) }}>
@@ -246,12 +296,13 @@
 
 <style>
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-  .guest-link { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; padding: 1rem; overflow: auto; background: var(--bg, #111); color: var(--text, #eee); text-align: center; }
+  .guest-link { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 0.6rem; padding: 3rem 1rem; overflow: auto; background: var(--bg, #111); color: var(--text, #eee); text-align: center; }
   .guest-link-close { position: absolute; top: 1rem; right: 1rem; }
   .guest-qr { width: min(60vmin, 400px); background: white; border-radius: 12px; overflow: hidden; }
   .guest-qr :global(svg) { width: 100%; height: auto; display: block; }
   .guest-link a { overflow-wrap: anywhere; }
 
+  .guest-summary { color: var(--muted); overflow-wrap: anywhere; }
   .guest-access { display: flex; flex-direction: column; gap: 0.4rem; }
   .guest-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
   .guest-actions { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; justify-content: flex-end; }

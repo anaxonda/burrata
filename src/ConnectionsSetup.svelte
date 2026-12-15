@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import LanguagePicker from "./LanguagePicker.svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import SettingRow from "./SettingRow.svelte";
@@ -141,8 +142,7 @@
   const failedChecks = $derived(checks.filter(check => !check.available));
 </script>
 
-<section class="settings-group connection-card" aria-labelledby="connections-title">
-  <h2 id="connections-title">Services &amp; API keys</h2>
+<SettingsDisclosure class="connection-card" headingId="connections-title" title="Services &amp; API keys">
   <p class="settings-group-hint">Optional services for discovery, summaries and translation.</p>
   <details id="ai-connection"><summary>AI summaries &amp; translation · {credentialLabel(status?.lyricsTranslationCredential)}{config.lyricsTranslation?.enabled ? " · Translation on" : ""}</summary>
     <div class="connection-intro"><p>One AI connection for song summaries, set context and lyrics translation.</p><InfoPopover label="About AI costs">Your AI provider may charge for use. Summaries work even when lyrics translation is off.</InfoPopover></div>
@@ -259,7 +259,7 @@
   {#if message}<p role="status">{message}</p>{/if}
   {#if checks.length && !failedChecks.length}<p role="status">All saved connections responded.</p>{/if}
   {#each failedChecks as check}<p class="connection-check-failed">○ {check.provider}: {check.message}</p>{/each}
-</section>
+</SettingsDisclosure>
 
 <style>
   details { margin: 10px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }

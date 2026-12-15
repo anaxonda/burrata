@@ -112,7 +112,9 @@ describe("ReleaseSetup", () => {
     expect(target.textContent).not.toContain("needs attention");
     expect(target.textContent).toContain(`yt-dlp ${youtube.activeVersion} · Included with Burrata`);
     expect(target.textContent).toContain("Installs a newer stable release when available.");
-    expect(button(target, "Update yt-dlp").closest("details")).toBeNull();
+    const group = target.querySelector<HTMLDetailsElement>('[aria-labelledby="release-setup-title"]')!;
+    expect(group.open).toBe(false);
+    expect(button(target, "Update yt-dlp").closest("details")).toBe(group);
     expect(advanced.contains(button(target, "Install latest nightly build"))).toBe(true);
     expect(advanced.contains(button(target, "Check YouTube audio access"))).toBe(true);
     expect(callMock.mock.calls.some(([command]) => command === "youtube_support_diagnose" || command === "youtube_support_update")).toBe(false);
@@ -279,7 +281,10 @@ describe("ReleaseSetup", () => {
     const target = render({ category: "advanced" });
     await settle();
     expect(target.textContent).toContain("This profile requires Burrata 0.1.67 or newer.");
-    const input = target.querySelector<HTMLInputElement>("#burrata-release-title ~ label input")!;
+    const compatibility = target.querySelector<HTMLDetailsElement>('[aria-labelledby="burrata-release-title"]')!;
+    expect(compatibility.open).toBe(false);
+    compatibility.querySelector("summary")!.click();
+    const input = compatibility.querySelector<HTMLInputElement>("label input")!;
     input.value = "v0.1.66";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();

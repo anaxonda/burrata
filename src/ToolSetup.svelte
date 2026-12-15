@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Dependency, Settings } from "./lib/types";
   import { call, desktop } from "./lib/api";
 
@@ -115,13 +116,10 @@
   }
 </script>
 
-<section class="settings-group tool-setup" aria-labelledby="tool-setup-title">
+<SettingsDisclosure class="tool-setup" headingId="tool-setup-title" title="Bundled audio tools">
   {#if linkError}<p role="alert">{linkError}</p>{/if}
   <div class="setup-heading">
-    <div>
-      <h2 id="tool-setup-title">Bundled audio tools</h2>
-      <p>Check they are installed and working.</p>
-    </div>
+    <p>Check they are installed and working.</p>
     <button onclick={onCheck} disabled={checking}>{checking ? "Checking tools…" : "Check tools"}</button>
   </div>
 
@@ -211,12 +209,11 @@
   </details>
 
   </details>
-</section>
+</SettingsDisclosure>
 
 <style>
-  .tool-setup { display: grid; gap: 12px; container-type:inline-size; }
+  :global(.tool-setup) { container-type:inline-size; }
   .setup-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; }
-  h2 { margin: 0 0 4px; }
   h3 { margin: 0 0 5px; font-size: 14px; }
   p { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0; }
   .platform-choice, .custom-path-grid label { display:grid; gap:6px; color:var(--muted); font-size:11px; }

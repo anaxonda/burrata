@@ -570,7 +570,7 @@
 </aside>
 
 <style>
-  .playlist-note-badge{margin-left:5px;color:#e0a030;font-size:10px;font-weight:400}
+  .playlist-note-badge{margin-left:5px;color:var(--warning);font-size:10px;font-weight:400}
   .library-sidebar {
     position: relative;
     grid-row: 1;

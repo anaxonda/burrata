@@ -155,6 +155,7 @@
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
   import GuestPlaylistsPanel from "./GuestPlaylistsPanel.svelte";
+  import GuestStartParty from "./GuestStartParty.svelte";
   import {
     applyBackupFrontendPreferences,
     type BackupFrontendPreferenceAck,
@@ -281,6 +282,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { isActivePhase } from "./lib/server-download-phase";
   import { serverDownloads } from "./lib/server-downloads.svelte";
   import SettingsAdvanced from "./SettingsAdvanced.svelte";
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import PlaylistEnrichmentSettings from "./PlaylistEnrichmentSettings.svelte";
   const loadBackupRestore = () => import("./BackupRestore.svelte").then(module => module.default);
   const loadImportHub = () => import("./ImportHub.svelte").then(module => module.default);
@@ -1044,6 +1046,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { if (phone && phoneRoot === "playlists") void refreshPlaylistOrganization(); });
   $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
   let connectionsVisited = $state(false);
+  let sharingSettingsOpen = $state(false);
   let subsonicStatus = $state<SubsonicStatus | null>(null);
   let jellyfinStatus = $state<SubsonicStatus | null>(null);
   let jellyfinStatusRevision = 0;
@@ -1105,7 +1108,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     loadMediaServerConnection("jellyfin");
   });
   $effect(() => {
-    if (view !== "settings") connectionsVisited = false;
+    if (view !== "settings") {
+      connectionsVisited = false;
+      sharingSettingsOpen = false;
+    }
     else if (settingsCategory === "connections") connectionsVisited = true;
   });
   type PlaylistPreferences = { favoritesPlaylistId: string; shortcuts: (string|null)[]; shortcutBindings?: string[] };
@@ -9614,7 +9620,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     // A collapsed section opens when a search result targets it directly.
     const ownDetails = target instanceof HTMLDetailsElement ? target : target.querySelector<HTMLDetailsElement>(":scope > details");
     if (ownDetails) ownDetails.open = true;
-    const focus = target instanceof HTMLDetailsElement ? target.querySelector("summary") ?? target : target;
+    const focus = target.closest("summary") ?? (ownDetails?.querySelector("summary") ?? target);
     if (focus.tabIndex < 0) focus.tabIndex = -1;
     focus.focus({ preventScroll: true });
     target.scrollIntoView({ block: "center" });
@@ -10721,7 +10727,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   let playlistSelectRequest = $state(0);
-  import { edgeSwipeBack, motionKind, playPageMotion, slideOutPage, touchPageMotionEnabled } from "./lib/phone-motion";
+  import { edgeSwipeBack, motionKind, playPageMotion } from "./lib/phone-motion";
   import { WEB_CLIENT } from "./lib/server-version";
   import { defaults, readSection, readTabs, savePreference, sectionIds, sectionKey, sections, tabKey, type PhoneTab, type Section } from "./lib/phone-navigation";
   type PhoneTabId = "library" | "search" | "settings";
@@ -10812,6 +10818,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     savePreference(tabKey, JSON.stringify(next));
   }
   function openPageOptions() { if (phone && phonePage && !phoneHomeShown) pinPage = phonePage; }
+  function clearListeningHistory() {
+    pinPage = null;
+    void run(async () => {
+      await call("clear_playback_history");
+      await loadHistory();
+    });
+  }
   async function openSection(id: Section, remember = true) {
     if (id === "downloaded" && webDownloads) {
       openPlayerPanel("downloads");
@@ -11082,15 +11095,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playPageMotion(main, kind);
     });
   });
-  /** Button Back: the page slides out like the edge-swipe, then the previous page appears. */
-  async function goBackAnimated() {
-    let release = () => {};
-    if (phone && touchPageMotionEnabled()) {
-      release = await slideOutPage(document.querySelector<HTMLElement>("main#main-content"));
-      swipedBack = true; setTimeout(() => { swipedBack = false; }, 800);
-    }
-    try { await pageBack(); } finally { requestAnimationFrame(() => requestAnimationFrame(release)); }
-  }
   // Swipe from the left edge to go Back; the page follows the finger and returns if released early.
   $effect(() => {
     if (!phone || startupPending) return;
@@ -11255,7 +11259,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if collectionPlay.current && !phoneHomeShown && !phone}{@const top = collectionPlay.current}<button type="button" class="header-collection-play" aria-label={`Play ${top.label}`} title={`Play ${top.label}`} disabled={top.disabled} onclick={top.play}><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg></button>{/if}
     {/snippet}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
-      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void goBackAnimated()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
@@ -11268,7 +11272,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {:else}<PageHeading name={phone && phonePage && !showQueue ? phonePage.label : pageHeading} bannerName={detailBannerName} />
       <div class="header-actions">
                 {#if phoneHomeShown}<button aria-label="Library settings" onclick={() => void phoneSettings()}><SettingsIcon size={22} /></button>{/if}
-        {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}<PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused} />{/if}
         {@render collectionTopPlay()}
         {#if busy}<span class="busy">Working…</span>{/if}{#if !phone && view !== "directory-browser" && view !== "artist" && view !== "settings" && !searchRelease && !phoneHomeShown}<button
           class="header-new-playlist" aria-label="New playlist" title="New playlist"
@@ -11300,6 +11303,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>
       {/if}
     </header>
+    {#if webDevice.active?.guest}
+      {@const guestTransport = webDevice.active.http}
+      {#key guestTransport}
+        <GuestStartParty me={webDevice.me} start={() => guestTransport.callTool<{ active: boolean }>("party_start", {})} />
+      {/key}
+    {/if}
     {#if phoneHomeShown}
       <nav class="phone-library-home" aria-label="Library sections">
         {#each sectionIds as id (id)}
@@ -11473,18 +11482,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if phone}
           <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />
         {/if}
-        <section class="settings-group" aria-labelledby="appearance-settings-title">
-          <h2 id="appearance-settings-title">Appearance</h2>
+        <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
           <SettingRow label="Theme"><select id="appearance-theme" bind:value={settings.theme} onchange={()=>void saveSettingsFields(["theme"],"Appearance saved.")}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></SettingRow>
           {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
           <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
           <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
-        </section>
+        </SettingsDisclosure>
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
         {@const mediaJob = streamMediaAnalysisJob?.resourceKey === mediaResource?.key ? streamMediaAnalysisJob : null}
-        <section class="settings-group" aria-labelledby="streaming-settings-title">
-          <h2 id="streaming-settings-title">Play from</h2>
+        <SettingsDisclosure headingId="streaming-settings-title" title="Play from">
           <p class="settings-group-hint">Local files always play first; other sources are tried in order.</p>
           <FallbackSettings id="preferred-streaming-source" label="Playback"
             primary={settings.preferredStreamingSource ?? "youtube"}
@@ -11492,27 +11499,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             fallback={settings.streamingFallbackSources ?? ["youtube", "soundcloud", "bandcamp"]}
             sources={[{id:"youtube",name:"YouTube"},{id:"soundcloud",name:"SoundCloud"},{id:"bandcamp",name:"Bandcamp",canLead:false,note:"Fallback only"},{id:"monochrome",name:"Monochrome",note:"Needs a strong recording match"}]}
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
-        </section>
-        <section class="settings-group" aria-labelledby="matching-settings-title">
-          <h2 id="matching-settings-title">Matching</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="matching-settings-title" title="Matching">
           <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Also uses the alternatives you allow under Advanced." : "Plays only the requested recording; metadata may differ."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Strict plays only the requested recording, allowing metadata and credit variations. Flexible can also use the alternatives you allow under Advanced, such as another release, live version or remix, labeled when used.">
             <select id="recording-matching" aria-label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} onchange={(event) => { settings.matchingLevel = event.currentTarget.value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }}>
               <option value="balanced">Strict</option><option value="flexible">Flexible</option>
             </select>
           </SettingRow>
-        </section>
+        </SettingsDisclosure>
         {#if phone}
-        <section class="settings-group" aria-labelledby="landscape-seek-title">
-          <h2 id="landscape-seek-title">Now Playing</h2>
+        <SettingsDisclosure headingId="landscape-seek-title" title="Now Playing">
           <SettingRow label="Seek bar in landscape" hint="Full width puts the seek bar (or waveform) along the bottom or top of the whole screen.">
             <select id="landscape-seek-layout" aria-label="Seek bar in landscape" value={landscapeSeek} onchange={(event) => { landscapeSeek = event.currentTarget.value as LandscapeSeek; }}>
               <option value="compact">Compact</option><option value="bottom">Full width at the bottom</option><option value="top">Full width at the top</option>
             </select>
           </SettingRow>
-        </section>
+        </SettingsDisclosure>
         {/if}
-        <section class="settings-group" aria-labelledby="transition-settings-title">
-          <h2 id="transition-settings-title">Transitions</h2>
+        <SettingsDisclosure headingId="transition-settings-title" title="Transitions">
           <CrossfadeSettings
             enabled={settings.crossfadeEnabled === true}
             softNext={settings.softNextEnabled === true}
@@ -11532,18 +11536,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               void saveSettingsFields(["softTrackSelectionEnabled"], "Track selection fade preference saved.");
             }}
           />
-        </section>
-        <section class="settings-group" aria-labelledby="listening-settings-title">
-          <h2 id="listening-settings-title">Listening</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="listening-settings-title" title="Listening">
           <LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />
           <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
-        </section>
-        <section class="settings-group" aria-labelledby="radio-settings-title">
-          <h2 id="radio-settings-title">Radio</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="radio-settings-title" title="Radio">
           <ReleaseSetup category="playback" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}/>
           <SettingRow label="Play radio stations on click" hint="Start playback when opening a station."><input type="checkbox" class="setting-switch" id="radio-on-click-setting" aria-label="Play radio stations on click" bind:checked={settings.playRadioOnClick} onchange={()=>void saveSettingsFields(["playRadioOnClick"],"Radio playback preference saved.")} /></SettingRow>
           <SettingRow label="Include radio songs in playback history" hint="Saves identified songs with their station and time."><input type="checkbox" class="setting-switch" id="radio-history-setting" bind:checked={includeRadioHistory} onchange={()=>void run(()=>call("set_radio_history_setting",{enabled:includeRadioHistory}))}/></SettingRow>
-        </section>
+        </SettingsDisclosure>
         <SettingsAdvanced id="playback-advanced" summary="Timing, sources, matching and analysis">
           <SettingRow label="Playback startup timeout" hint="How long a source may take to start."><select id="playback-startup-timeout" bind:value={settings.playbackStartupTimeoutSeconds} onchange={()=>void saveSettingsFields(["playbackStartupTimeoutSeconds"],"Startup timeout saved.")}><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option></select></SettingRow>
           <SettingRow label="Prefer matched sources over playlist links" info="Off tries the linked audio first, then verified alternatives if it fails. Explicit source choices stay locked."><input type="checkbox" class="setting-switch" id="playlist-source-preference-setting" bind:checked={settings.overridePlaylistTrackUrls} onchange={()=>void saveSettingsFields(["overridePlaylistTrackUrls"],"Playlist source preference saved.")} /></SettingRow>
@@ -11551,44 +11553,44 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Prepare saved radio songs" hint="Caches playable sources in the background."><input type="checkbox" class="setting-switch" id="radio-source-preparation-setting" aria-label="Prepare saved radio songs" checked={settings.backgroundSourcePreparation !== false} onchange={(event) => { settings.backgroundSourcePreparation = event.currentTarget.checked; void saveSettingsFields(["backgroundSourcePreparation"], "Background preparation saved."); }} /></SettingRow>
           <LoudnessSettings part="idle" settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} />
           {#if settings.matchingLevel === "flexible"}
-            <h3 class="settings-subheading" id="flexible-matching-settings">Flexible matching</h3>
-            <FlexibleMatchingSettings value={settings.flexibleMatching} noticePending={settings.flexibleMatchingNoticePending === true} onchange={(value)=>{settings.flexibleMatching=value;void saveSettingsFields(["flexibleMatching"],"Flexible matching saved.");}} onNoticeDismiss={()=>{settings.flexibleMatchingNoticePending=false;void saveSettingsFields(["flexibleMatchingNoticePending"],"Matching notice dismissed.");}} />
+            <SettingsDisclosure headingId="flexible-matching-settings" title="Flexible matching" level={3}>
+              <FlexibleMatchingSettings value={settings.flexibleMatching} noticePending={settings.flexibleMatchingNoticePending === true} onchange={(value)=>{settings.flexibleMatching=value;void saveSettingsFields(["flexibleMatching"],"Flexible matching saved.");}} onNoticeDismiss={()=>{settings.flexibleMatchingNoticePending=false;void saveSettingsFields(["flexibleMatchingNoticePending"],"Matching notice dismissed.");}} />
+            </SettingsDisclosure>
           {/if}
-          <h3 class="settings-subheading" id="open-song-source-settings">Opening a song’s source</h3>
-          <SettingRow label="Pause playback" hint="When opening the playing track’s source."><input type="checkbox" class="setting-switch" bind:checked={settings.pauseOnSourceOpen} onchange={()=>void saveSettingsFields(["pauseOnSourceOpen"],"Playback preference saved.")} /></SettingRow>
-          <SettingRow label="Open at the current position" hint="YouTube and SoundCloud only."><input type="checkbox" class="setting-switch" bind:checked={settings.sourceOpenAtPosition} onchange={()=>void saveSettingsFields(["sourceOpenAtPosition"],"Playback preference saved.")} /></SettingRow>
-          <h3 class="settings-subheading" id="audio-analysis-settings">Audio analysis</h3>
-          <SettingRow label="Show live BPM and key" hint="Estimate tempo and key while listening." infoLabel="About live BPM and key" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" aria-label="Enable live BPM and key" checked={settings.liveBpmEnabled === true} onchange={(event) => { settings.liveBpmEnabled = event.currentTarget.checked; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} /></SettingRow>
-          <StreamMediaAnalysisSettings
-            enabled={streamMediaAnalysisEnabled}
-            status={streamMediaAnalysisStatus}
-            onEnabledChange={(enabled)=>streamMediaAnalysisEnabled=enabled}
-            mediaEligible={Boolean(desktop() && mediaResource)}
-            mediaState={streamMediaAnalysisStartingKey === mediaResource?.key ? "starting" : mediaJob ? mediaJob.state === "queued" || mediaJob.state === "running" || mediaJob.state === "cancelling" ? "running" : "idle" : "idle"}
-            mediaStatus={streamMediaAnalysisStartingKey === mediaResource?.key || mediaJob ? streamMediaAnalysisStatus : ""}
-            onMediaStart={() => { const resource = currentStreamMediaResource(); if (resource) { attemptedStreamMediaAnalysis.add(resource.key); void startStreamMediaAnalysis(resource); } }}
-            onMediaCancel={() => void cancelStreamMediaAnalysis()}
+          <SettingsDisclosure headingId="open-song-source-settings" title="Opening a song’s source" level={3}>
+            <SettingRow label="Pause playback" hint="When opening the playing track’s source."><input type="checkbox" class="setting-switch" bind:checked={settings.pauseOnSourceOpen} onchange={()=>void saveSettingsFields(["pauseOnSourceOpen"],"Playback preference saved.")} /></SettingRow>
+            <SettingRow label="Open at the current position" hint="YouTube and SoundCloud only."><input type="checkbox" class="setting-switch" bind:checked={settings.sourceOpenAtPosition} onchange={()=>void saveSettingsFields(["sourceOpenAtPosition"],"Playback preference saved.")} /></SettingRow>
+          </SettingsDisclosure>
+          <SettingsDisclosure headingId="audio-analysis-settings" title="Audio analysis" level={3}>
+            <SettingRow label="Show live BPM and key" hint="Estimate tempo and key while listening." infoLabel="About live BPM and key" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" aria-label="Enable live BPM and key" checked={settings.liveBpmEnabled === true} onchange={(event) => { settings.liveBpmEnabled = event.currentTarget.checked; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} /></SettingRow>
+            <StreamMediaAnalysisSettings
+              enabled={streamMediaAnalysisEnabled}
+              status={streamMediaAnalysisStatus}
+              onEnabledChange={(enabled)=>streamMediaAnalysisEnabled=enabled}
+              mediaEligible={Boolean(desktop() && mediaResource)}
+              mediaState={streamMediaAnalysisStartingKey === mediaResource?.key ? "starting" : mediaJob ? mediaJob.state === "queued" || mediaJob.state === "running" || mediaJob.state === "cancelling" ? "running" : "idle" : "idle"}
+              mediaStatus={streamMediaAnalysisStartingKey === mediaResource?.key || mediaJob ? streamMediaAnalysisStatus : ""}
+              onMediaStart={() => { const resource = currentStreamMediaResource(); if (resource) { attemptedStreamMediaAnalysis.add(resource.key); void startStreamMediaAnalysis(resource); } }}
+              onMediaCancel={() => void cancelStreamMediaAnalysis()}
 
-            cachedResult={cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? `Whole-track analysis${cachedStreamAnalysis.bpm ? ` · ${cachedStreamAnalysis.bpm.bpm.toFixed(1)} BPM${cachedStreamAnalysis.bpm.relatedTempoAlternativeBpm ? ` (tempo alternative ${cachedStreamAnalysis.bpm.relatedTempoAlternativeBpm.toFixed(1)})` : ""}` : ""}${cachedStreamAnalysis.key ? ` · ${cachedStreamAnalysis.key.key}` : ""}` : ""}
+              cachedResult={cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? `Whole-track analysis${cachedStreamAnalysis.bpm ? ` · ${cachedStreamAnalysis.bpm.bpm.toFixed(1)} BPM${cachedStreamAnalysis.bpm.relatedTempoAlternativeBpm ? ` (tempo alternative ${cachedStreamAnalysis.bpm.relatedTempoAlternativeBpm.toFixed(1)})` : ""}` : ""}${cachedStreamAnalysis.key ? ` · ${cachedStreamAnalysis.key.key}` : ""}` : ""}
 
-            localEligible={Boolean(waveformEnabled && waveformLocalAssetId)}
-            localBusy={Boolean(localWaveformAnalysisJobId)}
-            localStatus={localWaveformAnalysisStatus}
-            onLocalStart={() => void analyzeCurrentLocalWaveform()}
-            onLocalCancel={() => void cancelLocalWaveformAnalysis()}
-          />
+              localEligible={Boolean(waveformEnabled && waveformLocalAssetId)}
+              localBusy={Boolean(localWaveformAnalysisJobId)}
+              localStatus={localWaveformAnalysisStatus}
+              onLocalStart={() => void analyzeCurrentLocalWaveform()}
+              onLocalCancel={() => void cancelLocalWaveformAnalysis()}
+            />
+          </SettingsDisclosure>
         </SettingsAdvanced>
         {:else if settingsCategory === "library"}
-        <section class="settings-group" aria-labelledby="music-folders-settings-title">
-          <h2 id="music-folders-settings-title">Music folders</h2>
+        <SettingsDisclosure headingId="music-folders-settings-title" title="Music folders">
           <MusicFolders {call} onChange={() => { directoryRootsRevision++; }} />
-        </section>
-        <section class="settings-group" aria-labelledby="favorites-settings-title">
-          <h2 id="favorites-settings-title">Favorites</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="favorites-settings-title" title="Favorites">
           <PlaylistSettings part="favorites" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
-        </section>
-        <section class="settings-group" aria-labelledby="playlist-files-settings-title">
-          <h2 id="playlist-files-settings-title">Playlist files</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="playlist-files-settings-title" title="Playlist files">
           <SettingRow label="Keep playlist files (M3U) in sync" hint="Written to Music/Playlists." infoLabel="About playlist files" info="Automatically read and update playlists, Liked Songs, and listening history as M3U8 files in your Music/Playlists folder. Off leaves existing files in place. Manual playlist import and export remain available."><input type="checkbox" class="setting-switch" id="playlist-mirroring-setting" disabled={Boolean(busy)} checked={settings.playlistMirroringEnabled !== false} onchange={(event) => { settings.playlistMirroringEnabled = event.currentTarget.checked; void saveSettingsFields(["playlistMirroringEnabled"], "Playlist mirroring preference saved."); }} /></SettingRow>
           <PlaylistFolderSetting {call} folderId={settings.playlistFolderId ?? ""} onChange={(id) => { settings.playlistFolderId = id; void saveSettingsFields(["playlistFolderId"], id ? "Playlist folder saved." : "Playlist files are no longer copied."); }} />
           <SettingRow label="Playlists to sync" hint="Per-playlist options for saved files." indent wrap={false}><button onclick={() => playlistMirrorSettingsTarget = { collectionId: null }}>Choose playlists to sync…</button></SettingRow>
@@ -11596,7 +11598,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <PlaylistSettings part="exports" preferences={playlistPreferences} collections={visibleCollections} {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onYtdlpSearchDefaultChange={(enabled)=>includeYtdlpSearchDefault=enabled} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} />
           <RestoredPlaylistSyncSettings {call} desktop={desktop()} />
           <LazyView loader={loadRestoreWorkReview} label="restore review" componentProps={{ onReviewed: updateStreamMediaAnalysisRestorePolicy }} />
-        </section>
+        </SettingsDisclosure>
         <SettingsAdvanced id="library-advanced" summary="Library view, shortcuts and playlist file details">
           <SettingRow label="Artist linking">
             <select aria-label="Artist linking preset" value={artistLinkingPreset} onchange={(event) => {
@@ -11665,23 +11667,23 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               void saveSettingsFields(["markUnplayableRadioSongs"], "Radio song marking preference saved.");
             }} /></SettingRow>
           <PlaylistSettings part="shortcuts" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
-          <h3 class="settings-subheading" id="dj-xml-settings">DJ XML</h3>
-          <SettingRow label="Music folder on the DJ computer" hint="Optional file URL if the path differs." info="Selected playlists share one iTunes library XML file in Music/Playlists. Enter a file URL if you keep music at a different path on the DJ computer.">
-            <input value={settings.djXmlTargetMusicRoot ?? ""} placeholder="file:///D:/Music"
-              disabled={Boolean(busy)}
-              onchange={(event) => {
-                settings.djXmlTargetMusicRoot = event.currentTarget.value.trim();
-                void saveSettingsFields(["djXmlTargetMusicRoot"], "DJ music folder saved.");
-              }} />
-          </SettingRow>
+          <SettingsDisclosure headingId="dj-xml-settings" title="DJ XML" level={3}>
+            <SettingRow label="Music folder on the DJ computer" hint="Optional file URL if the path differs." info="Selected playlists share one iTunes library XML file in Music/Playlists. Enter a file URL if you keep music at a different path on the DJ computer.">
+              <input value={settings.djXmlTargetMusicRoot ?? ""} placeholder="file:///D:/Music"
+                disabled={Boolean(busy)}
+                onchange={(event) => {
+                  settings.djXmlTargetMusicRoot = event.currentTarget.value.trim();
+                  void saveSettingsFields(["djXmlTargetMusicRoot"], "DJ music folder saved.");
+                }} />
+            </SettingRow>
+          </SettingsDisclosure>
           <HistoryMirrorSettings {call} desktop={desktop()} />
           <PlaylistEnrichmentSettings {call} desktop={desktop()} />
           <LocalPlaylistFiles mode="settings" {settings} onChange={(value) => (settings = value)} onSave={() => void saveSettingsFields(["playlistDirectories"],"Playlist folders saved.")} />
         </SettingsAdvanced>
-        {#if desktop()}<div id="backup-settings"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }) }} /></div>{/if}
+        {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, inSettings: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }) }} /></SettingsDisclosure>{/if}
         {:else if settingsCategory === "downloads"}
-        <section class="settings-group" aria-labelledby="download-save-settings-title">
-          <h2 id="download-save-settings-title">Save to</h2>
+        <SettingsDisclosure headingId="download-save-settings-title" title="Save to">
           <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>
             <FolderField label="Music folder" value={settings.musicDirectory} disabled={busy>0}
               nativeCommand={supports("choose_music_directory") ? () => call<string | null>("choose_music_directory") : undefined}
@@ -11710,9 +11712,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               onchange={() => refreshJobs()}
             />
           {/if}
-        </section>
-        <section class="settings-group" aria-labelledby="download-settings-title">
-          <h2 id="download-settings-title">Download from</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="download-settings-title" title="Download from">
           <p class="settings-group-hint">Tried in this order unless you pick a source yourself.</p>
           <FallbackSettings id="preferred-download-source" label="Downloads"
             primary={visiblePreferredDownloadSource}
@@ -11729,19 +11730,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
             <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
           </SettingRow>
-        </section>
-        <section class="settings-group" aria-labelledby="after-download-settings-title">
-          <h2 id="after-download-settings-title">After download</h2>
+        </SettingsDisclosure>
+        <SettingsDisclosure headingId="after-download-settings-title" title="After download">
           <SettingRow label="Embed lyrics in downloaded files" hint="For offline lyrics." infoLabel="About embedded lyrics" info="Saves a remembered lyric choice or verified matching lyrics into the audio file for offline use. Downloads without suitable lyrics are saved normally."><input type="checkbox" class="setting-switch" id="embed-lyrics-setting" checked={settings.embedLyricsOnDownload === true} onchange={(event)=>{settings.embedLyricsOnDownload=event.currentTarget.checked;void saveSettingsFields(["embedLyricsOnDownload"],"Lyric embedding preference saved.");}} /></SettingRow>
           <AutotagSetup part="main" {...autotagSettings} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
-        </section>
+        </SettingsDisclosure>
         <SettingsAdvanced id="downloads-advanced" summary={soulseekConfigured ? "Soulseek behavior and tagging details" : "Tagging details"}>
           {#if soulseekConfigured}
-            <h3 class="settings-subheading" id="soulseek-policy-settings">Soulseek</h3>
-            <SoulseekDownloadPolicy unavailable={settings.soulseekWaitForSource ? "wait" : "continue"} upgrade={settings.soulseekLosslessUpgrades === true} inSourceOrder={visiblePreferredDownloadSource === "slskd" || settings.downloadFallbackEnabled === true && (settings.downloadFallbackSources ?? []).includes("slskd")} onchange={(unavailable,upgrade)=>{settings.soulseekWaitForSource=unavailable==="wait";settings.soulseekLosslessUpgrades=upgrade;void saveSettingsFields(["soulseekWaitForSource","soulseekLosslessUpgrades"],"Soulseek download policy saved.");}} />
+            <SettingsDisclosure headingId="soulseek-policy-settings" title="Soulseek" level={3}>
+              <SoulseekDownloadPolicy unavailable={settings.soulseekWaitForSource ? "wait" : "continue"} upgrade={settings.soulseekLosslessUpgrades === true} inSourceOrder={visiblePreferredDownloadSource === "slskd" || settings.downloadFallbackEnabled === true && (settings.downloadFallbackSources ?? []).includes("slskd")} onchange={(unavailable,upgrade)=>{settings.soulseekWaitForSource=unavailable==="wait";settings.soulseekLosslessUpgrades=upgrade;void saveSettingsFields(["soulseekWaitForSource","soulseekLosslessUpgrades"],"Soulseek download policy saved.");}} />
+            </SettingsDisclosure>
           {/if}
-          <h3 class="settings-subheading" id="autotag-advanced-settings">Tagging</h3>
-          <AutotagSetup part="advanced" {...autotagSettings} onConfigureAcoustId={()=>void configureAcoustId()} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
+          <SettingsDisclosure headingId="autotag-advanced-settings" title="Tagging" level={3}>
+            <AutotagSetup part="advanced" {...autotagSettings} onConfigureAcoustId={()=>void configureAcoustId()} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
+          </SettingsDisclosure>
         </SettingsAdvanced>
         {:else if settingsCategory === "integrations"}
         <ReleaseSetup category="integrations" {browserStatus}>
@@ -11758,7 +11760,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
           {#if capabilities().web}<InstallApp />{/if}
-          {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing active={settingsCategory === "connections"} />{/if}
+          {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}
+            <SettingsDisclosure headingId="devices-sharing-title" title="Devices & Sharing" bind:open={sharingSettingsOpen}>
+              <DevicesAndSharing active={!kioskOpen && settingsCategory === "connections" && sharingSettingsOpen} />
+            </SettingsDisclosure>
+          {/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
             {#snippet services()}<ConnectionsSetup onChanged={(status) => { updateSoulseekConfiguration(status); lyricsTranslationLanguage=status.settings.lyricsTranslation?.targetLanguage ?? "en";lyricsTranslationEnabled=status.settings.lyricsTranslation?.enabled===true; lyricsTranslationCredentialPresent=status.settings.lyricsTranslation?.provider === "googleFree" || status.settings.lyricsTranslation?.provider === "auto" || status.lyricsTranslationCredential?.present===true;contextLookupConfigured=status.contextLookupAvailable===true;contextLookupRevision++; sourceCapabilities={soulseek:soulseekConfigured,discogs:status.settings.discogsEnabled}; void refreshSearchSources(); void loadAutotagState().catch(()=>{}); }} />{/snippet}
@@ -11808,7 +11814,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             }} />
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
         </form>
-        <div class="detail-actions"><small>{historyTotal} plays</small><button class="danger" disabled={!historyItems.length} onclick={() => void run(async () => { await call("clear_playback_history"); await loadHistory(); })}>Clear history</button></div>
+        <div class="detail-actions"><small>{historyTotal} plays</small>{#if !phone}<button class="danger" disabled={!historyItems.length} onclick={clearListeningHistory}>Clear history</button>{/if}</div>
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} initialScroll={historyScroll} scrollContainer={phone ? mainElement : undefined} onScroll={(value)=>historyScroll=value}/>
         {:else}<div class="empty"><h2>{historyBusy?"Loading history…":historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"}</h2><p>Songs appear here when audio starts.</p></div>{/if}
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
@@ -12374,6 +12380,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
+  {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
+    <PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused} />
+  {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">
       <header><div><div class="eyebrow">PLAYLIST</div><h2 id="playlist-picker-title">{shortcutSlot!==null?`Assign playlist shortcut ${shortcutSlot+1}`:playlistAlbumName?`Add ${playlistAlbumName} to playlist`:playlistTracks.length>1?`Add ${playlistTracks.length} recordings`:"Add recording"}</h2><p>{#if playlistAlbumName}{playlistTracks.length} loaded {playlistTracks.length === 1 ? "track" : "tracks"}{:else}{playlistTrack.artist} — {playlistTrack.title}{#if playlistTracks.length>1}{` and ${playlistTracks.length-1} more`}{/if}{/if}</p></div>
@@ -12615,7 +12624,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
     {@const listPage = view === "collections" || view === "favorites" || view === "library" && (phoneRoot === "tracks" || phoneRoot === "playlists")}
     <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
-      {#if (view === "radio" || phoneRoot === "radio") || listPage || libraryPage}
+      {#if view === "history"}
+        <div class="sheet-group">
+          <button type="button" class="sheet-row danger" disabled={!historyItems.length} onclick={clearListeningHistory}><MenuIcon name="remove" /><span>Clear history</span></button>
+        </div>
+      {:else if (view === "radio" || phoneRoot === "radio") || listPage || libraryPage}
         <div class="sheet-group">
           {#if view === "radio" || phoneRoot === "radio"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; showAddRadio = true; }}><MenuIcon name="plus" /><span>Add radio station</span></button>{/if}
           {#if view === "collections" || view === "favorites"}<button type="button" class="sheet-row" onclick={() => { pinPage = null; playlistSelectRequest++; }}><MenuIcon name="select" /><span>Select tracks</span></button>{/if}

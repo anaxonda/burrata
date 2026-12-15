@@ -105,7 +105,11 @@
   header{display:flex;align-items:baseline;gap:.6rem;min-width:0;margin-bottom:.2rem;font-size:13px}
   header strong{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .kind{flex:none;padding:0 6px;border:1px solid var(--line);border-radius:999px;font-size:11px;color:var(--muted)}
-  .kind-track{color:#e0a030}.kind-playlist_entry{color:#4a90e2}.kind-album{color:#3fb8a8}.kind-artist{color:#c77dd6}.kind-work,.kind-work_recording{color:#d6a05a}
+  .kind-track { color: var(--warning); }
+  .kind-playlist_entry { color: color-mix(in srgb, var(--text) 55%, #4a90e2); }
+  .kind-album { color: color-mix(in srgb, var(--text) 55%, #3fb8a8); }
+  .kind-artist { color: color-mix(in srgb, var(--text) 55%, #c77dd6); }
+  .kind-work,.kind-work_recording { color: color-mix(in srgb, var(--text) 55%, #d6a05a); }
   .actions{display:flex;gap:.25rem;flex:none}
   .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
   .actions .danger{color:var(--danger,#e79a93)}

@@ -19,15 +19,15 @@
 </script>
 
 <div class="party-panel" data-testid="party-panel">
-  <h4>Guest limits</h4>
-  <label><input type="checkbox" checked={party.settings.allowPlayNext} onchange={(e) => void setting({ allowPlayNext: e.currentTarget.checked })} /> Guests can play next</label>
-  <label><input type="checkbox" checked={party.settings.shareLibrary} onchange={(e) => void setting({ shareLibrary: e.currentTarget.checked })} /> Share library with guests <small>(off: guests search online only)</small></label>
+  <label><input type="checkbox" checked={party.settings.shareLibrary} onchange={(e) => void setting({ shareLibrary: e.currentTarget.checked })} /> Let guests search your library</label>
+  {#if !party.settings.shareLibrary}<p class="party-hint">Guests can still search online.</p>{/if}
+  <label><input type="checkbox" checked={party.settings.allowPlayNext} onchange={(e) => void setting({ allowPlayNext: e.currentTarget.checked })} /> Let guests add a song to play next</label>
   <label>
-    Skipping
+    How guests skip songs
     <select value={party.settings.skipMode} onchange={(e) => void setting({ skipMode: e.currentTarget.value as SkipMode })}>
-      <option value="off">Off</option>
-      <option value="vote">Vote</option>
-      <option value="direct">Direct</option>
+      <option value="off">Guests can’t skip</option>
+      <option value="vote">Vote to skip</option>
+      <option value="direct">Skip without voting</option>
     </select>
   </label>
   {#if party.settings.skipMode === "vote"}
@@ -37,11 +37,11 @@
         onchange={(e) => void setting({ voteThreshold: e.currentTarget.value === "" ? null : number(e) })} />
     </label>
   {/if}
-  <label>Tracks per guest <input type="number" min="1" max="50" value={party.settings.queueLimit} onchange={(e) => void setting({ queueLimit: number(e) })} /></label>
-  <label>Seconds between adds <input type="number" min="0" max="3600" value={party.settings.rateLimitSeconds} onchange={(e) => void setting({ rateLimitSeconds: number(e) })} /></label>
+  <label>Max queued songs per guest <input type="number" min="1" max="50" value={party.settings.queueLimit} onchange={(e) => void setting({ queueLimit: number(e) })} /></label>
   <label><input type="checkbox" checked={party.settings.explicitFilter} onchange={(e) => void setting({ explicitFilter: e.currentTarget.checked })} /> Block explicit tracks (best effort)</label>
 
-  <h4>Guests ({party.guests?.length ?? 0})</h4>
+  {#if party.active}
+  <h4>Party guests ({party.guests?.length ?? 0})</h4>
   <ul class="party-guests">
     {#each party.guests ?? [] as guest (guest.id)}
       <li class:connected={guest.connected}>
@@ -54,11 +54,13 @@
   </ul>
 
   {#if party.skip && party.skip.mode === "vote"}<p class="party-votes" data-testid="party-host-votes">{skipText(party.skip)}</p>{/if}
+  {/if}
   {#if error}<p class="party-error" role="alert">{error}</p>{/if}
 </div>
 
 <style>
   .party-panel { display: grid; justify-items: start; gap: 0.5rem; font-size: 0.9rem; }
+  .party-hint { margin: 0; color: var(--muted); }
   .party-panel h4 { margin: 0.5rem 0 0.1rem; font-size: 0.8rem; }
   .party-panel label { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 0.5rem; margin: 0; text-align: left; }
   .party-panel label input[type="checkbox"] { flex: none; }

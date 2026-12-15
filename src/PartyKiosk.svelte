@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { call, capabilities, playable } from "./lib/api";
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import { activeSyncedLine, canControlParty, cleanSyncedLines, keepScreenAwake, partyIsEmpty, plainLink, progressFraction, remainingText, screenLayout, type SyncedLine } from "./lib/party-screen";
@@ -104,11 +105,18 @@
     lyricsOn = on;
     try { localStorage.setItem("burrata.party.kiosk.lyrics", on ? "on" : "off"); } catch { /* Not saved. */ }
   }
-  const trackKey = $derived(playing ? `${playing.track.provider ?? ""}/${playing.track.id}` : "");
-  $effect(() => {
+  const lyricsTrackKey = $derived.by(() => {
     const track = playing?.track;
+    return !track || layout === "phone" ? "" : JSON.stringify([
+      track.provider, track.id, track.title, track.artist, track.album, track.durationSeconds,
+    ]);
+  });
+  $effect(() => {
     lyrics = [];
-    if (!track || !trackKey) return;
+    if (!lyricsTrackKey) return;
+    // Party refreshes return new track objects even when the visible song is unchanged.
+    const track = untrack(() => playing?.track);
+    if (!track) return;
     let stale = false;
     void call<{ status?: string; lines?: unknown }>("get_current_track_lyrics", {
       visibleTrack: { provider: track.provider ?? "", trackId: track.id, localPath: null, trackName: track.title ?? "", artistName: track.artist ?? "", albumName: track.album ?? null, durationSeconds: track.durationSeconds ?? 0, playbackRange: null },

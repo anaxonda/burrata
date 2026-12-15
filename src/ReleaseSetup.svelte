@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import type { Snippet } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import SettingRow from "./SettingRow.svelte";
@@ -321,32 +322,28 @@
   {#if radioRecognition && setup?.recognizerAvailable === false}<p class="release-setup-note" id="radio-recognizer-missing">Song recognition is turned on, but the SongRec recognizer is not installed on the device that listens to the stream, so radio songs cannot be identified yet.</p>{/if}
   {#if error && !loading}<p class="release-setup-error" role="alert">{error}</p>{/if}
 {:else if !onboarding && (category === "integrations" || category === "connections")}
-  <section class="settings-group release-setup" aria-labelledby="browser-companion-title">
-    <h2 id="browser-companion-title">Browser companion</h2>
+  <SettingsDisclosure class="release-setup" headingId="browser-companion-title" title="Browser companion">
     {#if loading}<p role="status">Loading setup…</p>
     {:else if error && !setup}<p role="alert">{error}</p>
     {:else}{@render browserCompanion()}{/if}
-  </section>
-  <section class="settings-group release-setup" aria-labelledby="assistant-settings-title">
-    <h2 id="assistant-settings-title">AI assistants (MCP)</h2>
+  </SettingsDisclosure>
+  <SettingsDisclosure class="release-setup" headingId="assistant-settings-title" title="AI assistants (MCP)">
     <p class="settings-group-hint">Let a compatible assistant use the player and library.</p>
     {#if setup?.mcpCommand?.length}<div class="assistant-command" id="assistant-command-setting"><span>Connection command</span><code class="command">{setup.mcpCommand.join(" ")}</code></div>{/if}
     {@render children?.()}
     {#if error && setup}<p role="alert">{error}</p>{/if}
     {#if message}<p role="status">{message}</p>{/if}
-  </section>
+  </SettingsDisclosure>
 {:else if !onboarding && category === "advanced"}
-  <section class="settings-group release-setup" aria-labelledby="release-setup-title">
-    <h2 id="release-setup-title">YouTube playback (yt-dlp)</h2>
+  <SettingsDisclosure class="release-setup" headingId="release-setup-title" title="YouTube playback (yt-dlp)">
     {#if loading}<p role="status">Loading setup…</p>
     {:else if error && !setup && !youtube}<p role="alert">{error}</p>
     {:else}{@render youtubeSupport()}{/if}
     {#if error && setup}<p role="alert">{error}</p>{/if}
     {#if message}<p role="status">{message}</p>{/if}
-  </section>
+  </SettingsDisclosure>
   {#if setup?.minimumProfileReader}
-    <section class="settings-group release-setup" aria-labelledby="burrata-release-title">
-      <h2 id="burrata-release-title">Burrata version compatibility</h2>
+    <SettingsDisclosure class="release-setup" headingId="burrata-release-title" title="Burrata version compatibility">
       <p>This profile requires Burrata {setup.minimumProfileReader} or newer.</p>
       <label>Version you plan to install
         <input bind:value={targetBurrataVersion} placeholder={setup.minimumProfileReader} />
@@ -356,7 +353,7 @@
       {:else if targetBurrataVersion.trim() && !proposedRelease}
         <p role="status">Enter a release version such as {setup.minimumProfileReader}.</p>
       {/if}
-    </section>
+    </SettingsDisclosure>
   {/if}
 {:else}
 <section class="release-setup settings-card" aria-labelledby="release-setup-title">
@@ -406,8 +403,8 @@
 
   .release-setup{min-width:0}.intro,.tool-section>p,.setup-step>p{color:var(--muted);line-height:1.5}
   .setup-step,.tool-section{min-width:0;margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--surface) 80%,transparent)}
-  .settings-group.release-setup > p,.settings-group.release-setup > div > p{font-size:12px;line-height:1.45;color:var(--muted)}
-  .settings-group .youtube-details{margin:12px 0 0}.settings-group .youtube-details > summary{font-size:12px}
+  :global(.settings-disclosure-body) > p{font-size:12px;line-height:1.45;color:var(--muted)}
+  :global(.settings-disclosure-body) .youtube-details{margin:12px 0 0}:global(.settings-disclosure-body) .youtube-details > summary{font-size:12px}
   .intro-row{display:flex;align-items:center;gap:8px}.intro-row p{margin:6px 0;color:var(--muted);font-size:12px}
   .settings-group-hint{margin:4px 0 10px}
   .assistant-command{display:grid;gap:6px;margin:10px 0;font-size:12px;color:var(--muted)}
@@ -420,6 +417,6 @@
   label{display:grid;gap:6px;margin:12px 0}.check{display:flex;flex-flow:row nowrap;align-items:flex-start;gap:8px;min-width:0}.check input[type="checkbox"]{appearance:auto;flex:0 0 16px;width:16px;height:16px;min-width:16px;margin:2px 0 0;padding:0;border-radius:3px}.tool-version{font-size:13px}
   details{margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:8px}summary{cursor:pointer;font-weight:600}code{overflow-wrap:anywhere}.command{display:block;padding:9px;background:var(--raised);border-radius:6px}
   .paths{padding-left:20px}.paths li{display:grid;gap:3px;margin:10px 0}.paths code{color:var(--muted);font-size:11px}.update-actions{display:grid;justify-items:start;gap:8px;margin-top:12px}
-  .quiet{background:transparent}.primary{font-weight:600}.release-setup button{max-width:100%}
+  .quiet{background:transparent}.primary{font-weight:600}:global(.release-setup) button{max-width:100%}
   @media(max-width:520px){.setup-step,.tool-section{padding:11px}.directory-row,.browser-row{align-items:flex-start}.directory-row{flex-direction:column}}
 </style>

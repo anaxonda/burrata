@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import { onMount } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
   import SettingRow from "./SettingRow.svelte";
@@ -68,9 +69,8 @@
   }
 </script>
 
-<section class="settings-group playback-diagnostics" aria-labelledby="playback-diagnostics-title">
-  <div class="heading"><h2 id="playback-diagnostics-title">Playback reports</h2><InfoPopover label="About playback reports">Reports include timestamps, public source links, playback stages and redacted errors. They exclude credentials, signed stream URLs, private-link tokens, titles and user-agent strings. Events stay in memory until exported. Export saves a file; it does not upload a report.</InfoPopover></div>
-  <p class="settings-group-hint">Record, reproduce the playback problem, then export before closing Burrata.</p>
+<SettingsDisclosure class="playback-diagnostics" headingId="playback-diagnostics-title" title="Playback reports">
+  <div class="heading"><p class="settings-group-hint">Record, reproduce the playback problem, then export before closing Burrata.</p><InfoPopover label="About playback reports">Reports include timestamps, public source links, playback stages and redacted errors. They exclude credentials, signed stream URLs, private-link tokens, titles and user-agent strings. Events stay in memory until exported. Export saves a file; it does not upload a report.</InfoPopover></div>
   <SettingRow label="Record playback problems">
     <input type="checkbox" class="setting-switch" aria-label="Enable playback diagnostics" checked={enabled} disabled={working} onchange={event => void toggle(event.currentTarget.checked)} />
   </SettingRow>
@@ -94,12 +94,11 @@
   </details>
   {#if message}<p role="status" class="diagnostics-message">{message}</p>{/if}
   {#if error}<p role="alert" class="diagnostics-error">{error}</p>{/if}
-</section>
+</SettingsDisclosure>
 
 <style>
-  .playback-diagnostics{display:grid;gap:.35rem}
   .heading{display:flex;align-items:center;gap:.4rem}.report-details{font-size:.82rem}.report-details > :not(summary){margin-top:.55rem}.report-details label{display:flex;flex-direction:column;align-items:stretch;gap:.35rem;margin:.55rem 0 0}
-  h2{margin:0}p{margin:0;color:var(--muted,#a3a8ae);font-size:12px;line-height:1.45}.report-details > summary{cursor:pointer;padding:8px 0;font-size:12px}
+  p{margin:0;color:var(--muted,#a3a8ae);font-size:12px;line-height:1.45}.report-details > summary{cursor:pointer;padding:8px 0;font-size:12px}
   .diagnostics-count{font-size:.78rem}.diagnostics-actions{display:flex;gap:.45rem;flex-wrap:wrap}
   button{border:1px solid var(--line,#454a50);border-radius:7px;padding:.4rem .6rem;color:inherit;background:#ffffff0a;cursor:pointer}
   button:disabled{opacity:.55;cursor:not-allowed}.diagnostics-message{color:var(--success,#75d49a)}.diagnostics-error{color:var(--danger,#ff8c8c)}

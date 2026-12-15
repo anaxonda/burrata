@@ -466,9 +466,12 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .artist-banner .portrait img { width: 100%; height: 100%; object-fit: cover; }
 .app-shell.phone .artist-banner .collection-actions { gap: 4px; margin-top: 2px; }
 .app-shell.phone .artist-banner .collection-actions > :is(button, summary) { min-height: 44px; min-width: 44px; }
-/* The pinned artist tabs sit over scrolling content: keep them opaque (no fading mask) and keep the padding
-   that fills the scroller's top strip, which the generic phone chip-strip rules above would otherwise reset. */
-.app-shell.phone .artist-page .tabs.sticky-toolbar { top: -1.25rem; margin-top: -1rem; padding: calc(1.25rem + 4px) 12px 4px; -webkit-mask-image: none; mask-image: none; }
+/* Mobile list scrollers start at the content edge. Only visible artist tabs take space above their filters. */
+.app-shell.phone .artist-page { --artist-scroll-top-padding: 0px; }
+.app-shell.phone .artist-page .tabs.sticky-toolbar { margin-top: 0; padding: 0 12px 4px; -webkit-mask-image: none; mask-image: none; }
+.app-shell.phone .artist-page .artist-list-controls { padding-block-start: 0; }
+.app-shell.phone .artist-page .artist-track-controls { display: contents; }
+.app-shell.phone .artist-page .artist-track-controls > .list-header { top: var(--section-tabs-height); }
 
 /* ---- Now Playing: seek target and expanded panels -------------------------- */
 .app-shell.phone.phone-np > footer.player .player-scrubber { min-height: 48px; }
@@ -565,7 +568,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
-.app-shell.phone .phone-playlists-header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; top: 0; background: var(--base); z-index: 1; }
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; position: sticky; top: 0; padding: 0; background: var(--base); z-index: 1; }
+.app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
+.app-shell.phone .library-browser:has(> .list-header) { padding-block-start: 0; }
 .app-shell.phone .phone-playlists-header h2 { margin: 0; font-size: 18px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { min-width: 44px; min-height: 44px; font-size: 22px; color: var(--accent); }
 .app-shell.phone .phone-playlist-row { display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--line); }
@@ -608,7 +613,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Search: the field is the page header. The App header row only exists while it has something to show (the status indicator, the new-playlist icon); empty, it is no wasted band above the field. */
 .app-shell.phone > main:has(> .search-panel) > header:not(:has(.header-actions > *)) { display: none; }
-.app-shell.phone > main:has(> .search-panel) > header:not(:has(.header-actions > *)) + .search-panel { padding-top: 6px; }
 .app-shell.phone > main:has(> .search-panel) > header > div:nth-child(2) { display: none; }
 .app-shell.phone > main > header .header-actions { margin-inline-start: auto; }
 .app-shell.phone > main > header .header-new-playlist svg { display: block; }

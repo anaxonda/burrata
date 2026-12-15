@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createEdgeSwipe, edgeSwipeBack, motionKind, pageKeyframes, playPageMotion, resist, slideOutPage, touchPageMotionEnabled } from "./phone-motion";
+import { createEdgeSwipe, edgeSwipeBack, motionKind, pageKeyframes, playPageMotion, resist, touchPageMotionEnabled } from "./phone-motion";
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ""; });
 const reduced = (on: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" || (on && query.includes("reduce")), media: query, addEventListener() {}, removeEventListener() {} }));
@@ -26,41 +26,14 @@ describe("page transitions", () => {
     expect(playPageMotion(element, "push")).toBe(false);
     expect(animate).not.toHaveBeenCalled();
   });
-  it("does not animate or wait for an animation on a narrow mouse/keyboard desktop", async () => {
+  it("does not animate on a narrow mouse/keyboard desktop", () => {
     vi.stubGlobal("innerWidth", 500);
     vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: fine)" }));
     const element = document.createElement("main");
     const animate = vi.fn(); Object.assign(element, { animate });
     expect(touchPageMotionEnabled()).toBe(false);
     for (const kind of ["push", "pop", "fade"] as const) expect(playPageMotion(element, kind)).toBe(false);
-    const release = await slideOutPage(element);
-    release();
     expect(animate).not.toHaveBeenCalled();
-  });
-  it("keeps touch Back's slide and release behavior", async () => {
-    reduced(false);
-    const animation = { onfinish: null as (() => void) | null, oncancel: null as (() => void) | null, cancel: vi.fn() };
-    const element = document.createElement("main");
-    const animate = vi.fn(() => animation); Object.assign(element, { animate });
-    let finished = false;
-    const pending = slideOutPage(element).then(release => { finished = true; return release; });
-    await Promise.resolve();
-    expect(finished).toBe(false);
-    expect(animate).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ duration: 90, fill: "forwards" }));
-    animation.onfinish!();
-    const release = await pending;
-    expect(animation.cancel).not.toHaveBeenCalled();
-    release();
-    expect(animation.cancel).toHaveBeenCalledOnce();
-  });
-  it("skips touch Back motion for reduced motion and without animation support", async () => {
-    const element = document.createElement("main");
-    const animate = vi.fn(); Object.assign(element, { animate });
-    reduced(true);
-    (await slideOutPage(element))();
-    expect(animate).not.toHaveBeenCalled();
-    reduced(false);
-    (await slideOutPage(document.createElement("main")))();
   });
   it("resists row swipes past the threshold and caps them", () => {
     expect(resist(40)).toBe(40);

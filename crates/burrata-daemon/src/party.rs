@@ -557,6 +557,7 @@ struct Active {
     started_at: u64,
     code: String,
     code_expires_at: u64,
+    qr_cache: Option<(String, String)>,
     guests: HashMap<String, GuestRec>,
     /// Queue occurrence id -> who added it.
     items: HashMap<String, Item>,
@@ -937,11 +938,18 @@ impl Party {
         let link = base
             .as_ref()
             .map(|base| format!("{base}/#party={}", active.code));
-        let qr = link
-            .as_deref()
-            .map(qr_svg)
-            .transpose()
-            .map_err(CommandError::failed)?;
+        if let Some(url) = &link {
+            if active
+                .qr_cache
+                .as_ref()
+                .is_none_or(|(cached_url, _)| cached_url != url)
+            {
+                active.qr_cache = Some((url.clone(), qr_svg(url).map_err(CommandError::failed)?));
+            }
+        } else {
+            active.qr_cache = None;
+        }
+        let qr = active.qr_cache.as_ref().map(|(_, svg)| svg);
         Ok(json!({
             "code": active.code,
             "display": crate::web::display_code(&active.code),
@@ -1088,7 +1096,10 @@ impl Party {
         match name {
             "party_start" => {
                 let _gate = self.gate.lock().await;
-                self.start(ctx, arguments)
+                match CALLER.try_with(|device| device.is_guest().then(|| device.clone())) {
+                    Ok(Some(guest)) => self.start_for_listening_guest(ctx, arguments, &guest),
+                    _ => self.start(ctx, arguments),
+                }
             }
             "party_end" => {
                 let map = object(arguments, &["savePlaylist"])?;
@@ -1143,19 +1154,62 @@ impl Party {
         settings.apply(&direct)?;
         engine(ctx)?;
         save_settings(ctx, &settings)?;
+        self.open(ctx, bound, settings, false)
+    }
+
+    fn start_for_listening_guest(
+        &self,
+        ctx: &ServiceCtx,
+        arguments: &Value,
+        guest: &Device,
+    ) -> Result<Value, CommandError> {
+        object(arguments, &[])?;
+        let bound = self.bound()?;
+        // The request may have waited for this gate while the host revoked access.
+        if guest.is_party_guest()
+            || !bound
+                .devices
+                .guest_permissions(&guest.id)
+                .is_some_and(|perms| perms.can_start_party)
+        {
+            return Err(err(
+                ErrorCode::TokenScopeDenied,
+                "The host has not allowed this guest to start a Party",
+            ));
+        }
+        self.open(ctx, bound, load_settings(ctx)?, true)
+    }
+
+    fn open(
+        &self,
+        ctx: &ServiceCtx,
+        bound: &Bound,
+        settings: PartySettings,
+        for_guest: bool,
+    ) -> Result<Value, CommandError> {
         let mut state = self.lock();
         if let Some(active) = state.as_mut() {
-            return self.active_host_view(ctx, active, settings);
+            return if for_guest {
+                Ok(json!({"active": true}))
+            } else {
+                self.active_host_view(ctx, active, settings)
+            };
         }
-        // The first host view issues the link. Publish only once it succeeds.
+        let playback = engine(ctx)?;
+        // Publish a Party only after its invitation is ready.
         let mut active = Active {
             id: uuid::Uuid::new_v4().simple().to_string(),
             started_at: now_unix(),
             ..Active::default()
         };
-        let result = self.active_host_view(ctx, &mut active, settings);
+        let result = if for_guest {
+            self.link(&bound.web, &mut active)
+                .map(|_| json!({"active": true}))
+        } else {
+            self.active_host_view(ctx, &mut active, settings)
+        };
         if result.is_ok() {
-            watch_playback(engine(ctx)?.clone(), &active.log);
+            watch_playback(playback.clone(), &active.log);
             *state = Some(active);
         } else {
             bound.web.invites.revoke_role(Role::Party);

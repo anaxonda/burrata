@@ -33,7 +33,10 @@ changes local through review. Batch the approved integration for CI.
    desktop active list. Prefer a compatible in-place upgrade for the first
    exchange. Verify the recording identities, visible hearts and subsequent
    unlike and relike, plus nested folders, section assignment and root order.
-   Verify fresh sign-in delivery only for permitted providers.
+   Verify Spotify, YouTube and Jellyfin sign-ins arrive on the trusted Android
+   device when each provider is allowed. Confirm a provider-specific account
+   operation succeeds, preserve any independent existing sign-in, and cover
+   denied delivery on an isolated profile using test credentials.
 4. Configure the server music directory and directLibraryFolder to the same
    existing main library. Use jellyfinLibraryFolder only for a different
    mount namespace. Test a track, album and mixed playlist with the client
@@ -77,6 +80,21 @@ large library. Keep measurements private and free of account data.
 * Compare cost per completed operation and latency. Investigate regressions
   and confirm favorites, organization, playback, permissions and import still
   pass. A restart, dropped work or a single quiet sample cannot qualify a build.
+
+### Android sync and battery policy
+
+Use the same handset, exact builds, profile, paired peer and verified network
+for matched screen-off samples. Record Android's per-app battery mode, standby
+bucket, Doze state, and whether the device is charging. Compare CPU time,
+network traffic, and wakeups with sync on and off. Include idle, pending edits
+and reconnect. Treat short samples as process measurements, not battery-life
+estimates.
+
+Test with Android's default battery policy and with per-app background activity
+restricted. Queue changes while the phone is idle or restricted, verify that
+work is deferred without repeated costly retries, and confirm it converges once
+Android allows network access or the user opens Burrata. Test any opt-in battery
+exemption separately. Restore the handset's initial policy after the test.
 
 ## Button standardization (required)
 

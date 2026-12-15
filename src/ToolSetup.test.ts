@@ -32,6 +32,12 @@ describe("Included tools summary", () => {
     expect(target.querySelector(".tool-summary")?.textContent).toContain("not been checked yet");
     expect(target.querySelector<HTMLDetailsElement>(".tool-details")?.open).toBe(false);
     expect(target.querySelector(".tool-details > summary")?.textContent).toContain("Tool details and custom locations");
+    const group = target.querySelector<HTMLDetailsElement>('[aria-labelledby="tool-setup-title"]')!;
+    expect(group.open).toBe(false);
+    const summary = group.querySelector("summary")!;
+    expect(summary.querySelector("button")).toBeNull();
+    summary.click();
+    expect(group.open).toBe(true);
     target.querySelector<HTMLButtonElement>(".setup-heading button")!.click();
     expect(onCheck).toHaveBeenCalledOnce();
   });

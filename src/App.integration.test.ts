@@ -14057,6 +14057,18 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  it("opens the Party screen even when the narrow Library home owns the header", async () => {
+    await mountPhone();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    window.dispatchEvent(new CustomEvent("burrata:open-kiosk"));
+    await settle();
+    expect(document.querySelector('[data-testid="party-kiosk-view"]')).not.toBeNull();
+    document.querySelector('[data-testid="party-kiosk-view"]')!
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(document.querySelector('[data-testid="party-kiosk-view"]')).toBeNull();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+  });
   it("shows a complete Playlists page: + in the header, no sidebar sheet button, a menu on every row", async () => {
     await mountPhone();
     await openHome("Playlists");
@@ -14263,6 +14275,18 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("History");
     const main = document.querySelector<HTMLElement>("main#main-content")!;
+    expect([...main.querySelectorAll("button")].some(button => button.textContent?.trim() === "Clear history")).toBe(false);
+    main.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
+    await settle();
+    const options = document.querySelector<HTMLElement>('dialog[aria-label="Page options"]')!;
+    const clear = [...options.querySelectorAll("button")].find(button => button.textContent?.trim() === "Clear history");
+    expect(clear?.disabled).toBe(false);
+    options.querySelector<HTMLButtonElement>('.sheet-cancel')!.click();
+    await settle();
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }));
+    // Simulate a native animation whose completion is never delivered.
+    const animate = vi.fn(() => ({ onfinish: null, oncancel: null, cancel: vi.fn() }));
+    Object.assign(main, { animate });
     main.scrollTop = 420;
     main.dispatchEvent(new Event("scroll"));
     await settle();
@@ -14270,6 +14294,7 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector("main")?.dataset.view).toBe("library");
     expect(main.scrollTop).toBe(0);
+    expect(animate).not.toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ fill: "forwards" }));
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();
     await settle();
     expect(document.querySelector("main")?.dataset.view).toBe("history");

@@ -31,6 +31,33 @@ async function render(props: Record<string, unknown>) {
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 describe("GuestAccessSection", () => {
+  it("defaults party starting off and saves the grant separately for new and connected guests", async () => {
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    const control = (parent: HTMLElement) => [...parent.querySelectorAll("label")]
+      .find((label) => label.textContent?.includes("Allow guests to start a party"))!.querySelector<HTMLInputElement>("input")!;
+    const defaults = byId("guest-defaults")!;
+    expect(control(defaults).checked).toBe(false);
+    control(defaults).click();
+    await tick();
+    expect(calls.some((call) => call.command === "set_guest_access")).toBe(false);
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(calls.filter((call) => call.command === "set_guest_access")).toMatchObject([
+      { args: { permissions: { canStartParty: true } } },
+    ]);
+    byId("guest-edit")!.click();
+    await settle();
+    const guest = control(byId("guest-list")!);
+    expect(guest.checked).toBe(false);
+    guest.click();
+    await settle();
+    expect(calls.filter((call) => call.command === "set_guest_access").slice(-1)[0]?.args).toMatchObject({
+      guestId: "g1", permissions: { canStartParty: true },
+    });
+  });
+
   it("is hidden while sharing is off", async () => {
     await render({ running: false });
     expect(byId("guest-access")).toBeNull();
@@ -78,6 +105,8 @@ describe("GuestAccessSection", () => {
     guestPermissions = { duration: "today", requireCode: false, searchOnline: false, playback: "none" };
     await render({ running: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+    byId("guest-permissions")!.click();
+    await settle();
     const defaults = byId("guest-defaults") as HTMLDetailsElement;
     expect(defaults.querySelector("summary")?.textContent).toContain("1 hour");
     expect(defaults.querySelector("summary")?.textContent).toContain("Code required");
@@ -108,6 +137,8 @@ describe("GuestAccessSection", () => {
     await render({ running: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("Guest QR"))).toBe(false);
+    byId("guest-permissions")!.click();
+    await settle();
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     try {
       byId("guest-keep")!.click();

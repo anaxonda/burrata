@@ -7,13 +7,11 @@
   import { inAndroidApp, connectRemote, scanAvailable, scanPairingQr } from "./lib/android-app";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import { PORT_CHOICES, plainHttpLine, shareStatusLine, type ShareStatus } from "./lib/network-share";
-  import { categoriesLabel, outcomeLabel, suggestedHub, type DeviceSyncStatus } from "./lib/device-sync";
-  import { buildDeviceRows, deviceKeys, serverRows, type DeviceRow, type LinkedServer } from "./lib/devices";
-  import type { PartyHostState } from "./lib/party";
+  import { categoriesLabel, outcomeLabel, type DeviceSyncStatus } from "./lib/device-sync";
+  import { buildDeviceRows, clientSyncEnabled, deviceKeys, serverRows, type DeviceRow, type LinkedServer } from "./lib/devices";
   import PairCodeField from "./PairCodeField.svelte";
   import ShareQrView from "./ShareQrView.svelte";
   import PartySection from "./PartySection.svelte";
-  import PartyPanel from "./PartyPanel.svelte";
   import ServerVisibility from "./ServerVisibility.svelte";
   import DeviceAccess from "./DeviceAccess.svelte";
   import GuestAccessSection from "./GuestAccessSection.svelte";
@@ -40,7 +38,6 @@
   let error = $state("");
   let confirming = $state(false);
   let adding = $state(false);
-  let party = $state<PartyHostState | null>(null);
   let choice = $state<string>("auto");
   let custom = $state(8787);
   let menu = $state<string | null>(null);
@@ -86,9 +83,8 @@
   /** What a pasted link or typed number links to. */
   let role = $state<"device" | "remote" | "download">("device");
   let reviewing = $state<{ payload: PairingPayload; fingerprint: string; fromLink: boolean } | null>(null);
-  const hub = $derived(sync ? suggestedHub(sync) : null);
   /** Devices that sync together (a paused link still belongs to the group); servers and plain pairings are listed apart. */
-  const inGroup = (row: DeviceRow) => !row.server && (row.syncing || Boolean(row.blocked));
+  const inGroup = (row: DeviceRow) => !row.server && row.syncing;
   const syncGroup = $derived(rows.filter(inGroup));
   const pairedOnly = $derived(rows.filter((row) => !inGroup(row)));
   const lastSynced = (at: string) => {
@@ -216,6 +212,7 @@
   /** Adding a device or starting a party turns sharing on first (asking once what it exposes). */
   function ensureSharing(): Promise<boolean> {
     if (status.running) return Promise.resolve(true);
+    if (confirming || pendingShare || busy) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       pendingShare = resolve;
       if (!status.acknowledged) confirming = true;
@@ -251,10 +248,11 @@
   }
 
   let linkNote = $state("");
+  let syncFailure = $state<{ key: string; message: string } | null>(null);
   async function linkAgain(peerId: string) {
     // A removal made earlier would refuse the fresh pairing: take it back first (a stop needs nothing).
     try { await call("start_device_sync", { action: "forgetRemoval", peer: peerId }); } catch { /* it was a stop, not a removal */ }
-    linkNote = "Now link it again from Share on network and confirm the code.";
+    linkNote = peerId;
     await refresh();
   }
   async function run(tool: string, args: Record<string, unknown>, failure = "That did not work."): Promise<boolean> {
@@ -272,9 +270,40 @@
     }
   }
 
-  async function setSync(row: DeviceRow, on: boolean): Promise<void> {
-    if (row.client && row.syncSwitchable) await run("set_device_sync_access", { deviceId: row.client.id, allowed: on }, "Could not change this device's sync.");
-    else if (row.peer && !on) await run("stop_device_sync", { peer: row.peer.peerId });
+  /** A paired grant and a direct link can both be active. Never restore a revoked
+   * grant on partial failure. Refresh both records so a retry only does remaining work. */
+  async function setSync(row: DeviceRow, on: boolean, pairing = false): Promise<boolean> {
+    const { client, peer } = row;
+    syncFailure = null;
+    busy = true;
+    try {
+      if (on && peer?.state === "stopped" && peer.canResume && !pairing) {
+        const report = await call<{ peers: { peerId: string; ok?: boolean }[] }>("start_device_sync", { action: "syncNow", peer: peer.peerId });
+        if (report.peers.some((result) => result.peerId === peer.peerId && result.ok === false)) {
+          syncFailure = { key: row.key, message: "Could not reconnect. Try again when the other device is online, or link it again." };
+          return false;
+        }
+      } else {
+        if (client && (on ? row.syncSwitchable : clientSyncEnabled(client))) {
+          if (client.access && !pairing) {
+            const permissions = on ? { syncLibrary: true } : { syncLibrary: false, syncConnections: false };
+            await call("update_paired_device", { deviceId: client.id, access: { permissions } });
+          } else {
+            await call("set_device_sync_access", { deviceId: client.id, allowed: on });
+          }
+        }
+        if (!on && peer && peer.state !== "stopped" && peer.state !== "via-hub") {
+          await call("stop_device_sync", { peer: peer.peerId });
+        }
+      }
+      return true;
+    } catch {
+      syncFailure = { key: row.key, message: on ? "Could not turn sync on. Try again." : "Sync may still be on. Check this device and try again." };
+      return false;
+    } finally {
+      await refresh();
+      busy = false;
+    }
   }
   /** Change some of a device's switches (or give it Full access / nothing). */
   const setAccess = (row: DeviceRow, permissions: Record<string, unknown>, preset?: "full" | "none") =>
@@ -434,10 +463,10 @@
   async function finishAdd(another = false): Promise<void> {
     const row = justAdded;
     if (row?.client) {
-      if (row.syncSwitchable && askSync !== row.syncing) await setSync(row, askSync);
+      if (row.syncSwitchable && askSync !== row.syncing && !(await setSync(row, askSync, true))) return;
       if (row.controlSwitchable && askControl !== row.control) await setControl(row, askControl);
     } else if (row?.peer && !askSync) {
-      await setSync(row, false);
+      if (!(await setSync(row, false))) return;
     }
     if (!another) return closeAdd();
     known = deviceKeys(rows);
@@ -451,13 +480,22 @@
 
 <svelte:document onvisibilitychange={() => { documentVisible = document.visibilityState !== "hidden"; }} />
 
-<section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
-  <h2 id="devices-sharing-title">Devices &amp; Sharing</h2>
-  <ServerVisibility editable={!capabilities().web || transport().allows?.("set_server_visibility") !== false} name={ownName?.name ?? (inAndroidApp() ? "This phone" : capabilities().web ? "This server" : "This computer")} onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
-    {#if !visibilityTools}<div class="setting-row">
-      <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
-      <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
-    </div>{/if}
+<div data-testid="devices-and-sharing">
+  {#if canInvite}
+    <div class="sharing-cards">
+      <section class="sharing-card" aria-labelledby="devices-guests-title">
+        <div class="sharing-title">
+          <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"><path d="M3 16v-4a9 9 0 0 1 18 0v4M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg>
+          <h3 id="devices-guests-title">Guests</h3>
+        </div>
+        <p class="settings-group-hint">Guests listen on their own devices.</p>
+        <GuestAccessSection running={shouldPoll && status.running} {busy} bind:showLink={guestLinkOpen} {ensureSharing} />
+      </section>
+      <section class="sharing-card" aria-label="Party">
+        <PartySection active={shouldPoll} running={status.running} {busy} {ensureSharing} />
+      </section>
+    </div>
+  {/if}
   {#if confirming}
     <div class="network-share-confirm" role="alertdialog" aria-labelledby="network-share-confirm-title">
       <h3 id="network-share-confirm-title">What sharing exposes</h3>
@@ -475,7 +513,102 @@
     <h3 class="devices-heading">Your devices</h3>
     <button type="button" class="primary" data-testid="add-device" disabled={busy} onclick={() => void openAdd()}>+ Add a device</button>
   </div>
-  <p class="settings-group-hint">This computer{ownName ? ` · ${ownName.name}` : ""}</p>
+  <details class="own-device" data-testid="manage-this-device">
+    <summary>
+      <span class="devices-info">
+        <strong>{ownName?.name ?? (inAndroidApp() ? "This phone" : capabilities().web ? "This server" : "This computer")}</strong>
+        <span class="devices-status">This device</span>
+      </span>
+      <span class="manage-label">Manage</span>
+    </summary>
+    {#if ownName}
+      <div class="setting-row own-name" data-testid="own-device-name-row">
+        {#if editingName === null}
+          <span>Name: <strong data-testid="own-device-name">{ownName.name}</strong></span>
+          <button type="button" class="secondary" aria-label="Rename this device" data-testid="own-name-edit" onclick={() => (editingName = ownName?.name ?? "")}>Rename</button>
+        {:else}
+          <form class="devices-rename" onsubmit={(event) => { event.preventDefault(); void saveOwnName(); }}>
+            <input aria-label="This device's name" data-testid="own-name-input" maxlength="64" placeholder={ownName.default} bind:value={editingName} />
+            <button type="submit" class="primary" disabled={busy}>Save</button>
+            <button type="button" class="secondary" onclick={() => (editingName = null)}>Cancel</button>
+          </form>
+        {/if}
+      </div>
+    {/if}
+    <ServerVisibility editable={!capabilities().web || transport().allows?.("set_server_visibility") !== false} name={ownName?.name ?? (inAndroidApp() ? "This phone" : capabilities().web ? "This server" : "This computer")} onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
+      {#if !visibilityTools}<div class="setting-row">
+        <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
+        <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
+      </div>{/if}
+    <details class="network-share-advanced" data-testid="share-advanced">
+      <summary>Advanced</summary>
+      {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
+
+      <div class="setting-row">
+        <label for="network-share-port">Port</label>
+        <select id="network-share-port" value={choice} disabled={busy} onchange={(event) => choosePort(event.currentTarget.value)}>
+          <option value="auto">Automatic{status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}</option>
+          {#each PORT_CHOICES as port (port)}<option value={String(port)}>{port}</option>{/each}
+          <option value="custom">Custom…</option>
+        </select>
+        {#if choice === "custom"}
+          <input type="number" min="1024" max="65535" bind:value={custom} aria-label="Custom port" disabled={busy} />
+          <button type="button" class="secondary" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
+        {/if}
+      </div>
+      {#if status.running}
+        <label class="setting-row network-share-plain" for="network-share-plain-http">
+          <span>Use plain HTTP for guest links <small>(no encryption; use only on a trusted local network)</small></span>
+          <input type="checkbox" class="setting-switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
+        </label>
+      {/if}
+      {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
+      {#if status.running}
+        <dl class="network-share-details">
+          <dt>Address</dt><dd>{status.url ?? "-"}</dd>
+          <dt>Fingerprint</dt><dd class="mono">{status.fingerprint}</dd>
+          <dt>Status</dt><dd data-testid="share-status-detail">{status.tls?.message ?? "Running"}</dd>
+        </dl>
+      {/if}
+      {#if sync?.fingerprint}<small data-testid="own-fingerprint">This device's key fingerprint: <code>{sync.fingerprint}</code></small>{/if}
+      {#if sync?.connections?.length}
+        <ul class="devices-outcomes" data-testid="connection-outcomes">
+          {#each sync.connections as item (item.provider)}<li>{outcomeLabel(item.provider, item.outcome)}</li>{/each}
+        </ul>
+      {/if}
+      {#if sync?.trash?.length}
+        <details data-testid="sync-trash">
+          <summary>Trash ({sync.trash.length}) · kept 30 days on every device</summary>
+          <ul>
+            {#each sync.trash as item (item.kind + item.key)}
+              <li>{item.label} <small>{item.kind}</small>
+                <button type="button" class="secondary" disabled={busy} onclick={() => void run("start_device_sync", { action: "restore", kind: item.kind, key: item.key })}>Restore</button></li>
+            {/each}
+          </ul>
+        </details>
+      {/if}
+      <label class="devices-connections-switch"><input type="checkbox" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
+      {#if sync && !sync.hub && sync.connectionsEnabled !== false}
+        <details>
+          <summary>Receive sign-ins on this device</summary>
+          <p class="settings-group-hint">Existing sign-ins stay on this device.</p>
+          {#each Object.entries(providerNames) as [id, name]}
+            <label class="setting-row">{name}
+              <input type="checkbox" class="setting-switch" aria-label={`Receive ${name}`} checked={receiving.includes(id)}
+                disabled={busy} onchange={(event) => void receiveProvider(id, event.currentTarget.checked)} />
+            </label>
+          {/each}
+        </details>
+      {/if}
+      <details data-testid="pair-advanced">
+        <summary>Add by address</summary>
+        <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>
+        <input aria-label="Other device address" placeholder="https://192.168.1.5:7878" bind:value={pairAddress} autocomplete="off" spellcheck="false" />
+        <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
+        <button type="button" class="primary" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pairAdvanced()}>Add device</button>
+      </details>
+    </details>
+  </details>
   {#each sync?.incoming ?? [] as request (request.peerId)}
     <div class="devices-request" role="alertdialog" aria-label={`Sync request from ${request.name}`}>
       <strong>{request.name}</strong> wants to sync: {categoriesLabel(request.categories)}.
@@ -509,6 +642,8 @@
   {/each}
 
   {#snippet deviceItem(row: DeviceRow)}
+        {@const access = row.client?.access}
+        {@const syncScopes = [access?.permissions.syncLibrary && "Library", access?.permissions.syncConnections && "Connections"].filter(Boolean)}
         <li data-testid="device-row">
           <div class="devices-info">
             {#if renaming?.key === row.key}
@@ -521,24 +656,13 @@
               <span class="devices-name">{row.name}</span>
             {/if}
             <span class="devices-status" data-testid="device-status" title={row.statusTip || undefined}>{row.status}</span>
-            {#if row.peer?.hub}<span class="devices-hub" data-testid="device-hub" title="Suggested sync hub">Hub</span>{/if}
-            {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
-            {#if row.blocked}
-              <span class="devices-blocked" data-testid="device-blocked">{#if /^Waiting for /.test(row.blocked.reason)}{row.blocked.waiting}{:else}{row.blocked.reason}. {row.blocked.waiting}{/if}</span>
-              {#if row.peer?.canResume}
-                <button type="button" class="devices-fix secondary" data-testid="device-resume" disabled={busy} onclick={() => void run("start_device_sync", { action: "syncNow", peer: row.peer!.peerId })}>Resume</button>
-              {/if}
-              {#if row.blocked.fix === "turnOnSharing"}
-                <button type="button" class="devices-fix secondary" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
-              {/if}
+            {#if access && (access.available.syncLibrary || row.peer)}
+              <span class="devices-status" data-testid="sync-scope">{row.syncing ? "Sync on" : "Sync off"}{syncScopes.length ? " · " + syncScopes.join(", ") : ""}</span>
             {/if}
-            {#if linkNote && row.peer?.state === "stopped"}<span class="devices-blocked" data-testid="device-link-note">{linkNote}</span>{/if}
-            {#if row.peer?.state === "stopped"}
-              {#if row.peer.canLinkAgain}
-                <button type="button" class="devices-fix secondary" data-testid="device-link-again" disabled={busy} onclick={() => void linkAgain(row.peer!.peerId)}>Link again</button>
-              {/if}
+            {#if row.offline || row.blocked}
+              <span class="devices-blocked">{row.offline ? "Offline" : "Waiting to connect"}</span>
             {/if}
-            {#if row.peer?.lastError && row.peer.state !== "stopped"}<span class="settings-error">{row.peer.lastError}</span>{/if}
+            {#if syncFailure?.key === row.key}<span class="settings-error" role="alert">{syncFailure.message}</span>{/if}
           </div>
           <div class="devices-menu" use:dismissWhile={{ open: menu === row.key, onDismiss: () => { if (menu === row.key) menu = null; } }}>
             <button type="button" class="secondary" aria-label={`Manage ${row.name}`} aria-expanded={menu === row.key} onclick={() => { removing = null; menu = menu === row.key ? null : row.key; }}>Manage</button>
@@ -551,15 +675,46 @@
                     <label><input type="checkbox" checked={destination === "server"} onchange={(event) => makeDefaultDestination(event.currentTarget.checked)} /> Send downloads here by default</label>
                   {/if}
                 {:else}
-                {#if row.client?.access}
+                {#if !access || access.available.syncLibrary || row.peer}
+                  <label>
+                    <input type="checkbox" data-testid="device-sync" checked={row.syncing}
+                      disabled={busy || row.peer?.state === "via-hub" || !(row.syncing || row.syncSwitchable || row.peer?.canResume)}
+                      onchange={(event) => {
+                        const on = event.currentTarget.checked;
+                        event.currentTarget.checked = row.syncing;
+                        void setSync(row, on);
+                      }} />
+                    Sync
+                  </label>
+                  {#if row.peer?.state === "via-hub"}
+                    <small>Sync is on for this group member. Remove the device to disconnect it.</small>
+                  {:else if row.peer && (row.peer.state !== "stopped" || (row.peer.canResume && !row.syncing))}
+                    <small>{row.syncing ? "Syncs" : "Turning on sync reconnects"} with {row.name} · {categoriesLabel(row.peer.categories)}</small>
+                  {:else if !row.syncing && row.syncSwitchable}
+                    <small>{access ? "Starts with your library. Sign-ins are optional." : "Syncs library and connections."}</small>
+                  {/if}
+                {/if}
+                {#if row.peer?.lastSyncAt}<span class="devices-status" data-testid="device-last-sync">Synced {lastSynced(row.peer.lastSyncAt)}</span>{/if}
+                {#if row.blocked}
+                  <span class="devices-blocked" data-testid="device-blocked">{#if /^Waiting for /.test(row.blocked.reason)}{row.blocked.waiting}{:else}{row.blocked.reason}. {row.blocked.waiting}{/if}</span>
+                  {#if row.blocked.fix === "turnOnSharing"}
+                    <button type="button" class="devices-fix secondary" data-testid="device-fix" disabled={busy} onclick={() => void ensureSharing()}>Turn on visibility</button>
+                  {/if}
+                {:else if row.peer?.state === "stopped" && row.peer.canLinkAgain && !row.syncing}
+                  {#if linkNote === row.peer.peerId}
+                    <small data-testid="device-link-note">Choose Add a device and confirm the code.</small>
+                  {:else if !row.peer.canResume || syncFailure?.key === row.key}
+                    <button type="button" class="devices-fix secondary" data-testid="device-link-again" disabled={busy} onclick={() => void linkAgain(row.peer!.peerId)}>Link again</button>
+                  {/if}
+                {:else if row.peer?.lastError}
+                  <span class="settings-error">{row.peer.lastError}</span>
+                {/if}
+                {#if access}
                   <details>
                     <summary>Permissions</summary>
-                    <DeviceAccess name={row.name} access={row.client.access} {busy} onchange={(change, preset) => void setAccess(row, change, preset)} />
+                    <DeviceAccess name={row.name} {access} {busy} onchange={(change, preset) => void setAccess(row, change, preset)} />
                   </details>
                 {:else}
-                  <label>
-                    <input type="checkbox" checked={row.syncing} disabled={busy || !(row.syncSwitchable || (row.peer && row.syncing))} onchange={(event) => void setSync(row, event.currentTarget.checked)} /> Sync library and connections
-                  </label>
                   {#if row.client}
                     <label>
                       <input type="checkbox" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
@@ -613,34 +768,6 @@
       </div>
     {/if}
   {/if}
-  {#if hub}
-    <div class="devices-request" data-testid="hub-suggestion">
-      <span><strong>{hub.name}</strong> is in your devices. Sync through it? It keeps everything in step even when your devices are not online together.</span>
-      <button type="button" class="secondary" disabled={busy} onclick={() => void run("start_device_sync", { action: "request", peer: hub.peer, categories: ["library", "history", "settings", "connections", "sources"] })}>Sync through {hub.name}</button>
-    </div>
-  {/if}
-  <section aria-labelledby="devices-guests-title">
-    <div class="setting-row">
-      <h3 class="devices-heading" id="devices-guests-title">Guests</h3>
-      {#if canInvite}
-        <button type="button" class="primary" disabled={busy} onclick={() => (guestLinkOpen = true)}>QR &amp; link</button>
-      {/if}
-    </div>
-    <GuestAccessSection running={status.running} {busy} bind:showLink={guestLinkOpen} {ensureSharing} />
-    <!-- Keep the child mounted so it can discover and manage a party started elsewhere. -->
-  </section>
-  <section aria-label="Party">
-    <div hidden={!party?.active && !canInvite}>
-      <PartySection running={status.running} {busy} bind:party {ensureSharing} />
-    </div>
-    {#if party?.active}
-      <details>
-        <summary>Party guests and settings</summary>
-        <PartyPanel {party} onchange={(next) => (party = next)} />
-      </details>
-    {/if}
-  </section>
-
   {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if status.offSavePending}
     {#if !error}<p class="settings-error" role="alert">Sharing is stopped but may restart when Burrata opens.</p>{/if}
@@ -650,94 +777,14 @@
   {/if}
   {#if status.running && status.error && !error && status.error !== status.plainHttp?.error}<p class="settings-error" role="alert" data-testid="share-warning">{status.error}</p>{/if}
 
-  <details class="network-share-advanced" data-testid="share-advanced">
-    <summary>Advanced</summary>
-  {#if ownName}
-    <div class="setting-row own-name" data-testid="own-device-name-row">
-      {#if editingName === null}
-        <span>Name: <strong data-testid="own-device-name">{ownName.name}</strong></span>
-        <button type="button" class="icon-button" aria-label="Rename this device" data-testid="own-name-edit" onclick={() => (editingName = ownName?.name ?? "")}>✎</button>
-      {:else}
-        <form class="devices-rename" onsubmit={(event) => { event.preventDefault(); void saveOwnName(); }}>
-          <input aria-label="This device's name" data-testid="own-name-input" maxlength="64" placeholder={ownName.default} bind:value={editingName} />
-          <button type="submit" class="primary" disabled={busy}>Save</button>
-          <button type="button" class="secondary" onclick={() => (editingName = null)}>Cancel</button>
-        </form>
-      {/if}
-    </div>
-  {/if}
-  {#if line}<p class="settings-group-hint" role="status" data-testid="share-status-line">{line}</p>{/if}
 
-    <div class="setting-row">
-      <label for="network-share-port">Port</label>
-      <select id="network-share-port" value={choice} disabled={busy} onchange={(event) => choosePort(event.currentTarget.value)}>
-        <option value="auto">Automatic{status.running && !status.portChosen && status.port ? ` (${status.port})` : ""}</option>
-        {#each PORT_CHOICES as port (port)}<option value={String(port)}>{port}</option>{/each}
-        <option value="custom">Custom…</option>
-      </select>
-      {#if choice === "custom"}
-        <input type="number" min="1024" max="65535" bind:value={custom} aria-label="Custom port" disabled={busy} />
-        <button type="button" class="secondary" disabled={busy || !(custom >= 1024 && custom <= 65535)} onclick={() => choosePort(String(custom))}>Use</button>
-      {/if}
-    </div>
-    {#if status.running}
-      <label class="setting-row network-share-plain" for="network-share-plain-http">
-        <span>Use plain HTTP for guest links <small>(no encryption; use only on a trusted local network)</small></span>
-        <input type="checkbox" class="setting-switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
-      </label>
-    {/if}
-    {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
-    {#if status.running}
-      <dl class="network-share-details">
-        <dt>Address</dt><dd>{status.url ?? "-"}</dd>
-        <dt>Fingerprint</dt><dd class="mono">{status.fingerprint}</dd>
-        <dt>Status</dt><dd data-testid="share-status-detail">{status.tls?.message ?? "Running"}</dd>
-      </dl>
-    {/if}
-    {#if sync?.fingerprint}<small data-testid="own-fingerprint">This device's key fingerprint: <code>{sync.fingerprint}</code></small>{/if}
-    {#if sync?.connections?.length}
-      <ul class="devices-outcomes" data-testid="connection-outcomes">
-        {#each sync.connections as item (item.provider)}<li>{outcomeLabel(item.provider, item.outcome)}</li>{/each}
-      </ul>
-    {/if}
-    {#if sync?.trash?.length}
-      <details data-testid="sync-trash">
-        <summary>Trash ({sync.trash.length}) · kept 30 days on every device</summary>
-        <ul>
-          {#each sync.trash as item (item.kind + item.key)}
-            <li>{item.label} <small>{item.kind}</small>
-              <button type="button" class="secondary" disabled={busy} onclick={() => void run("start_device_sync", { action: "restore", kind: item.kind, key: item.key })}>Restore</button></li>
-          {/each}
-        </ul>
-      </details>
-    {/if}
-    <label class="devices-connections-switch"><input type="checkbox" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
-    {#if sync && !sync.hub && sync.connectionsEnabled !== false}
-      <details>
-        <summary>Receive sign-ins on this device</summary>
-        <p class="settings-group-hint">Existing sign-ins stay on this device.</p>
-        {#each Object.entries(providerNames) as [id, name]}
-          <label class="setting-row">{name}
-            <input type="checkbox" class="setting-switch" aria-label={`Receive ${name}`} checked={receiving.includes(id)}
-              disabled={busy} onchange={(event) => void receiveProvider(id, event.currentTarget.checked)} />
-          </label>
-        {/each}
-      </details>
-    {/if}
-    <details data-testid="pair-advanced">
-      <summary>Add by address</summary>
-      <p class="settings-group-hint">Use this when the other device is not on this network: its address and pairing code.</p>
-      <input aria-label="Other device address" placeholder="https://192.168.1.5:7878" bind:value={pairAddress} autocomplete="off" spellcheck="false" />
-      <input aria-label="Pairing code" placeholder="Pairing code" bind:value={pairCode} autocomplete="off" spellcheck="false" />
-      <button type="button" class="primary" disabled={busy || !pairAddress.trim() || !pairCode.trim()} onclick={() => void pairAdvanced()}>Add device</button>
-    </details>
-  </details>
-</section>
+</div>
 {#if adding}
   {#key round}<ShareQrView role="owner" onclose={closeAdd}>
     {#if answerFor}
       <div class="devices-added" role="group" aria-label={`${answerFor.name} was added`} data-testid="device-added">
         <p><strong>{answerFor.name}</strong> was added.</p>
+        {#if syncFailure?.key === answerFor.key}<span class="settings-error" role="alert">{syncFailure.message}</span>{/if}
         <label><input type="checkbox" bind:checked={askSync} disabled={!answerFor.syncSwitchable && !answerFor.peer} /> Sync library and connections</label>
         <label><input type="checkbox" bind:checked={askControl} disabled={!answerFor.controlSwitchable} /> Allow it to control playback here</label>
         <button type="button" class="secondary" disabled={busy} onclick={() => void finishAdd()}>Done</button>
@@ -802,11 +849,20 @@
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
+  .sharing-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0.75rem; }
+  .sharing-card { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .sharing-card :global(.sharing-title), .sharing-card :global(.sharing-actions) { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+  .sharing-card :global(.sharing-title) { min-height: 34px; }
+  .sharing-card :global(.sharing-actions) { margin-top: auto; }
+  .sharing-card :global(.guest-summary), .sharing-card :global(.party-summary) { min-height: 2.8em; line-height: 1.4; }
+  .sharing-card :global(.sharing-title h3), .sharing-card :global(.settings-group-hint) { margin: 0; }
+  .own-device > summary { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; padding: 0.6rem 0; }
+  .own-device strong { overflow-wrap: anywhere; }
+  .manage-label { padding: 0.5rem 0.75rem; background: var(--raised); border: 1px solid var(--line); border-radius: var(--button-radius, 8px); font-size: 12px; font-weight: 600; }
+  .own-device[open] > summary .manage-label, .own-device > summary:hover .manage-label { border-color: var(--accent); }
   .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
-  .devices-group { border: 1px solid var(--border, #444); border-radius: 10px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+  .devices-group { border-top: 1px solid var(--line); padding: 0.6rem 0; }
   .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }
-  .devices-paired { border-style: dashed; }
-  .devices-hub { font-size: 0.8em; color: var(--accent, #b8ec8c); }
   .devices-heading { margin: 0.8rem 0 0.3rem; font-size: 1rem; }
   .devices-list, .devices-outcomes { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
   .devices-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; align-items: center; position: relative; }
@@ -817,7 +873,7 @@
   .devices-fix { justify-self: start; margin-top: 0.2rem; }
   .devices-rename { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .devices-menu { position: relative; }
-  .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; min-width: 15rem; max-width: calc(100vw - 2rem); display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; }
+  .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; width: min(22rem, calc(100vw - 4rem)); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; }
   .devices-menu-list label { display: flex; gap: 0.5rem; align-items: center; }
   .devices-confirm { font-size: 0.85em; }
 </style>

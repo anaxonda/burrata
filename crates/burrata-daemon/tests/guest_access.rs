@@ -637,3 +637,128 @@ async fn permanent_guest_entry_requires_its_own_code_and_closes_on_stop() {
     assert_eq!(status, 401);
     assert_eq!(pair(Some(code)).await.unwrap().status().as_u16(), 401);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+
+    let settings = net
+        .owner(
+            &owner,
+            "set_party_settings",
+            json!({"shareLibrary": true, "autoStart": false}),
+        )
+        .await;
+    assert_eq!(result(&settings)["settings"]["shareLibrary"], true);
+    let admission = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions": {}, "admission": "start"}),
+        )
+        .await;
+    result(&admission);
+    let joined = net
+        .http
+        .post(net.url("/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"guest_entry": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(joined.status().as_u16(), 200);
+    let cookie = joined.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let (_, me) = net
+        .cookie_call(cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(result(&me)["permissions"]["canStartParty"], false);
+    let (status, body) = net.cookie_call(cookie, "party_start", json!({})).await;
+    assert!(refused(status, &body), "{body}");
+    assert_eq!(host.status()["party"], false);
+
+    let guests = net.owner(&owner, "get_guest_access", json!({})).await;
+    let guest_id = result(&guests)["guests"][0]["id"].as_str().unwrap();
+    let change = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": guest_id, "permissions": {"canStartParty": true}}),
+        )
+        .await;
+    assert_eq!(result(&change)["set"]["permissions"]["canStartParty"], true);
+    for args in [
+        json!({"shareLibrary": false}),
+        json!({"settings": {"autoStart": true}}),
+    ] {
+        let (status, body) = net.cookie_call(cookie, "party_start", args).await;
+        assert!(refused(status, &body), "{body}");
+    }
+    assert_eq!(host.status()["party"], false);
+    for _ in 0..2 {
+        let (_, body) = net.cookie_call(cookie, "party_start", json!({})).await;
+        assert_eq!(result(&body), &json!({"active": true}));
+    }
+    let party = net.owner(&owner, "get_party", json!({})).await;
+    assert_eq!(result(&party)["settings"]["shareLibrary"], true);
+    assert_eq!(result(&party)["settings"]["autoStart"], false);
+    assert!(result(&party)["link"]["code"].is_string());
+    let (_, me) = net
+        .cookie_call(cookie, "get_my_permissions", json!({}))
+        .await;
+    assert_eq!(result(&me)["kind"], "guest");
+    assert_eq!(result(&me)["permissions"]["library"]["mode"], "none");
+    for tool in [
+        "list_playlists",
+        "get_party",
+        "get_party_state",
+        "party_end",
+        "set_party_settings",
+        "party_block_guest",
+        "party_add_to_queue",
+        "set_guest_access",
+        "resume_playback",
+    ] {
+        let (status, body) = net.cookie_call(cookie, tool, json!({})).await;
+        assert!(refused(status, &body), "{tool}: {body}");
+    }
+
+    let changed = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"guestId": guest_id, "permissions": {}}),
+        )
+        .await;
+    result(&changed);
+    let (status, body) = net.cookie_call(cookie, "party_start", json!({})).await;
+    assert!(refused(status, &body), "{body}");
+    let stopped = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions": {}, "admission": "stop"}),
+        )
+        .await;
+    result(&stopped);
+    let (status, _) = net.cookie_call(cookie, "party_start", json!({})).await;
+    assert_eq!(status, 401);
+}

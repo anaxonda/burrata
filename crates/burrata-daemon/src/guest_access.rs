@@ -100,6 +100,8 @@ pub struct GuestPermissions {
     /// Search online sources through the host's matching (never the host's accounts).
     pub search_online: bool,
     pub playback: PlaybackAccess,
+    /// Start a Party using the host’s saved Party settings.
+    pub can_start_party: bool,
     /// The guest keeps playlists in their own browser (no server effect).
     pub browser_playlists: bool,
     pub save_playlists_on_server: bool,
@@ -228,6 +230,19 @@ pub fn gate(
 ) -> Result<(), CommandError> {
     let name = spec.name.as_str();
     if BASELINE.contains(&name) {
+        return Ok(());
+    }
+    if name == "party_start" {
+        if !perms.can_start_party {
+            return Err(denied(
+                "The host has not allowed this guest to start a Party",
+            ));
+        }
+        if !args.as_object().is_some_and(|args| args.is_empty()) {
+            return Err(denied(
+                "Guests can start a Party only with the host’s saved settings",
+            ));
+        }
         return Ok(());
     }
     if ACCOUNT_PLAYLIST_TOOLS.contains(&name) {
@@ -829,7 +844,10 @@ mod tests {
     fn permissions_round_trip_with_defaults_for_missing_fields() {
         let p: GuestPermissions = serde_json::from_value(json!({"searchOnline": true})).unwrap();
         assert!(
-            p.search_online && p.library.mode == Reach::None && p.playback == PlaybackAccess::None
+            p.search_online
+                && p.library.mode == Reach::None
+                && p.playback == PlaybackAccess::None
+                && !p.can_start_party
         );
         let back: GuestPermissions =
             serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();

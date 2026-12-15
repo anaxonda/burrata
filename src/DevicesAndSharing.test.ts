@@ -143,12 +143,11 @@ describe("Devices and Sharing", () => {
     expect(calls).toContainEqual({ command: "start_device_sync", args: { action: "useConnections", providers: ["spotify", "jellyfin"] } });
   });
 
-  it("shows visibility, device linking, guest QR and party controls without opening Advanced", async () => {
+  it("keeps invitations visible and network settings inside this device’s Manage control", async () => {
     standard();
     const target = render();
     await settle();
-    expect(target.querySelectorAll("h2")).toHaveLength(1);
-    expect(target.querySelector("h2")!.textContent).toBe("Devices & Sharing");
+    expect(target.querySelectorAll("h2")).toHaveLength(0);
     expect(text(target)).toContain("Your devices");
     expect(target.textContent).toContain("This computer");
     expect(text(target)).toContain("Visible on: Local network · on");
@@ -156,8 +155,11 @@ describe("Devices and Sharing", () => {
     expect(target.querySelector("[data-testid=add-device]")!.textContent).toBe("+ Add a device");
     const start = target.querySelector("[data-testid=party-start]")!;
     expect(start.closest("[hidden]")).toBeNull();
-    expect(target.querySelector("#network-share-toggle")!.closest("details")).toBeNull();
-    click(menuItem(target, "QR & link"));
+    const manage = target.querySelector<HTMLDetailsElement>("[data-testid=manage-this-device]")!;
+    expect(manage.open).toBe(false);
+    expect(target.querySelector("#network-share-toggle")!.closest("details")).toBe(manage);
+    expect(target.querySelectorAll(".sharing-card")).toHaveLength(2);
+    click(menuItem(target, "Invite guests"));
     await settle();
     expect(target.querySelector("#guest-link-title")).not.toBeNull();
     expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
@@ -183,7 +185,7 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(grantCommands()).toEqual([]);
 
-    click(menuItem(target, "QR & link"));
+    click(menuItem(target, "Invite guests"));
     await settle();
     const opened = target.querySelector('[role="dialog"]')!;
     expect(opened.querySelector("a")).toBeNull();
@@ -194,7 +196,7 @@ describe("Devices and Sharing", () => {
     click(opened.querySelector("[data-testid=guest-start]"));
     await settle();
     expect(calls.slice(beforeAdmission).filter(({ command }) => command === "set_guest_access")).toEqual([
-      { command: "set_guest_access", args: { permissions: { library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false, spotify: "off", youtube: "off", duration: "today", requireCode: false }, admission: "start" } },
+      { command: "set_guest_access", args: { permissions: { library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false, exportPlaylists: false, editPlaylists: { mode: "none", playlists: [] }, saveToDevice: false, downloadOnServer: false, spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false }, admission: "start" } },
     ]);
     expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
     expect(calls.findIndex(({ command }) => command === "set_guest_access")).toBeGreaterThan(calls.findIndex(({ command }) => command === "get_guest_access"));
@@ -235,8 +237,8 @@ describe("Devices and Sharing", () => {
     await settle();
     const rows = [...target.querySelectorAll("[data-testid=device-row]")].map((row) => [row.querySelector(".devices-name")!.textContent, text(row.querySelector("[data-testid=device-status]"))]);
     expect(rows).toEqual([
-      ["Phone", "Syncing · Can play music here"],
-      ["Studio server", "Remote · Syncing"],
+      ["Phone", "Sync on · Can play music here"],
+      ["Studio server", "Remote · Sync on"],
       ["Tablet", "Paired"],
       ["Studio", "Remote library · Linked"],
     ]);
@@ -252,10 +254,10 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(calls.find((c) => c.command === "update_paired_device")!.args).toEqual({ deviceId: "2", access: { permissions: { playback: "full" } } });
     // A read-only device cannot be given sync; a control one can be switched off.
-    expect(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input")!.disabled).toBe(true);
+    expect(menuItem(rowOf(target, "Tablet"), "Sync").querySelector("input")!.disabled).toBe(true);
     click(menuItem(rowOf(target, "Phone"), "Manage"));
     await settle();
-    click(menuItem(rowOf(target, "Phone"), "Sync library").querySelector("input"));
+    click(menuItem(rowOf(target, "Phone"), "Sync").querySelector("input"));
     await settle();
     expect(calls.find((c) => c.command === "set_device_sync_access")!.args).toEqual({ deviceId: "1", allowed: false });
   });
@@ -436,8 +438,11 @@ describe("Devices and Sharing", () => {
     };
     const target = render();
     await settle();
+    click(menuItem(rowOf(target, "Android phone"), "Manage"));
+    await settle();
+    expect(target.querySelector<HTMLInputElement>("[data-testid=device-sync]")!.checked).toBe(true);
     expect(text(target.querySelector("[data-testid=device-blocked]"))).toContain("isn't visible on your network");
-    expect(text(target.querySelector("[data-testid=device-status]"))).toBe("Remote · Paused");
+    expect(text(target.querySelector("[data-testid=device-status]"))).toBe("Remote · Sync on");
     click(target.querySelector("[data-testid=device-fix]"));
     await settle();
     expect(calls.find((c) => c.command === "set_network_share")!.args).toMatchObject({ enabled: true });
@@ -457,8 +462,13 @@ describe("Devices and Sharing", () => {
     const names = (el: Element) => [...el.querySelectorAll(".devices-name")].map((n) => n.textContent);
     expect(group.querySelector("h4")!.textContent).toBe("Syncing together");
     expect(names(group)).toEqual(["Phone", "Studio server", "Android phone"]);
-    expect(group.querySelector("[data-testid=device-hub]")).not.toBeNull();
+    expect(group.querySelector("[data-testid=device-hub]")).toBeNull();
+    expect(target.textContent).not.toContain("Sync through");
+    click(menuItem(rowOf(target, "Studio server"), "Manage"));
+    await settle();
     expect(group.querySelector("[data-testid=device-last-sync]")).not.toBeNull();
+    click(menuItem(rowOf(target, "Android phone"), "Manage"));
+    await settle();
     expect(group.querySelector("[data-testid=device-blocked]")!.textContent).toContain("isn't visible");
     const apart = target.querySelector("[data-testid=paired-only]")!;
     expect(names(apart)).toEqual(["Tablet", "Studio"]);
@@ -489,7 +499,7 @@ describe("Devices and Sharing", () => {
     expect(inGroupNames()).not.toContain("Tablet");
     click(menuItem(rowOf(target, "Tablet"), "Manage"));
     await settle();
-    click(menuItem(rowOf(target, "Tablet"), "Sync library").querySelector("input"));
+    click(menuItem(rowOf(target, "Tablet"), "Sync").querySelector("input"));
     await settle();
     await new Promise((r) => setTimeout(r, 3100));
     await settle();
@@ -530,6 +540,86 @@ describe("Devices and Sharing", () => {
     summary,
     permissions: { library: { mode: "all" }, editPlaylists: { mode: "none" }, playback: "full", ...extra },
     available: { library: true, playback: true, downloads: true, syncLibrary: deviceType !== "browser", syncConnections: deviceType !== "browser", settings: true, connections: true, delete: true },
+  });
+
+  it("keeps a paired offline link on after partial failure and retries only the remaining link", async () => {
+    let granted = true;
+    let attempts = 0;
+    standard({
+      get_network_share: () => ({ ...base, clients: [{ ...phone, syncAllowed: granted,
+        access: access("app", "Library", { syncLibrary: false, syncConnections: granted }) }] }),
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: phone.name, categories: ["library"],
+        state: attempts >= 2 ? "stopped" : "offline", canResume: attempts >= 2 }], incoming: [], outgoing: [] }),
+      update_paired_device: () => { granted = false; return {}; },
+      stop_device_sync: () => { if (++attempts === 1) throw new Error("unavailable"); return {}; },
+    });
+    const target = render();
+    await settle();
+    const row = () => rowOf(target, phone.name);
+    const toggle = () => row().querySelector<HTMLInputElement>("[data-testid=device-sync]")!;
+    click(menuItem(row(), "Manage"));
+    await settle();
+    expect(toggle().checked).toBe(true);
+    click(toggle());
+    await settle();
+    expect(text(row().querySelector("[data-testid=sync-scope]"))).toBe("Sync on");
+    expect(toggle().checked).toBe(true);
+    expect(row().querySelector("[role=alert]")?.textContent).toContain("try again");
+    click(toggle());
+    await settle();
+    expect(text(row().querySelector("[data-testid=sync-scope]"))).toBe("Sync off");
+    expect(calls.filter(c => c.command === "update_paired_device")).toHaveLength(1);
+    expect(calls.filter(c => c.command === "stop_device_sync").map(c => c.args)).toEqual([{ peer: "p1" }, { peer: "p1" }]);
+  });
+
+  it("reconnects a stopped link from its switch without granting new permissions", async () => {
+    let attempts = 0;
+    standard({
+      get_network_share: () => ({ ...base, clients: [] }),
+      get_device_sync_status: () => ({ peers: [{ peerId: "p1", name: "Kitchen", state: attempts >= 2 ? "active" : "stopped",
+        categories: ["library"], canResume: attempts < 2, canLinkAgain: attempts < 2 }], incoming: [], outgoing: [] }),
+      start_device_sync: () => ({ peers: [{ peerId: "p1", ok: ++attempts === 2 }] }),
+    });
+    const target = render();
+    await settle();
+    click(menuItem(rowOf(target, "Kitchen"), "Manage"));
+    await settle();
+    const toggle = () => target.querySelector<HTMLInputElement>("[data-testid=device-sync]")!;
+    expect(toggle().checked).toBe(false);
+    expect(target.textContent).not.toContain("Resume");
+    click(toggle());
+    await settle();
+    expect(toggle().checked).toBe(false);
+    expect(target.querySelector("[data-testid=device-link-again]")).not.toBeNull();
+    click(toggle());
+    await settle();
+    expect(target.querySelector("[data-testid=device-status]")?.textContent).toBe("Remote · Sync on");
+    expect(calls.filter(c => c.command === "start_device_sync").map(c => c.args)).toEqual([
+      { action: "syncNow", peer: "p1" }, { action: "syncNow", peer: "p1" },
+    ]);
+    expect(calls.some(c => c.command === "update_paired_device")).toBe(false);
+  });
+
+  it("turns library sync on without granting sign-ins and revokes both sync permissions on Off", async () => {
+    let enabled = false;
+    standard({
+      get_network_share: () => ({ ...base, clients: [{ ...phone, syncAllowed: enabled,
+        access: access("app", "Library", { syncLibrary: enabled, syncConnections: false }) }] }),
+      update_paired_device: () => { enabled = !enabled; return {}; },
+    });
+    const target = render();
+    await settle();
+    for (const expected of [{ syncLibrary: true }, { syncLibrary: false, syncConnections: false }]) {
+      const row = rowOf(target, "Phone");
+      expect(text(row.querySelector("[data-testid=sync-scope]"))).toBe(enabled ? "Sync on · Library" : "Sync off");
+      if (!row.querySelector("[data-testid=device-sync]")) click(menuItem(row, "Manage"));
+      await settle();
+      click(row.querySelector("[data-testid=device-sync]"));
+      await settle();
+      expect(calls.filter(c => c.command === "update_paired_device").slice(-1)[0]?.args).toEqual({
+        deviceId: "1", access: { permissions: expected },
+      });
+    }
   });
 
   it("shows editable device levels and preserves a legacy value until the owner changes it", async () => {

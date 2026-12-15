@@ -68,4 +68,6 @@
 
 <style>
   .track-files{display:grid;gap:6px;min-width:0;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--raised);color:var(--text)}header{display:flex;align-items:center;justify-content:space-between}header>div{display:flex;align-items:baseline;gap:8px}h3{margin:0;font-size:12px}header span{color:var(--muted);font-size:10px}.file-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding-top:6px;border-top:1px solid var(--line)}.file-copy{display:grid;gap:3px;min-width:0}.file-copy strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:600}.file-copy span,.file-copy small{color:var(--muted);font-size:10px}.file-actions{display:flex;flex:0 0 auto;flex-wrap:wrap;justify-content:flex-end;gap:5px}.file-actions button{min-height:32px;padding:5px 8px;font-size:10px}.file-actions .replace{color:var(--accent)}.compact{padding:8px;border-radius:8px}.compact h3{font-size:11px}.compact .file-copy span{font-size:9px}
+  /* Current is also the status label for the selected file. */
+  .file-actions button[aria-current="true"] { opacity: 1; color: var(--success); background: var(--surface); border-color: var(--line); cursor: default; }
 </style>

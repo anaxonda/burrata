@@ -7,6 +7,7 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const apiCall = vi.hoisted(() => vi.fn());
 vi.mock("./lib/api", () => ({ call: apiCall, desktop: () => true }));
 import SearchPanel from "./SearchPanel.svelte";
+import * as phone from "./lib/phone.svelte";
 
 let destroy: (() => void) | undefined;
 const storage = new Map<string, string>();
@@ -37,6 +38,74 @@ function render(props: Record<string, unknown> = {}) {
   destroy = () => unmount(instance);
   return target;
 }
+
+it("puts the phone results filter in the sticky list and keeps a single page action outside the sheet", async () => {
+  vi.spyOn(phone, "isPhone").mockReturnValue(true);
+  const row = (id: string, title: string) => ({ id, kind: "track", sourceId: "youtube-music", title,
+    track: { id, provider: "youtube-music", providerId: id, artist: "Fixture Artist", title, sourceUrl: "", favorite: false } });
+  const searchSource = vi.fn(async ({ cursor }: { cursor?: string | null }) => cursor
+    ? { complete: true, results: [row("third", "Fixture Third")] }
+    : { complete: true, nextCursor: "fixture-next", results: [row("first", "Fixture First"), row("second", "Fixture Second")] });
+  const target = render({ query: "fixture", initialSources: ["youtube-music"],
+    availableSources: [{ id: "youtube-music", name: "YouTube Music", kinds: ["track"] }], searchSource });
+  await settle();
+  const query = target.querySelector<HTMLInputElement>('.phone-results-filter.sticky-toolbar input[aria-label="Filter results"]')!;
+  expect(query).not.toBeNull();
+  expect(query.closest(".search-content")).toBeTruthy();
+  expect(query.closest(".search-toolbar")).toBeNull();
+  expect(query.closest(".phone-results-filter")?.previousElementSibling?.textContent).toBe("Results");
+  target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
+  await settle();
+  expect(target.querySelector(".phone-filters-badge")).toBeNull();
+  expect(target.querySelector(".search-toolbar .collect-more")).toBeNull();
+  expect(target.querySelectorAll(".source-results .load-more")).toHaveLength(1);
+  const count = searchSource.mock.calls.length;
+  query.value = "Second";
+  query.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  expect(target.querySelector(".source-results")?.textContent).toContain("Fixture Second");
+  expect(target.querySelector(".source-results")?.textContent).not.toContain("Fixture First");
+  expect(searchSource).toHaveBeenCalledTimes(count);
+  target.querySelector<HTMLButtonElement>(".source-results .load-more")!.click();
+  await settle();
+  expect(searchSource.mock.calls.slice(-1)[0]?.[0].cursor).toBe("fixture-next");
+});
+
+it.each([{ narrow: true, merged: false }, { narrow: false, merged: true }])(
+  "filters loaded artist cards without a provider request (narrow=$narrow, merged=$merged)", async ({ narrow, merged }) => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(narrow);
+    storage.set("burrata.discovery.search-scope.v2", JSON.stringify({ mode: "online", sourceId: "all", merged }));
+    const searchSource = vi.fn(async () => ({ complete: true, results: [
+      { id: "fixture-artist-a", kind: "artist", sourceId: "musicbrainz", title: "Fixture Ensemble", subtitle: "São Paulo" },
+      { id: "fixture-artist-b", kind: "artist", sourceId: "musicbrainz", title: "Fixture Quartet", subtitle: "Lisbon" },
+      { id: "fixture-album", kind: "album", sourceId: "musicbrainz", title: "Fixture Album" },
+    ] }));
+    const target = render({ query: "fixture", initialSources: undefined,
+      availableSources: [{ id: "musicbrainz", name: "MusicBrainz", kinds: ["artist", "album"] }], searchSource });
+    await settle();
+    if (narrow) {
+      [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")!.click();
+      await settle();
+    }
+    const field = target.querySelector<HTMLInputElement>('input[aria-label="Filter results"]')!;
+    expect(field.closest(".sticky-toolbar")).not.toBeNull();
+    const count = searchSource.mock.calls.length;
+    const setFilter = async (text: string) => {
+      field.value = text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    };
+    await setFilter("sao paulo");
+    const results = target.querySelector(".source-results")!;
+    expect(results.textContent).toContain("Fixture Ensemble");
+    expect(results.textContent).not.toMatch(/Fixture Quartet|Fixture Album/);
+    await setFilter("unmatched fixture");
+    expect(results.querySelector("article")).toBeNull();
+    expect(target.querySelector('input[aria-label="Filter results"]')).toBe(field);
+    await setFilter("fixture quartet");
+    expect(results.textContent).toContain("Fixture Quartet");
+    expect(searchSource).toHaveBeenCalledTimes(count);
+  });
 
 function sourceToggle(target: ParentNode = document) {
   return target.querySelector<HTMLButtonElement>("button.sources-toggle")!;

@@ -46,11 +46,14 @@ describe("BrowserConnections", () => {
     const button = (label: string) => [...target.querySelectorAll("button")]
       .find(item => item.textContent?.trim() === label)!;
     await settle();
+    const group = target.querySelector<HTMLDetailsElement>(".remote-account-panel")!;
+    expect(group.open).toBe(false);
+    group.querySelector("summary")!.click();
     expect(button(`Sign in to ${label}`).disabled).toBe(false);
     button(`Connect ${label}`).click();
     await settle();
     expect(call).toHaveBeenCalledWith("start_managed_provider_login", { provider });
-    expect(target.querySelector(".remote-account-panel > [role=status].remote-account-message")?.textContent)
+    expect(group.querySelector(".settings-disclosure-body > [role=status].remote-account-message")?.textContent)
       .toContain("Could not open the isolated provider sign-in window");
     button(`Sign in to ${label}`).click();
     await settle();

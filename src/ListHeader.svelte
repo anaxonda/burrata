@@ -60,9 +60,8 @@
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
   {#if options}
     <span class="list-header-tools">
-      <button type="button" class="icon-button list-header-options" aria-label="Sort and filter" aria-describedby={activeCount > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => open = !open}>
+      <button type="button" class="icon-button list-header-options" class:active={activeCount > 0} aria-label="Sort and filter" aria-describedby={activeCount > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => open = !open}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
-        {#if activeCount > 0}<span class="list-header-badge" aria-hidden="true">{activeCount}</span>{/if}
       </button>
       {#if activeCount > 0}<span class="sr-only" id={countDescriptionId}>{activeCount} active {activeCount === 1 ? "filter" : "filters"}</span>{/if}
       {#if !phone}
@@ -86,7 +85,7 @@
   .list-header-tools { position: relative; flex: none; }
   .list-header-options { --btn-height: 44px; position: relative; height: 44px; }
   .list-header-options[aria-expanded="true"] { background: var(--button-down); }
-  .list-header-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; border-radius: 8px; background: var(--accent); color: var(--accent-ink); font-size: 10px; line-height: 16px; text-align: center; }
+  .list-header-options.active { color: var(--accent); border-color: var(--accent); }
   .list-header-popover[hidden] { display: none; }
   .list-header-popover { position: absolute; z-index: 30; top: 100%; right: 0; display: flex; flex-direction: column; gap: 8px; width: min(22rem, calc(100vw - 16px)); max-height: min(32rem, calc(100dvh - 16px)); padding: 10px; box-sizing: border-box; background: var(--panel, #1b1d20); color: var(--text); border: 1px solid var(--border, #383d43); border-radius: 8px; }
   .list-header-popover.floating { position: fixed; inset: auto; margin: 0; overflow: hidden; }

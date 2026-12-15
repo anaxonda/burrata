@@ -22,7 +22,8 @@
   import PhoneListRow from "./PhoneListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
   import { groupPhoneResults, orderResults, searchDates } from "./lib/search-results";
-  import { filterTracks, parseDurationBound, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { filterTracks, normalizeTrackText, parseDurationBound, type SortDirection, type TrackSortField } from "./lib/track-sort";
+  import { searchFold } from "./lib/search-fold";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
   import { musicBrainzCover } from "./lib/catalog-artwork";
@@ -156,7 +157,7 @@
   let text = $state("");
   let searchHistory = $state<SearchHistoryEntry[]>([]);
   let searchHistoryOpen = $state(false);
-  // Phone layout: one Filters sheet holds scope, sources, result type, sort and the loaded-track options.
+  // Phone layout: the sheet holds search options. The local text filter stays with the results.
   let filtersOpen = $state(false);
   const PHONE_PREVIEW_ROWS = 5;
   let expandedGroups = $state<Record<string, boolean>>({});
@@ -249,11 +250,9 @@
   const effectiveDirection = $derived(trackControlsApplicable ? collectedDirection : "asc");
   const uploadApplicable = $derived((kind === "videos" || kind === "tracks") && searchMode === "online" && activeSourceIds().includes("youtube"));
   const uploadActive = $derived(uploadApplicable && uploadedFilter !== "any");
-  const activeFilterCount = $derived(
-    Number(searchMode !== "online") + Number(searchMode === "online" && sourceChoice !== "all") + Number(mergeCatalogs) + Number(kind !== "all")
-    + Number(trackControlsApplicable && (parseDurationBound(minimumDuration) !== null || parseDurationBound(maximumDuration) !== null))
-    + Number(trackControlsApplicable && downloadAvailability !== "all")
-    + Number(uploadActive));
+  const hasActiveSearchFilters = $derived(searchMode !== "online" || sourceChoice !== "all" || mergeCatalogs || kind !== "all"
+    || trackControlsApplicable && (parseDurationBound(minimumDuration) !== null || parseDurationBound(maximumDuration) !== null || downloadAvailability !== "all")
+    || uploadActive);
 
   $effect(() => {
     const initial = initialSources;
@@ -1211,6 +1210,11 @@
     return { status: "dispatched", revision, sourceId: item.sourceId, dispatchedAtMs };
   }
   const visibleTracks = $derived(new Set<SearchRow>(matchingRows));
+  const foldedResultFilter = $derived(searchFold(normalizeTrackText(resultFilter.trim())));
+  function matchesLoadedResult(row: SearchRow): boolean {
+    if (row.track) return visibleTracks.has(row);
+    return !foldedResultFilter || searchFold(`${row.title} ${row.subtitle ?? ""}`).includes(foldedResultFilter);
+  }
   const loadedDatasetTracks = $derived(displayedSources.flatMap(source =>
     (rowsBySource[source.id] ?? []).flatMap(row => row.track ? [row.track] : [])));
   const loadedSortSources = $derived(displayedSources.map(source => source.id));
@@ -1223,7 +1227,8 @@
   const collectedTrackCount = $derived(displayedSources.reduce((total, source) => total + (rowsBySource[source.id] ?? []).filter(row => Boolean(row.track)).length, 0));
   const displayedRowsBySource = $derived.by(() => Object.fromEntries(displayedSources.map(source => {
     const rows = rowsBySource[source.id] ?? [];
-    const visible = [...rows.filter(row => !row.track), ...rows.filter(row => row.track && visibleTracks.has(row))];
+    const matching = rows.filter(matchesLoadedResult);
+    const visible = [...matching.filter(row => !row.track), ...matching.filter(row => row.track)];
     return [source.id, phone || mergedMode ? visible : orderResults(visible, effectiveSort, effectiveDirection)];
   })));
   const mergedMode = $derived(!guest && searchMode === "online" && mergeCatalogs);
@@ -1240,6 +1245,9 @@
       && !activeAutomationSearchId && automationGeneration !== generation && !collectingSearch
       && !Object.entries(loadingSourceRequests).some(([id, request]) => id !== "soulseek" && request === generation));
   });
+  const morePhoneResults = $derived(displayedSources.find(({ id }) => !collapsedSources[id] && !errors[id] && statuses[id] !== "Cancelled"
+    && (cursors[id] || overflowRows[id]?.length)));
+  const loadingPhoneResults = $derived(Object.values(loadingSourceRequests).includes(generation));
 
   let supplementalArtistLinks = $state<Record<string, string[]>>({});
   let supplementalReleaseLinks = $state<Record<string, string[]>>({});
@@ -1553,7 +1561,7 @@
     if (!phone) return [];
     // Start in provider order so reversing a group never reverses its sources twice.
     const rows = mergedMode ? mergedRows : displayedSources.flatMap(source =>
-      (rowsBySource[source.id] ?? []).filter(row => !row.track || visibleTracks.has(row)));
+      (rowsBySource[source.id] ?? []).filter(matchesLoadedResult));
     return groupPhoneResults(rows, effectiveSort, effectiveDirection);
   });
   const resultSections = $derived(phone ? phoneGroups : (mergedMode ? [mergedSource] : displayedSources)
@@ -2230,7 +2238,7 @@
     </div>
     <button class="primary" type="submit" class:icon-submit={phone && !spotifyLink && !bandcampPlaylistLink} aria-label={phone && !spotifyLink && !bandcampPlaylistLink ? "Search" : undefined} disabled={!spotifyLink && !bandcampPlaylistLink && (!text.trim() || !activeSourceIds().length)}>{#if phone && !spotifyLink && !bandcampPlaylistLink}<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>{:else}{spotifyLink ? `Open Spotify ${spotifyLink.kind}` : bandcampPlaylistLink ? "Open Bandcamp playlist" : "Search"}{/if}</button>
     {#if Object.values(statuses).some(status => status === "Searching…" || status === "Loading more…" || status.endsWith("…"))}<button type="button" class="phone-cancel" onclick={cancel}>Cancel</button>{/if}
-    <button type="button" class="phone-filters-open" aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={activeFilterCount ? `Filters, ${activeFilterCount} active` : "Filters"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>{#if activeFilterCount}<span class="phone-filters-badge" aria-hidden="true">{activeFilterCount}</span>{/if}</button>
+    <button type="button" class="phone-filters-open" class:filters-active={hasActiveSearchFilters} aria-haspopup="dialog" aria-expanded={filtersOpen} aria-label={hasActiveSearchFilters ? "Filters, active" : "Filters"} onclick={() => filtersOpen = true}><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg></button>
   </form>
   {#if phone && !text.trim() && !submitted && !searchHistory.length}<p class="phone-recent-empty">Search tracks, artists, albums, videos and sets.</p>{/if}
   {#if filtersOpen}<button type="button" class="phone-sheet-scrim" aria-label="Close filters" onclick={() => filtersOpen = false}></button>{/if}
@@ -2317,7 +2325,7 @@
     <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   {#if trackControlsApplicable}<div class="track-toolbar sticky-toolbar">
-    <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
+    {#if !phone}<ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />{/if}
     <fieldset class="track-controls">
       <legend class="sr-only">Loaded track controls</legend>
     <div class="collection-controls" role="group" aria-label="Loaded track ordering">
@@ -2335,7 +2343,7 @@
       </div></details>
     </fieldset>
     {#if !guest}<label class="continue-setting continue-results" title="When you play a result, the remaining loaded results play after it"><input type="checkbox" aria-label="Play remaining loaded search results" bind:checked={continueSearch} /> Queue the rest of the results</label>{/if}
-      {#if trackControlsApplicable && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))}<button type="button" class="collect-more" onclick={() => void collectMoreSearchResults()} disabled={collectingSearch}>Collect more tracks</button>{/if}
+      {#if !phone && (Object.values(cursors).some(Boolean) || Object.values(overflowRows).some(rows => rows.length > 0))}<button type="button" class="collect-more" onclick={() => void collectMoreSearchResults()} disabled={collectingSearch}>Collect more tracks</button>{/if}
     {#if onQueueTracks && playableOccurrences.length}
       <button type="button" class="queue-search-results" title="Append loaded tracks in the displayed order" onclick={() => onQueueTracks(playableOccurrences.map(({ track, row }) => trackWithSearchChapters(track, row)), "append")}>Queue results</button>
     {/if}
@@ -2348,6 +2356,12 @@
   {#if collectingSearch || collectionProgress}<div class="collection-status" role="status">{collectionProgress}{#if collectingSearch}<button type="button" onclick={cancelCollection}>Cancel collection</button>{/if}</div>{/if}
   {#if selectedSourceUnsupported && !(youtubeCollectionSearchUnavailable && (kind === "playlists" || kind === "channels"))}<p class="scope-hint" role="status">{selectedSourceUnsupported.name} does not support {kinds.find(item => item.id === kind)?.label.toLocaleLowerCase()}. Choose another source or change the result type.</p>{/if}
 
+  {#if submitted && (phone || !trackControlsApplicable)}
+    {#if phone}<h2 class="phone-results-heading">Results</h2>{/if}
+    <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
+      <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
+    </div>
+  {/if}
   <div class="source-results" aria-live="polite">
     {#if searchMode === "online" && (kind === "tracks" || kind === "all") && ownedLocalCopies.length}
     <section class="results-section" aria-label="Your local copies">
@@ -2492,10 +2506,13 @@
         {:else if statuses[source.id] === "Complete"}<p class="search-empty">No results from {source.name}.</p>
         {:else if statuses[source.id] === "Not available for this result type"}<p class="search-empty">{source.name} does not support this result type. Choose another source or result type.</p>{/if}
         </div>
-        {#if !searchingSoulseek && (cursors[source.id] || overflowRows[source.id]?.length)}<button class="load-more" disabled={statuses[source.id] === "Loading more…"} onclick={() => void runSearch(source.id)}>Load more</button>{/if}
+        {#if !phone && !searchingSoulseek && (cursors[source.id] || overflowRows[source.id]?.length)}<button class="load-more" disabled={statuses[source.id] === "Loading more…"} onclick={() => void runSearch(source.id)}>Load more</button>{/if}
       </section>
     {/each}
     <div class="search-tail" aria-hidden="true" use:autoPage={automaticSearchPage}></div>
+    {#if phone && submitted && morePhoneResults}
+      <button type="button" class="load-more phone-results-more" disabled={loadingPhoneResults || collectingSearch} onclick={() => void runSearch(morePhoneResults!.id)}>Load more results</button>
+    {/if}
   </div>
   </div>
 </section>
@@ -2548,6 +2565,11 @@
   .search-tail { flex:0 0 1px }
   .search-content { display:flex; flex:1; flex-direction:column; gap:inherit; min-height:0; overflow-y:auto; overflow-x:hidden; }
   .track-toolbar.sticky-toolbar { top:var(--search-form-height); }
+  .results-text-filter.sticky-toolbar { top:var(--search-form-height); }
+  .phone-results-filter { padding-inline:12px; }
+  .phone-results-heading { font-size:1rem; margin:0; padding:0.35rem 12px 0; }
+  .phone-results-more { align-self:center; min-height:44px; }
+  .phone-filters-open.filters-active { color:var(--accent); }
   .search-content > .search-form { position:sticky; top:0; flex:none; flex-wrap:nowrap; align-items:center; z-index:5; background:var(--panel); }
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }
   .search-content > .search-form > button { flex:none; white-space:nowrap; }

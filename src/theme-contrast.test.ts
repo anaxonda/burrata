@@ -83,6 +83,32 @@ describe("theme token contrast (WCAG AA text)", () => {
   }
 });
 
+describe("Library and Track Info status colours", () => {
+  const checks: [string, string, number][] = [
+    ["TrackList", ".library-saved-status", 4.5],
+    ["LibrarySidebar", ".playlist-note-badge", 3],
+    ["LibraryComposers", ".note-marker", 3],
+    ["HeartIcon", ".filled", 3],
+    ["TrackFiles", '.file-actions button[aria-current="true"]', 4.5],
+    ...["track", "playlist_entry", "album", "artist", "work", "work_recording"].map(kind =>
+      ["LibraryNotes", ".kind-" + kind, 4.5] as [string, string, number]),
+  ];
+  for (const [component, selector, minimum] of checks) {
+    it(`${component} ${selector} stays visible on both themes`, () => {
+      const styles = strip(svelte[`./${component}.svelte`]!.split("<style>")[1]!);
+      const rule = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .find(match => match[1]!.split(",").some(item => item.trim() === selector));
+      const color = rule?.[2]?.match(/(?:^|;)\s*color:\s*([^;]+)/)?.[1];
+      expect(color).toBeDefined();
+      for (const tokens of [light, dark]) {
+        for (const bg of ["--surface", "--raised", "--base"]) {
+          expect(contrast(parse(color!, tokens), parse(tokens[bg]!, tokens))).toBeGreaterThanOrEqual(minimum);
+        }
+      }
+    });
+  }
+});
+
 describe("accent backgrounds always use the accent ink", () => {
   const sources: Array<[string, string]> = [
     ...Object.entries(css).map(([name, text]) => [name, strip(text)] as [string, string]),

@@ -22,6 +22,7 @@ export interface GuestSwitches {
   editPlaylists: { mode: Reach; playlists?: string[] };
   saveToDevice: boolean;
   downloadOnServer: boolean;
+  canStartParty?: boolean;
   spotify?: "off" | "matching" | "search" | "playlists";
   youtube?: "off" | "playlists";
 }

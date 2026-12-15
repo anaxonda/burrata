@@ -2695,14 +2695,15 @@ import { compareTrackText } from "./lib/track-sort";
   /* .artist-page is the scroller and has 1.25rem padding; a sticky bar at top:0 would
      leave that strip open, so scrolled rows showed above it. Stick to the edge instead
      and fill the strip with the bar's own background. */
-  .tabs.sticky-toolbar { z-index:5; flex-wrap:nowrap; overflow:auto hidden; top:-1.25rem; margin-top:-1rem; padding-top:calc(1.25rem + .4rem); }
-  .artist-list-controls { top:calc(var(--section-tabs-height) - 1.25rem); }
+  .tabs.sticky-toolbar { z-index:5; flex-wrap:nowrap; overflow:auto hidden; top:calc(-1 * var(--artist-scroll-top-padding)); margin-top:-1rem; padding-top:calc(var(--artist-scroll-top-padding) + .4rem); }
+  .artist-list-controls { top:calc(var(--section-tabs-height) - var(--artist-scroll-top-padding)); }
   .artist-track-controls { display:grid; gap:.4rem; }
-  .artist-list-controls.release-track-controls { top:calc(var(--section-tabs-height) - 1.25rem + var(--discography-controls-height)); }
+  .artist-list-controls.release-track-controls { top:calc(var(--section-tabs-height) - var(--artist-scroll-top-padding) + var(--discography-controls-height)); }
   .tabs.sticky-toolbar button { flex:none; white-space:nowrap; }
   /* The banner isolates its children, so lift the banner while its menu is open. */
   .artist-page > :global(.artist-heading:has(.artist-provider-menu[open])) { z-index:6; }
   .artist-page{overflow-anchor:none;display:flex;flex:1;flex-direction:column;gap:1rem;padding:1.25rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;min-width:0;min-height:0;height:100%;overflow:auto;overflow-x:hidden;container-name:artist-pane;container-type:inline-size}
+  .artist-page { --artist-scroll-top-padding: 1.25rem; padding-block-start: var(--artist-scroll-top-padding); }
   .artist-page > * { flex-shrink: 0;min-width:0;max-width:100% }
   header,
   h2,h3,h4,p{margin:.25rem 0}h2{font-size:1.4rem}h3{font-size:1rem}.eyebrow,.source,small,.muted{color:var(--muted,#a3a8ae);font-size:.82rem}.eyebrow{letter-spacing:.09em;font-weight:700}

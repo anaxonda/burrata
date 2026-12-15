@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { call } from "./lib/api";
+  import PartyHat from "./PartyHat.svelte";
   import { errorText, partyTool, type PartyHostState } from "./lib/party";
   import { remaining, type ShareInvite, type ShareStatus } from "./lib/network-share";
 
@@ -9,6 +10,16 @@
 
   let invite = $state<ShareInvite | null>(null);
   let error = $state("");
+  let copyStatus = $state("");
+  let partySettings = $state<PartyHostState["settings"] | null>(null);
+
+  async function copyLink() {
+    if (!invite?.link || expired) return;
+    try {
+      await navigator.clipboard.writeText(invite.link);
+      copyStatus = "Copied";
+    } catch { copyStatus = "Copy the link above."; }
+  }
   let now = $state(Date.now());
   let busy = $state(false);
   /** Party links: plain HTTP on the local network is in use / switched on. */
@@ -40,9 +51,11 @@
       if (role === "party") {
         const current = await partyTool<PartyHostState>("get_party");
         if (closed) return;
-        if (pending && !current.active) throw new Error("The party has ended.");
-        const party = current.active ? current : await partyTool<PartyHostState>("party_start");
+        if (!current.active) throw new Error("The party has ended.");
+        const party = current;
         const link = party.link;
+        copyStatus = "";
+        partySettings = party.settings ?? null;
         pending = link?.pending === true;
         if (pending) return;
         if (!link) throw new Error("The party has no link yet.");
@@ -110,7 +123,7 @@
 
 <div class="share-qr" role="dialog" aria-modal="true" aria-labelledby="share-qr-title">
   <button class="share-qr-close" type="button" aria-label="Close" onclick={close}>✕</button>
-  <h2 id="share-qr-title">{role === "party" ? "Join the party" : "Add a device"}</h2>
+  <h2 id="share-qr-title" class:party-heading={role === "party"}>{#if role === "party"}<PartyHat size={32} />{/if}{role === "party" ? "Join the party" : "Add a device"}</h2>
   {#if error}
     <p class="share-qr-error" role="alert">{error}</p>
     <button type="button" onclick={() => void create(true)}>Try again</button>
@@ -123,7 +136,14 @@
       {#if expired}<div class="share-qr-expired">Expired</div>{/if}
     </div>
     {#if role === "owner"}<p class="share-qr-code-text"><strong data-testid="share-code">{invite.display}</strong></p>{/if}
-    {#if role === "party"}<p class="share-qr-url" data-testid="share-link">{invite.link}</p>{/if}
+    {#if role === "party"}
+      <p class="share-qr-url" data-testid="share-link">{invite.link}</p>
+      <button type="button" class="secondary" disabled={expired} onclick={() => void copyLink()}>Copy link</button>
+      {#if copyStatus}<small role="status">{copyStatus}</small>{/if}
+      {#if partySettings}
+        <p class="share-qr-note">{partySettings.shareLibrary ? "Online search and your library" : "Online search only"} · Play next {partySettings.allowPlayNext ? "on" : "off"} · {partySettings.skipMode === "vote" ? "Vote to skip" : partySettings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</p>
+      {/if}
+    {/if}
     {#if role === "owner"}<p class="share-qr-expiry">{expired ? "This code has expired." : `Works once, expires in ${left}`}</p>{/if}
     {#if expired}<button type="button" disabled={busy} onclick={() => void create()}>Make a new code</button>{/if}
     {#if role === "party" && plainLink}
@@ -140,9 +160,10 @@
 </div>
 
 <style>
-  .share-qr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.6rem; background: var(--bg, #111); color: var(--text, #eee); padding: 1.5rem; text-align: center; }
+  .share-qr { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: safe center; overflow: auto; gap: 0.6rem; background: var(--bg, #111); color: var(--text, #eee); padding: 1.5rem; text-align: center; }
   .share-qr-close { position: absolute; top: 1rem; right: 1rem; }
-  .share-qr-code { position: relative; width: min(70vmin, 520px); aspect-ratio: 1; background: #fff; border-radius: 12px; overflow: hidden; }
+  .party-heading { display: flex; align-items: center; gap: 0.45rem; }
+  .share-qr-code { position: relative; flex: none; width: min(58vmin, 420px); aspect-ratio: 1; background: #fff; border-radius: 12px; overflow: hidden; }
   .share-qr-code p { color: #222; padding: 1rem; }
   .share-qr-code :global(svg) { width: 100%; height: 100%; display: block; }
   .share-qr-code.expired :global(svg) { opacity: 0.08; }

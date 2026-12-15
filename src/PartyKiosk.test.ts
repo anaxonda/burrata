@@ -164,6 +164,29 @@ describe("PartyKiosk", () => {
     expect(q(target, "kiosk-lyrics")).not.toBeNull();
   });
 
+  it("keeps one lyrics lookup across refreshes of the same song and skips it on phones", async () => {
+    vi.useFakeTimers();
+    await open(full(), [1920, 1080], 20);
+    const lyricCalls = () => h.calls.filter(([tool]) => tool === "get_current_track_lyrics");
+    expect(lyricCalls()).toHaveLength(1);
+    h.state = full();
+    await vi.advanceTimersByTimeAsync(60);
+    await settle();
+    expect(lyricCalls()).toHaveLength(1);
+
+    const next = full();
+    next.nowPlaying.track.id = "next-recording";
+    h.state = next;
+    await vi.advanceTimersByTimeAsync(20);
+    await settle();
+    expect(lyricCalls()).toHaveLength(2);
+
+    destroy!();
+    document.body.innerHTML = "";
+    await open(full(), [412, 915], 20);
+    expect(lyricCalls()).toHaveLength(2);
+  });
+
   it("closes itself when the party it was showing ends, but still says so when opened with no party", async () => {
     vi.useFakeTimers();
     h.state = full();

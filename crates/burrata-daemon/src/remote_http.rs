@@ -444,14 +444,9 @@ async fn gated_call(
     if call.name == "get_capabilities" {
         narrow_capabilities(state, device, local, &mut result);
     }
-    if let Some(perms) = &guest_perms {
-        if call.name == "create_playlist" && !dry_run {
-            if let Some(id) = result.get("playlistId").and_then(Value::as_str) {
-                // The guest keeps access to the playlist it saved, nothing more.
-                let _ = state
-                    .devices
-                    .set_guest_permissions(&device.id, perms.with_own_playlist(id));
-            }
+    if guest_perms.is_some() && call.name == "create_playlist" && !dry_run {
+        if let Some(id) = result.get("playlistId").and_then(Value::as_str) {
+            let _ = state.devices.grant_guest_own_playlist(&device.id, id);
         }
     }
     if device.is_guest() && call.name == "catalog_artist_suggestions" {

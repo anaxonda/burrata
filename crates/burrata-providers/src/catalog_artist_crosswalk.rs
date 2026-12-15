@@ -9,6 +9,10 @@ const CROSSWALK_CACHE: &str = "artists.catalog-identity.provider-mbid.v1";
 const CROSSWALK_CACHE_TTL_SECONDS: u64 = 30 * 24 * 60 * 60;
 const UNLINKED_URL_CACHE: &str = "artists.catalog-identity.unlinked-url.v1";
 const UNLINKED_URL_CACHE_TTL_SECONDS: u64 = 24 * 60 * 60;
+// Generic name-search misses from older builds cannot suppress the alias-aware lookup.
+const UNLINKED_YOUTUBE_MUSIC_URL_CACHE: &str =
+    "artists.catalog-identity.youtube-music-unlinked-url.v2";
+const FALLBACK_CANDIDATE_LIMIT: usize = 8;
 
 fn canonical_provider_id(artist: &ArtistRef) -> Option<String> {
     if artist.id.is_empty() || artist.id.len() > 2048 {
@@ -221,9 +225,14 @@ where
         return vec![cached];
     }
     let cache_key = format!("{}:{canonical_id}", artist.provider);
+    let unlinked_cache = if artist.provider == "youtube-music" {
+        UNLINKED_YOUTUBE_MUSIC_URL_CACHE
+    } else {
+        UNLINKED_URL_CACHE
+    };
     if service
         .store()
-        .get_provider_cache(UNLINKED_URL_CACHE, &cache_key)
+        .get_provider_cache(unlinked_cache, &cache_key)
         .ok()
         .flatten()
         .is_some()
@@ -278,7 +287,7 @@ where
         FallbackLookupOutcome::ExhaustedEmpty => {
             if all_not_found {
                 let _ = service.store().set_provider_cache(
-                    UNLINKED_URL_CACHE,
+                    unlinked_cache,
                     &cache_key,
                     &serde_json::json!({ "unlinked": true }),
                     UNLINKED_URL_CACHE_TTL_SECONDS,
@@ -304,15 +313,32 @@ where
     if name.is_empty() || name.chars().count() > 120 {
         return FallbackLookupOutcome::RetryableOrAmbiguous;
     }
-    let Ok(Ok(page)) = tokio::time::timeout(
-        Duration::from_secs(4),
-        service.search_artists_for("musicbrainz", name, 1, 8, &ArtistCredentials::default()),
-    )
-    .await
+    let search = async {
+        if artist.provider == "youtube-music" {
+            let (rows, complete) = service.navigation_musicbrainz_name_search(name).await?;
+            return Ok::<_, String>((rows, complete));
+        }
+        let page = service
+            .search_artists_for(
+                "musicbrainz",
+                name,
+                1,
+                FALLBACK_CANDIDATE_LIMIT as u32,
+                &ArtistCredentials::default(),
+            )
+            .await?;
+        Ok((page.results, true))
+    };
+    let Ok(Ok((rows, complete))) = tokio::time::timeout(Duration::from_secs(4), search).await
     else {
         return FallbackLookupOutcome::RetryableOrAmbiguous;
     };
-    let checks = stream::iter(page.results.into_iter().map(|row| async move {
+    // The shared alias query can return a broader roster. A partial YTM roster cannot prove
+    // uniqueness, and each candidate still needs an exact provider identity relationship.
+    if !complete || rows.len() > FALLBACK_CANDIDATE_LIMIT {
+        return FallbackLookupOutcome::RetryableOrAmbiguous;
+    }
+    let checks = stream::iter(rows.into_iter().map(|row| async move {
         let candidate = row.artist;
         let links = service.catalog_artist_identity_links(&candidate).await?;
         let direct = links
@@ -747,6 +773,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cold_youtube_music_alias_nomination_requires_a_complete_unique_exact_link() {
+        use serde_json::json;
+        use std::sync::{atomic::Ordering, Arc};
+
+        let artist = ArtistRef {
+            provider: "youtube-music".into(),
+            id: "UC1234567890123456789012".into(),
+        };
+        let name = "नीला आसमान समूह";
+        let mbid = "00000000-0000-4000-8000-000000000011";
+        let other_mbid = "00000000-0000-4000-8000-000000000012";
+        let exact_link = format!("https://music.youtube.com/channel/{}", artist.id);
+        let wrong_link = "https://music.youtube.com/channel/UC9876543210987654321098";
+        let row = json!({
+            "id": mbid, "name":"Neela Aasman Group",
+            "aliases":[{"name":name,"locale":"hi","primary":true,"type":"Artist name"}],
+        });
+        let other_row = json!({"id":other_mbid,"name":"Another Artist"});
+        for (count, rows, links, should_link, should_cache_miss) in [
+            (1, vec![row.clone()], vec![exact_link.as_str()], true, false),
+            (2, vec![row.clone()], vec![], false, false),
+            (
+                2,
+                vec![row.clone(), other_row],
+                vec![exact_link.as_str(), exact_link.as_str()],
+                false,
+                false,
+            ),
+            (1, vec![row], vec![wrong_link], false, true),
+        ] {
+            let mut responses = std::collections::VecDeque::from([
+                (404, json!({})),
+                (404, json!({})),
+                (200, json!({"count":count,"artists":rows})),
+            ]);
+            // Each candidate gets its exact artist response. Seed the second in-cache so
+            // the order of concurrent evidence requests cannot affect the ambiguity case.
+            if let Some(first) = links.first() {
+                responses.push_back((
+                    200,
+                    json!({
+                        "id":mbid,"relations":[{"url":{"resource":first}}],
+                    }),
+                ));
+            }
+            let (endpoint, hits, server) = spawn_mock_mb_url_server(responses).await;
+            let store = Arc::new(
+                crate::test_support::open_store(std::path::Path::new(":memory:")).unwrap(),
+            );
+            let cache_key = format!("youtube-music:{}", artist.id);
+            store
+                .set_provider_cache(
+                    UNLINKED_URL_CACHE,
+                    &cache_key,
+                    &json!({"unlinked":true}),
+                    3600,
+                )
+                .unwrap();
+            store
+                .set_provider_cache(
+                    "artists.search.musicbrainz",
+                    &format!("{name}:1:8"),
+                    &json!({"count":0,"artists":[]}),
+                    3600,
+                )
+                .unwrap();
+            if let Some(second) = links.get(1) {
+                store
+                    .set_provider_cache(
+                        "artists.profile.musicbrainz",
+                        other_mbid,
+                        &json!({"id":other_mbid,"relations":[{"url":{"resource":second}}]}),
+                        3600,
+                    )
+                    .unwrap();
+            }
+            let mut service = ArtistService::new(store.clone()).unwrap();
+            service.set_musicbrainz_endpoint_for_test(endpoint);
+            let no_expansion = |_| async { Vec::new() };
+            let actual = lookup_with_youtube_expander(&service, &artist, name, no_expansion).await;
+            assert_eq!(
+                actual,
+                should_link
+                    .then(|| ArtistRef {
+                        provider: "musicbrainz".into(),
+                        id: mbid.into(),
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            );
+            let expected_hits = if links.is_empty() { 3 } else { 4 };
+            assert_eq!(hits.load(Ordering::SeqCst), expected_hits);
+            assert_eq!(
+                store
+                    .get_provider_cache(UNLINKED_YOUTUBE_MUSIC_URL_CACHE, &cache_key)
+                    .unwrap()
+                    .is_some(),
+                should_cache_miss,
+            );
+            if should_link || should_cache_miss {
+                assert_eq!(
+                    lookup_with_youtube_expander(&service, &artist, name, no_expansion).await,
+                    actual,
+                );
+                assert_eq!(hits.load(Ordering::SeqCst), expected_hits);
+            }
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn url_reverse_lookup_handles_exact_differing_name_relation_types_ambiguity_404_and_503()
     {
         use std::sync::atomic::Ordering;
@@ -833,7 +970,7 @@ mod tests {
             (404, serde_json::json!({"error": "Not Found"})),
             (
                 200,
-                serde_json::json!({"artists": [{ "id": mbid_a, "name": "Handle Artist" }]}),
+                serde_json::json!({"count":1,"artists": [{ "id": mbid_a, "name": "Handle Artist" }]}),
             ),
             (
                 200,

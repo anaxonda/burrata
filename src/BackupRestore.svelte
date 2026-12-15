@@ -150,6 +150,7 @@
     factoryReset,
     allowReplace = false,
     initialPreview = null,
+    inSettings = false,
   }: {
     /** Opens the native file picker, validates the selected archive, and returns a reviewable preview. */
     inspectBackup: () => Promise<BackupInspection | null>;
@@ -177,6 +178,7 @@
     allowReplace?: boolean;
     /** A backup already inspected from a trusted native file drop. */
     initialPreview?: BackupInspection | null;
+    inSettings?: boolean;
   } = $props();
 
   const initialPreviewSeed = untrack(() => initialPreview);
@@ -609,7 +611,7 @@
 <section class="backup-restore" aria-labelledby="backup-restore-title">
   <header>
     <div>
-      <h2 id="backup-restore-title">Backup &amp; restore</h2>
+      {#if !inSettings}<h2 id="backup-restore-title">Backup &amp; restore</h2>{/if}
       <p>Protect your library, playlists, listening history, and resumable queue.</p>
     </div>
   </header>

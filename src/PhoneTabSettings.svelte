@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   /** Settings → Tab bar (phone): which tabs the bottom bar shows, and in what order. */
   import { fixed, moveTab, optionalTabs, setTabEnabled, tabsFull, TAB_LIMIT_NOTE, MAX_TABS, type PhoneTab } from "./lib/phone-navigation";
   import { dragReorder } from "./lib/phone-reorder";
@@ -9,12 +10,11 @@
 </script>
 
 {#if !open}
-<section class="settings-group phone-tab-row" aria-labelledby="tab-bar-settings-title">
-  <h2 id="tab-bar-settings-title">Tab bar</h2>
+<SettingsDisclosure class="phone-tab-row" headingId="tab-bar-settings-title" title="Tab bar">
   <SettingRow label="Tabs in the bar" hint={tabs.map(tab => tab.label).join(", ")} wrap={false}>
     <button type="button" class="phone-tab-open" aria-label="Edit the tab bar" onclick={onOpen}>Edit ›</button>
   </SettingRow>
-</section>
+</SettingsDisclosure>
 {:else}
 <section class="settings-group phone-tab-editor phone-tab-page" aria-label="Tab bar">
   <header class="phone-tab-page-header"><button type="button" class="phone-tab-back" aria-label="Back to Settings" onclick={onClose}>←</button><h2>Tab bar</h2></header>

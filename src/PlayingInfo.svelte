@@ -410,7 +410,7 @@ import { trackSource } from "./lib/source-link";
     <div tabindex="0" class="panel-resize" role="separator" aria-label="Resize information panel" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="420" aria-valuenow={Math.max(280, Math.min(420, panelWidth))} onpointerdown={resizePanel} onkeydown={(event) => { if (event.key === "ArrowLeft") { event.preventDefault(); onPanelWidthChange?.(Math.min(420, panelWidth + 10)); } else if (event.key === "ArrowRight") { event.preventDefault(); onPanelWidthChange?.(Math.max(280, panelWidth - 10)); } }}></div>{/if}
     <header>
       <div><span class="eyebrow">NOW PLAYING</span><strong>Track details</strong></div>
-      <button class="close" aria-label="Close playing track information" onclick={onClose}>✕</button>
+      <button class="close icon-button" aria-label="Close playing track information" onclick={onClose}>✕</button>
     </header>
     <div class="track-hero">
       {#if coverUrl && !imageFailed}
@@ -555,9 +555,9 @@ import { trackSource } from "./lib/source-link";
           {:else}{providerLabel(catalogProvider)}{/if}
         </dd></div>
       {/if}
-      {#if sourcePage}<div class:radio-source={radioLinks.isRadio}><dt>Source</dt><dd><a href={sourcePage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, sourcePage!.url)}>{radioLinks.isRadio ? `${displayedStationName} ↗` : `Open ${sourcePage.label} ↗`}</a>{#if (radioLinks.isRadio || !candidate?.url && ["youtube","soundcloud","bandcamp"].includes(track.provider)) && copyableSourceUrl(sourcePage.url)}<button type="button" class="copy-source" aria-label={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} title={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} onclick={() => void copyAudioSource(copyableSourceUrl(sourcePage!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
+      {#if sourcePage}<div class:radio-source={radioLinks.isRadio}><dt>Source</dt><dd><a href={sourcePage.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, sourcePage!.url)}>{radioLinks.isRadio ? `${displayedStationName} ↗` : `Open ${sourcePage.label} ↗`}</a>{#if (radioLinks.isRadio || !candidate?.url && ["youtube","soundcloud","bandcamp"].includes(track.provider)) && copyableSourceUrl(sourcePage.url)}<button type="button" class="copy-source icon-button" aria-label={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} title={radioLinks.isRadio ? "Copy station page link" : "Copy audio source link"} onclick={() => void copyAudioSource(copyableSourceUrl(sourcePage!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
       {#if candidate?.provider}<div><dt>Audio provider</dt><dd>{providerLabel(candidate.provider)}</dd></div>{/if}
-      {#if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
+      {#if candidate?.title}<div><dt>Audio source</dt><dd title={candidate.title}>{#if candidate.url && /^https:\/\//i.test(candidate.url)}<a href={candidate.url} target="_blank" rel="noopener noreferrer" onclick={event => void openSource(event, candidate!.url!)}>{candidate.title} ↗</a>{:else}{candidate.title}{/if}{#if copyableSourceUrl(candidate.url)}<button type="button" class="copy-source icon-button" aria-label="Copy audio source link" title="Copy audio source link" onclick={() => void copyAudioSource(copyableSourceUrl(candidate!.url))}><MenuIcon name="copy" /></button>{/if}</dd></div>{/if}
       {#if candidate?.uploader}<div><dt>Uploader</dt><dd title={candidate.uploader}>{candidate.uploader}</dd></div>{/if}
       {#if track.bpm}<div><dt>Tempo</dt><dd>{track.bpm} BPM{estimateNote(track, "bpm")}</dd></div>{:else if analysisEstimate?.bpm && Number.isFinite(analysisEstimate.bpm.bpm) && analysisEstimate.bpm.bpm > 0}<div><dt>Tempo</dt><dd>{analysisEstimate.bpm.bpm} BPM · estimated from audio</dd></div>{:else if analysisStatus}<div><dt>Tempo</dt><dd>{analysisStatusText()}</dd></div>{/if}
       {#if currentLiveBpm || acceptedLastLiveBpm}<div class="live-bpm" title={currentLiveBpm ? `Approximate tempo estimated from ${currentLiveBpm.windowSeconds.toFixed(1)} seconds of current playback` : undefined}><dt>{currentLiveBpm ? "Live BPM" : "Last BPM"}</dt><dd>{currentLiveBpm ? liveBpmLabel(currentLiveBpm) : `${acceptedLastLiveBpm!.value} BPM`}{#if acceptedLastLiveBpm}<small class="last-measurement">{lastMeasurementText(acceptedLastLiveBpm.measuredAt, acceptedLastLiveBpm.positionSeconds)}</small>{/if}</dd></div>{:else if currentLiveStatus}<div class="live-bpm" title={liveBpmStatusReason ?? undefined}><dt>Live BPM</dt><dd>{liveBpmStatusReason ? liveBpmStatusReason.slice(0, 160) : {disabled:"Disabled · enable in Settings → Playback",unsupported:"This source has no supported Web Audio PCM route",paused:"Paused",warming:"Listening for audio…",estimating:"Estimating BPM…",insufficient:"No live BPM reading yet",waiting:"Waiting for the current playback buffer…",unavailable:"Estimate temporarily unavailable"}[currentLiveStatus]}</dd></div>{/if}
@@ -606,14 +606,14 @@ import { trackSource } from "./lib/source-link";
   header > div { display: grid; gap: 4px; }
   header strong { font-size: 13px; font-weight: 580; }
   .eyebrow { margin: 0; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .12em; }
-  .close { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; padding: 0; border-radius: 9px; background: transparent; color: var(--muted); touch-action: manipulation; }
+  .close { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; padding: 0; color: var(--muted); touch-action: manipulation; }
   .track-hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 16px; }
   img, .cover-placeholder { display: grid; width: 132px; aspect-ratio: 1; object-fit: cover; border-radius: 11px; box-shadow: 0 8px 24px #0004; }
   .cover-placeholder { place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
   .hero-copy { min-width: 0; }
   .hero-copy .eyebrow { margin-bottom: 6px; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }
-  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
+  .bookmarks-open { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--button-radius); background: transparent; color: var(--accent); font: inherit; white-space: nowrap; }
   .artist-link { display: block; width: 100%; min-width: 0; max-width: 100%; padding: 2px 0; overflow: visible; overflow-wrap: anywhere; white-space: normal; text-overflow: clip; background: transparent; color: var(--accent); text-align: left; font-size: 15px; }
   .unknown-artist { margin:2px 0; color:var(--muted); font-size:13px; }
   .track-version { margin: 0 0 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -653,7 +653,7 @@ import { trackSource } from "./lib/source-link";
   dd:has(.copy-source){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px;overflow:hidden}
   dd:has(.copy-source)>a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .radio-source dd,.radio-source dd a { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
-  .copy-source{display:inline-grid;place-items:center;width:28px;min-height:28px;height:28px;margin-left:5px;padding:3px;border:1px solid var(--line);border-radius:var(--button-radius,7px);background:transparent;color:var(--muted);vertical-align:middle;cursor:pointer}.copy-source:hover{color:var(--accent);border-color:var(--accent)}.copy-source :global(svg){width:15px;height:15px}.source-copy-status{display:block;margin-top:3px;color:var(--muted);font-size:10px}
+  .copy-source{display:inline-grid;place-items:center;color:var(--muted);vertical-align:middle;cursor:pointer}.copy-source:hover{color:var(--accent);border-color:var(--accent)}.copy-source :global(svg){width:15px;height:15px}.source-copy-status{display:block;margin-top:3px;color:var(--muted);font-size:10px}
   .last-measurement { display:block; color:var(--muted); font-size:9px; font-weight:400; white-space:normal; }
   .actions { display: flex; flex-wrap: wrap; align-self: stretch; width: 100%; min-width: 0; max-width: 100%; gap: 8px; margin-top: auto; padding-top: 17px; }
   .actions button { min-width: 0; max-width: 100%; min-height: 40px; padding: 8px 12px; overflow-wrap: anywhere; white-space: normal; touch-action:manipulation; }

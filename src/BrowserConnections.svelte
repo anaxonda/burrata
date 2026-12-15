@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import { onDestroy, onMount } from "svelte";
   import type { Snippet } from "svelte";
   import SpotifyDurationRepair from "./SpotifyDurationRepair.svelte";
@@ -184,11 +185,8 @@
   }
 </script>
 
-<section class="settings-group remote-account-panel" aria-labelledby="remote-account-title">
-  <header>
-    <h2 id="remote-account-title">Music accounts &amp; libraries</h2>
-    <div class="remote-account-intro"><p>Burrata never sees or stores your password.</p><InfoPopover label="About account connections">{nativeSession ? "Sign in through Burrata. Saved connections are reused after restarting, and provider requests run only when needed." : "Connect in your browser to search playlists and open saved account playlists."} Burrata never asks for or stores your streaming password. Spotify and YouTube support is still experimental; playlist writing is separately opt-in and review-gated.</InfoPopover></div>
-  </header>
+<SettingsDisclosure class="remote-account-panel" headingId="remote-account-title" title="Music accounts &amp; libraries">
+  <div class="remote-account-intro"><p>Burrata never sees or stores your password.</p><InfoPopover label="About account connections">{nativeSession ? "Sign in through Burrata. Saved connections are reused after restarting, and provider requests run only when needed." : "Connect in your browser to search playlists and open saved account playlists."} Burrata never asks for or stores your streaming password. Spotify and YouTube support is still experimental; playlist writing is separately opt-in and review-gated.</InfoPopover></div>
   {#if nativeAccessPaused}<div class="native-access-paused" role="status">
     <p>Provider access is paused. Your saved accounts are kept.</p>
     <button class="primary" disabled={!managed?.enabled || managedBusy} onclick={() => void managedAction("start_managed_provider_background")}>Resume provider access</button>
@@ -251,7 +249,7 @@
   </div>
   {#if managedMessage}<p class="remote-account-message" role="status">{managedMessage}</p>{/if}
   {@render children?.()}
-</section>
+</SettingsDisclosure>
 
 {@render services?.()}
 
@@ -287,18 +285,16 @@
 </SettingsAdvanced>
 
 <style>
-  .remote-account-panel { container-type:inline-size; min-width:0; display:grid; gap:12px; }
+  :global(.remote-account-panel) { container-type:inline-size; min-width:0; }
   .managed-provider { padding:10px 0; }
   .native-access-paused { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; padding:10px 12px; border:1px solid var(--line); border-radius:8px; }
   .native-access-paused p { flex:1; margin:0; font-size:12px; }
   .managed-provider summary { cursor:pointer; font-size:12px; font-weight:600; }
   .managed-provider > p { margin:7px 0; color:var(--muted); font-size:12px; line-height:1.45; }
   .managed-confirmation { width:100%; }
-  .remote-account-panel header { display:block; padding:0 0 6px; border:0; background:transparent; }
-  .remote-account-panel header h2 { margin:0; }
   .remote-account-intro { display:flex; align-items:center; gap:8px; }
   .remote-account-intro p { margin:4px 0 0 !important; }
-  .remote-account-panel header p,.remote-account-card p { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
+  .remote-account-intro p,.remote-account-card p { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.45; }
   .remote-account-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
   .remote-account-card { min-width:0; display:grid; align-content:start; gap:8px; padding:12px; border:1px solid var(--line); border-radius:9px; background:var(--surface); }
   .remote-account-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }

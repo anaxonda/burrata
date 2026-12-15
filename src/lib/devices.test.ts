@@ -10,16 +10,17 @@ describe("buildDeviceRows", () => {
   it("merges a paired device and its sync link into one row", () => {
     const rows = buildDeviceRows([client({ syncAllowed: true })], sync([{ peerId: "p1", name: "phone", state: "active", categories: ["library"] }]));
     expect(rows).toHaveLength(1);
-    expect(rows[0].status).toBe("Syncing · Can play music here");
+    expect(rows[0].status).toBe("Sync on · Can play music here");
     expect(rows[0].controlSwitchable && rows[0].syncSwitchable).toBe(true);
   });
 
-  it("lists a sync-only device as Remote and an offline one as Offline", () => {
+  it("keeps sync enabled while offline and reports connectivity separately", () => {
     const rows = buildDeviceRows([], sync([
       { peerId: "p1", name: "Server", state: "active", categories: ["library"], hub: true },
       { peerId: "p2", name: "Tablet", state: "offline", categories: ["library"] },
     ]));
-    expect(rows.map((row) => row.status)).toEqual(["Remote · Syncing", "Remote · Offline"]);
+    expect(rows.map((row) => row.status)).toEqual(["Remote · Sync on", "Remote · Sync on"]);
+    expect(rows[1].offline).toBe(true);
   });
 
   it("shows a read-only paired device that is not syncing as Paired, and never lists guests", () => {
@@ -36,8 +37,8 @@ describe("buildDeviceRows", () => {
 
   it("a paused link says why, when it was last seen, and offers the one-tap fix", () => {
     const rows = buildDeviceRows([], sync([{ peerId: "p1", name: "Android phone", state: "paused", categories: ["library"], role: "responder", lastAttemptAt: "2026-12-13T09:14:00", blockedReason: "This computer isn't visible on your network, so the other device can't reach it", blockedFix: "turnOnSharing" }]));
-    expect(rows[0].status).toBe("Remote · Paused");
-    expect(rows[0].syncing).toBe(false);
+    expect(rows[0].status).toBe("Remote · Sync on");
+    expect(rows[0].syncing).toBe(true);
     expect(rows[0].blocked?.fix).toBe("turnOnSharing");
     expect(rows[0].blocked?.waiting).toMatch(/^Waiting for Android phone to connect · last seen /);
   });

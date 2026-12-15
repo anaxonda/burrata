@@ -5134,20 +5134,7 @@ impl Store {
             values.push(q.into());
         }
         if view == "library" && current_matching_settings(&conn).hide_library_duplicates {
-            // Keep the preferred row of each duplicate group: rows with a duration
-            // first, then the earliest saved. Rows without a current key stay visible.
-            let rev = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
-            let visible = if include_server_catalog {
-                format!(
-                    "(d.in_library=1 OR {})",
-                    server_library::VISIBLE_TRACK.replace("l.id", "d.id")
-                )
-            } else {
-                "d.in_library=1".to_owned()
-            };
-            conditions.push(format!(
-                "NOT (l.sort_projection_revision={rev} AND COALESCE(l.dup_key,'')<>'' AND EXISTS(SELECT 1 FROM catalog_listings d WHERE d.dup_key=l.dup_key AND d.id=d.recording_id AND d.rowid<>l.rowid AND d.sort_projection_revision={rev} AND {visible} AND (d.dup_pref<l.dup_pref OR (d.dup_pref=l.dup_pref AND d.rowid<l.rowid))))"
-            ));
+            conditions.push(library_duplicate_filter(include_server_catalog));
         }
         if let Some(min) = min_duration_seconds {
             conditions.push(format!("{duration_filter}>=?").into());
@@ -10589,6 +10576,29 @@ fn sort_projection_stale_predicate(alias: &str, revision: i64) -> String {
     )
 }
 
+fn library_duplicate_filter(include_server_catalog: bool) -> String {
+    let rev = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+    let visible = if include_server_catalog {
+        format!(
+            "(d.in_library=1 OR {})",
+            server_library::VISIBLE_TRACK.replace("l.id", "d.id")
+        )
+    } else {
+        "d.in_library=1".to_owned()
+    };
+    // The inner predicates match the partial index. The outer guard implies them for equal
+    // keys, but SQLite otherwise scans the listings for every duplicate check.
+    format!(
+        "NOT (l.sort_projection_revision={rev} AND COALESCE(l.dup_key,'')<>'' AND EXISTS(
+            SELECT 1 FROM catalog_listings d
+            WHERE d.dup_key=l.dup_key AND d.dup_key IS NOT NULL AND d.dup_key<>''
+              AND d.id=d.recording_id AND d.rowid<>l.rowid AND d.sort_projection_revision={rev}
+              AND {visible}
+              AND (d.dup_pref<l.dup_pref OR (d.dup_pref=l.dup_pref AND d.rowid<l.rowid))
+        ))"
+    )
+}
+
 fn stale_projection_recordings_sql(revision: i64) -> String {
     let index_name = sort_projection_stale_index_name(revision);
     let predicate = sort_projection_stale_predicate("l", revision);
@@ -13779,6 +13789,134 @@ mod tests {
         );
         settings.hide_library_duplicates = false;
         store.save_settings(&settings).unwrap();
+    }
+
+    #[test]
+    fn library_duplicate_filter_uses_partial_index_and_preserves_visible_winners() {
+        let (_dir, store) = db();
+        let mut settings = store.settings().unwrap();
+        settings.hide_library_duplicates = true;
+        store.save_settings(&settings).unwrap();
+        let revision = crate::track_sort_sql::AVAILABILITY_MASK_REVISION;
+        let saved = [
+            ("first", Some("duplicate"), 0, revision),
+            ("tie", Some("duplicate"), 0, revision),
+            ("less-preferred", Some("duplicate"), 1, revision),
+            ("empty-a", Some(""), 0, revision),
+            ("empty-b", Some(""), 0, revision),
+            ("null-a", None, 0, revision),
+            ("null-b", None, 0, revision),
+            ("stale", Some("duplicate"), -2, revision - 1),
+        ];
+        let tracks = saved.map(|(id, _, _, _)| Track {
+            id: format!("fixture:{id}"),
+            provider: "fixture".into(),
+            provider_id: id.into(),
+            title: id.into(),
+            ..Track::default()
+        });
+        store.save_library_tracks(&tracks).unwrap();
+        let server = Track {
+            id: "jellyfin:fixture-recording".into(),
+            provider: "jellyfin".into(),
+            provider_id: "fixture-recording".into(),
+            title: "Preferred server duplicate".into(),
+            ..Track::default()
+        };
+        store.cache_track(&server).unwrap();
+        {
+            let conn = store.lock_connection().unwrap();
+            for ((_, key, preference, projection_revision), track) in saved.into_iter().zip(tracks)
+            {
+                conn.execute(
+                    "UPDATE catalog_listings SET dup_key=?1,dup_pref=?2,sort_projection_revision=?3 WHERE id=?4",
+                    params![key, preference, projection_revision, track.id],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "UPDATE catalog_listings SET in_library=0,dup_key='duplicate',dup_pref=-1,
+                    sort_projection_revision=?1 WHERE id=?2",
+                params![revision, server.id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO library_server_catalogs(provider,account,revision,visible)
+                    VALUES('jellyfin','fixture','fixture-revision',1)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO library_server_members(listing_id,provider,account,revision,cache_created)
+                    VALUES(?1,'jellyfin','fixture','fixture-revision',0)",
+                [&server.id],
+            )
+            .unwrap();
+            for include_server in [false, true] {
+                let membership = if include_server {
+                    format!("(l.in_library=1 OR {})", server_library::VISIBLE_TRACK)
+                } else {
+                    "l.in_library=1".to_owned()
+                };
+                let filter = library_duplicate_filter(include_server);
+                let plan = conn
+                    .prepare(&format!(
+                        "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM catalog_listings l
+                         WHERE l.id=l.recording_id AND {membership} AND {filter}"
+                    ))
+                    .unwrap()
+                    .query_map([], |row| row.get::<_, String>(3))
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap();
+                assert!(
+                    plan.iter().any(|step| step.contains("catalog_listings_dup_key")
+                        && step.contains("dup_key=?")),
+                    "expected an indexed duplicate lookup (include_server={include_server}): {plan:?}"
+                );
+            }
+        }
+        let always_visible = [
+            "fixture:empty-a",
+            "fixture:empty-b",
+            "fixture:null-a",
+            "fixture:null-b",
+            "fixture:stale",
+        ];
+        for (provider, winner) in [
+            (Some("personal"), "fixture:first"),
+            (None, server.id.as_str()),
+        ] {
+            let (rows, total, _, _) = store
+                .list_tracks_page_filtered(
+                    "library",
+                    None,
+                    20,
+                    0,
+                    None,
+                    Some("sourceOrder"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    provider,
+                    None,
+                    false,
+                )
+                .unwrap();
+            let mut actual = rows
+                .iter()
+                .map(|track| track.id.as_str())
+                .collect::<Vec<_>>();
+            let mut expected = always_visible
+                .into_iter()
+                .chain([winner])
+                .collect::<Vec<_>>();
+            actual.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(total, expected.len());
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

@@ -35,6 +35,8 @@ describe("PartySection party name", () => {
     destroy = () => unmount(instance);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await new Promise((r) => setTimeout(r, 0)); await tick();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    await tick();
     const input = target.querySelector("[data-testid=party-host-name]") as HTMLInputElement;
     expect(input.value).toBe("Lena's party");
     input.value = "Friday night";
@@ -46,6 +48,17 @@ describe("PartySection party name", () => {
 });
 
 describe("PartySection playback capability", () => {
+  it("reads saved permissions with sharing off without starting a party", async () => {
+    h.active = false;
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PartySection, { target, props: { running: false, ensureSharing: async () => true } });
+    destroy = () => unmount(instance);
+    await tick();
+    expect(target.querySelector('[data-testid="party-hat"]')).not.toBeNull();
+    expect(h.calls.map(([command]) => command)).toEqual(["get_party"]);
+  });
+
   it.each([undefined, true, false])("offers Start when playback is not explicitly unavailable (%s)", async (engine) => {
     h.hostPlaybackEngine = engine;
     h.active = false;

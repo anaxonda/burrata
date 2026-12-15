@@ -493,7 +493,7 @@ import { compareTrackText } from "./lib/track-sort";
 <style>
   .classical-action-row { display: flex; align-items: start; gap: .35rem; min-width: 0; }
   .classical-action-row > :first-child { flex: 1; min-width: 0; }
-  .note-marker{color:#e0a030;font-size:.8rem}
+  .note-marker{color:var(--warning);font-size:.8rem}
   .library-composers{display:flex;flex-direction:column;gap:1rem;min-width:0}
   .library-composers p{margin:0}
   .library-composers h3{margin:0;font-size:1rem}

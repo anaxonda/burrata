@@ -13,11 +13,14 @@ describe("ListHeader", () => {
   for (const [name, phone] of [["412 px phone", true], ["1280 px wide", false]] as const) {
     it(`renders Search in <list> and one options button, sheet/popover without the query (${name})`, async () => {
       vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
-      const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", options } });
+      const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", options, activeCount: 2 } });
       const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
       expect(input.placeholder).toBe("Search in Tracks");
       const button = document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!;
       expect(button.classList.contains("icon-button")).toBe(true);
+      expect(button.classList.contains("active")).toBe(true);
+      expect(button.textContent?.trim()).toBe("");
+      expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe("2 active filters");
       expect(button.getAttribute("aria-expanded")).toBe("false");
       button.focus();
       button.click();
