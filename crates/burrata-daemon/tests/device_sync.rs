@@ -2060,14 +2060,66 @@ async fn a_hub_introduction_needs_a_confirmed_non_hub_introducer_and_a_hub_that_
 /// A phone pairs with a desktop that already holds a large library; the first sync, a second sync
 /// started at the same moment, the desktop's own loop and ordinary local writes on both devices all
 /// run at once. None may fail with a locked database, and the phone ends up with everything.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
+#[test]
+fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
+    // Tokio deadlines cannot interrupt an active spawn_blocking call, and its
+    // runtime waits for started blocking work on drop. Bound this fixture from
+    // a parent process too so a stuck lock cannot consume the entire CI job.
+    const CHILD: &str = "BURRATA_LARGE_SYNC_FIXTURE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_large_library_sync_fixture());
+        return;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(CHILD, "1")
+        .args([
+            "--exact",
+            "first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes",
+            "--nocapture",
+        ])
+        .spawn()
+        .expect("start isolated large-sync fixture");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(480);
+    loop {
+        if let Some(status) = child.try_wait().expect("poll large-sync fixture child") {
+            assert!(
+                status.success(),
+                "large-sync fixture child exited with {status}"
+            );
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().expect("stop timed-out fixture child");
+            child.wait().expect("reap fixture child");
+            panic!("large-sync fixture exceeded 480s including setup and runtime shutdown; see last phase");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+async fn run_large_library_sync_fixture() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    struct StopWriters(Arc<AtomicBool>);
+    impl Drop for StopWriters {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     // Long lock waits and holds (with the operation that caused them) go to stderr.
     std::env::set_var("BURRATA_DB_METRICS", "1");
     // Measured (12,000 entries, three concurrent syncs, local writes): about 85 s per phone sync and
     // 135 s for the whole sync phase at opt-level 1; 230 to 315 s for the whole test in a plain debug
     // build while other builds run. Store work runs on the blocking pool, so four runtime workers keep
     // accepting connections (see `a_two_worker_daemon_accepts_new_connections_during_a_large_sync`).
+    eprintln!("large-sync fixture: start private daemons");
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     phone.pair_to(&desktop, Tier::Manage);
     // 100 playlists of 120 distinct tracks: 12,000 tracks and as many playlist entries.
@@ -2086,34 +2138,45 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
             .replace_playlist_entries(&pid, &tracks)
             .unwrap();
         playlists.push(pid);
+        if (p + 1) % 20 == 0 {
+            eprintln!(
+                "large-sync fixture: seeded {} of 12,000 entries",
+                (p + 1) * 120
+            );
+        }
     }
-    eprintln!("seeded 12,000 entries");
+    eprintln!("large-sync fixture: pair and start first exchange");
     join(&phone, &desktop, all()).await;
 
-    let writers_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers_done = Arc::new(AtomicBool::new(false));
+    let stop_writers = StopWriters(writers_done.clone());
     let write_on = |node: &Node, label: &'static str| {
         let store = node.store();
         let done = writers_done.clone();
         tokio::task::spawn_blocking(move || {
             let mut n = 0;
-            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            // Keep real commits at both endpoints without making every
+            // first-round snapshot larger as the concurrent exchange slows.
+            while !done.load(Ordering::Relaxed) {
                 store
                     .set_note(
                         "artist",
-                        &format!("name:{label}{n}"),
+                        &format!("name:{label}{}", n % 128),
                         label,
-                        "local write",
+                        &format!("local write {n}"),
                         None,
                     )
                     .expect("a local write is never refused while syncing");
                 n += 1;
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
             }
+            n
         })
     };
     let writers = [write_on(&phone, "p"), write_on(&desktop, "d")];
 
-    let started = std::time::Instant::now();
+    eprintln!("large-sync fixture: concurrent sync calls and local writers");
+    let started = Instant::now();
     let (phone_sync, desktop_sync) = (phone.sync(), desktop.sync());
     let timed = |label: &'static str, sync: Arc<DeviceSyncService>| async move {
         let result = sync.sync_now(None).await;
@@ -2126,14 +2189,27 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
         );
         result
     };
-    let (a, b, c) = tokio::join!(
-        timed("phone sync 1", phone_sync.clone()),
-        timed("phone sync 2", phone_sync.clone()),
-        timed("desktop sync", desktop_sync.clone()),
-    );
-    writers_done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let deadline = tokio::time::Instant::from_std(started + Duration::from_secs(300));
+    let results = tokio::time::timeout_at(deadline, async {
+        tokio::join!(
+            timed("phone sync 1", phone_sync.clone()),
+            timed("phone sync 2", phone_sync.clone()),
+            timed("desktop sync", desktop_sync.clone()),
+        )
+    })
+    .await;
+    // Signal the writers before any timeout assertion can unwind the test.
+    drop(stop_writers);
+    let (a, b, c) = results.expect("concurrent large sync calls exceeded the 300s deadline");
     for writer in writers {
-        writer.await.unwrap();
+        let writes = tokio::time::timeout_at(deadline, writer)
+            .await
+            .expect("local writer did not finish before the 300s deadline")
+            .expect("local writer panicked");
+        assert!(
+            writes >= 16,
+            "expected sustained local commits, got {writes}"
+        );
     }
     for result in [a, b, c] {
         let report = result.unwrap().to_string();
@@ -2142,7 +2218,10 @@ async fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_write
             "sync failed: {report}"
         );
     }
-    sync_all(&[&phone, &desktop]).await;
+    eprintln!("large-sync fixture: final convergence");
+    tokio::time::timeout_at(deadline, sync_all(&[&phone, &desktop]))
+        .await
+        .expect("final large sync convergence exceeded the 300s deadline");
     let elapsed = started.elapsed();
     eprintln!(
         "12,000 entry first sync (three concurrent syncs, local writes, debug build): {elapsed:?}"
