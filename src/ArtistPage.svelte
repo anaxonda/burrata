@@ -2191,9 +2191,9 @@ import { compareTrackText } from "./lib/track-sort";
     <p class="muted" role="status">Local playback matches are unavailable.</p>
   {/if}
   {#if overrideError}<p role="status">Artist source changes are unavailable.</p>{/if}
-  {#if bandcampTrackOrigin}
+  {#if bandcampTrackOrigin?.label}
     <a class="secondary" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">
-      {bandcampTrackOrigin.label ? `Label: ${bandcampTrackOrigin.name}` : `From ${bandcampTrackOrigin.name} on Bandcamp`} ↗
+      Label · {bandcampTrackOrigin.name} ↗
     </a>
   {/if}
   {#if onRetrySpotifyArtist && !spotifyLinkResolved}
@@ -2242,6 +2242,10 @@ import { compareTrackText } from "./lib/track-sort";
             </div>
           {/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
+            {#if bandcampTrackOrigin && !bandcampTrackOrigin.label}
+              <p class="provider-menu-heading">Track source</p>
+              <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗</a>
+            {/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if providerMenuRows.length}

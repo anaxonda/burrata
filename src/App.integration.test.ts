@@ -5643,6 +5643,33 @@ describe("saved recording navigation", () => {
       && String(args?.query).includes("Fulu Miziki"))).toBe(true);
   });
 
+  it("uses the track's explicit catalog artist identity for a Bandcamp label track", async () => {
+    const origin = { provider: "bandcamp", id: "https://nyegenyegetapes.bandcamp.com" };
+    const artistRef = { provider: "musicbrainz", id: "pisko-catalog-id" };
+    const track: Track = {
+      ...savedTrack, id: "import:pisko", provider: "import", providerId: "pisko",
+      artist: "Pisko", sourceUrl: `${origin.id}/track/pisko`,
+      provenance: { catalog: { provider: "musicbrainz", providerId: "recording-pisko", artistCount: 1,
+        artists: [{ ...artistRef, name: "Pisko" }] } },
+    };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_artist_profile" && (args?.artist as { provider?: string })?.provider === "bandcamp")
+        return { artist: { artist: origin, name: "Nyege Nyege Tapes", artistType: "Label", sourceUrl: origin.id } };
+      return originalCall(command, args);
+    });
+    savedChartTracks = [track];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Pisko"]')!.click();
+    await waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
+      .toContain("Label · Nyege Nyege Tapes"));
+    expect(mocks.call).toHaveBeenCalledWith("get_artist_profile", { artist: artistRef });
+    expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists"
+      && String(args?.query).includes("Pisko"))).toBe(false);
+  });
+
   it("keeps the current artist page and explains when the requested provider is disabled", async () => {
     savedChartTracks = [{ ...savedTrack, provenance: { catalog: { provider: "musicbrainz", providerId: "recording-1", artistCount: 1, artists: [{ provider: "musicbrainz", id: "11111111-2222-4333-8444-555555555555", name: "Visible Artist" }] } } }];
     const originalCall = mocks.call.getMockImplementation()!;
@@ -13708,6 +13735,82 @@ describe("narrow phone navigation", () => {
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     expect(homeRow("History").classList.contains("last-opened")).toBe(true);
+  });
+  it("opens Library home in one tap from a scrolled artist detail", async () => {
+    await mountPhone();
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+      requestId: "phone-artist-detail", target: { kind: "catalog_artist", catalogArtist: { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } },
+    } });
+    await settle(); await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("artist");
+    const main = document.querySelector<HTMLElement>("main")!;
+    Object.defineProperties(main, { scrollHeight: { configurable: true, value: 2000 }, clientHeight: { configurable: true, value: 300 } });
+    main.scrollTop = 200;
+    main.dispatchEvent(new Event("scroll"));
+    const scrollTo = vi.fn(); Object.assign(main, { scrollTo });
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await tick();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    expect(scrollTo).not.toHaveBeenCalled();
+    await settle();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.disabled).toBe(true);
+  });
+  it("opens Library home instead of restoring its saved playlist and preserves Search", async () => {
+    await mountPhone();
+    await openHome("Playlists");
+    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-open")].find(button => button.textContent?.includes("Liked Songs"))!.click();
+    await settle();
+    expect(document.querySelector(".phone-library-home")).toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
+    await settle();
+    const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    query.value = "remember this search"; query.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await settle();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("remember this search");
+  });
+  it("honors Library immediately during route restoration and ignores late completion", async () => {
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
+    await settle();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
+    await settle();
+    const original = mocks.call.getMockImplementation()!;
+    let finishSources: ((value: unknown) => void) | undefined;
+    let deferSources = true;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_search_sources" && deferSources) {
+        deferSources = false;
+        return await new Promise(resolve => { finishSources = resolve; });
+      }
+      return original(command, args);
+    });
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!.click();
+    await waitFor(() => expect(finishSources).toBeDefined());
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.disabled).toBe(true);
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await tick();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    finishSources!([{ id: "musicbrainz", name: "MusicBrainz", kinds: ["track", "artist", "album"], enabled: true }]);
+    await settle();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.disabled).toBe(true);
+  });
+  it("scrolls to the top when Library home is already active", async () => {
+    await mountPhone();
+    const main = document.querySelector<HTMLElement>("main")!;
+    Object.defineProperties(main, { scrollHeight: { configurable: true, value: 2000 }, clientHeight: { configurable: true, value: 300 } });
+    main.scrollTop = 100;
+    const scrollTo = vi.fn(); Object.assign(main, { scrollTo });
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
+    await tick();
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
   });
   const pinnedLabels = () => [...document.querySelectorAll(".phone-tabs .phone-tab")].map(tab => tab.getAttribute("aria-label"));
   async function openPhoneSettings() {

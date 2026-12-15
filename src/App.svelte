@@ -6504,14 +6504,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let spotifyArtistRetryTrackId = $state("");
   let artistBandcampOrigin = $state<{ trackId: string; name: string; url: string; label: boolean } | null>(null);
   let artistLinkRequest = 0;
-  async function openSharedArtistByName(name: string, track: Track | null = null) {
+  async function openSharedArtistByName(name: string, track: Track | null = null, artistRef: ArtistRef | null = null) {
     rememberRoute();
     spotifyArtistId = ""; spotifyAlbumId = "";
     spotifyArtistSearchFallback = null;
     artistSection = "overview"; restoreArtistScroll(0);
     activeArtistTrack = track;
     activeArtistName = name;
-    activeArtistRef = null; linkedArtistRefs = []; artistProviderOnly = false;
+    activeArtistRef = artistRef; linkedArtistRefs = []; artistProviderOnly = false;
     await navigate("artist", false);
   }
   async function openSavedAlbumArtist(name: string, savedTracks: readonly Track[]) {
@@ -6560,6 +6560,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         if (!isCurrent()) return;
         const name = profile?.artist.name || new URL(origin.id).hostname;
         const label = profile?.artist.artistType === "Label";
+        const creditedArtist = singleCatalogCreditedArtist(track, availableSources);
+        if (creditedArtist) {
+          artistBandcampOrigin = { trackId: track.id, name, url: origin.id, label };
+          await openSharedArtistByName(track.artist, track, creditedArtist);
+          return;
+        }
         if (profile && !label && normalizeArtistLookup(name) === normalizeArtistLookup(track.artist)) {
           await discoverArtistRef(origin, "overview", [], track.artist);
           return;
@@ -6568,7 +6574,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         await openSharedArtistByName(track.artist, track);
         return;
       }
-      await openSharedArtistByName(track.artist, track);
+      const creditedArtist = singleCatalogCreditedArtist(track, availableSources);
+      await openSharedArtistByName(track.artist, track, creditedArtist);
       return;
     }
     const singleCredited = singleCatalogCreditedArtist(track, availableSources);
@@ -10748,7 +10755,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function openPin(id: string) {
     if (sectionIds.includes(id as Section)) await openSection(id as Section, false);
   }
-  /** Each tab keeps its own page, back and forward history; leaving a tab saves them and returning restores them. */
+  /** Search keeps its page and history. An explicit Library tap always opens its section home. */
   const phoneTabStacks = new Map<PhoneTabId, { route: Route; back: Route[]; forward: Route[] }>();
   function savePhoneTabStack(tab: PhoneTabId) {
     phoneTabStacks.set(tab, { route: captureRoute(), back: [...backRoutes], forward: [...forwardRoutes] });
@@ -10773,7 +10780,44 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await open();
     if (switching && !restoringRoute) { backRoutes = []; forwardRoutes = []; }
   }
+  function openPhoneLibraryHome() {
+    phoneMoreOpen = false;
+    phoneToolsOpen = false;
+    pinPage = null;
+    if (showFullNowPlaying) closePhonePlayer();
+    if (showQueue || showPlayingInfo) openPlayerPanel(null);
+    if (phoneHomeShown && !restoringRoute) { scrollPhoneTabToTop(); return; }
+
+    const leaving = untrack(() => phoneViewTab ?? lastPhoneTab);
+    // Do not overwrite a saved Search route with a half-restored snapshot.
+    if (leaving !== "library" && !restoringRoute) savePhoneTabStack(leaving);
+    // A tab tap is new navigation, even if the old route is still loading.
+    // Invalidate its continuations before showing home; no extra tap is needed.
+    routeRestorationEpoch++;
+    restoringRoute = false;
+    restoringNativeArtistSnapshot = false;
+    navigationRequest++;
+    historyRequest++;
+    localPageRequest++;
+    cancelAlbumLookup();
+    phoneTabStacks.delete("library");
+    backRoutes = []; forwardRoutes = [];
+    if (phoneRoot === null) {
+      librarySource = "all";
+      libraryBrowser = initialLibraryBrowserState();
+      phoneListing = "playlists";
+      // navigate sets the route before its first await. Show the home list now,
+      // independently of any data fetch for the section underneath it.
+      phoneHome = true;
+      void navigate("library", false);
+    } else {
+      // Existing section roots can stay mounted with their scroll position.
+      phoneHome = true;
+    }
+    if (mainElement) mainElement.scrollTop = 0;
+  }
   async function selectPhoneTab(tab: string) {
+    if (tab === "library") { openPhoneLibraryHome(); return; }
     if (restoringRoute) return;
     if (tab === "settings") {
       phoneMoreOpen = false;
@@ -10795,8 +10839,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (tab === leaving) {
       if (wasOpen && phoneTab === tab) return;
-      // Tapping Library inside a section returns to the section list; the section keeps its place underneath.
-      if (tab === "library" && phoneRoot !== null && !phoneHome) { backRoutes = []; forwardRoutes = []; phoneHome = true; return; }
       // Tapping the active tab scrolls it to the top; already at the top, it returns to the tab's first page.
       if (phoneTab === tab && scrollPhoneTabToTop()) return;
       if (!backRoutes.length && (tab === "search" || phoneRoot === phoneSection)) return;
@@ -10812,8 +10854,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       backRoutes = []; forwardRoutes = [];
     }
-    if (tab === "library") { await openSection(phoneSection, false); phoneHome = true; }
-    else if (view !== tab) await navigate(tab, false);
+    if (view !== tab) await navigate(tab, false);
     // A tab's first page has nothing behind it: back never leaves for another tab.
     if (!restoringRoute) { backRoutes = []; forwardRoutes = []; }
   }

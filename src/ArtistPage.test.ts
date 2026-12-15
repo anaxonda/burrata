@@ -655,6 +655,22 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).toContain("Alpha Album");
   });
 
+  it("moves generic Bandcamp track provenance into the artist actions menu", async () => {
+    const ref = artist("pisko", "Pisko");
+    const sourceUrl = "https://nyegenyegetapes.bandcamp.com";
+    const target = render({
+      initialArtistRef: ref.artist,
+      bandcampTrackOrigin: { trackId: "track-1", name: "Nyege Nyege Tapes", url: sourceUrl, label: false },
+    });
+    await settle();
+    expect(target.textContent).not.toContain("From Nyege Nyege Tapes on Bandcamp");
+    const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
+    menu.open = true;
+    await settle();
+    expect(menu.textContent).toContain("Track source");
+    expect(menu.querySelector<HTMLAnchorElement>(`a[href="${sourceUrl}"]`)?.textContent).toContain("Bandcamp · Nyege Nyege Tapes");
+  });
+
   it("opens a Bandcamp label directly without exposing artist actions", async () => {
     const label = { artist: storefront, name: "Fixture label", artistType: "Label", sourceUrl: storefront.id };
     const items = [labelRelease("1", "One release", "First Artist"), labelRelease("2", "Two releases", "Second Artist")];
