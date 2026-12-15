@@ -1223,11 +1223,27 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
   });
 
 describe("phone touch gestures", () => {
-  it("shows playback feedback over artwork while a phone playlist row buffers", () => {
+  it("keeps one artwork box across idle, buffering and playing on a phone playlist", async () => {
     vi.spyOn(phone, "isPhone").mockReturnValue(true);
-    const target = render({ presentation: "playlist", bufferingTrackId: "track-1", onPlay: vi.fn() });
-    const badge = target.querySelector('[role="status"][aria-label="Buffering Song Title"]');
-    expect(badge?.querySelector(".buffering-spinner")).not.toBeNull();
+    const props = proxy({ tracks, presentation: "playlist", bufferingTrackId: "", playingTrackId: "", onPlay: vi.fn() });
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(TrackList, { target, props: props as never }); cleanup = () => unmount(instance);
+    const artwork = target.querySelector(".phone-track-artwork");
+    expect(artwork).not.toBeNull();
+    expect(artwork?.querySelector('[role="status"]')).toBeNull();
+    props.bufferingTrackId = "track-1";
+    await tick();
+    const badge = target.querySelector('.phone-track-artwork > [role="status"][aria-label="Buffering Song Title"]');
+    expect(badge).not.toBeNull();
+    expect(badge!.closest('[aria-hidden="true"]')).toBeNull();
+    expect(badge!.previousElementSibling?.getAttribute("aria-hidden")).toBe("true");
+    expect(badge!.querySelector(".buffering-spinner")).not.toBeNull();
+    expect(target.querySelector(".position-play")).toBeNull();
+    props.bufferingTrackId = "";
+    props.playingTrackId = "track-1";
+    await tick();
+    expect(target.querySelector(".phone-track-artwork")).toBe(artwork);
+    expect(artwork?.querySelector('[role="status"][aria-label="Playing Song Title"] .playback-playing-icon')).not.toBeNull();
   });
 
   const touch = (type: string, target: Element, x: number) => {

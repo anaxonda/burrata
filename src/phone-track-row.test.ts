@@ -18,8 +18,13 @@ describe("phone track rows", () => {
   });
   it("keeps buffering and playing markers out of row layout over the artwork", () => {
     expect(rule(".track-list-viewport li .position-slot")).toContain("display: contents");
-    const marker = rule(".track-list-viewport li[data-track-index] .playback-state");
+    const artwork = rule("li .phone-track-artwork");
+    const marker = rule(".phone-track-artwork > .playback-state");
+    expect(artwork).toContain("position: relative");
+    expect(artwork).toContain("width: 44px; height: 44px");
     expect(marker).toContain("position: absolute");
+    expect(marker).toContain("inset: auto 2px 2px auto");
+    expect(marker).toContain("width: 20px; height: 20px");
     expect(marker).toContain("clip: auto");
     expect(marker).toContain("pointer-events: none");
     expect(css).not.toContain(".playback-state:not(.status-buffering)");

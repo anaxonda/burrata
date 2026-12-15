@@ -169,14 +169,15 @@
 .app-shell.phone .track-list-viewport li[data-swipe="right"] { box-shadow: inset 6px 0 0 var(--accent); }
 .app-shell.phone .track-list-viewport li[data-swipe="left"] { box-shadow: inset -6px 0 0 var(--accent); }
 .app-shell.phone .track-list-viewport li .artwork { display: grid; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 6px; }
+.app-shell.phone .track-list-viewport li .phone-track-artwork { position: relative; flex: 0 0 44px; width: 44px; height: 44px; }
 /* No empty gutter: the artwork starts at the row's left padding, in line with the header content. */
 .app-shell.phone .track-list-viewport li .position-slot { display: contents; }
 .app-shell.phone .track-list-viewport li.current { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border-bottom-color: transparent; border-radius: 10px; }
 .app-shell.phone .track-list-viewport li .position-slot .track-position,
 .app-shell.phone .track-list-viewport li .position-slot .row-play { display: none; }
 /* Keep loading and playing badges on the artwork so changing state cannot move the row contents. */
-.app-shell.phone .track-list-viewport li[data-track-index] .playback-state {
-  position: absolute; left: 40px; bottom: 6px; top: auto; z-index: 1; width: 20px; height: 20px; padding: 0; margin: 0;
+.app-shell.phone .track-list-viewport li[data-track-index] .phone-track-artwork > .playback-state {
+  position: absolute; inset: auto 2px 2px auto; z-index: 1; opacity: 1; width: 20px; height: 20px; padding: 0; margin: 0;
   display: grid; place-items: center; overflow: visible; clip: auto; border-radius: 6px; pointer-events: none;
   background: var(--surface); color: var(--accent);
 }
