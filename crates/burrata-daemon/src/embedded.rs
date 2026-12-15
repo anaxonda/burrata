@@ -9,6 +9,7 @@
 //! the LAN or tailnet (private, link-local, unique-local, Tailscale CGNAT),
 //! and the daemon data-dir lock is held while sharing, so a `burrata-daemon`
 //! can never serve the same directory at the same time.
+use crate::guest_access::GuestPermissions;
 use crate::visibility::{self, VisibleOn};
 use crate::{
     chain, dns, plain_http, remote,
@@ -163,6 +164,50 @@ pub trait ShareControl: Send + Sync {
     fn paired_devices(&self) -> Result<Value, String>;
 }
 
+fn parse_guest_permissions(arguments: &Value) -> Result<Option<GuestPermissions>, String> {
+    match arguments.get("permissions") {
+        Some(Value::Null) => Ok(None),
+        Some(value) => serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|error| format!("invalid permissions: {error}")),
+        None => Err("permissions is required (null clears the policy)".into()),
+    }
+}
+
+/// Read or edit future guest defaults for the local owner while sharing is off.
+/// Use the same exclusive data-directory lock as the listener before opening
+/// its token store, whose writes atomically replace the persisted snapshot.
+pub fn offline_guest_defaults(
+    data_dir: &std::path::Path,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    if !matches!(tool, "get_guest_access" | "set_guest_access")
+        || ["guestId", "admission"]
+            .iter()
+            .any(|key| arguments.get(*key).is_some_and(|value| !value.is_null()))
+    {
+        return Err("Share on network must be on to manage guest sessions or admission".into());
+    }
+    let _lock = crate::lock_data_dir(data_dir)?;
+    let devices = tokens::TokenStore::open(data_dir)?;
+    if tool == "get_guest_access" {
+        return Ok(json!({
+            "policy": devices.guest_policy(), "guests": [],
+            "link": null, "qrSvg": null, "admission": null,
+        }));
+    }
+    let permissions = parse_guest_permissions(arguments)?;
+    if arguments.get("dryRun").and_then(Value::as_bool) == Some(true) {
+        return Ok(json!({
+            "dryRun": true,
+            "wouldSet": {"guestId": null, "permissions": permissions, "admission": null},
+        }));
+    }
+    devices.set_guest_policy(permissions.clone())?;
+    Ok(json!({"policy": permissions}))
+}
+
 /// The guest-listening tools: the policy new guests start with, one guest's switches, and
 /// promoting a guest to a lasting device. Guests never carry delete, settings, sign-ins,
 /// history or other guests (see `guest_access`).
@@ -172,7 +217,6 @@ fn guest_access_tool(
     tool: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
-    use crate::guest_access::GuestPermissions;
     let own = |id: &str| {
         crate::party::CALLER
             .try_with(|device| device.id == id)
@@ -233,14 +277,7 @@ fn guest_access_tool(
                 .get("dryRun")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let permissions = match arguments.get("permissions") {
-                Some(Value::Null) => None,
-                Some(value) => Some(
-                    serde_json::from_value::<GuestPermissions>(value.clone())
-                        .map_err(|error| format!("invalid permissions: {error}"))?,
-                ),
-                None => return Err("permissions is required (null clears the policy)".into()),
-            };
+            let permissions = parse_guest_permissions(arguments)?;
             let admission = arguments.get("admission").and_then(Value::as_str);
             if admission.is_some() && guest_id.is_some() {
                 return Err("Guest admission applies to the host".into());
@@ -2127,6 +2164,60 @@ mod listening_tests {
         tailscale: true,
         local_network: true,
     };
+
+    #[test]
+    fn offline_guest_defaults_reuse_the_policy_store_without_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let devices = tokens::TokenStore::open(data).unwrap();
+        let (_, token) = devices
+            .create("Fixture device", tokens::Tier::Manage)
+            .unwrap();
+        drop(devices);
+
+        let get = || offline_guest_defaults(data, "get_guest_access", &json!({})).unwrap();
+        let set = |args| offline_guest_defaults(data, "set_guest_access", &args);
+        let policy = json!({"requireCode": true, "searchOnline": true});
+        let initial = get();
+        assert_eq!(
+            initial,
+            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null})
+        );
+
+        let token_file = data.join(tokens::TOKENS_FILE);
+        let original = std::fs::read(&token_file).unwrap();
+        let dry_run = set(json!({"permissions": policy, "dryRun": true})).unwrap();
+        assert_eq!(dry_run["wouldSet"]["permissions"]["requireCode"], true);
+        assert!(set(json!({"permissions": policy, "admission": "start"})).is_err());
+        assert!(set(json!({"permissions": policy, "admission": "stop"})).is_err());
+        assert!(set(json!({"permissions": policy, "guestId": "fixture"})).is_err());
+        assert_eq!(std::fs::read(&token_file).unwrap(), original);
+
+        let running_lease = crate::lock_data_dir(data).unwrap();
+        assert!(set(json!({"permissions": policy})).is_err());
+        drop(running_lease);
+
+        let saved = set(json!({"permissions": policy})).unwrap();
+        assert_eq!(saved["policy"]["requireCode"], true);
+        assert_eq!(get()["policy"], saved["policy"]);
+        let devices = tokens::TokenStore::open(data).unwrap();
+        assert!(devices.authenticate(&token).is_some());
+        assert_eq!(
+            devices.guest_policy(),
+            Some(GuestPermissions {
+                require_code: true,
+                search_online: true,
+                ..GuestPermissions::default()
+            })
+        );
+        drop(devices);
+
+        assert_eq!(
+            set(json!({"permissions": null})).unwrap()["policy"],
+            Value::Null
+        );
+        assert_eq!(get(), initial);
+    }
 
     #[test]
     fn an_embedded_server_listens_on_each_chosen_address_and_nowhere_else() {

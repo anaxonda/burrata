@@ -71,13 +71,18 @@ addresses): one HTTPS listener per chosen address (the Tailscale address when pr
 guest page on the local network address only, and a certificate that names each chosen address. A change applies at
 once by restarting the app's own listeners (a headless server restarts under its service manager). Turning anything
 on the first time needs the one-time confirmation (`acknowledged: true`, the same as `set_network_share`); the page
-asks and retries. `set_network_share` stays as the on/off, port and plain-HTTP tool. The Tailscale switch is disabled
+asks and retries. The **Guest QR & link** action shows the first-use explanation inline and confirms on that tap.
+`set_network_share` stays as the on/off, port and plain-HTTP tool. The Tailscale switch is disabled
 where the machine has no tailnet address.
 
 
 ## Guest entry and own-device defaults
 
-Open **Guest QR & link** from Devices and Sharing or the main navigation. **Guest permissions** sets the defaults
-for new guests. **Connected guests** lists current listening sessions and offers per-guest changes, removal and
+The playbar indicator opens Devices and Sharing. One tap on **Guest QR & link** starts sharing if needed and
+opens or reuses guest admission with the saved defaults. The sheet shows the QR and Copy link together.
+**Guest permissions** and **Party permissions** use separate folded groups with visible summaries. You can
+edit guest defaults while sharing is off. Saving defaults preserves current sessions and the active link’s
+deadline. Code changes apply immediately to new joins. Only **Stop guest access** ends guest admission.
+**Connected guests** lists current listening sessions and offers per-guest changes, removal and
 lasting paired access. **Start a party** opens the separate party experience. The Add a device review starts with
 sync and playback control selected for eligible devices. Owners can change either choice before applying it.

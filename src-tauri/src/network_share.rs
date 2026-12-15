@@ -382,11 +382,23 @@ impl NetworkShare {
     /// `set_device_sync_access` / `request_device_sync_access` through the
     /// embedded server's shared tool path.
     pub async fn device_sync_tool(&self, name: &str, arguments: &Value) -> Result<Value, String> {
+        let guest_defaults = matches!(name, "get_guest_access" | "set_guest_access");
+        // The host slot is cleared before listener teardown finishes. Wait for
+        // that transition before opening the token store for offline defaults.
+        let _transition = if guest_defaults {
+            Some(self.transition.lock().await)
+        } else {
+            None
+        };
         let slot = self.host.lock().await;
-        let host = slot
-            .as_ref()
-            .ok_or("Share on network is off. Turn it on first")?;
-        embedded::share_tool(Some(&host.control()), name, arguments).map_err(|error| error.message)
+        if let Some(host) = slot.as_ref() {
+            return embedded::share_tool(Some(&host.control()), name, arguments)
+                .map_err(|error| error.message);
+        }
+        if guest_defaults {
+            return embedded::offline_guest_defaults(&self.dir, name, arguments);
+        }
+        Err("Share on network is off. Turn it on first".into())
     }
 
     pub async fn invite(

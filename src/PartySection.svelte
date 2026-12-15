@@ -40,13 +40,6 @@
     catch (failure) { error = errorText(failure, "Could not start the party."); }
     finally { starting = false; }
   }
-  let nameDraft = $state<string | null>(null);
-  async function saveName(): Promise<void> {
-    if (nameDraft === null) return;
-    error = "";
-    try { await partyTool("set_party_settings", { hostName: nameDraft }); nameDraft = null; await refresh(); }
-    catch (failure) { error = errorText(failure, "Could not save the party name."); }
-  }
   async function end(): Promise<void> {
     error = "";
     try { await partyTool("party_end"); party = null; await refresh(); }
@@ -66,9 +59,9 @@
       <small>Off</small>
     {/if}
   </div>
-  <p class="settings-group-hint">Guests add songs. One queue plays on this device.</p>
+  <p class="settings-group-hint">One queue plays on this device.</p>
   {#if party?.settings}
-    <small class="party-summary">{party.settings.shareLibrary ? "Online search and your library" : "Online search only"} · Play next {party.settings.allowPlayNext ? "on" : "off"} · {party.settings.skipMode === "vote" ? "Vote to skip" : party.settings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</small>
+    <small class="party-summary">See what’s playing · Add to queue<br />{party.settings.shareLibrary ? "Online search and your library" : "Online search only"} · Play next {party.settings.allowPlayNext ? "on" : "off"} · {party.settings.skipMode === "vote" ? "Vote to skip" : party.settings.skipMode === "direct" ? "Skip without voting" : "Skipping off"}</small>
   {/if}
   <div class="sharing-actions">
     {#if party?.active}
@@ -82,20 +75,9 @@
   </div>
   {#if error && !permissions}<p class="settings-error" role="alert">{error}</p>{/if}
   {#if permissions}
-    <SharingSheet title="Party permissions" onclose={() => { permissions = false; nameDraft = null; }}>
+    <SharingSheet title="Party permissions" onclose={() => (permissions = false)}>
       {#if party?.settings}
-        <PartyPanel {party} onchange={(next) => (party = next)} />
-        <div class="setting-row">
-          <label for="party-host-name">Party name</label>
-          <input id="party-host-name" type="text" maxlength="40" data-testid="party-host-name" placeholder={party.partyName ?? "Your device's name"} value={nameDraft ?? party.settings.hostName ?? ""} oninput={(event) => (nameDraft = event.currentTarget.value)} onchange={() => void saveName()} />
-        </div>
-        <p class="settings-group-hint">Shown on the party screen and guest page. Leave blank to use this device’s name.</p>
-      {:else if !running && ensureSharing}
-        <p class="settings-group-hint">Turn on network visibility to load Party permissions. This won’t start a party.</p>
-        <button type="button" class="primary" disabled={busy} onclick={async () => {
-          permissions = false;
-          if (await ensureSharing?.()) permissions = true;
-        }}>Turn on network visibility</button>
+        <PartyPanel {party} onchange={(next) => (party = next)} onclose={() => (permissions = false)} />
       {:else}
         <p class="settings-group-hint">Party permissions are unavailable.</p>
       {/if}

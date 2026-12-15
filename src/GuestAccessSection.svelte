@@ -1,11 +1,11 @@
 <script lang="ts">
   import SharingSheet from "./SharingSheet.svelte";
   import { call } from "./lib/api";
-  import { dismissWhile } from "./lib/dismiss";
+  import { tick } from "svelte";
 
   /** Settings → Devices and Sharing → Guests: what a guest who opens your link may do. One row per permission. */
-  let { running = false, busy = false, showLink = $bindable(false), ensureSharing }: {
-    running?: boolean; busy?: boolean; showLink?: boolean; ensureSharing?: () => Promise<boolean>;
+  let { running = false, active = true, addressPending = false, firstUse = false, busy = false, showLink = $bindable(false), ensureSharing }: {
+    running?: boolean; active?: boolean; addressPending?: boolean; firstUse?: boolean; busy?: boolean; showLink?: boolean; ensureSharing?: (guestInvite?: boolean) => Promise<boolean>;
   } = $props();
 
   type Reach = { mode: "none" | "selected" | "all"; playlists: string[] };
@@ -38,6 +38,7 @@
   let copied = $state(false);
   let permissionsOpen = $state(false);
   const saved = $derived(policy ?? minimal());
+  const selectedScope = $derived(saved.library.mode === "selected");
   const libraryLabel = $derived(saved.library.mode === "all" ? "All music" : saved.library.mode === "selected"
     ? saved.library.playlists.length === 1
       ? playlists.find((list) => list.id === saved.library.playlists[0])?.name ?? "Selected playlist"
@@ -51,47 +52,87 @@
     defaultsDraft = { ...saved };
   }
 
-  async function enablePermissions() {
-    closePermissions();
-    if (await ensureSharing?.()) permissionsOpen = true;
-  }
-
-  async function refresh(): Promise<void> {
+  let revision = 0;
+  let opening = $state(false);
+  async function refresh(): Promise<boolean> {
+    const request = ++revision;
     try {
       const reply = await call<{
         policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
         admission: { expiresAt: number | null; code: string | null } | null;
       }>("get_guest_access", {});
+      if (request !== revision) return false;
+      if (!reply || !("policy" in reply)) { loaded = false; return false; }
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
       if (!defaultsChanged) defaultsDraft = policy ? { ...minimal(), ...policy } : minimal();
       guests = reply.guests ?? [];
       link = reply.link ?? null;
       qrSvg = reply.qrSvg ?? null;
       admission = reply.admission ?? null;
-      const all = await call<{ id: string; name: string; kind?: string }[]>("list_collections", {}).catch(() => []);
-      playlists = (Array.isArray(all) ? all : []).filter((c) => !c.kind || c.kind === "playlist");
       loaded = true;
-    } catch { loaded = false; }
+      return true;
+    } catch {
+      if (request === revision) loaded = false;
+      return false;
+    }
   }
   $effect(() => {
-    if (!running) { loaded = false; admission = null; return; }
+    if (!active) return;
     void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
+    if (!running) { admission = null; return; }
+    const timer = setInterval(() => { if (!opening && !saving) void refresh(); }, 5000);
     return () => clearInterval(timer);
   });
-
-  // Follow the saved policy until the owner edits this invitation. An ordinary
-  // listening invitation must never inherit legacy control of host playback.
-  let invitationOverride = $state<Perms | null>(null);
-  const draft = $derived<Perms>(invitationOverride ?? { ...saved, playback: "none" });
+  $effect(() => {
+    if (!active || !loaded || (!permissionsOpen && !selectedScope)) return;
+    let cancelled = false;
+    void call<{ id: string; name: string; kind?: string }[]>("list_collections", {}).then((all) => {
+      if (!cancelled && Array.isArray(all)) playlists = all.filter((c) => !c.kind || c.kind === "playlist");
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  });
   let defaultsDraft = $state(minimal());
   let defaultsChanged = $state(false);
+  const duration = (p: Perms) => p.duration === "oneHour" ? "1 hour" : p.duration === "untilStopped" ? "Until stopped" : "Today";
+  const reachLabel = (r: Reach) => r.mode === "selected" ? r.playlists.length + " selected" : r.mode === "all" ? "All" : "Off";
+  const enabled = (labels: (string | false)[]) => labels.filter(Boolean).join(" · ") || "Off";
+
+  // The visibility request can finish before TLS. Reuse the parent’s existing
+  // readiness updates and cancel the queued invitation when the sheet closes.
+  let waitingForAddress = $state(false);
   $effect(() => {
-    if (!showLink || admission) invitationOverride = null;
-    if (!showLink) {
-      copied = false;
-    }
+    if (!waitingForAddress) return;
+    if (!showLink || !active || !running) { waitingForAddress = false; return; }
+    if (addressPending || opening || busy || saving) return;
+    waitingForAddress = false;
+    void invite();
   });
+
+  // Only the explicit invitation action may admit guests. Opening Settings,
+  // re-reading the link or resuming the app must never restart admission.
+  async function invite() {
+    if (opening || busy || saving) return;
+    opening = true;
+    copied = false;
+    error = "";
+    try {
+      if (!running && !(await ensureSharing?.(true))) return;
+      await tick();
+      if (!active) return;
+      showLink = true;
+      if (addressPending) { waitingForAddress = true; return; }
+      if (!(await refresh()) || !active || !running || !showLink) {
+        error = "Could not load guest permissions.";
+        return;
+      }
+      if (admission) return;
+      if (!link) {
+        error = "No guest address is available. Check the network in This device → Manage.";
+        return;
+      }
+      await save(null, { ...saved, playback: "none" }, "start");
+    } finally { opening = false; }
+  }
 
   async function copyLink(): Promise<void> {
     if (!link) return;
@@ -126,10 +167,9 @@
   {@const put = (patch: Partial<Perms>) => {
     if (guestId) void save(guestId, change(p, patch));
     else if (onChange) onChange(change(p, patch));
-    else invitationOverride = change(draft, patch);
   }}
   {#snippet reach(label: string, key: "library" | "editPlaylists", options: string)}
-    <label class="setting-row"><span>{label}</span>
+    <label><span>{label}</span>
       <select value={p[key].mode} onchange={(e) => put({ [key]: { mode: e.currentTarget.value, playlists: p[key].playlists } } as Partial<Perms>)}>
         <option value="none">None</option><option value="selected">{options}</option><option value="all">All</option>
       </select></label>
@@ -140,98 +180,105 @@
     {/if}
   {/snippet}
   {#snippet flag(label: string, key: keyof Perms)}
-    <label class="setting-row"><span>{label}</span>
+    <label><span>{label}</span>
       <input type="checkbox" checked={Boolean(p[key])} onchange={(e) => put({ [key]: e.currentTarget.checked } as Partial<Perms>)} /></label>
   {/snippet}
   <fieldset disabled={saving || busy}>
-  <h4>Library</h4>
-  {@render reach("Your library", "library", "Selected playlists")}
-  {@render flag("Search online", "searchOnline")}
-  {#if guestId && p.playback !== "none"}
-    <h4>Playback</h4>
-    <button type="button" class="danger" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
-  {/if}
-  <h4>Party</h4>
-  {@render flag("Allow guests to start a party", "canStartParty")}
-  <p class="settings-group-hint">A guest can start a party using your saved Party permissions. Party guests can search your library if you enabled library access for the party.</p>
-  <details><summary>Playlists, downloads and sign-ins</summary>
-  <h4>Playlists</h4>
-  {@render flag("Own playlists in their browser", "browserPlaylists")}
-  {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
-  {@render flag("Export playlists", "exportPlaylists")}
-  {@render reach("Edit your playlists", "editPlaylists", "Selected playlists")}
-  <h4>Downloads</h4>
-  {@render flag("Save songs to their device", "saveToDevice")}
-  {@render flag("Download on your server", "downloadOnServer")}
-  <h4>Your sign-ins</h4>
-  {#if p.spotify !== "off" || p.youtube !== "off"}
-    <p>Guests can use what you allow. They never receive your credentials.</p>
-  {/if}
-  <label class="setting-row"><span>Your Spotify account</span>
-    <select value={p.spotify} onchange={(e) => put({ spotify: e.currentTarget.value as Perms["spotify"] })}>
-      <option value="off">Off</option><option value="matching">Use for matching and details</option>
-      <option value="search">Also Spotify search</option><option value="playlists">Also my Spotify playlists</option>
-    </select></label>
-  <label class="setting-row"><span>Your YouTube account</span>
-    <select value={p.youtube} onchange={(e) => put({ youtube: e.currentTarget.value as Perms["youtube"] })}>
-      <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
-    </select></label>
-  </details>
+    <details class="permission-group">
+      <summary><span>Library and search<small>{reachLabel(p.library)} · Online search {p.searchOnline ? "on" : "off"}</small></span></summary>
+      {@render reach("Your library", "library", "Selected playlists")}
+      {@render flag("Search online", "searchOnline")}
+    </details>
+      {#if guestId && p.playback !== "none"}
+        <h4>Playback</h4>
+        <button type="button" class="danger" onclick={() => put({ playback: "none" })}>Remove host playback access</button>
+      {/if}
+    <details class="permission-group">
+      <summary><span>Party<small>{p.canStartParty ? "Can start a Party" : "Can’t start a Party"}</small></span></summary>
+      {@render flag("Can start a Party", "canStartParty")}
+        <p class="settings-group-hint">Uses your saved Party permissions, including Party library access. Only you can change them.</p>
+    </details>
+    <details class="permission-group">
+      <summary><span>Playlists<small>{enabled([p.browserPlaylists && "Browser", p.savePlaylistsOnServer && "Save on server", p.exportPlaylists && "Export", p.editPlaylists.mode !== "none" && "Edit · " + reachLabel(p.editPlaylists)])}</small></span></summary>
+      {@render flag("Own playlists in their browser", "browserPlaylists")}
+      {@render flag("Save their playlists on your server", "savePlaylistsOnServer")}
+      {@render flag("Export playlists", "exportPlaylists")}
+      {@render reach("Edit your playlists", "editPlaylists", "Selected playlists")}
+    </details>
+    <details class="permission-group">
+      <summary><span>Downloads<small>{enabled([p.saveToDevice && "Their device", p.downloadOnServer && "Your server"])}</small></span></summary>
+      {@render flag("Save songs to their device", "saveToDevice")}
+      {@render flag("Download on your server", "downloadOnServer")}
+    </details>
+    <details class="permission-group">
+      <summary><span>Your sign-ins<small>Spotify · {({ off: "Off", matching: "Matching", search: "Search", playlists: "Playlists" })[p.spotify]} / YouTube · {p.youtube === "off" ? "Off" : "Playlists"}</small></span></summary>
+      {#if p.spotify !== "off" || p.youtube !== "off"}
+        <p>Guests can use what you allow. They never receive your credentials.</p>
+      {/if}
+      <label><span>Your Spotify account</span>
+        <select value={p.spotify} onchange={(e) => put({ spotify: e.currentTarget.value as Perms["spotify"] })}>
+          <option value="off">Off</option><option value="matching">Use for matching and details</option>
+          <option value="search">Also Spotify search</option><option value="playlists">Also my Spotify playlists</option>
+        </select></label>
+      <label><span>Your YouTube account</span>
+        <select value={p.youtube} onchange={(e) => put({ youtube: e.currentTarget.value as Perms["youtube"] })}>
+          <option value="off">Off</option><option value="playlists">Also my YouTube playlists</option>
+        </select></label>
+    </details>
   </fieldset>
 {/snippet}
-{#if running && loaded}
-  <small class="guest-summary">
-    {admission ? "Access on" : "Saved permissions"} · Library {libraryLabel} · Search {saved.searchOnline ? "on" : "off"}<br />
-    {saved.duration === "oneHour" ? "1 hour" : saved.duration === "untilStopped" ? "Until stopped" : "Today"} · {saved.requireCode ? "Code required" : "No code"}{saved.canStartParty ? " · Can start a party" : ""}
-  </small>
-{:else if !running}
-  <small class="guest-summary">Guest access off</small>
-{:else}
-  <small class="guest-summary">Guest permissions unavailable</small>
-{/if}
+<div class="sharing-title">
+  <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"><path d="M3 16v-4a9 9 0 0 1 18 0v4M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg>
+  <h3 id="devices-guests-title">Guests</h3>
+  <small class:online={running && !!admission}>{running && admission ? "On" : "Off"}</small>
+</div>
+<p class="settings-group-hint" id="guest-invite-hint">
+  {#if firstUse}
+    Guest QR &amp; link starts sharing on your network. Only paired devices or invited guests can connect.
+  {:else}
+    Guests listen on their own devices.
+  {/if}
+</p>
+<small class="guest-summary">
+  {#if loaded}
+    Library · {libraryLabel}<br />
+    Playback here · Off / Search · {saved.searchOnline ? "On" : "Off"}<br />
+    {admission ? (admission.expiresAt ? "Until " + new Date(admission.expiresAt * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "Until stopped") : duration(saved)} · {saved.requireCode ? "Code required" : "No code"}{saved.canStartParty ? " · Can start a Party" : ""}
+  {:else}
+    {running ? "Guest permissions unavailable" : "Guest access off"}
+  {/if}
+</small>
 <div class="sharing-actions">
-  <button type="button" class="primary" disabled={busy} onclick={async () => {
-    if (running || await ensureSharing?.()) showLink = true;
-  }}>{admission ? "Show invite" : "Invite guests"}</button>
-  <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" onclick={() => (permissionsOpen = true)}>Permissions</button>
+  <button type="button" class="primary" data-testid="guest-start" aria-describedby="guest-invite-hint" disabled={busy || opening || saving} onclick={() => void invite()}>Guest QR &amp; link</button>
+  <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
 {#if permissionsOpen}
   <SharingSheet title="Guest permissions" onclose={closePermissions}>
-  {#if !running && ensureSharing}
-    <p class="settings-group-hint">Turn on network visibility to load guest permissions. Guests still need an invitation.</p>
-    <button type="button" class="primary" disabled={busy} onclick={() => void enablePermissions()}>Turn on network visibility</button>
-  {:else if running && loaded}
+  {#if loaded}
   <div class="guest-access" data-testid="guest-access">
-    <div class="setting-row">
-      <span>{admission ? "Guest access on" : "Guest access off"}</span>
-      {#if admission && !showLink}
-        <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
-      {/if}
-    </div>
-    <details open class="guest-defaults" data-testid="guest-defaults">
-      <summary>Guest permissions · {defaultsDraft.duration === "oneHour" ? "1 hour" : defaultsDraft.duration === "untilStopped" ? "Until stopped" : "Today"} · {defaultsDraft.requireCode ? "Code required" : "No code"}{defaultsDraft.canStartParty ? " · Can start a party" : ""}</summary>
-      <p class="settings-group-hint">{admission ? "Stop guest sharing to change defaults." : "Applies to new guests."}</p>
-      <fieldset disabled={saving || busy || Boolean(admission)}>
-        <label class="setting-row"><span>Link duration</span>
-          <select value={defaultsDraft.duration} onchange={(e) => {
-            defaultsDraft = change(defaultsDraft, { duration: e.currentTarget.value as Perms["duration"] });
+    <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
+    <div data-testid="guest-defaults">
+      <fieldset disabled={saving || busy}>
+        <details class="permission-group">
+          <summary><span>Guest link<small>{duration(defaultsDraft)} · {defaultsDraft.requireCode ? "Code required" : "No code"}</small></span></summary>
+          <label><span>Link duration</span>
+            <select value={defaultsDraft.duration} onchange={(e) => {
+              defaultsDraft = change(defaultsDraft, { duration: e.currentTarget.value as Perms["duration"] });
+              defaultsChanged = true;
+            }}>
+              <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
+            </select>
+          </label>
+          <label><span>Require a code</span><input type="checkbox" checked={defaultsDraft.requireCode} onchange={(e) => {
+            defaultsDraft = change(defaultsDraft, { requireCode: e.currentTarget.checked });
             defaultsChanged = true;
-          }}>
-            <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
-          </select>
-        </label>
-        <label class="setting-row"><span>Require a code</span><input type="checkbox" checked={defaultsDraft.requireCode} onchange={(e) => {
-          defaultsDraft = change(defaultsDraft, { requireCode: e.currentTarget.checked });
-          defaultsChanged = true;
-        }} /></label>
-        {@render editor(defaultsDraft, null, (next) => { defaultsDraft = next; defaultsChanged = true; })}
+          }} /></label>
+        </details>
       </fieldset>
-      <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || Boolean(admission) || !defaultsChanged} onclick={async () => {
-        if (await save(null, defaultsDraft)) defaultsChanged = false;
-      }}>Save permissions</button>
-    </details>
+      {@render editor(defaultsDraft, null, (next) => { defaultsDraft = next; defaultsChanged = true; })}
+    </div>
     {#if guests.length}
-      <h4>Connected guests</h4>
+      <details class="permission-group"><summary><span>Connected guests<small>{guests.length} · Changes apply immediately</small></span></summary>
       <ul class="guest-list" data-testid="guest-list">
         {#each guests as guest (guest.id)}
           <li>
@@ -250,68 +297,72 @@
             {#if open === guest.id}{@render editor({ ...minimal(), ...guest.permissions }, guest.id)}{/if}
           </li>
         {/each}
-      </ul>
+      </ul></details>
     {/if}
     {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
   </div>
   {:else}
     <p class="settings-group-hint">Guest permissions are unavailable.</p>
+    <button type="button" class="secondary" onclick={() => void refresh()}>Try again</button>
   {/if}
+  {#snippet footer()}
+    {#if loaded}
+      {#if admission && defaultsChanged}
+        <small>Current guests keep their access. The link keeps its deadline.{defaultsDraft.requireCode !== saved.requireCode ? " The code setting changes immediately." : ""}</small>
+      {/if}
+      <button type="button" class="secondary" onclick={closePermissions}>Cancel</button>
+      <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || !defaultsChanged} onclick={async () => {
+        if (await save(null, { ...defaultsDraft, playback: "none" })) closePermissions();
+      }}>Save</button>
+    {/if}
+  {/snippet}
   </SharingSheet>
 {/if}
 {#if showLink}
-  <div class="guest-link" role="dialog" aria-modal="true" aria-labelledby="guest-link-title" use:dismissWhile={{ open: true, onDismiss: () => (showLink = false) }}>
-    <button class="guest-link-close icon-button" type="button" aria-label="Close" onclick={() => (showLink = false)}>✕</button>
-    <h2 id="guest-link-title">Guest QR &amp; link</h2>
-    {#if !running && ensureSharing}
-      <p>Turn on network visibility to share your guest link.</p>
-      <button type="button" class="primary" disabled={busy} onclick={() => {
-        showLink = false;
-        void ensureSharing().then((started) => { if (started) showLink = true; });
-      }}>Turn on network visibility</button>
-    {:else}
-    {#if admission}
-    {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
-    {#if link}
-      <a href={link} target="_blank" rel="noreferrer">{link}</a>
-      <button type="button" class="secondary" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
-    {:else}<p>Waiting for a browser address.</p>{/if}
-      <p>{admission.expiresAt ? `Guests can join until ${new Date(admission.expiresAt * 1000).toLocaleString()}.` : "Guests can join until you stop sharing."}</p>
-      {#if admission.code}<p>Guest code <strong>{admission.code}</strong></p>{/if}
-      <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, policy ?? minimal(), "stop")}>Stop guest sharing</button>
-    {:else}
-      <fieldset disabled={busy || saving}>
-        {#if invitationOverride}
-          <button type="button" class="secondary" onclick={() => (invitationOverride = null)}>Reset to defaults</button>
-        {:else if policy}
-          <p class="settings-group-hint">Using saved guest permissions.</p>
+  <SharingSheet title="Guest QR & link" titleId="guest-link-title" onclose={() => (showLink = false)}>
+    <div class="guest-link">
+      {#if opening || waitingForAddress}
+        <p role="status">Preparing guest link…</p>
+      {:else if loaded && running && link}
+        {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
+        <a href={link} target="_blank" rel="noreferrer">{link}</a>
+        <button type="button" class="primary" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
+        {#if admission}
+          {#if admission.code}<p>Guest code <strong>{admission.code}</strong></p>{/if}
+          <small>{admission.expiresAt ? `Guests can join until ${new Date(admission.expiresAt * 1000).toLocaleString()}.` : "Guests can join until you stop sharing."}</small>
+          <small>Library · {libraryLabel} / Search · {saved.searchOnline ? "On" : "Off"}{saved.canStartParty ? " · Can start a Party" : ""}</small>
+        {:else}
+          <p>Access is off. The same link works next time.</p>
         {/if}
-        <label class="setting-row"><span>Access</span>
-          <select value={draft.duration} onchange={(event) => (invitationOverride = change(draft, { duration: event.currentTarget.value as Perms["duration"] }))}>
-            <option value="oneHour">1 hour</option><option value="today">Today</option><option value="untilStopped">Until I stop it</option>
-          </select>
-        </label>
-        <label class="setting-row"><span>Require a code</span><input type="checkbox" checked={draft.requireCode} onchange={(event) => (invitationOverride = change(draft, { requireCode: event.currentTarget.checked }))} /></label>
-        <details><summary>Permissions{draft.canStartParty ? " · Can start a party" : ""}</summary>{@render editor(draft, null)}</details>
-      </fieldset>
-      <button type="button" class="primary" data-testid="guest-start" disabled={busy || saving || !loaded || !link} onclick={() => void save(null, draft, "start")}>Create link</button>
-    {/if}
-    {/if}
-    {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
-  </div>
+      {:else if !error}
+        <p>No guest address is available. Check the network in This device → Manage.</p>
+      {/if}
+      {#if error}<p class="settings-error" role="alert">{error}</p>{/if}
+    </div>
+    {#snippet footer()}
+      {#if !opening && !waitingForAddress && admission}
+        <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, saved, "stop")}>Stop guest access</button>
+      {:else if !opening && !waitingForAddress && running}
+        <button type="button" class="primary" disabled={busy || saving} onclick={() => void invite()}>{link ? "Allow guests" : "Try again"}</button>
+      {/if}
+      <button type="button" class="secondary" onclick={() => (showLink = false)}>Done</button>
+    {/snippet}
+  </SharingSheet>
 {/if}
 
 <style>
   fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-  .guest-link { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 0.6rem; padding: 3rem 1rem; overflow: auto; background: var(--bg, #111); color: var(--text, #eee); text-align: center; }
-  .guest-link-close { position: absolute; top: 1rem; right: 1rem; }
-  .guest-qr { width: min(60vmin, 400px); background: white; border-radius: 12px; overflow: hidden; }
+  .guest-link { display: flex; flex-direction: column; align-items: center; gap: 0.7rem; text-align: center; }
+  .guest-qr { width: min(56vmin, 300px); background: white; border-radius: 12px; overflow: hidden; }
   .guest-qr :global(svg) { width: 100%; height: auto; display: block; }
   .guest-link a { overflow-wrap: anywhere; }
 
+  .sharing-title small { margin-inline-start: auto; color: var(--muted); }
+  .sharing-title small.online { color: var(--accent); }
   .guest-summary { color: var(--muted); overflow-wrap: anywhere; }
   .guest-access { display: flex; flex-direction: column; gap: 0.4rem; }
   .guest-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
   .guest-actions { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; justify-content: flex-end; }
+  .guest-pick label { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
   .guest-pick { display: flex; flex-direction: column; gap: 0.2rem; padding-left: 1rem; }
 </style>

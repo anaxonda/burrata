@@ -549,10 +549,12 @@ describe("Share on network settings", () => {
 
   it("keeps device, guest and party actions outside the collapsed Advanced panel", async () => {
     const guestLink = "https://burrata.example/#guest";
+    let admitted = false;
     const partyLink = "https://burrata.example/#party=ABCDEFGH";
     handlers = {
       get_network_share: () => ({ ...ready, plainHttp: { enabled: false, reason: "no local network address was found" }, plainHttpEnabled: true }),
-      get_guest_access: () => ({ policy: null, guests: [], link: guestLink, qrSvg: "<svg></svg>", admission: null }),
+      get_guest_access: () => ({ policy: null, guests: [], link: guestLink, qrSvg: "<svg></svg>", admission: admitted ? { expiresAt: null, code: null } : null }),
+      set_guest_access: () => { admitted = true; return {}; },
       list_collections: () => [],
       get_party: () => ({
         active: true,
@@ -568,7 +570,7 @@ describe("Share on network settings", () => {
     const outside = (selector: string) => [...target.querySelectorAll<HTMLElement>(selector)]
       .filter((node) => !node.closest("details:not([open])"));
     expect(outside("button").map((b) => b.textContent?.trim())).toEqual(expect.arrayContaining([
-      "+ Add a device", "Invite guests", "Party QR & link", "End party",
+      "+ Add a device", "Guest QR & link", "Party QR & link", "End party",
     ]));
     expect(outside("dl, select, [data-testid=party-panel], [data-testid=plain-http-problem]")).toHaveLength(0);
     expect(target.querySelector("[data-testid=party-panel]")).toBeNull();
@@ -577,13 +579,13 @@ describe("Share on network settings", () => {
     for (const closed of visible.querySelectorAll("details:not([open])")) closed.remove();
     expect(visible.textContent).not.toMatch(/fingerprint|certificate|tailnet|HTTPS|port\b/i);
 
-    outside("button").find((button) => button.textContent?.trim() === "Invite guests")!.click();
+    outside("button").find((button) => button.textContent?.trim() === "Guest QR & link")!.click();
     await settle();
     const invite = target.querySelector('[aria-labelledby="guest-link-title"]')!;
-    expect(invite.querySelector("details")?.open).toBe(false);
-    expect(invite.querySelector("[data-testid=guest-start]")?.textContent).toBe("Create link");
-    expect(invite.querySelector("a")).toBeNull();
-    expect(calls.some(({ command }) => command === "set_guest_access")).toBe(false);
+    expect(invite.querySelector("details")).toBeNull();
+    expect(invite.querySelector("a")?.textContent).toBe(guestLink);
+    expect(invite.textContent).toContain("Copy link");
+    expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
     target.querySelector<HTMLButtonElement>('[aria-labelledby="guest-link-title"] [aria-label="Close"]')!.click();
     await settle();
     target.querySelector<HTMLButtonElement>("[data-testid=party-qr]")!.click();

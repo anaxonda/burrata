@@ -61,9 +61,10 @@ With "Ask guests for a code" on, a guest cannot join without typing or following
 
 ## Permanent guest entry
 
-The owner opens **Guest QR & link** from Devices and Sharing or the main navigation. The link ends in
-`/#guest` and points to the guest entry on this host. Opening the dialog does not turn on network visibility.
-Starting guest sharing opens admission with the saved defaults. The minimal defaults grant no capabilities,
+In Devices and Sharing, **Guest QR & link** starts sharing if necessary, opens guest admission with saved
+defaults, and shows the QR and Copy link together. Reopening an active invite keeps its code and deadline.
+The link ends in `/#guest` and points to the guest entry on this host. Opening **Guest permissions** alone
+leaves network visibility and admission unchanged. The minimal defaults grant no capabilities,
 close the window at local midnight, and leave the code optional. A code, when required, is shown to the owner
 separately from the QR. New sessions end by the admission deadline. Stopping admission revokes guest listening
 sessions and codes. The link stays the same while the host keeps the same browser address. Admission closes when

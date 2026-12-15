@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true, hostPlaybackEngine: h.hostPlaybackEngine }),
-  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party" }, link: null }; },
+  call: async (tool: string, args: unknown) => { h.calls.push([tool, args]); return { active: h.active, partyName: "Lena's party", settings: { hostName: "Lena's party", queueLimit: 3, skipMode: "vote" }, link: null }; },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 vi.mock("./ShareQrView.svelte", () => ({ default: () => {} }));
@@ -37,11 +37,16 @@ describe("PartySection party name", () => {
     await new Promise((r) => setTimeout(r, 0)); await tick();
     target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
     await tick();
+    expect(target.querySelectorAll("dialog details[open]")).toHaveLength(0);
+    expect(target.querySelectorAll("dialog summary small")).toHaveLength(6);
     const input = target.querySelector("[data-testid=party-host-name]") as HTMLInputElement;
     expect(input.value).toBe("Lena's party");
     input.value = "Friday night";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     input.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    expect(h.calls.some(([tool]) => tool === "set_party_settings")).toBe(false);
+    target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(h.calls).toContainEqual(["set_party_settings", { arguments: { hostName: "Friday night" } }]);
   });

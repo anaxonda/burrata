@@ -159,7 +159,7 @@ describe("Devices and Sharing", () => {
     expect(manage.open).toBe(false);
     expect(target.querySelector("#network-share-toggle")!.closest("details")).toBe(manage);
     expect(target.querySelectorAll(".sharing-card")).toHaveLength(2);
-    click(menuItem(target, "Invite guests"));
+    click(menuItem(target, "Guest QR & link"));
     await settle();
     expect(target.querySelector("#guest-link-title")).not.toBeNull();
     expect(target.querySelector('[aria-label="Invite a guest"]')).toBeNull();
@@ -167,7 +167,46 @@ describe("Devices and Sharing", () => {
     for (const gone of ["Share on network", "Sync with another device", "Connect to another Burrata", "Pair another device"]) expect(target.textContent).not.toContain(gone);
   });
 
-  it("Guest QR waits for admission and Party waits for an explicit start", async () => {
+  it("starts visibility from the explicit first-use guest action, without a second start button", async () => {
+    let running = false;
+    standard({
+      get_network_share: () => ({ running, acknowledged: false }),
+      set_network_share: () => { running = true; return base; },
+      get_guest_access: () => ({ policy: null, link: running ? "https://burrata.example/#guest" : null }),
+      set_guest_access: () => ({}),
+    });
+    const target = render();
+    await settle();
+    expect(text(target)).toContain("starts sharing on your network");
+    click(menuItem(target, "Guest QR & link"));
+    await settle();
+    expect(calls).toContainEqual({ command: "set_network_share", args: { enabled: true, acknowledged: true } });
+    expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(1);
+    expect(target.querySelector(".network-share-confirm")).toBeNull();
+  });
+
+  it("waits for the existing TLS readiness update and admits once without another tap", async () => {
+    vi.useFakeTimers();
+    let ready = false;
+    standard({
+      get_network_share: () => ({ ...base, tls: { state: ready ? "ready" : "pending" } }),
+      get_guest_access: () => ({ policy: null, link: ready ? "https://burrata.example/#guest" : null }),
+      set_guest_access: () => ({}),
+    });
+    try {
+      const target = render();
+      await vi.advanceTimersByTimeAsync(0);
+      click(menuItem(target, "Guest QR & link"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(text(target.querySelector("dialog"))).toContain("Preparing guest link");
+      expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(0);
+      ready = true;
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("Guest QR admits guests once and Party waits for an explicit start", async () => {
     let admission: { expiresAt: number | null; code: string | null } | null = null;
     let partyActive = false;
     const grantCommands = () => calls.filter(({ command }) => command === "set_guest_access" || command === "party_start" || command === "give_guest_lasting_access");
@@ -186,25 +225,20 @@ describe("Devices and Sharing", () => {
     await settle();
     expect(grantCommands()).toEqual([]);
 
-    click(menuItem(target, "Invite guests"));
+    click(menuItem(target, "Guest QR & link"));
     await settle();
-    const opened = target.querySelector('[role="dialog"]')!;
-    expect(opened.querySelector("a")).toBeNull();
-    expect(opened.querySelector("details")?.open).toBe(false);
-    expect(grantCommands()).toEqual([]);
-
-    const beforeAdmission = calls.length;
-    click(opened.querySelector("[data-testid=guest-start]"));
-    await settle();
-    expect(calls.slice(beforeAdmission).filter(({ command }) => command === "set_guest_access")).toEqual([
+    const opened = target.querySelector("dialog")!;
+    expect(opened.querySelector("a")?.textContent).toBe("https://burrata.example/#guest");
+    expect(opened.querySelector("details")).toBeNull();
+    expect(calls.filter(({ command }) => command === "set_guest_access")).toEqual([
       { command: "set_guest_access", args: { permissions: { ...savedPolicy, playback: "none", canStartParty: false }, admission: "start" } },
     ]);
     expect(calls.filter(({ command }) => command === "set_guest_access")).toHaveLength(1);
     expect(calls.findIndex(({ command }) => command === "set_guest_access")).toBeGreaterThan(calls.findIndex(({ command }) => command === "get_guest_access"));
     expect(calls.some(({ command }) => command === "party_start")).toBe(false);
-    click(target.querySelector('[role="dialog"] [aria-label="Close"]'));
+    click(target.querySelector('dialog [aria-label="Close"]'));
     await settle();
-    expect(target.querySelector('[role="dialog"]')).toBeNull();
+    expect(target.querySelector("dialog")).toBeNull();
 
     const start = target.querySelector("[data-testid=party-start]")!;
     expect(start.closest("[hidden]")).toBeNull();

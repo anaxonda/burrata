@@ -2,21 +2,34 @@
   import type { Snippet } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
 
-  let { title, onclose, children }: { title: string; onclose: () => void; children: Snippet } = $props();
+  let { title, titleId, onclose, children, footer }: { title: string; titleId?: string; footer?: Snippet; onclose: () => void; children: Snippet } = $props();
 </script>
 
-<dialog aria-label={title} use:modalDialog={{ onCancel: onclose, noAutofocus: true }}>
+<dialog aria-label={title} aria-labelledby={titleId} use:modalDialog={{ onCancel: onclose, noAutofocus: true }}>
   <header>
-    <h3>{title}</h3>
-    <button type="button" class="secondary" onclick={onclose}>Done</button>
+    <h3 id={titleId}>{title}</h3>
+    <button type="button" aria-label="Close" class="icon-button" onclick={onclose}>✕</button>
   </header>
   <div class="sheet-content">{@render children()}</div>
+  {#if footer}<footer>{@render footer()}</footer>{/if}
 </dialog>
 
 <style>
   dialog { width: min(30rem, 96vw); max-height: 90dvh; padding: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 14px; }
   dialog::backdrop { background: rgb(0 0 0 / 55%); }
   header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.8rem 1rem; background: var(--surface); border-bottom: 1px solid var(--line); }
+  footer { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; padding: 0.75rem 1rem; background: var(--surface); border-top: 1px solid var(--line); }
+  footer :global(small) { margin-right: auto; color: var(--muted); }
+  .sheet-content :global(.permission-group) { margin: 0; border: 0; border-top: 1px solid var(--line); padding: 0; min-width: 0; }
+  .sheet-content :global(.permission-group > summary) { cursor: pointer; display: flex; list-style: none; align-items: center; gap: 0.6rem; padding: 0.75rem 0; font-weight: 600; font-size: 0.9rem; }
+  .sheet-content :global(.permission-group > summary::-webkit-details-marker) { display: none; }
+  .sheet-content :global(.permission-group > summary::after) { content: "›"; margin-left: auto; font-size: 1.2rem; color: var(--muted); }
+  .sheet-content :global(.permission-group[open] > summary::after) { transform: rotate(90deg); }
+  .sheet-content :global(.permission-group[open] > summary) { color: var(--accent); }
+  .sheet-content :global(.permission-group > summary small) { display: block; font-size: 0.8rem; margin-top: 0.2rem; font-weight: 400; color: var(--muted); }
+  .sheet-content :global(.permission-group > label) { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.7rem; min-height: 44px; margin: 0; font-size: 0.85rem; background: var(--raised); border-radius: 8px; margin-bottom: 0.35rem; }
+  .sheet-content :global(.permission-group > label select), .sheet-content :global(.permission-group > label input[type="text"]) { min-width: 0; max-width: 58%; }
+  .sheet-content :global(.permission-group input[type="checkbox"]) { flex: none; accent-color: var(--accent); }
   h3 { margin: 0; }
   .sheet-content { padding: 1rem; display: grid; gap: 0.8rem; overflow-wrap: anywhere; }
   @media (max-width: 600px) {

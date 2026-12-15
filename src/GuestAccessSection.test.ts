@@ -8,11 +8,18 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 const calls: { command: string; args?: Record<string, unknown> }[] = [];
 let policy: unknown = null;
 let guestPermissions: unknown = null;
+let available = true;
+let admission: { expiresAt: number | null; code: string | null } | null = null;
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
-    if (command === "get_guest_access") return { policy, link: "https://burrata.example/#guest", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions ?? policy }] };
+    if (command === "get_guest_access") return { policy, admission, link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
+    if (command === "set_guest_access" && !args?.guestId) {
+      policy = args?.permissions;
+      if (args?.admission === "start") admission = { expiresAt: null, code: null };
+      if (args?.admission === "stop") admission = null;
+    }
     if (command === "list_collections") return [{ id: "p1", name: "Road" }];
     return {};
   },
@@ -20,7 +27,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; policy = null; guestPermissions = null; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; policy = null; guestPermissions = null; admission = null; available = true; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -36,8 +43,10 @@ describe("GuestAccessSection", () => {
     byId("guest-permissions")!.click();
     await settle();
     const control = (parent: HTMLElement) => [...parent.querySelectorAll("label")]
-      .find((label) => label.textContent?.includes("Allow guests to start a party"))!.querySelector<HTMLInputElement>("input")!;
+      .find((label) => label.textContent?.includes("Can start a Party"))!.querySelector<HTMLInputElement>("input")!;
     const defaults = byId("guest-defaults")!;
+    expect(defaults.querySelectorAll("details[open]")).toHaveLength(0);
+    expect(defaults.querySelectorAll("summary small")).toHaveLength(6);
     expect(control(defaults).checked).toBe(false);
     control(defaults).click();
     await tick();
@@ -47,6 +56,8 @@ describe("GuestAccessSection", () => {
     expect(calls.filter((call) => call.command === "set_guest_access")).toMatchObject([
       { args: { permissions: { canStartParty: true } } },
     ]);
+    byId("guest-permissions")!.click();
+    await settle();
     byId("guest-edit")!.click();
     await settle();
     const guest = control(byId("guest-list")!);
@@ -58,7 +69,7 @@ describe("GuestAccessSection", () => {
     });
   });
 
-  it("is hidden while sharing is off", async () => {
+  it("keeps the guest editor folded while sharing is off", async () => {
     await render({ running: false });
     expect(byId("guest-access")).toBeNull();
   });
@@ -70,29 +81,33 @@ describe("GuestAccessSection", () => {
     expect(ensureSharing).not.toHaveBeenCalled();
   });
 
-  it("starts minimal when the owner has no saved guest policy", async () => {
-    await render({ running: true, showLink: true });
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector("select")?.value).toBe("today");
-    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
-    expect(dialog.querySelector("details")?.open).toBe(false);
-    expect(dialog.querySelector("a")).toBeNull();
+  it("starts minimal on the explicit QR action and reuses an active link without extending it", async () => {
+    await render({ running: true });
     expect(calls.some((c) => c.command === "set_guest_access")).toBe(false);
     byId("guest-start")!.click();
     await settle();
     const set = calls.find((c) => c.command === "set_guest_access");
     expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
+    expect(document.querySelector("dialog .guest-qr svg")).not.toBeNull();
+    expect(document.querySelector("dialog a")?.textContent).toBe("https://burrata.example/#guest");
+    expect(document.querySelector("dialog")?.textContent).toContain("Copy link");
+    expect(document.querySelector("dialog select")).toBeNull();
+    document.querySelector<HTMLButtonElement>('dialog [aria-label="Close"]')!.click();
+    await settle();
+    byId("guest-start")!.click();
+    await settle();
+    expect(calls.filter((c) => c.command === "set_guest_access")).toHaveLength(1);
+    document.querySelector<HTMLButtonElement>("dialog .danger")!.click();
+    await settle();
+    expect(document.querySelector("dialog a")?.textContent).toBe("https://burrata.example/#guest");
+    expect(document.querySelector("dialog")?.textContent).toContain("Access is off");
+    expect(admission).toBeNull();
   });
 
-  it("uses the saved invitation by default without inheriting legacy playback or starting a party", async () => {
+  it("uses saved settings without inheriting legacy playback or starting a Party", async () => {
     const library = { mode: "selected", playlists: ["p1"] };
     policy = { library, searchOnline: true, playback: "full", duration: "oneHour", requireCode: true, canStartParty: true };
-    await render({ running: true, showLink: true });
-    const dialog = document.querySelector('[role="dialog"]')!;
-    expect(dialog.querySelector("select")?.value).toBe("oneHour");
-    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(true);
-    expect(dialog.querySelector("summary")?.textContent).toContain("Can start a party");
-    expect(calls.some(c => c.command === "set_guest_access")).toBe(false);
+    await render({ running: true });
     byId("guest-start")!.click();
     await settle();
     expect(calls.filter(c => c.command === "set_guest_access")).toMatchObject([
@@ -101,34 +116,62 @@ describe("GuestAccessSection", () => {
     expect(calls.some(c => c.command === "party_start")).toBe(false);
   });
 
-  it("discards local changes when the owner closes and reopens the invitation", async () => {
-    policy = { requireCode: true, duration: "oneHour" };
-    await render({ running: true, showLink: true });
-    const code = () => document.querySelector<HTMLInputElement>('[role="dialog"] input[type="checkbox"]')!;
-    code().click();
+  it("does not admit guests when the host has no address", async () => {
+    available = false;
+    await render({ running: true });
+    byId("guest-start")!.click();
     await settle();
-    expect(code().checked).toBe(false);
-    document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click();
-    await settle();
-    document.querySelector<HTMLButtonElement>(".sharing-actions .primary")!.click();
-    await settle();
-    expect(code().checked).toBe(true);
+    expect(document.querySelector("dialog")?.textContent).toContain("No guest address");
     expect(calls.some(c => c.command === "set_guest_access")).toBe(false);
   });
 
-  it("keeps invitation edits local until Create link", async () => {
-    await render({ running: true, showLink: true });
-    const permissions = document.querySelector<HTMLDetailsElement>('[role="dialog"] details')!;
-    permissions.open = true;
-    const search = [...permissions.querySelectorAll("label")].find((label) => label.textContent?.includes("Search online"))!;
-    search.querySelector("input")!.click();
+  it("saves new guest defaults without restarting admission or disconnecting current guests", async () => {
+    const deadline = Math.floor(Date.now() / 1000) + 3600;
+    admission = { expiresAt: deadline, code: null };
+    await render({ running: true });
+    byId("guest-permissions")!.click();
     await settle();
-    expect(calls.filter((c) => c.command === "set_guest_access")).toEqual([]);
+    byId("guest-defaults")!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    await settle();
+    const duration = byId("guest-defaults")!.querySelector("select")!;
+    duration.value = "untilStopped";
+    duration.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(byId("guest-defaults-save")?.textContent).toBe("Save");
+    expect(document.querySelector("dialog footer")?.textContent).toContain("The link keeps its deadline");
+    expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(0);
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(calls.filter(c => c.command === "set_guest_access")).toMatchObject([
+      { args: { permissions: { requireCode: true, duration: "untilStopped" } } },
+    ]);
+    const write = calls.find(c => c.command === "set_guest_access")!;
+    expect(write.args).not.toHaveProperty("admission");
+    expect(write.args).not.toHaveProperty("guestId");
+    expect(admission.expiresAt).toBe(deadline);
+    expect(document.querySelector(".guest-summary")?.textContent).not.toContain("Until stopped");
     byId("guest-start")!.click();
     await settle();
-    expect(calls.filter((c) => c.command === "set_guest_access")).toMatchObject([
-      { args: { admission: "start", permissions: { searchOnline: true, playback: "none" } } },
-    ]);
+    expect(document.querySelector("dialog .danger")?.textContent).toBe("Stop guest access");
+    expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(1);
+  });
+
+  it("can edit offline defaults without starting sharing and cancel changes", async () => {
+    const ensureSharing = vi.fn();
+    await render({ running: false, ensureSharing });
+    byId("guest-permissions")!.click();
+    await settle();
+    const code = () => byId("guest-defaults")!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    code().click();
+    await settle();
+    expect(code().checked).toBe(true);
+    document.querySelector<HTMLButtonElement>('dialog [aria-label="Close"]')!.click();
+    await settle();
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(code().checked).toBe(false);
+    expect(ensureSharing).not.toHaveBeenCalled();
+    expect(calls.some(c => c.command === "set_guest_access")).toBe(false);
   });
 
   it("saves guest defaults from settings without changing existing guest overrides", async () => {
@@ -138,10 +181,9 @@ describe("GuestAccessSection", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     byId("guest-permissions")!.click();
     await settle();
-    const defaults = byId("guest-defaults") as HTMLDetailsElement;
+    const defaults = byId("guest-defaults")!;
     expect(defaults.querySelector("summary")?.textContent).toContain("1 hour");
     expect(defaults.querySelector("summary")?.textContent).toContain("Code required");
-    defaults.open = true;
     const duration = [...defaults.querySelectorAll("label")].find((label) => label.textContent?.includes("Link duration"))!.querySelector("select")!;
     duration.value = "untilStopped";
     duration.dispatchEvent(new Event("change", { bubbles: true }));
@@ -156,6 +198,8 @@ describe("GuestAccessSection", () => {
     const set = calls.find((c) => c.command === "set_guest_access");
     expect(set?.args?.guestId).toBeUndefined();
     expect(set?.args).toMatchObject({ permissions: { duration: "untilStopped", requireCode: false, searchOnline: false } });
+    byId("guest-permissions")!.click();
+    await settle();
     byId("guest-edit")!.click();
     await settle();
     const guestEditor = byId("guest-list")!;
@@ -167,7 +211,7 @@ describe("GuestAccessSection", () => {
     policy = { library: { mode: "none", playlists: [] }, editPlaylists: { mode: "none", playlists: [] }, playback: "none" };
     await render({ running: true });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("Guest QR"))).toBe(false);
+    expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("Guest QR"))).toBe(true);
     byId("guest-permissions")!.click();
     await settle();
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);

@@ -210,13 +210,14 @@
   }
 
   /** Adding a device or starting a party turns sharing on first (asking once what it exposes). */
-  function ensureSharing(): Promise<boolean> {
+  function ensureSharing(guestInvite = false): Promise<boolean> {
     if (status.running) return Promise.resolve(true);
     if (confirming || pendingShare || busy) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
       pendingShare = resolve;
-      if (!status.acknowledged) confirming = true;
-      else void apply(true);
+      // The guest card explains network visibility before its explicit one-tap action.
+      if (!status.acknowledged && !guestInvite) confirming = true;
+      else void apply(true, !status.acknowledged);
     });
   }
 
@@ -487,12 +488,7 @@
   {#if canInvite}
     <div class="sharing-cards">
       <section class="sharing-card" aria-labelledby="devices-guests-title">
-        <div class="sharing-title">
-          <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linejoin="round"><path d="M3 16v-4a9 9 0 0 1 18 0v4M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg>
-          <h3 id="devices-guests-title">Guests</h3>
-        </div>
-        <p class="settings-group-hint">Guests listen on their own devices.</p>
-        <GuestAccessSection running={shouldPoll && status.running} {busy} bind:showLink={guestLinkOpen} {ensureSharing} />
+        <GuestAccessSection active={shouldPoll} running={status.running} {busy} bind:showLink={guestLinkOpen} addressPending={status.tls?.state === "pending"} firstUse={!status.running && !status.acknowledged} {ensureSharing} />
       </section>
       <section class="sharing-card" aria-label="Party">
         <PartySection active={shouldPoll} running={status.running} {busy} {ensureSharing} />
@@ -869,11 +865,13 @@
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
   .sharing-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 0.75rem; }
-  .sharing-card { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .sharing-card { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; padding: 0.8rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
   .sharing-card :global(.sharing-title), .sharing-card :global(.sharing-actions) { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
-  .sharing-card :global(.sharing-title) { min-height: 34px; }
+  .sharing-card :global(.sharing-title) { min-height: 36px; }
+  @media (max-width: 600px) { .sharing-card :global(.sharing-title) { min-height: 44px; } }
   .sharing-card :global(.sharing-actions) { margin-top: auto; }
-  .sharing-card :global(.guest-summary), .sharing-card :global(.party-summary) { min-height: 2.8em; line-height: 1.4; }
+  .sharing-card :global(.sharing-actions button) { padding-inline: 0.65rem; }
+  .sharing-card :global(.guest-summary), .sharing-card :global(.party-summary) { min-height: 4.2em; line-height: 1.4; }
   .sharing-card :global(.sharing-title h3), .sharing-card :global(.settings-group-hint) { margin: 0; }
   .own-device > summary { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; padding: 0.6rem 0; }
   .own-device strong { overflow-wrap: anywhere; }
