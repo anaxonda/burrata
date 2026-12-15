@@ -164,6 +164,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("autotag-title", "downloads"),
     ("autotag-shazam-setting", "downloads"),
     ("soulseek-policy-settings", "downloads"),
+    ("devices-sharing-title", "connections"),
     ("remote-account-title", "connections"),
     ("subsonic-settings", "connections"),
     ("jellyfin-settings", "connections"),
