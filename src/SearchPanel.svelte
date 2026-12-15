@@ -1,5 +1,6 @@
 <script lang="ts">
   import { dismissDetails } from "./lib/dismiss";
+  import { randomUuid } from "./lib/uuid";
   import { autoPage, roundRobinPages } from "./lib/auto-page";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
@@ -1102,7 +1103,7 @@
   }
   // Handles bind to a provider row's position within its group. Another provider
   // can finish loading without invalidating an already inspected occurrence.
-  let searchControlRevision = crypto.randomUUID();
+  let searchControlRevision = randomUuid();
   let searchControlSnapshot: ReturnType<typeof captureSearchUiControlSnapshot> | undefined;
   const searchControlRows = new Map<string, { sourceId: string; groupIndex: number }>();
   function automationSearchScope() {
@@ -1124,7 +1125,7 @@
         searchControlSnapshot = extended;
         return extended;
       }
-      searchControlRevision = crypto.randomUUID();
+      searchControlRevision = randomUuid();
       searchControlRows.clear();
     }
     searchControlSnapshot = snapshot;
@@ -1151,7 +1152,7 @@
     const count = Math.max(1, Math.min(200, Math.floor(limit)));
     const end = Math.min(playableOccurrences.length, start + count);
     const rows = playableOccurrences.slice(start, end).map((item, index) => {
-      const token = crypto.randomUUID();
+      const token = randomUuid();
       const groupId = mergedMode ? "merged" : item.sourceId;
       const groupIndex = start + index - snapshot.groups.get(groupId)!.start;
       searchControlRows.set(token, { sourceId: groupId, groupIndex });
@@ -1652,7 +1653,7 @@
     const signature = JSON.stringify([text, submitted, searchMode, sourceChoice, kind, generation,
       navigableSearchCards.map(row => [row.sourceId, row.kind, row.id, row.title, row.url])]);
     if (searchCardSnapshot?.signature !== signature) {
-      searchCardSnapshot = { signature, revision: crypto.randomUUID() };
+      searchCardSnapshot = { signature, revision: randomUuid() };
       searchCardTokens.clear();
     }
     return searchCardSnapshot.revision;
@@ -1669,7 +1670,7 @@
       if (searchUiControlExpired(entry.expiresAtMs, observedAtMs)) searchCardTokens.delete(token);
     }
     const cards = navigableSearchCards.slice(start, start + count).map((row, index) => {
-      const cardToken = crypto.randomUUID();
+      const cardToken = randomUuid();
       searchCardTokens.set(cardToken, { index: start + index, expiresAtMs: observedAtMs + SEARCH_CARD_TOKEN_TTL_MS });
       return { cardToken, sourceId: row.sourceId, kind: row.kind, title: boundedAutomationText(row.title) };
     });

@@ -177,4 +177,21 @@ async function start() {
   startupMark("app.mount.end");
 }
 
-void start();
+function showStartupFailure(): void {
+  // A failed lazy import or mount can leave the initially empty web root
+  // blank. Never replace a root that already contains a running UI.
+  if (target.childElementCount) return;
+  const message = document.createElement("p");
+  message.textContent = "Burrata could not finish opening. Please retry.";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "Retry";
+  retry.onclick = () => location.reload();
+  const failure = document.createElement("section");
+  failure.setAttribute("role", "alert");
+  failure.setAttribute("data-testid", "startup-failure");
+  failure.append(message, retry);
+  target.replaceChildren(failure);
+}
+
+void start().catch(() => showStartupFailure());

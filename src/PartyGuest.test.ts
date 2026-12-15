@@ -28,7 +28,7 @@ beforeEach(() => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.setAttribute("open", ""); } });
 });
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; vi.unstubAllGlobals(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 function render(props: Record<string, unknown> = {}) {
   const target = document.createElement("div");
@@ -67,6 +67,20 @@ async function openRowMenu(title: string) {
 }
 
 describe("PartyGuest", () => {
+  it("mounts shared search when HTTP lacks crypto.randomUUID", async () => {
+    vi.stubGlobal("crypto", {
+      getRandomValues(bytes: Uint8Array) {
+        bytes.fill(0x35);
+        return bytes;
+      },
+    });
+    handlers = { get_party_state: () => base };
+    const target = render();
+    await settle();
+    expect(target.querySelector('[data-testid="party-search-panel"]')).not.toBeNull();
+    expect(target.querySelector('input[aria-label="Search music"]')).not.toBeNull();
+  });
+
   it("shows now playing, the queue with who added each track, and the visible limits", async () => {
     handlers = { get_party_state: () => base };
     const target = render({ name: "Ann" });

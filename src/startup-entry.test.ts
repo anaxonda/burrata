@@ -76,3 +76,40 @@ it("dispatches both restore reads after reset and before loading the desktop App
     vi.unstubAllGlobals();
   }
 });
+
+it("shows a safe retry when browser startup cannot load the Party join screen", async () => {
+  boot.mount.mockClear();
+  vi.resetModules();
+  vi.doMock("./lib/api", () => ({ call: vi.fn(), desktop: () => false, capabilities: () => ({ tauri: false }) }));
+  vi.doMock("./lib/http-transport", () => ({
+    HttpTransport: class {},
+    fetchSession: vi.fn(async () => null),
+  }));
+  vi.doMock("./lib/transport", () => ({ setTransport: vi.fn() }));
+  vi.doMock("./lib/install-app", () => ({ sharedInstallPrompt: vi.fn() }));
+  vi.doMock("./lib/party", () => ({ partyCodeFromHash: () => "EXAMPLE1" }));
+  vi.doMock("./PairBrowser.svelte", () => { throw new Error("private startup detail"); });
+  document.body.innerHTML = '<div id="app"></div>';
+  const reload = vi.fn();
+  vi.stubGlobal("location", { hash: "#party=EXAMPLE1", reload });
+  try {
+    await import("./main");
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="startup-failure"]')).not.toBeNull());
+    const failure = document.querySelector('[data-testid="startup-failure"]')!;
+    expect(failure.getAttribute("role")).toBe("alert");
+    expect(failure.textContent).toContain("Burrata could not finish opening. Please retry.");
+    expect(failure.textContent).not.toContain("private startup detail");
+    failure.querySelector("button")!.click();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(boot.mount).not.toHaveBeenCalled();
+  } finally {
+    document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+    vi.doUnmock("./PairBrowser.svelte");
+    vi.doUnmock("./lib/party");
+    vi.doUnmock("./lib/install-app");
+    vi.doUnmock("./lib/transport");
+    vi.doUnmock("./lib/http-transport");
+    vi.doUnmock("./lib/api");
+  }
+});
