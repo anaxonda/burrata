@@ -223,8 +223,7 @@ struct Outgoing {
 
 #[derive(Default)]
 struct Inner {
-    /// One authenticated visibility read per directory entry per process, never a timer.
-    checked_routes: std::collections::BTreeSet<String>,
+    route_learning: routes::RouteLearning,
     incoming: BTreeMap<String, Incoming>,
     outgoing: BTreeMap<String, Outgoing>,
     /// provider -> outcome, never any secret.
@@ -1134,7 +1133,7 @@ impl DeviceSyncService {
             let Ok(Some(dir)) = self.store.sync_meta(&format!("peer_ref:{id}")) else {
                 continue;
             };
-            let Ok(client) = self.dial_sync(&id, &dir, false).await else {
+            let Ok((client, _)) = self.dial_sync(&id, &dir).await else {
                 continue;
             };
             let sent = client
@@ -2683,16 +2682,21 @@ impl DeviceSyncService {
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
             .map_err(fail)?
             .ok_or_else(|| fail("no connection for this peer"))?;
-        let client = self.dial_sync(&link.peer_id, &dir_id, true).await?;
+        let (client, primary) = self.dial_sync(&link.peer_id, &dir_id).await?;
         let me = self.device_id()?;
         let peer_vv = link.vv.clone();
-        self.exchange_rounds(link, client, me, peer_vv, probe).await
+        self.exchange_rounds(link, &client, me, peer_vv, probe)
+            .await?;
+        if let Some(primary) = primary {
+            self.learn_after_exchange(&dir_id, primary, &client).await;
+        }
+        Ok(())
     }
 
     async fn exchange_rounds(
         &self,
         link: &SyncPeer,
-        client: RemoteClient,
+        client: &RemoteClient,
         me: String,
         mut peer_vv: BTreeMap<String, String>,
         probe: Option<&'static str>,

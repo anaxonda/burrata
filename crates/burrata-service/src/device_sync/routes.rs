@@ -9,10 +9,44 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     net::{IpAddr, SocketAddr},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+
+/// Only a successful primary exchange can trigger a visibility read. A transient
+/// failure leaves a cooldown for the next natural exchange, never a wakeup.
+#[derive(Default)]
+pub(super) struct RouteLearning {
+    checks: std::collections::BTreeMap<String, LearnState>,
+}
+
+enum LearnState {
+    RetryAt(Instant),
+    Complete,
+}
+
+impl RouteLearning {
+    fn begin(&mut self, dir: &str, now: Instant) -> bool {
+        match self.checks.get(dir) {
+            Some(LearnState::Complete) => return false,
+            Some(LearnState::RetryAt(at)) if now < *at => return false,
+            _ => {}
+        }
+        // Cancellation or timeout leaves this retry window intact.
+        self.checks
+            .insert(dir.to_owned(), LearnState::RetryAt(now + RETRY_AFTER));
+        true
+    }
+
+    fn finish(&mut self, dir: &str, result: &Result<Value, RemoteError>) {
+        if !matches!(result, Err(RemoteError::Unreachable(_))) {
+            // Includes old hosts that reject the tool and terminal authorization errors.
+            self.checks.insert(dir.to_owned(), LearnState::Complete);
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,8 +297,7 @@ impl DeviceSyncService {
         &self,
         peer: &str,
         dir: &str,
-        learn: bool,
-    ) -> Result<RemoteClient, CommandError> {
+    ) -> Result<(RemoteClient, Option<SocketAddr>), CommandError> {
         let connection = self
             .peers
             .connection(dir)
@@ -280,7 +313,7 @@ impl DeviceSyncService {
         let unavailable = || fail("This device has no verified address on the selected network.");
         let Some(primary) = primary else {
             return if saved.preference == Network::Auto {
-                direct()
+                direct().map(|client| (client, None))
             } else {
                 Err(unavailable())
             };
@@ -300,28 +333,6 @@ impl DeviceSyncService {
         if active != primary {
             next.alternate_verified = true;
         }
-        // Learn once per process, over this pairing only. Discovery, DNS and
-        // same-account names cannot authorize routes. A failed refresh is optional.
-        if learn
-            && saved.preference == Network::Auto
-            && active == primary
-            && self
-                .inner
-                .lock()
-                .is_ok_and(|mut inner| inner.checked_routes.insert(dir.to_owned()))
-        {
-            let read = client.call_tool("get_server_visibility", json!({}));
-            if let Ok(Ok(status)) = tokio::time::timeout(CHECK_TIMEOUT, read).await {
-                if let Some(other) = advertised(primary, &status) {
-                    if saved.alternate != Some(other) {
-                        // The other network can be offline right now. Keep it as a
-                        // candidate only. Its first use requires the pinned signed hello.
-                        next.alternate = Some(other);
-                        next.alternate_verified = false;
-                    }
-                }
-            }
-        }
         if next != saved {
             // This local cache never writes the directory, so an unlink during
             // verification cannot recreate a pairing or its credential.
@@ -329,7 +340,46 @@ impl DeviceSyncService {
                 let _ = self.store.sync_set_meta(&key, &value);
             }
         }
-        Ok(client)
+        let learn = saved.preference == Network::Auto && active == primary;
+        Ok((client, learn.then_some(primary)))
+    }
+
+    pub(super) async fn learn_after_exchange(
+        &self,
+        dir: &str,
+        primary: SocketAddr,
+        client: &RemoteClient,
+    ) {
+        if !self
+            .inner
+            .lock()
+            .is_ok_and(|mut inner| inner.route_learning.begin(dir, Instant::now()))
+        {
+            return;
+        }
+        let read = client.call_tool("get_server_visibility", json!({}));
+        let Ok(result) = tokio::time::timeout(CHECK_TIMEOUT, read).await else {
+            return;
+        };
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.route_learning.finish(dir, &result);
+        }
+        let Some(other) = result.ok().and_then(|status| advertised(primary, &status)) else {
+            return;
+        };
+        let Ok(mut routes) = self.read_routes(dir) else {
+            return;
+        };
+        if routes.preference != Network::Auto || routes.alternate == Some(other) {
+            return;
+        }
+        // Keep the advertisement as a candidate only. First use still requires
+        // the existing TLS pin and a fresh signed hello from the expected peer.
+        routes.alternate = Some(other);
+        routes.alternate_verified = false;
+        if let Ok(value) = serde_json::to_string(&routes) {
+            let _ = self.store.sync_set_meta(&format!("routes:{dir}"), &value);
+        }
     }
 }
 
@@ -343,6 +393,30 @@ mod tests {
             "192.168.1.2:8787".parse().unwrap(),
             "100.74.67.100:8787".parse().unwrap(),
         )
+    }
+
+    #[test]
+    fn transient_visibility_failure_retries_on_a_later_exchange_but_old_hosts_do_not() {
+        let mut learning = RouteLearning::default();
+        let now = Instant::now();
+        assert!(learning.begin("phone", now));
+        learning.finish("phone", &Err(RemoteError::Unreachable("offline".into())));
+        assert!(!learning.begin("phone", now + Duration::from_secs(1)));
+        assert!(learning.begin("phone", now + RETRY_AFTER));
+        // A timeout drops the read without finish. The next exchange can still learn.
+        assert!(learning.begin("phone", now + RETRY_AFTER * 2));
+        learning.finish("phone", &Ok(json!({})));
+        assert!(!learning.begin("phone", now + RETRY_AFTER * 3));
+        assert!(learning.begin("old", now));
+        learning.finish(
+            "old",
+            &Err(RemoteError::Daemon {
+                status: 404,
+                code: "UNKNOWN_TOOL".into(),
+                message: "unsupported".into(),
+            }),
+        );
+        assert!(!learning.begin("old", now + RETRY_AFTER));
     }
 
     #[test]

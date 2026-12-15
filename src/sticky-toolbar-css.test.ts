@@ -19,8 +19,20 @@ describe("desktop sticky track toolbars", () => {
   it("lets an unpadded scroller (remote playlist detail) opt out of the offset", () => {
     expect(read("./RemotePlaylistDetail.svelte")).toMatch(/\.remote-playlist-detail \{ --sticky-bleed:0px;/);
   });
-  it("a scroller that owns its scroll and has no top padding opts out of the offset too", () => {
-    expect(read("./AlbumDetailView.svelte")).toMatch(/\.album-detail\.owns-scroll \{[^}]*--sticky-bleed: 0px;[^}]*padding-block-start: 0;/);
+  it("pins the album filter to the unpadded top and covers the inline gutters in either scroller", () => {
+    const album = read("./AlbumDetailView.svelte");
+    const owned = /\.album-detail\.owns-scroll \{[^}]*\}/.exec(album)?.[0] ?? "";
+    const embedded = /\.album-detail:not\(\.owns-scroll\) \{[^}]*\}/.exec(album)?.[0] ?? "";
+    const filter = /\.album-filter-bar \{[^}]*\}/.exec(album)?.[0] ?? "";
+    expect(owned).toMatch(/padding-block-start:\s*0;/);
+    expect(owned).toMatch(/--album-filter-inset:\s*var\(--album-padding-inline\)/);
+    expect(embedded).toMatch(/padding:\s*0;/);
+    expect(embedded).toMatch(/--album-filter-inset:\s*var\(--library-inline-inset,/);
+    expect(filter).toMatch(/position:\s*sticky;/);
+    expect(filter).toMatch(/top:\s*0;/);
+    expect(filter).toMatch(/margin-inline:\s*calc\(-1 \* var\(--album-filter-inset\)\)/);
+    expect(filter).toMatch(/padding-inline:\s*var\(--album-filter-inset\)/);
+    expect(filter).toMatch(/background:\s*var\(--panel,/);
   });
   it("sizes the shared filter field like the bare input it replaced", () => {
     expect(css).toMatch(/compact-track-filter-bar > \.list-filter/);

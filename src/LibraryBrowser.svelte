@@ -650,7 +650,7 @@
                 onNext={track => onQueue([track], 'next')} onQueue={track => onQueue([track], 'append')} onQueueSelected={rows => onQueue(rows, 'append')}
                 {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused}
                 listLabel={`Saved tracks for ${edition.name}`} selectionContext={`library-listed-album:${edition.id}`} />
-            {:else}<p class="album-status">{openAlbum.savedOnly ? 'There are no saved tracks for this edition.' : 'There are no server tracks for this edition.'}</p>{/if}
+            {:else if openAlbum}<p class="album-status">{openAlbum.savedOnly ? 'There are no saved tracks for this edition.' : 'There are no server tracks for this edition.'}</p>{/if}
           {/snippet}
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}

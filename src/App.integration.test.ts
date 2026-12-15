@@ -14466,7 +14466,8 @@ describe("narrow phone navigation", () => {
     localStorage.setItem("burrata.phone.library", "tracks");
     await mountPhone();
     await openHome("Tracks");
-    const header = document.querySelector('[data-testid="list-header"]')!;
+    expect(document.querySelector(".library-sidebar.compact.drawer-open")).toBeNull();
+    const header = document.querySelector('main .phone-list-filter-with-actions [data-testid="list-header"]')!;
     expect(header).not.toBeNull();
     expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Search in Tracks");
     header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();

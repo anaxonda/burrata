@@ -2384,9 +2384,9 @@ describe("artist discography ordering", () => {
    expect(bio.textContent).toContain("Son of David Campbell and Bibbe Hansen.");
    expect(bio.textContent).not.toContain("[a=");
    expect(bio.querySelector('a')?.href).toBe('https://www.discogs.com/search/?q=David+Campbell&type=artist');
-   expect(bio.nextElementSibling?.classList.contains('top-tracks')).toBe(true);
-   expect(target.querySelector<HTMLDetailsElement>('.artist-details')?.open).toBe(false);
-   expect(target.querySelector('.top-tracks')?.nextElementSibling?.classList.contains('artist-details')).toBe(true);
+   const details = target.querySelector<HTMLDetailsElement>(".artist-details")!;
+   expect(details.open).toBe(false);
+   expect(bio.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
    expect(bio.querySelector('.bio')?.textContent).toContain("musician.\n\nSon");
  });
 

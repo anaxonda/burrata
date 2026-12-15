@@ -10354,21 +10354,6 @@ pub fn run() {
                     }
                 });
             }
-            {
-                let store = store.clone();
-                let readiness = startup_readiness.clone();
-                let app = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    wait_for_startup_readiness(&readiness).await;
-                    match tokio::task::spawn_blocking(move || store.repair_legacy_chapter_cache_membership()).await {
-                        Ok(Ok(changed)) if changed > 0 => {
-                            let _ = app.emit("automation-library-changed", serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}));
-                        }
-                        Ok(Err(error)) => eprintln!("Legacy chapter cache Library repair failed: {error}"),
-                        _ => {}
-                    }
-                });
-            }
             let playlist_watcher = Arc::new(std::sync::Mutex::new(StartupPlaylistWatcher::default()));
             // Opening the app must not enqueue a bulk file-retag pass. Current
             // playback analysis uses resource-bound caches; explicit tagging

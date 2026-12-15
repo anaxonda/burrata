@@ -341,7 +341,7 @@ describe('saved library views', () => {
     expect(target.textContent).not.toContain(old.name);
     expect(target.textContent).not.toContain('2469');
     const calls = call.mock.calls.length;
-    state.update(current => ({ ...current, scroll: 125, loadedCount: 400 }));
+    state.update((current: LibraryBrowserState) => ({ ...current, scroll: 125, loadedCount: 400 }));
     await settle();
     expect(call).toHaveBeenCalledTimes(calls);
   });
