@@ -40,6 +40,8 @@ pub const KIND_NOTE: &str = "note";
 pub const KIND_PLAYLIST: &str = "playlist";
 const KIND_PLAYLIST_SOURCE: &str = "playlist_source";
 pub const KIND_ENTRY: &str = "playlist_entry";
+const LIVE_PLAYLIST_ENTRY_RECORDS_SQL: &str =
+    "SELECT key,payload FROM sync_records WHERE kind=?1 AND deleted=0 AND key>=?2 AND key<?3";
 pub const KIND_PLAYLIST_SECTION_ASSIGNMENT: &str = "playlist_section_assignment";
 pub const KIND_SAVED_ENTITY: &str = "saved_entity";
 pub const KIND_RADIO: &str = "radio_station";
@@ -3015,22 +3017,27 @@ impl Store {
         let records = {
             let conn = self.lock_connection()?;
             let mut out: Vec<(String, String, bool, Value)> = Vec::new();
+            // Entry keys locate their playlists. Rebuilding each playlist
+            // reads its live payloads and preserves unmaterializable entries.
+            let mut record = conn
+                .prepare_cached(
+                    "SELECT deleted,CASE WHEN kind=?3 THEN NULL ELSE payload END
+                     FROM sync_records WHERE kind=?1 AND key=?2",
+                )
+                .map_err(err)?;
             for (kind, key) in touched {
-                let row: Option<(i64, String)> = conn
-                    .query_row(
-                        "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key=?2",
-                        params![kind, key],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
+                let row: Option<(i64, Option<String>)> = record
+                    .query_row(params![kind, key, KIND_ENTRY], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
                     .optional()
                     .map_err(err)?;
                 if let Some((dead, payload)) = row {
-                    out.push((
-                        kind.clone(),
-                        key.clone(),
-                        dead != 0,
-                        serde_json::from_str(&payload).unwrap_or(Value::Null),
-                    ));
+                    let payload = payload
+                        .as_deref()
+                        .and_then(|text| serde_json::from_str(text).ok())
+                        .unwrap_or(Value::Null);
+                    out.push((kind.clone(), key.clone(), dead != 0, payload));
                 }
             }
             out
@@ -3881,6 +3888,10 @@ impl Store {
     fn rebuild_playlist_entries(&self, pid: &str) -> Result<()> {
         let mut entries: Vec<(String, String, Track)> = Vec::new(); // (pos, entry id, track)
         let mut held: Vec<String> = Vec::new();
+        let prefix = format!("{pid}/");
+        // '0' immediately follows '/' in the binary collation of the
+        // (kind,key) primary key. The range is the exact literal prefix.
+        let end = format!("{pid}0");
         {
             let conn = self.lock_connection()?;
             let (known, alive): (bool, bool) = conn
@@ -3900,18 +3911,17 @@ impl Store {
                 return Ok(());
             }
             let mut stmt = conn
-                .prepare("SELECT key,payload FROM sync_records WHERE kind=?1 AND deleted=0 AND key LIKE ?2")
+                .prepare_cached(LIVE_PLAYLIST_ENTRY_RECORDS_SQL)
                 .map_err(err)?;
-            let prefix = format!("{pid}/%");
             let rows = stmt
-                .query_map(params![KIND_ENTRY, prefix], |r| {
+                .query_map(params![KIND_ENTRY, &prefix, &end], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })
                 .map_err(err)?;
             for row in rows {
                 let (key, payload) = row.map_err(err)?;
                 let payload: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
-                let Some(entry_id) = key.strip_prefix(&format!("{pid}/")) else {
+                let Some(entry_id) = key.strip_prefix(&prefix) else {
                     continue;
                 };
                 let Ok(track) = serde_json::from_value::<Track>(payload["track"].clone()) else {
@@ -5573,6 +5583,43 @@ mod tests {
     fn via_hub(x: &Store, hub: &Store) {
         push(x, hub);
         push(hub, x);
+    }
+
+    #[test]
+    fn playlist_rebuild_uses_an_exact_indexed_entry_range() {
+        let (_dir, store) = open();
+        let conn = store.lock_connection().unwrap();
+        for (kind, key, deleted) in [
+            (KIND_ENTRY, "abc%_/1", false),
+            (KIND_ENTRY, "abc%_/2", false),
+            (KIND_ENTRY, "abc%_/3", true),
+            (KIND_ENTRY, "ABC%_/1", false),
+            (KIND_ENTRY, "abc%_0/1", false),
+            (KIND_ENTRY, "abcd/1", false),
+            (KIND_NOTE, "abc%_/1", false),
+        ] {
+            conn.execute(
+                "INSERT INTO sync_records(kind,key,hlc,origin,deleted) VALUES(?1,?2,'','',?3)",
+                params![kind, key, deleted],
+            )
+            .unwrap();
+        }
+        let args = params![KIND_ENTRY, "abc%_/", "abc%_0"];
+        let mut query = conn.prepare(LIVE_PLAYLIST_ENTRY_RECORDS_SQL).unwrap();
+        let keys = query
+            .query_map(args, |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .unwrap();
+        assert_eq!(keys, BTreeSet::from(["abc%_/1".into(), "abc%_/2".into()]));
+        let plan = conn
+            .query_row(
+                &format!("EXPLAIN QUERY PLAN {LIVE_PLAYLIST_ENTRY_RECORDS_SQL}"),
+                params![KIND_ENTRY, "abc%_/", "abc%_0"],
+                |row| row.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(plan.contains("(kind=? AND key>? AND key<?)"), "{plan}");
     }
 
     #[test]
