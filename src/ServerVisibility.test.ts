@@ -31,12 +31,12 @@ vi.mock("./lib/api", () => ({
 import ServerVisibility from "./ServerVisibility.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; requireAcknowledgement = false; });
+afterEach(() => { vi.useRealTimers(); destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; requireAcknowledgement = false; });
 async function settle() { for (let i = 0; i < 6; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
-async function render() {
+async function render(editable = true) {
   const target = document.createElement("div");
   document.body.append(target);
-  const instance = mount(ServerVisibility, { target, props: { name: "junco" } });
+  const instance = mount(ServerVisibility, { target, props: { name: "junco", editable } });
   destroy = () => unmount(instance);
   await settle();
   return target;
@@ -45,7 +45,7 @@ const base = () => ({
   visibleOn: { tailscale: true, localNetwork: false },
   guestHttp: { enabled: false, port: 8788 },
   available: { tailscale: "100.74.67.100", localNetwork: "192.168.20.225" },
-  running: { guestHttp: null },
+  running: { localNetwork: false, tailscale: true, guestHttp: null },
   canRestart: true,
 });
 
@@ -76,6 +76,35 @@ describe("Visible on", () => {
     expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ localNetwork: true, acknowledged: true });
     expect(target.textContent).toContain("restarting");
     expect(boxes[1].checked).toBe(true);
+  });
+
+  it("keeps network state readable on a session without management access", async () => {
+    visibility = base();
+    const target = await render(false);
+    expect(target.textContent).toContain("management access");
+    expect(target.querySelectorAll("input:disabled")).toHaveLength(2);
+    expect(target.querySelector<HTMLInputElement>("input")!.checked).toBe(true);
+  });
+
+  it.each([true, false])("checks actual LAN readiness after restart (ready=%s) and stops polling", async (ready) => {
+    visibility = base();
+    const target = await render();
+    const lan = target.querySelector<HTMLInputElement>('[aria-label="Local network"]')!;
+    lan.click();
+    await settle();
+    vi.useFakeTimers();
+    target.querySelector<HTMLButtonElement>('[role="alertdialog"] .primary')!.click();
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(lan.disabled).toBe(true);
+    expect(lan.parentElement?.textContent).toContain("Off");
+    visibility = { ...base(), visibleOn: { tailscale: true, localNetwork: true }, running: { ...base().running, localNetwork: ready } };
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(lan.disabled).toBe(false);
+    expect(target.textContent).toContain(ready ? "Server reconnected" : "could not be confirmed");
+    expect(lan.parentElement?.textContent).toContain(ready ? "On" : "Off");
+    const count = calls.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(calls).toHaveLength(count);
   });
 
   it("keeps a server-requested acknowledgement open until the owner confirms", async () => {

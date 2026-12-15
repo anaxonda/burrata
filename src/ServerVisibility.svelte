@@ -6,13 +6,13 @@
     visibleOn: { tailscale: boolean; localNetwork: boolean };
     guestHttp: { enabled: boolean; port: number };
     available: { tailscale: string | null; localNetwork: string | null };
-    running: { guestHttp: string | null };
+    running: { localNetwork: boolean; tailscale: boolean; guestHttp: string | null };
     canRestart: boolean;
     note?: string;
     restarting?: boolean;
     warnings?: string[];
   };
-  let { name = "", onresolved, onchanged }: { name?: string; onresolved?: (shown: boolean) => void; onchanged?: () => void } = $props();
+  let { name = "", editable = true, onresolved, onchanged }: { name?: string; editable?: boolean; onresolved?: (shown: boolean) => void; onchanged?: () => void } = $props();
 
   let vis = $state<Visibility | null>(null);
   let busy = $state(false);
@@ -26,7 +26,44 @@
   }
   $effect(() => { void load(); });
 
-  async function apply(change: Partial<{ tailscale: boolean; localNetwork: boolean; guestHttp: boolean; acknowledged: boolean }>): Promise<void> {
+  type Change = Partial<{ tailscale: boolean; localNetwork: boolean; guestHttp: boolean; acknowledged: boolean }>;
+  let pending = $state<Change | null>(null);
+
+  // The save response describes the old listeners. Verify only the requested
+  // switches, allowing for a temporarily unreachable daemon during restart.
+  $effect(() => {
+    const change = pending;
+    if (!change) return;
+    const delays = [2500, 2500, 5000, 8000, 12000];
+    let attempt = 0;
+    let stopped = false;
+    let timer = setTimeout(check, delays[attempt]);
+    async function check() {
+      try {
+        const current = await call<Visibility>("get_server_visibility");
+        if (stopped) return;
+        vis = current;
+        if ((change?.localNetwork === undefined || current.running.localNetwork === change.localNetwork)
+          && (change?.tailscale === undefined || current.running.tailscale === change.tailscale)
+          && (change?.guestHttp === undefined || Boolean(current.running.guestHttp) === change.guestHttp)) {
+          pending = null;
+          notice = "Server reconnected. " + (current.warnings ?? []).join(". ");
+          onchanged?.();
+          return;
+        }
+      } catch { /* Expected while the service restarts. */ }
+      if (stopped) return;
+      if (++attempt < delays.length) timer = setTimeout(check, delays[attempt]);
+      else {
+        pending = null;
+        notice = "";
+        error = "Saved, but the network change could not be confirmed. Check the server and reload this page.";
+      }
+    }
+    return () => { stopped = true; clearTimeout(timer); };
+  });
+
+  async function apply(change: Change): Promise<void> {
     busy = true;
     confirming = null;
     error = "";
@@ -34,7 +71,8 @@
     try {
       const result = await call<Visibility>("set_server_visibility", change);
       vis = result;
-      onchanged?.();
+      if (result.restarting) pending = change;
+      else onchanged?.();
       notice = result.restarting
         ? "Saved. The server is restarting. This page will reconnect."
         : (result.note ?? "Saved.");
@@ -68,9 +106,10 @@
   <div class="server-visibility" data-testid="server-visibility">
     <p class="settings-group-hint">
       {#if name}<strong>{name}</strong> · {/if}Visible on:
-      <label><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={busy || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> Tailscale</label>
-      <label><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={busy || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> Local network <span aria-hidden="true">· {vis.visibleOn.localNetwork ? "On" : "Off"}</span></label>
+      <label><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={!editable || busy || !!pending || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> Tailscale</label>
+      <label><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> Local network <span aria-hidden="true">· {vis.running.localNetwork ? "On" : "Off"}</span></label>
     </p>
+    {#if !editable}<p class="settings-group-hint">This device can view network settings. Changes require management access on the server.</p>{/if}
     {#if confirming}
       <div class="settings-confirm" role="alertdialog" aria-label="Confirm visibility">
         <p>{#if confirming.localNetwork}Everyone on this local network can reach the sign-in page for {name || "this server"}.{:else}People on the selected network can reach the sign-in page for {name || "this server"}.{/if} Access still requires pairing or an invitation.</p>
@@ -81,7 +120,7 @@
     {/if}
     {#if vis.visibleOn.localNetwork}
       <p class="settings-group-hint">
-        <label><input type="checkbox" checked={vis.guestHttp.enabled} disabled={busy} onchange={(event) => toggle(event.currentTarget, "guestHttp")} /> Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</label>
+        <label><input type="checkbox" checked={vis.guestHttp.enabled} disabled={!editable || busy || !!pending} onchange={(event) => toggle(event.currentTarget, "guestHttp")} /> Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</label>
         {#if vis.running.guestHttp}<span data-testid="guest-address"> · http://{vis.running.guestHttp}</span>{/if}
       </p>
       {#if vis.available.localNetwork}<p class="settings-group-hint">This server's local address is {vis.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}

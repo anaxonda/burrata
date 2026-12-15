@@ -54,6 +54,8 @@ export interface Transport {
   capabilities(): TransportCapabilities;
   /** Whether `command` can run on this transport (absent: everything can). */
   supports?(command: string): boolean;
+  /** Whether this session may use the named server tool, when known. */
+  allows?(tool: string): boolean;
 }
 
 /** Adapter over window.__TAURI__; reads the global lazily on every use. */

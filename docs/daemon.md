@@ -38,7 +38,7 @@ burrata-cli --data-dir ~/.local/share/org.burrata.daemon settings set musicDirec
 - **Music and download folder.** There is no folder picker on a server. `settings set musicDirectory=/absolute/folder` (tool `update_settings`) sets the folder downloads land in; it must be an absolute path to an existing folder the daemon can write (checked with a throwaway file) and is stored resolved. `playlistDirectories=["/srv/playlists"]` works the same way (existing folders, at most 32). Tool locations (`ytDlpPath` and friends) stay unchangeable through automation. The desktop app keeps its own picker and still refuses these keys over automation.
 - **Speakers.** Audio plays on the machine's default output unless started with `--no-speakers` (or `"speakers": false` in `daemon.json`) or `--no-playback`. Either flag means the daemon builds no playback engine at all, so it never opens an audio device: `play_tracks`, `queue_tracks`, `resume_playback`, `seek_playback`, `speakers_take` and the other playback tools answer `UNSUPPORTED` with the reason, and `speakers_status` reports why. Browsers and apps play on their own devices from `/v1/stream`.
 - **Connector credentials** (Lidarr, Jellyfin, slskd, Discogs, ...). Stored in the OS keyring when it works. A server whose keyring is missing or locked falls back automatically to `DATA_DIR/secrets/credentials.enc` (0600), encrypted with ChaCha20-Poly1305 under a random key in `credentials.enc.key` (0600, separate file). `--secrets-file PATH` (or `"secretsFile"` in `daemon.json`) forces a file store at that path, key in `PATH.key`. Secrets are never logged or printed; deleting the key file makes the stored credentials unreadable, and a damaged file is an error, never silently empty. The encryption keeps secrets out of backups and casual reads; anyone who can read both files as the daemon user can decrypt them.
-- **Remote management from the server.** `burrata-daemon manage enable` (also `disable`, `status`) edits `remoteManage` in `daemon.json`; `burrata-daemon --remote-manage` does it for one run. Remote management also turns the manage permission switch on at start (manage tools otherwise answer `PERMISSION_DENIED`, even to admin tokens); restart a running daemon to apply it.
+- **Remote management from the server.** `burrata-daemon manage enable` (also `disable`, `status`) updates `onlyLocalChanges` and the legacy `remoteManage` key in `daemon.json`; `burrata-daemon --remote-manage` does it for one run. Remote management also turns the manage permission switch on at start (manage tools otherwise answer `PERMISSION_DENIED`, even to admin tokens); restart a running daemon to apply it.
 
 ## CLI on the same machine
 
@@ -52,10 +52,12 @@ burrata-cli --data-dir ~/.local/share/org.burrata.daemon --read-only tools
 
 ## Network access
 
-Off by default. To serve other devices, set `DATA_DIR/daemon.json` (or pass `--listen` with `--allow-network`):
+From an already connected owner browser with management access, open **Settings → Connections → Devices & Sharing → Local network** and confirm **Turn on**. A supervised server restarts to apply the change. Keep the current connection enabled until the new one works. The plain HTTP guest page is a separate option.
+
+For initial setup on a loopback-only server, set `DATA_DIR/daemon.json` (or pass `--listen` with `--allow-network`):
 
 ```json
-{ "listen": "0.0.0.0:8787", "remoteManage": false, "tlsSans": ["nas.lan"] }
+{ "listen": "0.0.0.0:8787", "onlyLocalChanges": true, "tlsSans": ["nas.lan"] }
 ```
 
 - **HTTPS only.** A self-signed certificate is created on first run in `DATA_DIR/tls/` and reused. A loopback HTTP listener keeps serving the local discovery files and the local CLI.
@@ -69,9 +71,9 @@ Off by default. To serve other devices, set `DATA_DIR/daemon.json` (or pass `--l
   ```
 
   Works with the daemon running (it goes through the daemon) or stopped. Tokens are stored hashed (`device-tokens.json`).
-- **Tiers.** `read`: read tools. `control`: plus playback and playlists. `manage`: plus manage tools, only when `remoteManage` is true. `admin`: like manage, plus two-step deletions (mint it on the device).
-- **Remote manage** (`remoteManage`, default false): without it, manage-scope tools answer `REMOTE_FORBIDDEN` for every token and deletions are refused.
-- **Deletions** (removals such as `remove_radio_station`, `remove_playlist_entries`, `clear_*`, `cancel_download`): admin token plus `remoteManage`, in two steps. Call with `"dryRun": true`; the answer carries a `confirmationToken` (bound to the tool, arguments and token; valid 2 minutes; single use). Repeat the call without `dryRun` and with `"confirmationToken": "..."`. Both are fields of the call envelope, siblings of `name` and `arguments` (`{"name":"cancel_download","arguments":{"jobId":"J"},"dryRun":true}`); `arguments.dryRun` is a different, tool-level option and does not start the two-step flow. From the CLI: `burrata-cli call cancel_download --arg jobId=J --dry-run`, then `burrata-cli call cancel_download --arg jobId=J --confirmation-token TOKEN`.
+- **Tiers.** `read`: read tools. `control`: plus playback and playlists. `manage`: plus manage tools, when remote management is enabled. `admin`: like manage, plus two-step deletions (mint it on the device).
+- **Remote manage** is enabled for owners by default. Set `onlyLocalChanges: true` to lock changes to the server. The legacy `remoteManage: false` alone does not lock it. With the lock active,, manage-scope tools answer `REMOTE_FORBIDDEN` for every token and deletions are refused.
+- **Deletions** (removals such as `remove_radio_station`, `remove_playlist_entries`, `clear_*`, `cancel_download`): admin token plus remote management, in two steps. Call with `"dryRun": true`; the answer carries a `confirmationToken` (bound to the tool, arguments and token; valid 2 minutes; single use). Repeat the call without `dryRun` and with `"confirmationToken": "..."`. Both are fields of the call envelope, siblings of `name` and `arguments` (`{"name":"cancel_download","arguments":{"jobId":"J"},"dryRun":true}`); `arguments.dryRun` is a different, tool-level option and does not start the two-step flow. From the CLI: `burrata-cli call cancel_download --arg jobId=J --dry-run`, then `burrata-cli call cancel_download --arg jobId=J --confirmation-token TOKEN`.
 - **Never remote:** factory reset, wipe library, delete all downloads, account removal. They answer `REMOTE_FORBIDDEN` for any token.
 - **Privacy.** Event streams and state sent to network clients have local paths and signed or private URLs removed; remote clients cannot request `localPath` or provenance fields.
 - **Audit.** Every remote call is recorded with the token's name (`get_automation_audit` returns them under `remote`; changes and refusals are also appended to `DATA_DIR/remote-audit.log`).
