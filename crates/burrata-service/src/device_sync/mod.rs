@@ -8,7 +8,8 @@ pub mod session_sign_ins;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED,
+    is_library_kind, library_replay_key, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS,
+    KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR, LIBRARY_ENABLED,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -122,6 +123,12 @@ pub trait PeerDirectory: Send + Sync {
     fn remove(&self, id: &str);
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct SyncPermissions {
+    pub library: bool,
+    pub connections: bool,
+}
+
 /// Mints an owner-tier device token on a hub, so a member vouched for by an
 /// existing member can join without a pairing code. Headless servers only.
 pub trait TokenMinter: Send + Sync {
@@ -130,8 +137,8 @@ pub trait TokenMinter: Send + Sync {
     /// `(token id, token)`; the token is returned once and never stored here.
     fn mint_owner(&self, name: &str) -> Result<(String, String), String>;
     /// Current per-peer permission, read from the authoritative token store.
-    fn sync_connections_allowed(&self, _token_id: &str) -> bool {
-        false
+    fn sync_permissions(&self, _token_id: &str) -> SyncPermissions {
+        SyncPermissions::default()
     }
     /// Seconds since this device token was issued (`None` when unknown). A token issued a moment
     /// ago by redeeming a pairing code shows an owner added this device on purpose.
@@ -535,6 +542,32 @@ fn connection_wire_vv(
     };
     vv.insert("@connections-enabled".into(), enabled.into());
     vv
+}
+
+fn supports_library_cursor(vv: &BTreeMap<String, String>) -> bool {
+    vv.get(LIBRARY_CURSOR).is_some_and(|value| value == "~1")
+}
+
+fn library_wire_vv(
+    mut vv: BTreeMap<String, String>,
+    peer_vv: &BTreeMap<String, String>,
+    allowed: bool,
+) -> BTreeMap<String, String> {
+    if !supports_library_cursor(peer_vv) {
+        vv.retain(|key, _| !key.starts_with("@library:"));
+    }
+    // Capability entries sort above operation clocks, so older peers' shared
+    // cursor floor is unchanged.
+    vv.insert(LIBRARY_CURSOR.into(), "~1".into());
+    vv.insert(
+        LIBRARY_ENABLED.into(),
+        if allowed { "~1" } else { "~0" }.into(),
+    );
+    vv
+}
+
+fn peer_allows_library(vv: &BTreeMap<String, String>) -> bool {
+    vv.get(LIBRARY_ENABLED).map_or(true, |value| value == "~1")
 }
 
 impl DeviceSyncService {
@@ -1850,11 +1883,11 @@ impl DeviceSyncService {
         // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
-        let categories = link.categories.clone();
-        let connections_allowed = self.peer_connections_allowed(&id)?;
+        let permissions = self.peer_permissions(&id)?;
+        let categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
         let peer = id.clone();
         let (outcome, next) = on_store_gated(&self.store, gate, move |s| {
-            s.sync_apply_peer_with(&peer, connections_allowed, &ops, &categories, first)
+            s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, first)
         })
         .await?;
         gate = next;
@@ -1883,15 +1916,21 @@ impl DeviceSyncService {
             // publish_device writes its record directly. A second snapshot
             // here needlessly rescans every playlist while other peers wait.
         }
-        let categories = self.peer_categories(&link, &peer_vv)?;
+        // Collecting a large local library can take time. Read the current
+        // permission again before selecting data to disclose to the peer.
+        let permissions = self.peer_permissions(&id)?;
+        let send_categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
+        let send_categories =
+            self.peer_categories(&link, &peer_vv, permissions, send_categories)?;
         let wire_peer_vv = peer_vv.clone();
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
-            let (out, more) = s.sync_ops_for(&peer_vv, &categories, BATCH)?;
+            let (out, more) = s.sync_ops_for(&peer_vv, &send_categories, BATCH)?;
             Ok::<_, String>((out, more, s.sync_vv()?))
         })
         .await?;
         let (out, more, vv) = served.map_err(fail)?;
-        let vv = connection_wire_vv(vv, &wire_peer_vv, connections_allowed);
+        let vv = connection_wire_vv(vv, &wire_peer_vv, permissions.connections);
+        let vv = library_wire_vv(vv, &wire_peer_vv, permissions.library);
         self.note_progress(&id, ops_in, out.len());
         if began.elapsed() > Duration::from_secs(10) {
             eprintln!(
@@ -2540,35 +2579,39 @@ impl DeviceSyncService {
         mut peer_vv: BTreeMap<String, String>,
     ) -> Result<(), CommandError> {
         let mut older_peer = false;
+        let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         for round in 0..200 {
             let first = round == 0;
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
                 let gate = Arc::clone(&self.gate).lock_owned().await;
-                let (pv, categories) = (peer_vv.clone(), self.peer_categories(link, &peer_vv)?);
                 let peer = link.peer_id.clone();
-                let original_categories = link.categories.clone();
-                let connections_allowed = self.peer_connections_allowed(&peer)?;
+                let permissions = self.peer_permissions(&peer)?;
+                let pv = peer_vv.clone();
+                let receive = self.peer_library_categories(link, &pv, permissions.library)?;
+                let send = self.peer_categories(link, &pv, permissions, receive.clone())?;
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
-                    s.sync_apply_peer_with(
-                        &peer,
-                        connections_allowed,
-                        &[],
-                        &original_categories,
-                        first,
-                    )?;
-                    let (ops, more) = s.sync_ops_for(&pv, &categories, BATCH)?;
-                    Ok::<_, String>((ops, more, s.sync_vv()?))
+                    s.sync_apply_peer_with(&peer, permissions.connections, &[], &receive, first)?;
+                    let (mut ops, more) = s.sync_ops_for(&pv, &send, BATCH)?;
+                    // Refresh the responder's switch before uploading library. If a
+                    // first batch contains library ops, defer the full batch so an
+                    // older responder's shared cursor cannot skip a deferred record.
+                    let probe = first && ops.iter().any(|op| is_library_kind(&op.kind));
+                    if probe {
+                        ops.clear();
+                    }
+                    Ok::<_, String>((ops, more || probe, s.sync_vv()?))
                 })
                 .await?;
-                result.map_err(fail)?
+                let (ops, more, vv) = result.map_err(fail)?;
+                let vv = connection_wire_vv(vv, &peer_vv, permissions.connections);
+                (
+                    ops,
+                    more,
+                    library_wire_vv(vv, &peer_vv, permissions.library),
+                )
             };
-            let our_vv = connection_wire_vv(
-                our_vv,
-                &peer_vv,
-                self.peer_connections_allowed(&link.peer_id)?,
-            );
             let ops_sent = ops.len();
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
             if round > 0 && !older_peer {
@@ -2605,18 +2648,21 @@ impl DeviceSyncService {
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
+            let was_library_allowed = peer_allows_library(&peer_vv);
+            let supported_library_cursor = supports_library_cursor(&peer_vv);
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
             let gate = Arc::clone(&self.gate).lock_owned().await;
-            let (peer_id, vv, categories) = (
-                link.peer_id.clone(),
-                peer_vv.clone(),
-                link.categories.clone(),
-            );
-            let connections_allowed = self.peer_connections_allowed(&peer_id)?;
+            let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
+            let permissions = self.peer_permissions(&peer_id)?;
+            let categories = self.peer_library_categories(link, &vv, permissions.library)?;
+            let library_resumed = library_negotiated
+                && categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
+                && (!was_library_allowed
+                    || (!supported_library_cursor && supports_library_cursor(&vv)));
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 let outcome = s.sync_apply_peer_with(
                     &peer_id,
-                    connections_allowed,
+                    permissions.connections,
                     &incoming,
                     &categories,
                     false,
@@ -2627,7 +2673,7 @@ impl DeviceSyncService {
             .await?;
             let skewed = result.map_err(fail)?;
             inline(|| self.note_skew(&link.peer_id, skewed));
-            if !more_out && reply["more"].as_bool() != Some(true) {
+            if !more_out && !library_resumed && reply["more"].as_bool() != Some(true) {
                 break;
             }
         }
@@ -2720,29 +2766,63 @@ impl DeviceSyncService {
         Ok(())
     }
 
-    /// Outbound-only links have no local token: the accepting host enforces its own
-    /// switch. For locally bound peers, a missing/revoked token fails closed.
-    fn peer_connections_allowed(&self, peer: &str) -> Result<bool, CommandError> {
+    /// Outbound-only links have no local token. The accepting host sets
+    /// its permission in the exchange. A missing or revoked local token fails closed.
+    fn peer_permissions(&self, peer: &str) -> Result<SyncPermissions, CommandError> {
         let Some(token) = self
             .store
             .sync_meta(&format!("link:{peer}"))
             .map_err(fail)?
         else {
-            return Ok(true);
+            return Ok(SyncPermissions {
+                library: true,
+                connections: true,
+            });
         };
         Ok(self
             .minter
             .get()
-            .is_some_and(|m| m.sync_connections_allowed(&token)))
+            .map(|m| m.sync_permissions(&token))
+            .unwrap_or_default())
+    }
+
+    fn peer_connections_allowed(&self, peer: &str) -> Result<bool, CommandError> {
+        Ok(self.peer_permissions(peer)?.connections)
+    }
+
+    fn peer_library_categories(
+        &self,
+        link: &SyncPeer,
+        peer_vv: &BTreeMap<String, String>,
+        local_allowed: bool,
+    ) -> Result<Vec<String>, CommandError> {
+        let mut categories = link.categories.clone();
+        if categories.iter().all(|c| c == CATEGORY_CONNECTIONS) {
+            return Ok(categories);
+        }
+        let remote_allowed = peer_allows_library(peer_vv);
+        let replay_key = library_replay_key(&link.peer_id);
+        // Keep the marker across downgrades. A legacy shared cursor can have
+        // passed withheld library records as connections and membership advanced.
+        let was_withheld = self.store.sync_meta(&replay_key).map_err(fail)?.is_some();
+        if (!local_allowed || !remote_allowed) && !was_withheld {
+            self.store.sync_set_meta(&replay_key, "1").map_err(fail)?;
+        }
+        if !local_allowed || !remote_allowed || (was_withheld && !supports_library_cursor(peer_vv))
+        {
+            categories.retain(|c| c == CATEGORY_CONNECTIONS);
+        }
+        Ok(categories)
     }
 
     fn peer_categories(
         &self,
         link: &SyncPeer,
         peer_vv: &BTreeMap<String, String>,
+        permissions: SyncPermissions,
+        mut categories: Vec<String>,
     ) -> Result<Vec<String>, CommandError> {
-        let mut categories = link.categories.clone();
-        let local_allowed = self.peer_connections_allowed(&link.peer_id)?;
+        let local_allowed = permissions.connections;
         let replay_key = format!("connections-needs-v1:{}", link.peer_id);
         if !local_allowed {
             self.store.sync_set_meta(&replay_key, "1").map_err(fail)?;
@@ -3022,7 +3102,17 @@ impl DeviceSyncService {
                 .ok()
                 .flatten()
                 .map(|_| CLOCK_MESSAGE);
-            let connections_warning = (self.peer_connections_allowed(&p.peer_id)?
+            let permissions = self.peer_permissions(&p.peer_id)?;
+            let library_warning = (permissions.library
+                && !supports_library_cursor(&p.vv)
+                && p.categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
+                && self
+                    .store
+                    .sync_meta(&library_replay_key(&p.peer_id))
+                    .map_err(fail)?
+                    .is_some())
+            .then_some("Update this device to resume library sync.");
+            let connections_warning = (permissions.connections
                 && p.vv
                     .get("@connections-v1")
                     .map_or(true, |v| !matches!(v.as_str(), "1" | "~1"))
@@ -3073,7 +3163,7 @@ impl DeviceSyncService {
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
-                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())).or_else(|| connections_warning.map(str::to_owned)),
+                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())).or_else(|| library_warning.or(connections_warning).map(str::to_owned)),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": connections_warning,

@@ -2720,6 +2720,10 @@ async fn an_existing_member_adopts_the_groups_favorites_at_its_next_exchange() {
 }
 
 fn set_peer_connections(host: &Node, peer_name: &str, enabled: bool) {
+    set_peer_sync_permissions(host, peer_name, true, enabled);
+}
+
+fn set_peer_sync_permissions(host: &Node, peer_name: &str, library: bool, connections: bool) {
     let token = host
         .daemon
         .devices
@@ -2729,8 +2733,8 @@ fn set_peer_connections(host: &Node, peer_name: &str, enabled: bool) {
         .find(|t| t.name == peer_name)
         .unwrap();
     let mut permissions = token.permissions;
-    permissions.sync_library = true;
-    permissions.sync_connections = enabled;
+    permissions.sync_library = library;
+    permissions.sync_connections = connections;
     host.daemon
         .devices
         .set_permissions(&token.id, permissions)
@@ -2808,12 +2812,24 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
     join(&desktop, &hub, all()).await;
     join(&phone, &hub, all()).await;
     sync_all(&[&desktop, &phone, &hub]).await;
+    // Hub membership alone does not authorize sealing or opening connections.
+    desktop.sync().approve_device("Phone").await.unwrap();
+    phone.sync().approve_device("Desktop").await.unwrap();
+    let phone_id = phone.sync().device_id().unwrap();
+    let desktop_id = desktop.sync().device_id().unwrap();
+    let envelope = format!("slskd/{phone_id}");
     set_peer_connections(&hub, "Phone", false);
     desktop
         .keyring
         .set("slskd", "fixture-hub-relay-key")
         .unwrap();
     sync_all(&[&desktop, &phone, &hub]).await;
+    let envelope_clock = hub
+        .store()
+        .sync_record("sealed_secret", &envelope)
+        .unwrap()
+        .expect("the hub received the relay envelope")
+        .0;
     desktop
         .store()
         .set_note(
@@ -2832,11 +2848,194 @@ async fn hub_connection_permission_withholds_envelopes_and_replays_after_library
         .get_note("artist", "name:hub-permission")
         .unwrap()
         .is_some());
+    assert!(!sealed_for(&phone, "slskd", &phone_id));
+    assert!(phone.store().sync_vv().unwrap()[&desktop_id] > envelope_clock);
     set_peer_connections(&hub, "Phone", true);
-    sync_all(&[&desktop, &phone, &hub]).await;
+    // Only the recipient exchanges, so the fixture exercises relay replay.
+    sync_all(&[&phone]).await;
+    assert_eq!(
+        phone
+            .store()
+            .sync_record("sealed_secret", &envelope)
+            .unwrap()
+            .unwrap()
+            .0,
+        envelope_clock
+    );
     assert_eq!(
         phone.keyring.get("slskd").unwrap().as_deref(),
         Some("fixture-hub-relay-key")
     );
     assert!(hub.keyring.get("slskd").unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peer_library_switch_preserves_connections_and_resumes_both_directions() {
+    let (desktop, phone, tablet) = (
+        node("Desktop", false).await,
+        node("Phone", false).await,
+        node("Tablet", false).await,
+    );
+    phone.pair_to(&desktop, Tier::Manage);
+    tablet.pair_to(&desktop, Tier::Manage);
+    // Settings are agreed on the tablet link only.
+    join(&phone, &desktop, json!(["library", "connections"])).await;
+    join(&tablet, &desktop, all()).await;
+    desktop
+        .store()
+        .set_note("artist", "name:deleted", "Deleted", "original", None)
+        .unwrap();
+    sync_all(&[&phone, &tablet]).await;
+    assert!(phone
+        .store()
+        .get_note("artist", "name:deleted")
+        .unwrap()
+        .is_some());
+
+    set_peer_sync_permissions(&desktop, "Phone", false, true);
+    desktop
+        .store()
+        .delete_note("artist", "name:deleted")
+        .unwrap();
+    for (node, key) in [(&desktop, "name:desktop"), (&phone, "name:phone")] {
+        node.store()
+            .set_note("artist", key, "Private", key, None)
+            .unwrap();
+        node.store().sync_collect().unwrap();
+    }
+    let mut settings = desktop.store().settings().unwrap();
+    let original = phone.store().settings().unwrap().auto_preview;
+    settings.auto_preview = !original;
+    desktop.store().save_settings(&settings).unwrap();
+    desktop.keyring.set("slskd", "fixture-desktop-key").unwrap();
+    phone.keyring.set("lastfm", "fixture-phone-key").unwrap();
+    sync_all(&[&phone, &tablet]).await;
+
+    assert!(phone
+        .store()
+        .get_note("artist", "name:desktop")
+        .unwrap()
+        .is_none());
+    assert!(desktop
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_none());
+    assert!(phone
+        .store()
+        .get_note("artist", "name:deleted")
+        .unwrap()
+        .is_some());
+    assert!(tablet
+        .store()
+        .get_note("artist", "name:desktop")
+        .unwrap()
+        .is_some());
+    assert_eq!(tablet.store().settings().unwrap().auto_preview, !original);
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("fixture-desktop-key")
+    );
+    assert_eq!(
+        desktop.keyring.get("lastfm").unwrap().as_deref(),
+        Some("fixture-phone-key")
+    );
+
+    set_peer_sync_permissions(&desktop, "Phone", true, true);
+    let report = phone.sync().sync_now(None).await.unwrap();
+    assert_eq!(report["peers"][0]["ok"], true, "{report}");
+    assert!(phone
+        .store()
+        .get_note("artist", "name:desktop")
+        .unwrap()
+        .is_some());
+    assert!(desktop
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_some());
+    assert!(phone
+        .store()
+        .get_note("artist", "name:deleted")
+        .unwrap()
+        .is_none());
+    assert_eq!(phone.store().settings().unwrap().auto_preview, original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn legacy_peer_cannot_send_or_receive_withheld_library_and_can_upgrade_in_place() {
+    use burrata_store::storage::device_sync::{KIND_NOTE, LIBRARY_CURSOR, LIBRARY_ENABLED};
+
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let (_, token) = phone.pair_to_with_token(&desktop, Tier::Manage);
+    join(&phone, &desktop, all()).await;
+    set_peer_sync_permissions(&desktop, "Phone", false, true);
+    desktop
+        .store()
+        .set_note("artist", "name:desktop", "Desktop", "private", None)
+        .unwrap();
+    phone
+        .store()
+        .set_note("artist", "name:phone", "Phone", "private", None)
+        .unwrap();
+    phone.store().sync_collect().unwrap();
+    let phone_id = phone.sync().device_id().unwrap();
+    let client = remote_client(&desktop, &token);
+    let (ops, _) = phone
+        .store()
+        .sync_ops_for(&Default::default(), &cats(all()), 10)
+        .unwrap();
+    let exchange = json!({"op":"exchange","from":phone_id,"vv":{},"ops":ops});
+    let reply = client
+        .call_tool("device_sync_peer", exchange.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["vv"][LIBRARY_ENABLED], "~0");
+    assert_eq!(reply["vv"][LIBRARY_CURSOR], "~1");
+    assert!(reply["vv"]
+        .as_object()
+        .is_some_and(|vv| !vv.keys().any(|key| key.starts_with("@library:"))));
+    assert!(reply["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|op| op["kind"] != KIND_NOTE));
+    assert!(desktop
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_none());
+
+    set_peer_sync_permissions(&desktop, "Phone", true, true);
+    let reply = client
+        .call_tool("device_sync_peer", exchange)
+        .await
+        .unwrap();
+    assert_eq!(reply["vv"][LIBRARY_ENABLED], "~1");
+    assert!(reply["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|op| op["kind"] != KIND_NOTE));
+    assert!(desktop
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_none());
+    assert!(peer_field(&desktop, "Phone", "blockedReason")
+        .as_str()
+        .unwrap()
+        .contains("Update this device"));
+
+    sync_all(&[&phone]).await;
+    assert!(phone
+        .store()
+        .get_note("artist", "name:desktop")
+        .unwrap()
+        .is_some());
+    assert!(desktop
+        .store()
+        .get_note("artist", "name:phone")
+        .unwrap()
+        .is_some());
 }

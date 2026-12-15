@@ -45,6 +45,17 @@ pub const KIND_SEALED: &str = "sealed_secret";
 /// removal certificate (checked by the service) makes a removal count; the
 /// store never trusts a tombstone of a device record.
 pub const KIND_REMOVAL: &str = "device_removal";
+pub const LIBRARY_CURSOR: &str = "@library-v1";
+pub const LIBRARY_ENABLED: &str = "@library-enabled";
+
+pub fn is_library_kind(kind: &str) -> bool {
+    !matches!(kind, KIND_SEALED | KIND_DEVICE | KIND_GRANT | KIND_REMOVAL)
+}
+
+pub fn library_replay_key(peer: &str) -> String {
+    format!("library-needs-v1:{peer}")
+}
+
 /// Most device and removal records one store keeps (a relay cannot flood it).
 pub const MAX_DEVICE_RECORDS: i64 = 64;
 pub const CATEGORY_LIBRARY: &str = "library";
@@ -167,6 +178,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS sync_records_hlc ON sync_records(hlc);
          CREATE TABLE IF NOT EXISTS sync_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_connection_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sync_library_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_peers(
             peer_id TEXT PRIMARY KEY,name TEXT NOT NULL,categories TEXT NOT NULL,state TEXT NOT NULL,
             role TEXT NOT NULL,vv TEXT NOT NULL DEFAULT '{}',
@@ -588,12 +600,15 @@ impl Store {
                 .prepare("SELECT kind,key,fp,deleted FROM sync_records WHERE kind IN (SELECT value FROM json_each(?1))")
                 .map_err(err)?;
             let rows = stmt
-                .query_map([serde_json::to_string(&snapshot.kinds).map_err(err)?], |r| {
-                    Ok((
-                        (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
-                        (r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0),
-                    ))
-                })
+                .query_map(
+                    [serde_json::to_string(&snapshot.kinds).map_err(err)?],
+                    |r| {
+                        Ok((
+                            (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+                            (r.get::<_, String>(2)?, r.get::<_, i64>(3)? != 0),
+                        ))
+                    },
+                )
                 .map_err(err)?;
             for row in rows {
                 let (k, v) = row.map_err(err)?;
@@ -731,20 +746,39 @@ impl Store {
 
     /// This device's version vector: per origin, the highest clock seen.
     pub fn sync_vv(&self) -> Result<BTreeMap<String, String>> {
-        let conn = self.lock_connection()?;
+        let mut conn = self.lock_connection()?;
+        // Build the library watermark on the first exchange after upgrading. The
+        // old shared watermark also includes membership and connections clocks.
+        if meta_get(&conn, "library-cursor-v1")?.is_none() {
+            let tx = conn.transaction().map_err(err)?;
+            tx.execute(
+                "INSERT INTO sync_library_vv(origin,hlc)
+                   SELECT origin,MAX(hlc) FROM sync_records WHERE kind NOT IN (?1,?2,?3,?4)
+                   GROUP BY origin
+                 ON CONFLICT(origin) DO UPDATE SET hlc=MAX(hlc,excluded.hlc)",
+                params![KIND_SEALED, KIND_DEVICE, KIND_GRANT, KIND_REMOVAL],
+            )
+            .map_err(err)?;
+            meta_set(&tx, "library-cursor-v1", "1")?;
+            tx.commit().map_err(err)?;
+        }
         let mut vv = vv_in(&conn)?;
         // Reserved map entries negotiate independent connection cursors without adding
         // request fields that older command schemas reject. Legacy peers ignore them.
         vv.insert("@connections-v1".into(), "1".into());
-        let mut stmt = conn
-            .prepare("SELECT origin,hlc FROM sync_connection_vv")
-            .map_err(err)?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(err)?;
-        for row in rows {
-            let (origin, hlc) = row.map_err(err)?;
-            vv.insert(format!("@connections:{origin}"), hlc);
+        vv.insert(LIBRARY_CURSOR.into(), "~1".into());
+        for (prefix, sql) in [
+            ("@connections", "SELECT origin,hlc FROM sync_connection_vv"),
+            ("@library", "SELECT origin,hlc FROM sync_library_vv"),
+        ] {
+            let mut stmt = conn.prepare(sql).map_err(err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(err)?;
+            for row in rows {
+                let (origin, hlc) = row.map_err(err)?;
+                vv.insert(format!("{prefix}:{origin}"), hlc);
+            }
         }
         Ok(vv)
     }
@@ -1112,15 +1146,31 @@ impl Store {
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(err)?;
         drop(stmt);
+        let peers = peers
+            .into_iter()
+            .map(|p| {
+                let library_withheld = meta_get(&conn, &library_replay_key(&p.peer_id))?.is_some();
+                Ok((p, library_withheld))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut removed = 0;
         for (kind, key, hlc, origin) in dead {
             let expired = parse_hlc(&hlc).is_some_and(|(wall, _, _)| wall < cutoff);
-            // A later library edit cannot acknowledge a withheld sign-out.
             let connection_key = format!("@connections:{origin}");
+            let library_key = format!("@library:{origin}");
             let acked = expired
-                && peers.iter().all(|p| {
+                && peers.iter().all(|(p, library_withheld)| {
+                    // Progress in another stream cannot acknowledge a withheld deletion.
                     let cursor = if kind == KIND_SEALED {
                         &connection_key
+                    } else if is_library_kind(&kind) {
+                        if p.vv.get(LIBRARY_CURSOR).is_some_and(|v| v == "~1") {
+                            &library_key
+                        } else if *library_withheld {
+                            return false;
+                        } else {
+                            &origin
+                        }
                     } else {
                         &origin
                     };
@@ -1266,10 +1316,7 @@ impl Store {
                 }
                 Self::observe_hlc(&tx, &op.hlc)?;
                 vv_bump(&tx, &op.origin, &op.hlc)?;
-                if op.kind == KIND_SEALED {
-                    tx.execute("INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2) ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2",
-                        params![op.origin, op.hlc]).map_err(err)?;
-                }
+                category_vv_bump(&tx, &op.kind, &op.origin, &op.hlc)?;
                 let fp = if op.deleted {
                     String::new()
                 } else {
@@ -1566,6 +1613,8 @@ impl Store {
                 .filter(|(key, h)| match key.as_str() {
                     "@connections-v1" => matches!(h.as_str(), "1" | "~1"),
                     "@connections-enabled" => matches!(h.as_str(), "0" | "1" | "~0" | "~1"),
+                    LIBRARY_CURSOR => h.as_str() == "~1",
+                    LIBRARY_ENABLED => matches!(h.as_str(), "~0" | "~1"),
                     _ => parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER),
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
@@ -1613,25 +1662,69 @@ const OPS_FOR_SQL: &str = "SELECT kind,key,hlc,origin,deleted,payload FROM sync_
     WHERE kind='sealed_secret' AND hlc>?2 AND ?3
     ORDER BY hlc";
 
+const OPS_FOR_CONNECTIONS_SQL: &str = "SELECT kind,key,hlc,origin,deleted,payload FROM sync_records
+    WHERE kind IN ('device', 'link_grant', 'device_removal') AND hlc>?1
+    UNION ALL
+    SELECT kind,key,hlc,origin,deleted,payload FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
+    WHERE kind='sealed_secret' AND hlc>?2 AND ?3
+    ORDER BY hlc";
+
 fn ops_for_in(
     conn: &Connection,
     peer_vv: &BTreeMap<String, String>,
     categories: &[String],
     limit: Option<usize>,
 ) -> Result<(Vec<SyncOp>, bool)> {
-    // Keep the two streams independent: a withheld connection must not force a
-    // scan of an otherwise caught-up library. Only origins we hold affect floors.
+    if categories.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    // Only origins we hold affect the clock floors.
     let ours = vv_in(conn)?;
     let separate_connections = peer_vv
         .get("@connections-v1")
         .is_some_and(|v| matches!(v.as_str(), "1" | "~1"));
     let has_connections = categories.iter().any(|c| c == CATEGORY_CONNECTIONS);
-    let library_floor = ours
+    let has_library = categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
+    let separate_library = peer_vv.get(LIBRARY_CURSOR).is_some_and(|v| v == "~1");
+    let shared_floor = ours
         .keys()
         .map(|o| peer_vv.get(o))
         .collect::<Option<Vec<_>>>()
         .and_then(|clocks| clocks.into_iter().min().cloned())
         .unwrap_or_default();
+    let library_floor = if separate_library && has_library {
+        let mut stmt = conn
+            .prepare("SELECT origin FROM sync_library_vv")
+            .map_err(err)?;
+        let origins = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        // Before the first exchange this installation may still need to seed its
+        // independent vector. A conservative floor also covers that first listing.
+        if meta_get(conn, "library-cursor-v1")?.is_some() {
+            let independent_floor = origins
+                .iter()
+                .map(|o| peer_vv.get(&format!("@library:{o}")))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|clocks| clocks.into_iter().min().cloned());
+            independent_floor.map_or_else(
+                || {
+                    if origins.is_empty() {
+                        shared_floor.clone()
+                    } else {
+                        String::new()
+                    }
+                },
+                |clock| clock.min(shared_floor.clone()),
+            )
+        } else {
+            String::new()
+        }
+    } else {
+        shared_floor.clone()
+    };
     let connection_floor = if separate_connections && has_connections {
         let mut stmt = conn
             .prepare("SELECT DISTINCT origin FROM sync_records WHERE kind=?1")
@@ -1648,12 +1741,17 @@ fn ops_for_in(
             .and_then(|clocks| clocks.into_iter().min().cloned())
             .unwrap_or_default()
     } else {
-        library_floor.clone()
+        shared_floor
     };
     // UNION ALL preserves original HLC order. Existing indexes bound the library
     // by its clock and restrict the small connection stream by kind; no startup
     // index build is needed. Never scan the library at the connection floor.
-    let mut stmt = conn.prepare(OPS_FOR_SQL).map_err(err)?;
+    let sql = if has_library {
+        OPS_FOR_SQL
+    } else {
+        OPS_FOR_CONNECTIONS_SQL
+    };
+    let mut stmt = conn.prepare(sql).map_err(err)?;
     let mut rows = stmt
         .query(params![library_floor, connection_floor, has_connections])
         .map_err(err)?;
@@ -1664,11 +1762,15 @@ fn ops_for_in(
         let hlc: String = row.get(2).map_err(err)?;
         let origin: String = row.get(3).map_err(err)?;
         let cursor_key = if kind == KIND_SEALED && separate_connections {
-            format!("@connections:{origin}")
+            Some(format!("@connections:{origin}"))
+        } else if separate_library && is_library_kind(&kind) {
+            Some(format!("@library:{origin}"))
         } else {
-            origin.clone()
+            None
         };
-        if peer_vv.get(&cursor_key).is_some_and(|seen| *seen >= hlc)
+        if peer_vv
+            .get(cursor_key.as_deref().unwrap_or(&origin))
+            .is_some_and(|seen| *seen >= hlc)
             || !kind_allowed(&kind, categories)
         {
             continue;
@@ -1785,10 +1887,20 @@ fn write_record(
     )
     .map_err(err)?;
     vv_bump(conn, origin, hlc)?;
-    if kind == KIND_SEALED {
-        conn.execute("INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2) ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2",
-            params![origin, hlc]).map_err(err)?;
-    }
+    category_vv_bump(conn, kind, origin, hlc)
+}
+
+fn category_vv_bump(conn: &Connection, kind: &str, origin: &str, hlc: &str) -> Result<()> {
+    let sql = if kind == KIND_SEALED {
+        "INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2)
+         ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
+    } else if is_library_kind(kind) {
+        "INSERT INTO sync_library_vv(origin,hlc) VALUES(?1,?2)
+         ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
+    } else {
+        return Ok(());
+    };
+    conn.execute(sql, params![origin, hlc]).map_err(err)?;
     Ok(())
 }
 
@@ -4462,7 +4574,9 @@ mod tests {
             "{plan}"
         );
         assert!(
-            plan.contains("SEARCH sync_records USING INDEX sqlite_autoindex_sync_records_1 (kind=?)"),
+            plan.contains(
+                "SEARCH sync_records USING INDEX sqlite_autoindex_sync_records_1 (kind=?)"
+            ),
             "{plan}"
         );
         assert!(!plan.contains("SCAN sync_records"), "{plan}");
@@ -4537,6 +4651,58 @@ mod tests {
         assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 0);
         vv.insert(format!("@connections:{origin}"), clock);
         vv.insert("@connections-enabled".into(), "1".into());
+        store
+            .sync_peer_progress("phone", Some(&vv), 0, None)
+            .unwrap();
+        assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 1);
+    }
+
+    #[test]
+    fn shared_progress_cannot_acknowledge_a_withheld_library_deletion() {
+        let (_dir, store) = open();
+        let origin = store.sync_device_id().unwrap();
+        let library_key = format!("@library:{origin}");
+        store
+            .sync_peer_activate("phone", "Phone", &all(), "responder")
+            .unwrap();
+        store
+            .set_note("artist", "name:private", "Private", "note", None)
+            .unwrap();
+        store.sync_collect().unwrap();
+        let live = store.sync_vv().unwrap()[&library_key].clone();
+        store.delete_note("artist", "name:private").unwrap();
+        store.sync_collect().unwrap();
+        store
+            .sync_put_local(
+                KIND_SEALED,
+                "slskd/recipient",
+                &json!({"from": origin,"sealed":"fixture"}),
+            )
+            .unwrap();
+
+        let mut vv = store.sync_vv().unwrap();
+        let tombstone = vv.insert(library_key.clone(), live).unwrap();
+        assert!(vv[&origin] > tombstone);
+        store
+            .sync_peer_progress("phone", Some(&vv), 0, None)
+            .unwrap();
+        assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 0);
+        let (ops, _) = store.sync_ops_for(&vv, &all(), 100).unwrap();
+        assert!(ops
+            .iter()
+            .any(|op| op.kind == KIND_NOTE && op.deleted && op.hlc == tombstone));
+
+        store
+            .sync_set_meta(&library_replay_key("phone"), "1")
+            .unwrap();
+        let mut legacy = vv.clone();
+        legacy.retain(|key, _| !key.starts_with("@library"));
+        store
+            .sync_peer_progress("phone", Some(&legacy), 0, None)
+            .unwrap();
+        assert_eq!(store.sync_compact_at(i64::MAX).unwrap(), 0);
+
+        vv.insert(library_key, tombstone);
         store
             .sync_peer_progress("phone", Some(&vv), 0, None)
             .unwrap();
@@ -5098,7 +5264,7 @@ mod tests {
             let seed = |origin: &str, offset: i64, kind: &str, key: &str| {
                 let hlc = format_hlc(now + offset, 0, origin);
                 let payload = if kind == KIND_SEALED {
-                    json!({"from": origin, "secret": "not part of this link"})
+                    json!({"from": origin, "secret": "fixture-example-not-part-of-this-link"})
                 } else {
                     json!({"name": key})
                 };

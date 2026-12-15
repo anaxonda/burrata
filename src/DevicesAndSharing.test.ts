@@ -488,6 +488,27 @@ describe("Devices and Sharing", () => {
     });
   });
 
+  it.each([
+    ["Sync my library", "syncLibrary"],
+    ["Sync connections", "syncConnections"],
+  ])("changes only the selected sync switch — %s", async (label, key) => {
+    const client = { id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true,
+      access: access("app", "Full access", { syncLibrary: true, syncConnections: true }) };
+    standard({ get_network_share: () => ({ ...base, clients: [client] }) });
+    const target = render();
+    await settle();
+    click(menuItem(rowOf(target, "Pixel"), "Manage"));
+    await settle();
+    const row = rowOf(target, "Pixel");
+    const control = [...row.querySelectorAll("label")].find(item => item.textContent?.includes(label))!.querySelector("input")!;
+    expect(control.checked).toBe(true);
+    click(control);
+    await settle();
+    expect(calls.filter(c => c.command === "update_paired_device").slice(-1)[0]?.args).toEqual({
+      deviceId: "7", access: { permissions: { [key]: false } },
+    });
+  });
+
   it("a device shows its switches summary, not a level, and the menu has grouped switches only for what its kind can hold", async () => {
     const app = { id: "7", name: "Pixel", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("app", "Full access") };
     const browser = { id: "8", name: "Firefox on Android", tier: "manage", guest: false, lastUsedAt: 1, connected: true, access: access("browser", "Library · Playback") };

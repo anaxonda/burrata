@@ -5,7 +5,7 @@
 //! Nothing here is printed or logged, and no secret is a plaintext file.
 use burrata_providers::connections::CredentialStore;
 use burrata_remote::{Connection, Fingerprint};
-use burrata_service::device_sync::{DirPeer, PeerDirectory, SecretStore};
+use burrata_service::device_sync::{DirPeer, PeerDirectory, SecretStore, SyncPermissions};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -131,16 +131,20 @@ impl burrata_service::device_sync::TokenMinter for OwnerMinter {
         Ok((info.id, token))
     }
 
-    fn sync_connections_allowed(&self, token_id: &str) -> bool {
+    fn sync_permissions(&self, token_id: &str) -> SyncPermissions {
         self.0
             .list()
             .ok()
             .and_then(|tokens| tokens.into_iter().find(|t| t.id == token_id))
-            .is_some_and(|t| {
-                t.permissions.sync_connections
-                    && t.expires_at
-                        .map_or(true, |expires| expires > chrono::Utc::now())
+            .filter(|t| {
+                t.expires_at
+                    .map_or(true, |expires| expires > chrono::Utc::now())
             })
+            .map(|t| SyncPermissions {
+                library: t.permissions.sync_library,
+                connections: t.permissions.sync_connections,
+            })
+            .unwrap_or_default()
     }
 
     fn token_age_seconds(&self, token_id: &str) -> Option<i64> {

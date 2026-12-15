@@ -146,6 +146,17 @@ Instead of turning that on for every paired device, the owner can allow **one de
   downloads-only devices cannot hold it; the policy opens only the sync tools; the request is shown
   in the client list.
 
+The paired device's **Sync library** and **Sync connections** switches apply in both directions
+on its link, within the link's negotiated categories. Sync library covers library items, history,
+shared settings, and confirmed sources. Sync connections covers sealed provider connections.
+Membership records still travel on any link carrying an enabled category.
+
+Switching library sync off pauses those records while connection sync can continue. Turning it
+back on resumes with the same link and original record clocks. An independent library cursor keeps
+connection and membership progress from acknowledging withheld library records or tombstones.
+A peer without that cursor can continue syncing connections, and needs an update to resume
+withheld library sync on the existing link.
+
 ## 7. Connections and secrets
 
 - Each device has an **X25519 sync key pair**; the private half is in the platform secret store
