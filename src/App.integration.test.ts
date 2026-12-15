@@ -11788,6 +11788,35 @@ describe("native playback frontend", () => {
     expect(mocks.call.mock.calls.some(([command])=>command==="playback_command")).toBe(false);
   });
 
+  it("retries a failed YouTube source by occurrence even when it is outside the displayed page", async () => {
+    const videoId = "fakeVideo01";
+    const track = {
+      ...savedTrack, id: `youtube:${videoId}`, provider: "youtube", providerId: videoId,
+      sourceUrl: `https://www.youtube.com/watch?v=${videoId}`,
+      provenance: { catalogProvider: "youtube-music", userSelectedSource: true },
+    };
+    const currentIndex = 18701;
+    mountNative(makeNativeSnapshot({
+      status: "failed", playerMessage: "Audio source access was denied", track, trackId: track.id,
+      currentIndex, entryId: `occurrence-${currentIndex}`, queueRevision: 41,
+      queueOffset: 0, queueLimit: 50, queueTotal: 19736, queueHasMore: true,
+      queue: Array.from({ length: 50 }, (_, index) => index === 3 ? track : secondTrack),
+      queueEntryIds: Array.from({ length: 50 }, (_, index) => `occurrence-${index}`),
+    }));
+    await settle();
+
+    const retry = [...document.querySelectorAll<HTMLButtonElement>(".player-error button")]
+      .find(button => button.textContent === "Try another source")!;
+    retry.click();
+    await settle();
+
+    const commands = mocks.call.mock.calls.filter(([command]) => command === "playback_command");
+    expect(commands).toEqual([["playback_command", { command: expect.objectContaining({
+      action: "select", index: currentIndex, expectedQueueRevision: 41,
+      expectedEntryId: `occurrence-${currentIndex}`, retryOtherYoutubeSource: true,
+    }) }]]);
+  });
+
   it("keeps a bounded page of a 19,736-track native queue aligned with its occurrence IDs", async () => {
     const total = 19736;
     const limit = 50;

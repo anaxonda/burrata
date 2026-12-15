@@ -5804,14 +5804,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { if (!playerErrorMessage) dismissedPlayerErrorKey = ""; });
   const retryOtherYoutubeSource = $derived(Boolean(playingTrack && exactYouTubeMusicTrack(playingTrack)
     && (playingTrack.provenance as { userSelectedSource?: boolean } | null)?.userSelectedSource === true));
-  function tryOtherYoutubeSource(track: Track) {
-    const provenance = typeof track.provenance === "object" && track.provenance !== null ? { ...track.provenance as Record<string, unknown> } : {};
-    delete provenance.userSelectedSource;
-    const changed = { ...track, provenance };
-    const list = queueTotal === queueTracks.length && queueIndex >= 0 && queueTracks[queueIndex]?.id === track.id
-      ? queueTracks.map((entry, index) => index === queueIndex ? changed : entry)
-      : [changed];
-    void startPreview(changed, false, false, list, list.length === 1 ? 0 : queueIndex);
+  function tryOtherYoutubeSource() {
+    const snapshot = nativeSnapshot;
+    if (!snapshot || snapshot.status !== "failed" || !snapshot.entryId ||
+        !Number.isSafeInteger(snapshot.queueRevision) || snapshot.queueRevision! < 0) {
+      error = "The playback queue identity is unavailable. Refresh the queue and try again.";
+      return;
+    }
+    clearPlaybackSkipNotice();
+    cancelNaturalQueueRadioContinuation();
+    setAutomationPlaybackOwner(null);
+    void nativeCommand({ action: "select", index: snapshot.currentIndex,
+      expectedQueueRevision: snapshot.queueRevision, expectedEntryId: snapshot.entryId,
+      retryOtherYoutubeSource: true, ...playbackOperationTrace() });
   }
   function dismissPlayerError() {
     dismissedPlayerErrorKey = playerErrorKey;
@@ -11099,7 +11104,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 {#if chooseSourceQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(chooseSourceQuery)}>Choose a source</button>{/if}
               {:else if currentFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(currentFailureYouTubeQuery)}>Choose a source</button>{/if}
               {#if !awaitingPremiere}<button class="player-error-retry" type="button" aria-label="Retry playback" onclick={() => { if (playingTrack) void nativeCommand({action:"resume"}); }}>Retry</button>{/if}
-              {#if !awaitingPremiere && retryOtherYoutubeSource && playingTrack}<button type="button" onclick={() => { if (playingTrack) tryOtherYoutubeSource(playingTrack); }}>Try another source</button>{/if}
+              {#if !awaitingPremiere && retryOtherYoutubeSource && playingTrack}<button type="button" onclick={tryOtherYoutubeSource}>{capabilities().browserAudio ? "Retry stream" : "Try another source"}</button>{/if}
               <button class="notification-close" type="button" aria-label="Dismiss playback error" title="Dismiss playback error" onclick={dismissPlayerError}>×</button>
             </div>
             <details class="player-error-details">

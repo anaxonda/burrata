@@ -2201,6 +2201,33 @@ fn select_queue_occurrence<T>(
     mutation(state)
 }
 
+/// Unpin only the failed occurrence. Keep its identity, including any playlist
+/// and loudness bindings, when a library manifest supplied the original track.
+fn unpin_failed_youtube_occurrence(state: &mut State, index: usize) -> Result<(), String> {
+    let track = &mut state.queue[index];
+    if state.index != index
+        || state.status != "failed"
+        || track.provider != "youtube"
+        || track.provenance["catalogProvider"] != "youtube-music"
+        || track.provenance["userSelectedSource"] != true
+        || !burrata_providers::playback_sources::valid_youtube_video_id(&track.provider_id)
+        || track.id != format!("youtube:{}", track.provider_id)
+        || track.source_url != format!("https://www.youtube.com/watch?v={}", track.provider_id)
+    {
+        return Err("The failed YouTube queue entry changed before retry".into());
+    }
+    if let Some(provenance) = track.provenance.as_object_mut() {
+        provenance.remove("userSelectedSource");
+    }
+    let entry = &state.entries[index];
+    // Keep the edited track in the queue when a later selection dehydrates
+    // the manifest-backed rows.
+    state.view_manifests.remove(entry);
+    state.hydrated_view_entries.remove(entry);
+    mark_queue_changed(state);
+    Ok(())
+}
+
 fn mark_queue_changed(state: &mut State) {
     state.queue_revision = state.queue_revision.wrapping_add(1);
     let entries: HashSet<&str> = state.entries.iter().map(String::as_str).collect();
@@ -5365,6 +5392,12 @@ impl PlaybackService {
                 if expected_revision.is_some() != expected_entry_id.is_some() {
                     return Err("Queue selection requires both revision and entry ID".into());
                 }
+                let retry_other_youtube_source = command["retryOtherYoutubeSource"]
+                    .as_bool()
+                    .unwrap_or(false);
+                if retry_other_youtube_source && expected_entry_id.is_none() {
+                    return Err("YouTube retry requires a queue occurrence identity".into());
+                }
                 let album_context = command
                     .get("loudnessAlbumResource")
                     .filter(|value| !value.is_null())
@@ -5386,6 +5419,9 @@ impl PlaybackService {
                             if let Some(resource) = album_context.as_ref() {
                                 bind_loudness_context_to_matching_queue(s, resource)?;
                             }
+                            if retry_other_youtube_source {
+                                unpin_failed_youtube_occurrence(s, index)?;
+                            }
                             begin_operation(
                                 s,
                                 operation_id.as_deref(),
@@ -5401,7 +5437,8 @@ impl PlaybackService {
                     )?;
                     s.revision += 1;
                 }
-                let soft = selection_fade
+                let soft = !retry_other_youtube_source
+                    && selection_fade
                     && self.request_soft_transition(
                         index,
                         playback_settings.crossfade_seconds,
@@ -12520,6 +12557,7 @@ mod tests {
             artist: "Rafael, Luch".into(),
             ..Track::default()
         }];
+        state.entries = vec!["catalog-track-occurrence".into()];
         state.position = 168.;
         state.candidate = Some(Candidate {chapters:Some(vec![serde_json::from_value(json!({"id":"chapter-0","title":"<Untitled Chapter 1>","startTime":0.,"endTime":418.,"confidence":"source_metadata_unverified"})).unwrap()]),..Candidate::default()});
         let snapshot = state.snapshot(true, true);
@@ -16312,6 +16350,65 @@ mod tests {
         })
         .unwrap();
         assert_eq!(state.entries[state.index], "occurrence-a");
+    }
+
+    #[test]
+    fn youtube_source_retry_preserves_the_paged_queue_and_duplicate_occurrences() {
+        let track = Track {
+            id: "youtube:fakeVideo01".into(),
+            provider: "youtube".into(),
+            provider_id: "fakeVideo01".into(),
+            source_url: "https://www.youtube.com/watch?v=fakeVideo01".into(),
+            provenance: json!({"catalogProvider": "youtube-music", "userSelectedSource": true}),
+            ..Default::default()
+        };
+        let mut state = State::default();
+        state.queue = vec![track; 500];
+        state.entries = (0..500).map(|i| format!("occurrence-{i}")).collect();
+        state.queue_revision = 7;
+        state.index = 321;
+        state.status = "failed".into();
+        state.queue_context_name = Some("Fixture queue".into());
+        for entry in ["occurrence-320", "occurrence-321"] {
+            state.view_manifests.insert(entry.into(), "manifest".into());
+        }
+        state.hydrated_view_entries.insert("occurrence-321".into());
+        state.user_queued_entries.insert("occurrence-321".into());
+        let entries = state.entries.clone();
+
+        assert!(select_queue_occurrence(
+            &mut state,
+            321,
+            Some(7),
+            Some("occurrence-320"),
+            |state| unpin_failed_youtube_occurrence(state, 321),
+        )
+        .is_err());
+        assert_eq!(state.queue_revision, 7);
+        assert_eq!(state.queue[321].provenance["userSelectedSource"], true);
+
+        select_queue_occurrence(&mut state, 321, Some(7), Some("occurrence-321"), |state| {
+            unpin_failed_youtube_occurrence(state, 321)
+        })
+        .unwrap();
+
+        assert_eq!(state.entries, entries);
+        assert_eq!(state.index, 321);
+        assert_eq!(state.queue.len(), 500);
+        assert_eq!(state.queue_revision, 8);
+        assert_eq!(state.queue_context_name.as_deref(), Some("Fixture queue"));
+        assert!(state.user_queued_entries.contains("occurrence-321"));
+        assert!(state.view_manifests.contains_key("occurrence-320"));
+        assert!(!state.view_manifests.contains_key("occurrence-321"));
+        assert_eq!(state.queue[320].provenance["userSelectedSource"], true);
+        assert!(state.queue[321]
+            .provenance
+            .get("userSelectedSource")
+            .is_none());
+        assert_eq!(
+            state.queue[321].provenance["catalogProvider"],
+            "youtube-music"
+        );
     }
 
     #[test]

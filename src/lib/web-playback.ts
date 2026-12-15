@@ -1,3 +1,4 @@
+import { exactYouTubeMusicTrack } from "./album-navigation";
 import { isStationPlaybackTrack } from "./radio-song-identity";
 import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
@@ -232,6 +233,21 @@ export class WebPlaybackBackend implements PlaybackBackend {
         await this.previous();
         return;
       case "select":
+        if (command.retryOtherYoutubeSource) {
+          const track = this.queue[this.index];
+          const provenance = track?.provenance as Record<string, unknown> | undefined;
+          if (command.index !== this.index || this.status !== "failed" || !track ||
+              command.expectedQueueRevision !== this.queueRevision || !command.expectedEntryId ||
+              command.expectedEntryId !== this.entryIds[this.index] ||
+              !exactYouTubeMusicTrack(track) || provenance?.userSelectedSource !== true) {
+            throw new Error("The failed YouTube queue entry changed before retry");
+          }
+          // A browser can request a fresh signed stream for the track ID,
+          // but it cannot change the server's selected source via local metadata.
+          this.signed.delete(track.id);
+          this.consecutiveFailures = 0;
+          if (this.standby.entryId === command.expectedEntryId) this.release(this.standby);
+        }
         if (command.index >= 0 && command.index < this.queue.length) {
           await this.load(command.index, { position: 0, autoplay: true, remember: true });
         }

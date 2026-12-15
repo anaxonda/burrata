@@ -24,7 +24,7 @@ type NativeCommandPayload =
   | { action: "queue"; tracks: Track[]; mode: "append" | "replace" | "next"; preserveCurrent?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null; origin?: "userQueued" | "context"; contextName?: string | null }
   | { action: "restore_queue"; token: string }
   | { action: "next" | "previous" }
-  | { action: "select"; index: number; expectedQueueRevision?: number; expectedEntryId?: string; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean }
+  | { action: "select"; index: number; expectedQueueRevision?: number; expectedEntryId?: string; retryOtherYoutubeSource?: boolean; loudnessAlbumResource?: LoudnessResourceIdentity | null; trackSelection?: boolean }
   | { action: "remove"; index: number }
   | { action: "sort_upcoming"; field: TrackSortField; direction: SortDirection }
   | { action: "remove_many"; indices: number[]; expectedQueueRevision?: number }

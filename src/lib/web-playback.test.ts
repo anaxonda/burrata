@@ -219,6 +219,33 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot().queue.map((t) => t.id)).toEqual(["d", "a", "b", "c"]);
   });
 
+  it("refreshes a failed browser stream only for a current queue occurrence", async () => {
+    const id = "fakeVideo01";
+    const item = track("youtube:" + id, {
+      provider: "youtube", providerId: id, sourceUrl: "https://www.youtube.com/watch?v=" + id,
+      provenance: { catalogProvider: "youtube-music", userSelectedSource: true },
+    });
+    const signStream = vi.fn(async () => ({ url: "/s", downloadUrl: "/d", expiresInSeconds: 3600 }));
+    let ready = false;
+    const backend = new WebPlaybackBackend({
+      signStream, createAudio: () => new FakeAudio() as unknown as HTMLAudioElement,
+      fetch: async () => new Response(null, { status: ready ? 200 : 404 }), mediaSession: null,
+    });
+    await backend.command({ action: "play", tracks: [item, item], index: 0 });
+    const failed = backend.snapshot();
+    expect(failed.status).toBe("failed");
+    const retry = { action: "select" as const, index: failed.currentIndex, expectedEntryId: failed.entryId!,
+      expectedQueueRevision: failed.queueRevision, retryOtherYoutubeSource: true };
+    await expect(backend.command({ ...retry, expectedEntryId: "stale" })).rejects.toThrow();
+    ready = true;
+    signStream.mockClear();
+    await backend.command(retry);
+    expect(signStream).toHaveBeenCalledTimes(1);
+    expect(backend.snapshot()).toMatchObject({ status: "playing", entryId: failed.entryId,
+      queueEntryIds: failed.queueEntryIds, queue: [item, item] });
+    backend.dispose();
+  });
+
   it("skips a track the server cannot stream, then reports failure when all fail", async () => {
     const backend = new WebPlaybackBackend({
       signStream: async (id) => ({ url: `/s/${id}`, downloadUrl: `/d/${id}`, expiresInSeconds: 3600 }),
