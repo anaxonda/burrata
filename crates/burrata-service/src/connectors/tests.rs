@@ -1823,3 +1823,354 @@ async fn direct_library_bypasses_lidarr_and_checks_the_exact_indexed_path() {
     assert!(!source.exists());
     assert_eq!(expected.parent().unwrap().read_dir().unwrap().count(), 1);
 }
+
+/// Publish only synthetic audio under the connector test's private temp root,
+/// leaving a durable journal for the restart-recovery path to consume.
+fn publish_direct_fixtures(
+    env: &Env,
+    root: &std::path::Path,
+    tracks: &[(&str, &str, &str, u32)],
+) -> Vec<(String, PathBuf, String)> {
+    use burrata_core::models::{DownloadLayout, Settings};
+    use burrata_providers::media::journaled_publish_with_layout;
+
+    let settings = Settings {
+        music_directory: root.to_string_lossy().into_owned(),
+        ..Settings::default()
+    };
+    tracks
+        .iter()
+        .map(|(job_id, artist, album, number)| {
+            let source = root
+                .join(".burrata-staging")
+                .join(job_id)
+                .join("source.flac");
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::write(&source, format!("fixture bytes for {job_id}")).unwrap();
+            let mut asset = asset_at(job_id, &source);
+            asset.track.provenance["publicationJobId"] = json!(job_id);
+            asset.track.artist = (*artist).into();
+            asset.track.album = Some((*album).into());
+            asset.track.title = format!("Track {number}");
+            asset.track.track_number = Some(*number);
+            asset.track.provenance["directLibraryPublication"] = json!(true);
+            let job: burrata_core::models::DownloadJob = serde_json::from_value(json!({
+                "id": job_id,
+                "track": asset.track,
+                "candidate": burrata_core::models::Candidate::default(),
+                "state": "interrupted",
+                "progress": 98.0,
+                "createdAt": "2026-12-11",
+                "outputProfile": "source"
+            }))
+            .unwrap();
+            env.store.save_job(&job).unwrap();
+            env.store.pin_download_policy(job_id).unwrap();
+            journaled_publish_with_layout(
+                &source,
+                &settings,
+                job_id,
+                "fixture",
+                "flac",
+                &mut asset,
+                None,
+                DownloadLayout::LidarrJellyfin,
+                None,
+            )
+            .unwrap();
+            (job_id.to_string(), PathBuf::from(asset.path), asset.hash)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn direct_album_and_mixed_events_retry_confirmation_without_republishing() {
+    use burrata_core::models::Settings;
+    use burrata_providers::media::recover_download_publications;
+
+    let scenarios = [
+        (
+            DownloadKind::Album,
+            vec![
+                ("album-one", "Fixture Artist", "Fixture Album", 1),
+                ("album-two", "Fixture Artist", "Fixture Album", 2),
+            ],
+        ),
+        (
+            DownloadKind::Track,
+            vec![
+                ("mixed-one", "Artist One", "Album One", 1),
+                ("mixed-two", "Artist Two", "Album Two", 1),
+                ("mixed-three", "Artist One", "Album Three", 4),
+            ],
+        ),
+    ];
+
+    for (kind, tracks) in scenarios {
+        let mut env = env();
+        let root = env.dir.join("music");
+        std::fs::create_dir_all(&root).unwrap();
+        let online = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (lidarr_url, lidarr_calls) = serve(lidarr(vec![("completed", None)])).await;
+        let jelly_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (jellyfin_url, jellyfin_calls) = serve({
+            let online = online.clone();
+            let jelly_paths = jelly_paths.clone();
+            Arc::new(move |seen: &Seen, _: usize| match seen.path.as_str() {
+                "/Library/Media/Updated" if online.load(std::sync::atomic::Ordering::SeqCst) => (204u16, Value::Null),
+                "/Library/Media/Updated" | "/Library/Refresh"
+                    if !online.load(std::sync::atomic::Ordering::SeqCst) => (503, json!({})),
+                "/Library/Refresh" => (204, Value::Null),
+                "/Items" if online.load(std::sync::atomic::Ordering::SeqCst) => (
+                    200,
+                    json!({"Items": jelly_paths.lock().unwrap().iter().map(|path| json!({"Path": path})).collect::<Vec<_>>() }),
+                ),
+                _ => (503, json!({})),
+            }) as Responder
+        })
+        .await;
+        env.configure(Some(&lidarr_url), Some(&jellyfin_url), "", "move")
+            .await;
+        let mut connector_settings = load_settings(&env.store).unwrap();
+        connector_settings.direct_library_folder = root.to_string_lossy().into_owned();
+        connector_settings.jellyfin_library_folder = "/music".into();
+        save_settings(&env.store, &connector_settings).unwrap();
+
+        let published = publish_direct_fixtures(&env, &root, &tracks);
+        *jelly_paths.lock().unwrap() = published
+            .iter()
+            .map(|(_, path, _)| {
+                let relative = path.strip_prefix(&root).unwrap();
+                PathBuf::from("/music")
+                    .join(relative)
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        let download_settings = Settings {
+            music_directory: root.to_string_lossy().into_owned(),
+            ..Settings::default()
+        };
+        env.reopen();
+        recover_download_publications(&env.store, &download_settings).unwrap();
+
+        let first = &tracks[0];
+        let event = PostDownloadEvent {
+            manual_import: false,
+            job_id: published[0].0.clone(),
+            job_ids: published.iter().map(|(id, _, _)| id.clone()).collect(),
+            paths: published.iter().map(|(_, path, _)| path.clone()).collect(),
+            kind,
+            album: if kind == DownloadKind::Album {
+                AlbumMeta {
+                    artist: Some(first.1.into()),
+                    album: Some(first.2.into()),
+                    musicbrainz_release_group_id: None,
+                }
+            } else {
+                AlbumMeta::default()
+            },
+        };
+        let connector = env.connector();
+        let failed = connector.on_download_finished(event.clone()).await;
+        assert_eq!(failed.status, ImportStatus::Failed, "{failed:?}");
+        assert_eq!(failed.jellyfin, "failed");
+        for (job, path, hash) in &published {
+            assert!(path.is_file());
+            assert_eq!(burrata_core::file_identity::hash_file(path).unwrap(), *hash);
+            assert_eq!(
+                env.store.download_import(job).unwrap().unwrap()["done"],
+                json!(false)
+            );
+            let expected_entries = if kind == DownloadKind::Album { 2 } else { 1 };
+            assert_eq!(
+                path.parent().unwrap().read_dir().unwrap().count(),
+                expected_entries
+            );
+        }
+        assert!(lidarr_calls.lock().unwrap().is_empty());
+
+        online.store(true, std::sync::atomic::Ordering::SeqCst);
+        let verified = connector.on_download_finished(event).await;
+        assert_eq!(verified.status, ImportStatus::Available, "{verified:?}");
+        assert_eq!(verified.jellyfin, "verified");
+        for (job, path, hash) in &published {
+            assert!(path.is_file());
+            assert_eq!(burrata_core::file_identity::hash_file(path).unwrap(), *hash);
+            let expected_entries = if kind == DownloadKind::Album { 2 } else { 1 };
+            assert_eq!(
+                path.parent().unwrap().read_dir().unwrap().count(),
+                expected_entries
+            );
+            assert_eq!(
+                env.store.download_import(job).unwrap().unwrap()["done"],
+                json!(true)
+            );
+        }
+        assert!(lidarr_calls.lock().unwrap().is_empty());
+        assert_eq!(
+            jellyfin_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.path == "/Items")
+                .count(),
+            published.len()
+        );
+    }
+}
+
+#[tokio::test]
+async fn direct_visibility_retry_after_restart_does_not_notify_or_republish_again() {
+    use burrata_core::models::Settings;
+    use burrata_providers::media::recover_download_publications;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut env = env();
+    let root = env.dir.join("music");
+    std::fs::create_dir_all(&root).unwrap();
+    let indexed = Arc::new(AtomicBool::new(false));
+    let poll_started = Arc::new(tokio::sync::Notify::new());
+    let expected = Arc::new(Mutex::new(String::new()));
+    let (url, calls) = serve({
+        let indexed = indexed.clone();
+        let poll_started = poll_started.clone();
+        let expected = expected.clone();
+        Arc::new(move |seen: &Seen, _: usize| match seen.path.as_str() {
+            "/Library/Media/Updated" => (204u16, Value::Null),
+            "/Items" if indexed.load(Ordering::SeqCst) => (
+                200,
+                json!({"Items": [{"Path": expected.lock().unwrap().clone()}]}),
+            ),
+            "/Items" => {
+                poll_started.notify_one();
+                (200, json!({"Items": []}))
+            }
+            _ => (500, json!({})),
+        }) as Responder
+    })
+    .await;
+    env.configure(None, Some(&url), "", "move").await;
+    let mut settings = load_settings(&env.store).unwrap();
+    settings.direct_library_folder = root.to_string_lossy().into_owned();
+    settings.jellyfin_library_folder = "/music".into();
+    save_settings(&env.store, &settings).unwrap();
+    let published = publish_direct_fixtures(
+        &env,
+        &root,
+        &[("late-index", "Fixture Artist", "Fixture Album", 1)],
+    );
+    let (job, path, hash) = &published[0];
+    *expected.lock().unwrap() = PathBuf::from("/music")
+        .join(path.strip_prefix(&root).unwrap())
+        .to_string_lossy()
+        .into_owned();
+    recover_download_publications(
+        &env.store,
+        &Settings {
+            music_directory: root.to_string_lossy().into_owned(),
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let event = PostDownloadEvent {
+        manual_import: false,
+        job_id: job.clone(),
+        job_ids: vec![job.clone()],
+        paths: vec![path.clone()],
+        kind: DownloadKind::Track,
+        album: AlbumMeta::default(),
+    };
+    let connector = env.connector();
+    let (failed, pending_status) =
+        tokio::join!(connector.on_download_finished(event.clone()), async {
+            poll_started.notified().await;
+            let row = env.store.download_import(job).unwrap().unwrap();
+            let manifest: Value = serde_json::from_str(
+                &env.store
+                    .download_handoff(row["attempt"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            manifest["result"]["status"].clone()
+        });
+    assert_eq!(
+        pending_status, "importing",
+        "waiting is visible, not an early failed receipt"
+    );
+    assert_eq!(failed.status, ImportStatus::Failed);
+    assert!(failed.message.unwrap().contains("Timed out"));
+    let first = env.store.download_import(job).unwrap().unwrap();
+    assert_eq!(first["done"], false);
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.path == "/Library/Media/Updated")
+            .count(),
+        1
+    );
+    drop(connector);
+    env.reopen();
+    let connector = env.connector();
+    // Restart recovery keeps the original successful notification; an empty
+    // index still times out with no repeated scan.
+    let still_missing = connector.on_download_finished(event.clone()).await;
+    assert_eq!(still_missing.status, ImportStatus::Failed);
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.path == "/Library/Media/Updated")
+            .count(),
+        1
+    );
+    let plan = connector.plan_retry(&[job.clone()], true).unwrap();
+    assert_eq!(plan.rerun, [job.clone()]);
+    let retry = PostDownloadEvent {
+        manual_import: true,
+        ..event
+    };
+    // An explicit retry of a genuinely missing item requests one fresh scan.
+    let still_missing = connector.on_download_finished(retry.clone()).await;
+    assert_eq!(still_missing.status, ImportStatus::Failed);
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.path == "/Library/Media/Updated")
+            .count(),
+        2
+    );
+    indexed.store(true, Ordering::SeqCst);
+    // Once indexed, another explicit retry repairs the receipt without a scan.
+    let verified = connector.on_download_finished(retry).await;
+    assert_eq!(verified.status, ImportStatus::Available);
+    assert_eq!(verified.jellyfin, "verified");
+    let final_row = env.store.download_import(job).unwrap().unwrap();
+    assert_eq!(final_row["done"], true);
+    assert_eq!(first["attempt"], final_row["attempt"]);
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.path == "/Library/Media/Updated")
+            .count(),
+        2
+    );
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.path == "/Library/Refresh")
+            .count(),
+        0
+    );
+    assert_eq!(burrata_core::file_identity::hash_file(path).unwrap(), *hash);
+    assert_eq!(path.parent().unwrap().read_dir().unwrap().count(), 1);
+}

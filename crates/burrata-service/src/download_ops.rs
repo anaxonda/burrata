@@ -2609,6 +2609,60 @@ mod shutdown_tests {
     }
 
     #[tokio::test]
+    async fn waiting_for_an_index_does_not_block_other_transfer_completion_hooks() {
+        struct Waiting {
+            entered: tokio::sync::mpsc::UnboundedSender<String>,
+            release: Arc<tokio::sync::Semaphore>,
+        }
+        impl PostDownloadHook for Waiting {
+            fn on_download_finished<'a>(
+                &'a self,
+                event: PostDownloadEvent,
+            ) -> BoxFuture<'a, crate::connectors::PostDownloadOutcome> {
+                Box::pin(async move {
+                    self.entered.send(event.job_id.clone()).unwrap();
+                    let permit = self.release.acquire().await.unwrap();
+                    permit.forget();
+                    crate::connectors::PostDownloadOutcome {
+                        job_id: event.job_id,
+                        status: ImportStatus::Available,
+                        message: None,
+                        library_paths: vec![],
+                        jellyfin: "verified",
+                    }
+                })
+            }
+        }
+        let service = DownloadService::new(DESTINATION_SERVER);
+        let (entered, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        service.add_hook(Arc::new(Waiting {
+            entered,
+            release: release.clone(),
+        }));
+        for id in ["first-completed-transfer", "second-completed-transfer"] {
+            service.run_hooks(PostDownloadEvent {
+                manual_import: false,
+                job_id: id.into(),
+                job_ids: vec![],
+                paths: vec![],
+                kind: DownloadKind::Track,
+                album: AlbumMeta::default(),
+            });
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), received.recv())
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(id)
+            );
+        }
+        // Both transfers have handed off while neither index check has finished.
+        release.add_permits(2);
+        service.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn shutdown_joins_a_slow_worker_instead_of_detaching_it() {
         let service = DownloadService::new(DESTINATION_SERVER);
         let (release, gate) = tokio::sync::oneshot::channel::<()>();

@@ -310,19 +310,19 @@ impl LibraryConnector {
                 }
                 manifest.phase = Phase::Preparing;
             }
-            result = self.process(&mut manifest).await;
+            result = self.process(&mut manifest, event.manual_import).await;
             if !manifest.terminal() {
                 return result;
             }
         }
         if !fresh.is_empty() {
             let mut m = Manifest::new(event, settings, fresh);
-            result = self.process(&mut m).await;
+            result = self.process(&mut m, false).await;
         }
         result
     }
 
-    async fn process(&self, m: &mut Manifest) -> PostDownloadOutcome {
+    async fn process(&self, m: &mut Manifest, manual_retry: bool) -> PostDownloadOutcome {
         let id = m.event.job_id.clone();
         let direct = m.settings.direct_library();
         let lidarr = !direct && m.settings.lidarr.enabled && m.event.kind == DownloadKind::Album;
@@ -453,7 +453,7 @@ impl LibraryConnector {
             } else if m.notified {
                 "verified"
             } else {
-                match self.verify_direct_visibility(m).await {
+                match self.verify_direct_visibility(m, manual_retry).await {
                     Ok(()) => "verified",
                     Err(error) => {
                         notes.push(error);
@@ -640,7 +640,13 @@ impl LibraryConnector {
         super::lidarr::only_missing_tracks(&items)
     }
 
-    async fn verify_direct_visibility(&self, m: &Manifest) -> Result<(), String> {
+    async fn verify_direct_visibility(
+        &self,
+        m: &mut Manifest,
+        manual_retry: bool,
+    ) -> Result<(), String> {
+        let deadline =
+            tokio::time::Instant::now() + self.poll.timeout.min(Duration::from_secs(15 * 60));
         let key = self.secret(JELLYFIN_CREDENTIAL).await?;
         let client = JellyfinClient::new(&m.settings.jellyfin.url, &key)?;
         let root = Path::new(&m.settings.direct_library_folder);
@@ -668,14 +674,22 @@ impl LibraryConnector {
         let paths: Vec<_> = pending.iter().map(|(_, path)| path.clone()).collect();
         // An unmapped library has the same absolute path on both hosts.
         // Avoid a whole-library scan for each track of a mixed playlist.
-        client.notify(&paths).await?;
-        let deadline = tokio::time::Instant::now() + self.poll.timeout.min(Duration::from_secs(45));
-        loop {
+        let waiting = "Waiting for Jellyfin to index the downloaded file";
+        m.result = Some(json!(Self::outcome(
+            &m.event.job_id,
+            ImportStatus::Importing,
+            Some(waiting.into()),
+            m.files.iter().filter_map(|f| f.confirmed.clone()).collect(),
+            "pending"
+        )));
+        m.save(&self.store, false)?;
+        self.emit_status(&m.event.job_id, ImportStatus::Importing, Some(waiting));
+        if manual_retry {
+            // A late index needs receipt repair only, including old manifests that
+            // did not checkpoint notifications. If the previous scan never found
+            // the files, the owner's explicit retry requests one new scan.
             let mut missing = Vec::new();
             for (title, path) in pending {
-                if self.stopping.load(Ordering::SeqCst) {
-                    return Err("Jellyfin verification was interrupted".into());
-                }
                 if !tokio::time::timeout_at(deadline, client.contains_audio(&title, &path))
                     .await
                     .map_err(|_| "Timed out waiting for Jellyfin to index the download")??
@@ -686,15 +700,28 @@ impl LibraryConnector {
             if missing.is_empty() {
                 return Ok(());
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Err("Timed out waiting for Jellyfin to index the download".into());
-            }
             pending = missing;
-            tokio::time::sleep_until(
-                (tokio::time::Instant::now() + self.poll.interval).min(deadline),
-            )
-            .await;
+            m.visibility_notified = false;
+            m.save(&self.store, false)?;
         }
+        if !m.visibility_notified {
+            tokio::time::timeout_at(deadline, client.notify(&paths))
+                .await
+                .map_err(|_| "Timed out waiting for Jellyfin to index the download")??;
+            // Polling and restart recovery reuse this successful notification.
+            // A failed notification remains false and can be retried explicitly.
+            m.visibility_notified = true;
+            m.save(&self.store, false)?;
+        }
+        let remaining = PollConfig {
+            timeout: deadline.saturating_duration_since(tokio::time::Instant::now()),
+            ..self.poll
+        };
+        wait_for_direct_visibility(pending, remaining, &self.stopping, |title, path| {
+            let client = client.clone();
+            async move { client.contains_audio(&title, &path).await }
+        })
+        .await
     }
 
     async fn notify_jellyfin(
@@ -705,6 +732,51 @@ impl LibraryConnector {
         let key = self.secret(JELLYFIN_CREDENTIAL).await?;
         let client = JellyfinClient::new(&settings.jellyfin.url, &key)?;
         client.notify(paths).await
+    }
+}
+
+/// Wait for the already-published paths using the connector's bounded budget.
+/// DownloadService runs post-download hooks in owned background tasks, after
+/// transfer completion; these asynchronous waits never hold a transfer slot.
+async fn wait_for_direct_visibility<F, Fut>(
+    mut pending: Vec<(String, PathBuf)>,
+    poll: PollConfig,
+    stopping: &AtomicBool,
+    mut contains: F,
+) -> Result<(), String>
+where
+    F: FnMut(String, PathBuf) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, String>>,
+{
+    const MAX_DELAY: Duration = Duration::from_secs(30);
+    const MAX_WAIT: Duration = Duration::from_secs(15 * 60);
+    let deadline = tokio::time::Instant::now() + poll.timeout.min(MAX_WAIT);
+    let mut delay = poll.interval.clamp(Duration::from_millis(1), MAX_DELAY);
+    loop {
+        if stopping.load(Ordering::SeqCst) {
+            return Err("Jellyfin verification was interrupted".into());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err("Timed out waiting for Jellyfin to index the download".into());
+        }
+        let mut missing = Vec::new();
+        for (title, path) in pending {
+            if stopping.load(Ordering::SeqCst) {
+                return Err("Jellyfin verification was interrupted".into());
+            }
+            if !tokio::time::timeout_at(deadline, contains(title.clone(), path.clone()))
+                .await
+                .map_err(|_| "Timed out waiting for Jellyfin to index the download")??
+            {
+                missing.push((title, path));
+            }
+        }
+        if missing.is_empty() {
+            return Ok(());
+        }
+        pending = missing;
+        tokio::time::sleep_until((tokio::time::Instant::now() + delay).min(deadline)).await;
+        delay = delay.saturating_mul(2).min(MAX_DELAY);
     }
 }
 
@@ -822,6 +894,9 @@ struct Manifest {
     result: Option<Value>,
     #[serde(default)]
     notified: bool,
+    /// The path-specific change notification succeeded; indexing may still be pending.
+    #[serde(default)]
+    visibility_notified: bool,
     /// Files Lidarr recognized when it refused an incomplete album; the user
     /// may choose to import them.
     #[serde(default)]
@@ -928,6 +1003,7 @@ impl Manifest {
             command: None,
             result: None,
             notified: false,
+            visibility_notified: false,
             partial: None,
         }
     }
@@ -1394,6 +1470,86 @@ fn common_dir(paths: &[PathBuf]) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(start_paused = true)]
+    async fn direct_visibility_accepts_a_late_index_with_bounded_backoff() {
+        use super::*;
+        let started = tokio::time::Instant::now();
+        let mut observed = Vec::new();
+        wait_for_direct_visibility(
+            vec![("Fixture".into(), PathBuf::from("/music/fixture.flac"))],
+            PollConfig::default(),
+            &AtomicBool::new(false),
+            |_, _| {
+                let elapsed = started.elapsed().as_secs();
+                observed.push(elapsed);
+                std::future::ready(Ok(elapsed >= 80))
+            },
+        )
+        .await
+        .unwrap();
+        // The former 45-second deadline loses this download. No real-time sleep
+        // or real provider is used; after 30 seconds the interval remains capped.
+        assert_eq!(observed, [0, 2, 6, 14, 30, 60, 90]);
+        assert_eq!(started.elapsed(), Duration::from_secs(90));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_visibility_times_out_and_interrupts_without_spinning() {
+        use super::*;
+        let started = tokio::time::Instant::now();
+        let mut checks = 0;
+        let result = wait_for_direct_visibility(
+            vec![("Fixture".into(), PathBuf::from("/music/fixture.flac"))],
+            PollConfig {
+                interval: Duration::from_secs(2),
+                timeout: Duration::from_secs(70),
+            },
+            &AtomicBool::new(false),
+            |_, _| {
+                checks += 1;
+                std::future::ready(Ok(false))
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("Timed out"));
+        assert_eq!(started.elapsed(), Duration::from_secs(70));
+        assert_eq!(checks, 6);
+
+        let stop = AtomicBool::new(false);
+        let (result, ()) = tokio::join!(
+            wait_for_direct_visibility(
+                vec![("Fixture".into(), PathBuf::from("/music/fixture.flac"))],
+                PollConfig::default(),
+                &stop,
+                |_, _| std::future::ready(Ok(false)),
+            ),
+            async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                stop.store(true, Ordering::SeqCst);
+            },
+        );
+        assert!(result.unwrap_err().contains("interrupted"));
+        assert_eq!(started.elapsed(), Duration::from_secs(76));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn direct_visibility_budget_includes_an_unanswered_probe() {
+        use super::*;
+        let started = tokio::time::Instant::now();
+        let result = wait_for_direct_visibility(
+            vec![("Fixture".into(), PathBuf::from("/music/fixture.flac"))],
+            PollConfig {
+                interval: Duration::from_secs(2),
+                timeout: Duration::from_secs(70),
+            },
+            &AtomicBool::new(false),
+            |_, _| std::future::pending::<Result<bool, String>>(),
+        )
+        .await;
+        assert!(result.unwrap_err().contains("Timed out"));
+        assert_eq!(started.elapsed(), Duration::from_secs(70));
+    }
+
     #[test]
     fn the_scan_folder_names_the_artist_for_lidarr() {
         use std::path::Path;
