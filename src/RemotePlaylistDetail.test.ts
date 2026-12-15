@@ -47,6 +47,19 @@ function render(call: (command: string, args?: Record<string, unknown>) => Promi
 }
 
 describe("RemotePlaylistDetail", () => {
+  it.each([true, false])("shows detail Back only when the shell needs it (%s)", async showBack => {
+    const onBack = vi.fn();
+    const call = vi.fn(async (command: string) => command === "browse_remote_playlist"
+      ? { provider: "spotify", playlistId: "back-fixture", title: "Fixture", tracks: [], complete: true }
+      : {});
+    const target = render(call, { showBack, onBack });
+    await settle();
+    const back = target.querySelector<HTMLButtonElement>(".remote-detail-back");
+    expect(Boolean(back)).toBe(showBack);
+    if (back) { back.click(); expect(onBack).toHaveBeenCalledOnce(); }
+    else expect(onBack).not.toHaveBeenCalled();
+  });
+
   it.each(["spotify", "youtube"] as const)("renders the shared artwork hero for %s playlists", async provider => {
     const rows = [{ ...track(`${provider}-hero`), artworkUrl: "https://images.example/remote-cover.jpg" }];
     const call = vi.fn(async (command: string) => {

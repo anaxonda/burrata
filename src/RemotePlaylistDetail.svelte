@@ -31,12 +31,14 @@
   type DetailSnapshot = { page: Page | null; tracks: Track[]; cursor: string | null; seenCursors: string[]; filter: string; sort: TrackSortField; sortDirection: SortDirection; minDuration: string; maxDuration: string; scroll: number; loadedCount: number; needsRefetch: boolean };
 
   let {
-    provider, playlistUrl, call, onBack = () => {}, onImported = () => {}, onBrowseOwner,
+    provider, playlistUrl, call, showBack = true, onBack = () => {}, onImported = () => {}, onBrowseOwner,
     onPlay, onQueue, onNext, onDownload, onFavorite, onPlaylist, onAddSelectedToPlaylist, onArtist, onAlbum, onInfo, onContext,
     onQueueTracks, playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
   }: {
     provider: Provider; playlistUrl: string;
     call: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
+    /** Hide when the enclosing shell already supplies Back navigation. */
+    showBack?: boolean;
     onBack?: () => void; onImported?: () => void;
     onBrowseOwner?: (provider: Provider, ownerUrl: string) => void;
     onPlay?: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
@@ -337,7 +339,7 @@
 
 <section class="remote-playlist-detail" aria-labelledby="remote-playlist-detail-title" bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; }}>
   <header class="remote-detail-header playlist-header">
-    <button class="remote-detail-back" onclick={() => { cancelRestore(); onBack(); }}>← Back to playlists</button>
+    {#if showBack}<button class="remote-detail-back" onclick={() => { cancelRestore(); onBack(); }}>← Back to playlists</button>{/if}
     <div class="playlist-identity">
       <div class="playlist-hero-cover" aria-hidden="true"><PlaylistArtwork coverUrl={playlistCoverUrl} urls={playlistArtworkUrls} fallback="♫" /></div>
       <div class="playlist-title-copy">

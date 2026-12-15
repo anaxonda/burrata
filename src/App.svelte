@@ -10541,7 +10541,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     playingStationId: !paused ? playingRadioStation?.id ?? "" : "",
   });
   const remotePlaylistDetailProps = $derived({
-    playingTrack, bufferingTrack: loadingPlaybackTrack, provider, playlistUrl: remotePlaylistUrl, call,
+    playingTrack, bufferingTrack: loadingPlaybackTrack, provider, playlistUrl: remotePlaylistUrl, call, showBack: !phone,
     onBrowseOwner: openRemoteOwnerProfile, onAddSelectedToPlaylist: addTracksToPlaylist,
     onBack: () => { if (backRoutes.length) void travelRoute("back"); else remotePlaylistUrl = ""; },
     onImported: remotePlaylistsImported,
@@ -10865,9 +10865,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (mainElement.scrollTop !== 0) mainElement.scrollTop = 0;
   });
   /** Back from a tab's first page: Settings returns to the tab it was opened from; other tabs have nothing behind them. */
-  const canPageBack = $derived(backRoutes.length > 0 || (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
+  const canPageBack = $derived(backRoutes.length > 0 || (phone && ((view === "source-browser" && Boolean(remotePlaylistUrl)) || view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
     if (backRoutes.length) { await travelRoute("back"); return; }
+    if (phone && view === "source-browser" && remotePlaylistUrl) { remotePlaylistUrl = ""; return; }
     if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
     else if (phone && phoneViewTab === "library") await selectPhoneTab("library");
   }
