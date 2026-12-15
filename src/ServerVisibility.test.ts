@@ -7,18 +7,31 @@ vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-cli
 
 const calls: Array<[string, unknown]> = [];
 let visibility: Record<string, unknown>;
+let requireAcknowledgement = false;
 vi.mock("./lib/api", () => ({
   call: async (tool: string, args?: unknown) => {
     calls.push([tool, args]);
     if (tool === "get_server_visibility") return visibility;
-    if (tool === "set_server_visibility") return { ...visibility, restarting: true, visibleOn: { tailscale: true, localNetwork: true } };
+    if (tool === "set_server_visibility") {
+      const change = args as { acknowledged?: boolean; tailscale?: boolean; localNetwork?: boolean };
+      if (requireAcknowledgement && !change.acknowledged) throw new Error("acknowledged=true is required");
+      const saved = visibility.visibleOn as { tailscale: boolean; localNetwork: boolean };
+      return {
+        ...visibility,
+        restarting: true,
+        visibleOn: {
+          tailscale: change.tailscale ?? saved.tailscale,
+          localNetwork: change.localNetwork ?? saved.localNetwork,
+        },
+      };
+    }
     throw new Error(`unexpected ${tool}`);
   },
 }));
 import ServerVisibility from "./ServerVisibility.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; requireAcknowledgement = false; });
 async function settle() { for (let i = 0; i < 6; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render() {
   const target = document.createElement("div");
@@ -48,10 +61,38 @@ describe("Visible on", () => {
     boxes[1].dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     expect(calls.some(([tool]) => tool === "set_server_visibility")).toBe(false);
-    expect(target.textContent).toContain("Everyone on this network");
+    expect(boxes[1].checked).toBe(false);
+    expect(target.textContent).toContain("Everyone on this local network");
+    expect(target.textContent).toContain("sign-in page for junco");
+    expect(target.textContent).toContain("may restart");
+    [...target.querySelectorAll("button")].find((button) => button.textContent === "Cancel")!.click();
+    await settle();
+    expect(boxes[1].checked).toBe(false);
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    boxes[1].click();
+    await settle();
     [...target.querySelectorAll("button")].find((b) => b.textContent === "Turn on")!.click();
     await settle();
     expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({ localNetwork: true, acknowledged: true });
     expect(target.textContent).toContain("restarting");
+    expect(boxes[1].checked).toBe(true);
+  });
+
+  it("keeps a server-requested acknowledgement open until the owner confirms", async () => {
+    visibility = { ...base(), visibleOn: { tailscale: false, localNetwork: false } };
+    requireAcknowledgement = true;
+    const target = await render();
+    const tailnet = target.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    tailnet.click();
+    await settle();
+    expect(tailnet.checked).toBe(false);
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+    target.querySelector<HTMLButtonElement>('[role="alertdialog"] .primary')!.click();
+    await settle();
+    expect(calls.filter(([tool]) => tool === "set_server_visibility").map(([, args]) => args)).toEqual([
+      { tailscale: true },
+      { tailscale: true, acknowledged: true },
+    ]);
+    expect(tailnet.checked).toBe(true);
   });
 });

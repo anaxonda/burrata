@@ -28,6 +28,7 @@
 
   async function apply(change: Partial<{ tailscale: boolean; localNetwork: boolean; guestHttp: boolean; acknowledged: boolean }>): Promise<void> {
     busy = true;
+    confirming = null;
     error = "";
     notice = "";
     try {
@@ -35,27 +36,31 @@
       vis = result;
       onchanged?.();
       notice = result.restarting
-        ? "Saved. The server is restarting to apply this; this page reconnects in a moment."
+        ? "Saved. The server is restarting. This page will reconnect."
         : (result.note ?? "Saved.");
       if (result.warnings?.length) notice += ` ${result.warnings.join(". ")}.`;
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : "That did not work.";
       // A computer or phone asks once before it is visible to anyone: show the confirmation, then retry.
       if (!change.acknowledged && /acknowledged/i.test(message)) {
-        busy = false;
         confirming = change;
         return;
       }
       error = message;
     } finally {
       busy = false;
-      if (!error) confirming = null;
     }
   }
-  /** Turning the local network on exposes this server beyond the tailnet: say so first. */
-  function toggleLocal(on: boolean): void {
-    if (on) confirming = { localNetwork: true };
-    else void apply({ localNetwork: false, guestHttp: false });
+  function toggle(input: HTMLInputElement, key: "tailscale" | "localNetwork" | "guestHttp"): void {
+    const on = input.checked;
+    // Display the saved state until the server confirms the change.
+    input.checked = !on;
+    if (key === "localNetwork") {
+      if (on) confirming = { localNetwork: true };
+      else void apply({ localNetwork: false, guestHttp: false });
+    } else {
+      void apply({ [key]: on });
+    }
   }
 </script>
 
@@ -63,19 +68,20 @@
   <div class="server-visibility" data-testid="server-visibility">
     <p class="settings-group-hint">
       {#if name}<strong>{name}</strong> · {/if}Visible on:
-      <label><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={busy || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => void apply({ tailscale: event.currentTarget.checked })} /> Tailscale</label>
-      <label><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={busy || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggleLocal(event.currentTarget.checked)} /> Local network</label>
+      <label><input type="checkbox" checked={vis.visibleOn.tailscale} disabled={busy || (!vis.available.tailscale && !vis.visibleOn.tailscale)} onchange={(event) => toggle(event.currentTarget, "tailscale")} /> Tailscale</label>
+      <label><input type="checkbox" checked={vis.visibleOn.localNetwork} disabled={busy || (!vis.available.localNetwork && !vis.visibleOn.localNetwork)} onchange={(event) => toggle(event.currentTarget, "localNetwork")} aria-label="Local network" /> Local network <span aria-hidden="true">· {vis.visibleOn.localNetwork ? "On" : "Off"}</span></label>
     </p>
     {#if confirming}
       <div class="settings-confirm" role="alertdialog" aria-label="Confirm visibility">
-        <p>Everyone on this network will be able to reach this sign-in page. Devices still need a pairing code or an owner's invitation, all access uses HTTPS, and a device you pair can control playback and read your library.</p>
-        <button type="button" disabled={busy} onclick={() => void apply({ ...confirming, acknowledged: true })}>Turn on</button>
-        <button type="button" onclick={() => (confirming = null)}>Cancel</button>
+        <p>{#if confirming.localNetwork}Everyone on this local network can reach the sign-in page for {name || "this server"}.{:else}People on the selected network can reach the sign-in page for {name || "this server"}.{/if} Access still requires pairing or an invitation.</p>
+        {#if vis.canRestart && confirming.localNetwork}<p>The server may restart. This page will reconnect.</p>{/if}
+        <button type="button" class="primary" disabled={busy} onclick={() => void apply({ ...confirming, acknowledged: true })}>Turn on</button>
+        <button type="button" class="secondary" onclick={() => (confirming = null)}>Cancel</button>
       </div>
     {/if}
     {#if vis.visibleOn.localNetwork}
       <p class="settings-group-hint">
-        <label><input type="checkbox" checked={vis.guestHttp.enabled} disabled={busy} onchange={(event) => void apply({ guestHttp: event.currentTarget.checked })} /> Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</label>
+        <label><input type="checkbox" checked={vis.guestHttp.enabled} disabled={busy} onchange={(event) => toggle(event.currentTarget, "guestHttp")} /> Guest page on the local network (plain HTTP, listening only to party guests, port {vis.guestHttp.port})</label>
         {#if vis.running.guestHttp}<span data-testid="guest-address"> · http://{vis.running.guestHttp}</span>{/if}
       </p>
       {#if vis.available.localNetwork}<p class="settings-group-hint">This server's local address is {vis.available.localNetwork}. Guests' browsers remember their sign-in per address, so reserve this address for the machine in your router before sharing the guest link.</p>{/if}

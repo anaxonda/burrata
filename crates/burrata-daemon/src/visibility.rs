@@ -273,6 +273,11 @@ pub fn set(
         warnings,
         wants,
     } = plan(&current, running, args, caller_tier)?;
+    if caller_tier.is_some() && wants.https.is_empty() {
+        return Err(
+            "keep at least one available network on so this server remains reachable".into(),
+        );
+    }
     save(data_dir, visible, guest)?;
     let unchanged = wants.https == running.https && wants.guest == running.guest;
     let restart = !unchanged && supervised();
@@ -377,6 +382,29 @@ mod tests {
         assert!(tailscale_range("100.74.67.100".parse().unwrap()));
         assert!(!tailscale_range("192.168.1.2".parse().unwrap()));
         assert!(!tailscale_range("100.63.0.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_remote_owner_cannot_leave_only_an_unavailable_network_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.json");
+        let initial = r#"{"visibleOn":{"tailscale":true,"localNetwork":true}}"#;
+        std::fs::write(&path, initial).unwrap();
+        let running = Running {
+            https: vec!["192.168.20.225:8787".parse().unwrap()],
+            lan_ip: ip("192.168.20.225"),
+            port: 8787,
+            ..Default::default()
+        };
+        let error = set(
+            dir.path(),
+            &running,
+            &json!({"localNetwork": false}),
+            Some(Tier::Manage),
+        )
+        .unwrap_err();
+        assert!(error.contains("at least one available network"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), initial);
     }
 
     #[test]

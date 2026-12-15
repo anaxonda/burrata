@@ -24,8 +24,6 @@ pub mod artist_links;
 pub mod bookmarks;
 #[path = "storage_device_sync.rs"]
 pub mod device_sync;
-#[path = "storage_playback_views.rs"]
-pub mod playback_views;
 #[path = "storage_download_operations.rs"]
 mod download_operations;
 #[path = "storage_downloads_playlist.rs"]
@@ -45,6 +43,8 @@ pub mod local_matches;
 pub mod locators;
 #[path = "storage_notes.rs"]
 pub mod notes;
+#[path = "storage_playback_views.rs"]
+pub mod playback_views;
 #[path = "storage_playlist_artwork.rs"]
 mod playlist_artwork;
 #[path = "storage_server_library.rs"]
@@ -277,7 +277,8 @@ pub struct Store {
     sync_verifier: Mutex<Option<device_sync::RecordVerifier>>,
     /// Last fully compared saved-track revision, external data version and schema version.
     sync_saved_tracks_clean: Mutex<Option<(i64, i64, i64)>>,
-    playback_view_leases: Mutex<HashMap<String, std::sync::Weak<playback_views::PlaybackViewLease>>>,
+    playback_view_leases:
+        Mutex<HashMap<String, std::sync::Weak<playback_views::PlaybackViewLease>>>,
     library_barrier: LibraryWriteBarrier,
     connection_metrics_enabled: bool,
     connection_wait_metrics: ConnectionWaitMetrics,

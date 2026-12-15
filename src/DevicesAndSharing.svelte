@@ -423,7 +423,7 @@
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices &amp; Sharing</h2>
-    <ServerVisibility name={ownName?.name ?? "This computer"} onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
+    <ServerVisibility name={ownName?.name ?? (capabilities().web ? "This server" : "This computer")} onresolved={(shown) => (visibilityTools = shown)} onchanged={() => void refresh()} />
     {#if !visibilityTools}<div class="setting-row">
       <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
       <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
@@ -768,7 +768,7 @@
 <style>
   .mono { font-family: monospace; font-size: 0.8rem; word-break: break-all; }
   .network-share-confirm, .devices-request, .devices-added { border: 1px solid var(--border, #444); border-radius: 8px; padding: 0.8rem; margin: 0.6rem 0; }
-  .devices-added { background: var(--bg, #111); display: grid; gap: 0.4rem; text-align: left; }
+  .devices-added { background: var(--surface); display: grid; gap: 0.4rem; text-align: left; }
   .network-share-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.2rem 0.8rem; }
   .network-share-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
   .network-share-advanced { margin-top: 0.6rem; }
@@ -787,7 +787,7 @@
   .devices-fix { justify-self: start; margin-top: 0.2rem; }
   .devices-rename { display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .devices-menu { position: relative; }
-  .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; min-width: 15rem; max-width: calc(100vw - 2rem); display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--bg-elevated, var(--bg, #222)); border: 1px solid var(--border, #444); border-radius: 8px; }
+  .devices-menu-list { position: absolute; right: 0; top: 100%; z-index: 20; min-width: 15rem; max-width: calc(100vw - 2rem); display: grid; gap: 0.4rem; padding: 0.6rem; background: var(--raised); border: 1px solid var(--border, #444); border-radius: 8px; }
   .devices-menu-list label { display: flex; gap: 0.5rem; align-items: center; }
   .devices-confirm { font-size: 0.85em; }
 </style>

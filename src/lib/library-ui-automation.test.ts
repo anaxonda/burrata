@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildClassicalIndex, classicalEntries } from "./classical-library";
 import { initialLibraryBrowserState } from "./library";
 import { classicalLibraryState, classicalPageReceipt, resolveClassicalTarget } from "./library-ui-automation";
-import { settingForTarget, settingsSearchTargets } from "./settings-search";
+import { findSettings, settingForTarget, settingsSearchTargets } from "./settings-search";
 import type { Track } from "./types";
 
 function tagged(composer: string, work: string, part: number, album: string): Track {
@@ -46,6 +46,10 @@ describe("Composers tab automation targets", () => {
 });
 
 describe("settings-search automation targets", () => {
+  it.each(["LAN server", "local network", "guest QR", "party"])("finds Devices & Sharing on web for %s", (query) => {
+    expect(findSettings(query, false)).toContainEqual(expect.objectContaining({ target: "devices-sharing-title", category: "connections" }));
+  });
+
   it("names each target once, with its category, and respects desktop-only settings", () => {
     const targets = settingsSearchTargets.map(entry => entry.target);
     expect(new Set(targets).size).toBe(targets.length);
