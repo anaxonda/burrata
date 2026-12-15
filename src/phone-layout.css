@@ -174,17 +174,19 @@
 .app-shell.phone .track-list-viewport li.current { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border-bottom-color: transparent; border-radius: 10px; }
 .app-shell.phone .track-list-viewport li .position-slot .track-position,
 .app-shell.phone .track-list-viewport li .position-slot .row-play { display: none; }
-/* Now-playing marker: a small badge on the artwork corner inside the row (animated while playing, still when paused). */
-.app-shell.phone .track-list-viewport li .playback-state:not(.status-buffering) {
+/* Keep loading and playing badges on the artwork so changing state cannot move the row contents. */
+.app-shell.phone .track-list-viewport li[data-track-index] .playback-state {
   position: absolute; left: 40px; bottom: 6px; top: auto; z-index: 1; width: 20px; height: 20px; padding: 0; margin: 0;
-  display: grid; place-items: center; border-radius: 6px; pointer-events: none;
+  display: grid; place-items: center; overflow: visible; clip: auto; border-radius: 6px; pointer-events: none;
   background: var(--surface); color: var(--accent);
 }
 .app-shell.phone .track-list-viewport li .playback-state .playback-eq { width: 12px; height: 12px; }
 .app-shell.phone .track-list-viewport li.paused .playback-state { color: var(--muted); }
 .app-shell.phone .track-list-viewport li .track-copy { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
-.app-shell.phone .track-list-viewport li .title-line { display: block; min-width: 0; }
+.app-shell.phone .track-list-viewport li .title-line { display: flex; align-items: center; min-width: 0; }
 .app-shell.phone .track-list-viewport li .track-title { display: block; width: 100%; max-width: 100%; min-height: 0; padding: 0; text-align: left; }
+.app-shell.phone .track-list-viewport li .title-line > .track-title { flex: 0 1 auto; width: auto; }
+.app-shell.phone .track-list-viewport li button.jellyfin-availability { position: relative; z-index: 2; }
 .app-shell.phone .track-list-viewport li .track-title strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.35; }
 /* The title plays the row except where a link or action sits above it. */
 .app-shell.phone .track-list-viewport li .track-title::after { content: ""; position: absolute; inset: 0; }

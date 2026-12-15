@@ -19,6 +19,7 @@ import type { Track } from "./lib/types";
 import { playlistDropIndex } from "./lib/playlist-reorder";
 import { measureTrackListCounts } from "./lib/playback-layout";
 import { radioMarking } from "./lib/radio-marking.svelte";
+import * as phone from "./lib/phone.svelte";
 
 const tracks: Track[] = [
   { id: "track-1", provider: "library", providerId: "track-1", sourceUrl: "https://example.test/song", artist: "Artist Name", title: "Song Title", album: "Album", favorite: false, provenance: {} },
@@ -1222,6 +1223,13 @@ it("uses compact numbered playlist rows without putting listening dates on a thi
   });
 
 describe("phone touch gestures", () => {
+  it("shows playback feedback over artwork while a phone playlist row buffers", () => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const target = render({ presentation: "playlist", bufferingTrackId: "track-1", onPlay: vi.fn() });
+    const badge = target.querySelector('[role="status"][aria-label="Buffering Song Title"]');
+    expect(badge?.querySelector(".buffering-spinner")).not.toBeNull();
+  });
+
   const touch = (type: string, target: Element, x: number) => {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 10 });
     Object.assign(event, { pointerId: 1, pointerType: "touch" });

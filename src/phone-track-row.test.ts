@@ -16,12 +16,20 @@ describe("phone track rows", () => {
     expect(body).toContain("white-space: nowrap");
     expect(css).not.toMatch(/mask-image:\s*linear-gradient\(90deg, #000 calc\(100% - 28px\)/);
   });
-  it("has no left gutter and draws the playing marker on the artwork inside the row", () => {
+  it("keeps buffering and playing markers out of row layout over the artwork", () => {
     expect(rule(".track-list-viewport li .position-slot")).toContain("display: contents");
-    const marker = rule(".track-list-viewport li .playback-state:not(.status-buffering)");
+    const marker = rule(".track-list-viewport li[data-track-index] .playback-state");
     expect(marker).toContain("position: absolute");
+    expect(marker).toContain("clip: auto");
+    expect(marker).toContain("pointer-events: none");
+    expect(css).not.toContain(".playback-state:not(.status-buffering)");
     expect(rule("li.current")).toContain("background");
     expect(rule("li.current")).toContain("border-radius");
+  });
+  it("keeps the title and its Jellyfin button in one line without blocking the action", () => {
+    expect(rule(".track-list-viewport li .title-line")).toContain("display: flex");
+    expect(rule(".title-line > .track-title")).toContain("width: auto");
+    expect(rule("li button.jellyfin-availability")).toContain("z-index: 2");
   });
   it("lets the album give way first, with its own ellipsis, on the artist and album line", () => {
     expect(rule(".track-subtitle > .album > .album-link")).toContain("text-overflow: ellipsis");
