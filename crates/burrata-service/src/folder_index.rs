@@ -146,7 +146,7 @@ fn mtime_ns(meta: &std::fs::Metadata) -> u64 {
 
 /// Every supported audio file below `root` (symlinks and unreadable folders skipped).
 fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Found>) {
-    if depth > MAX_DEPTH {
+    if depth > MAX_DEPTH || (depth == 0 && crate::local_import::is_staging_path(root)) {
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -605,6 +605,9 @@ mod tests {
         walk(dir.path(), dir.path(), 0, &mut found);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].relative, "song.opus");
+        found.clear();
+        walk(&cache, &cache, 0, &mut found);
+        assert!(found.is_empty());
         assert!(staged.exists());
     }
 

@@ -7648,6 +7648,133 @@ impl Store {
         tx.commit().map_err(err)
     }
 
+    /// Hide old direct imports of whole-file chapter cache entries. The
+    /// catalog check runs on a dedicated reader after startup. A changed DB
+    /// invalidates the selection before the writer touches membership.
+    pub fn repair_legacy_chapter_cache_membership(&self) -> Result<usize> {
+        const KEY: &str = "repair.legacyChapterCacheMembership.v1";
+        const MAX_ROWS: usize = 64;
+        let done = |conn: &Connection| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings WHERE key=?1)",
+                [KEY],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(err)
+        };
+        let path = {
+            let conn = self.lock_connection()?;
+            if done(&conn)? {
+                return Ok(0);
+            }
+            conn.path().filter(|path| !path.is_empty()).map(PathBuf::from)
+        };
+        let Some(path) = path else {
+            return Ok(0);
+        };
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(err)?;
+        let version = || {
+            reader.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0)).map_err(err)
+        };
+        let before = version()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        reader.progress_handler(10_000, Some(move || std::time::Instant::now() >= deadline));
+        let candidates = {
+            let mut query = reader
+                .prepare(
+                    "SELECT DISTINCT a.recording_id FROM local_assets a
+                     JOIN catalog_listings l ON l.id=a.recording_id
+                     WHERE l.in_library=1 AND l.provider='local' AND l.source_url=l.id
+                       AND instr(lower(replace(a.path,char(92),'/')),
+                                 '/.burrata-staging/.chapter-source-cache/')>0
+                     LIMIT ?1",
+                )
+                .map_err(err)?;
+            let rows = query
+                .query_map([MAX_ROWS + 1], |row| row.get::<_, String>(0))
+                .map_err(err)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)?
+        };
+        if candidates.len() > MAX_ROWS {
+            return Ok(0);
+        }
+        let ids = if candidates.is_empty() {
+            Vec::new()
+        } else {
+            let mut query = reader.prepare(
+                "WITH chapter_references AS MATERIALIZED (
+                SELECT p.source_url,
+                       json_extract(p.metadata,'$.provenance.chapter.parentTrackId') AS parent_id,
+                       json_extract(p.metadata,'$.provenance.parentTrackId') AS legacy_parent_id,
+                       json_extract(p.metadata,'$.playbackRange.parentTrackId') AS range_parent_id,
+                       json_extract(p.metadata,'$.localPath') AS local_path
+                FROM catalog_listings p
+                WHERE p.provider='chapter'
+                   OR json_type(p.metadata,'$.provenance.chapter')='object'
+                   OR json_type(p.metadata,'$.playbackRange')='object'
+                   OR json_type(p.metadata,'$.provenance.parentTrackId')='text'
+            )
+            SELECT l.id FROM catalog_listings l
+            WHERE l.in_library=1 AND l.id=l.recording_id
+              AND l.provider='local' AND l.source_url=l.id
+              AND l.recording_id IN (SELECT value FROM json_each(?1))
+              AND NOT EXISTS (
+                SELECT 1 FROM local_assets a WHERE a.recording_id=l.recording_id
+                  AND instr(lower(replace(a.path,char(92),'/')),
+                            '/.burrata-staging/.chapter-source-cache/')=0
+              )
+              AND EXISTS (
+                SELECT 1 FROM recordings r WHERE r.id=l.recording_id
+                  AND r.favorite=0 AND r.disposition IS NULL AND r.manual_metadata='{}'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM collection_members m
+                WHERE m.recording_id=l.recording_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM playlist_ordered_entries e
+                JOIN catalog_listings p ON p.id=e.listing_id
+                WHERE p.recording_id=l.recording_id
+              )
+              AND COALESCE(json_type(l.metadata,'$.provenance.chapter'),'null')='null'
+              AND COALESCE(json_type(l.metadata,'$.playbackRange'),'null')='null'
+              AND NOT EXISTS (
+                SELECT 1 FROM catalog_listings p
+                WHERE p.recording_id=l.recording_id AND p.id<>l.id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM chapter_references p
+                WHERE p.source_url=l.source_url OR p.parent_id=l.id OR p.legacy_parent_id=l.id OR p.range_parent_id=l.id
+                   OR EXISTS (
+                       SELECT 1 FROM local_assets a
+                       WHERE a.recording_id=l.recording_id AND a.path=p.local_path
+                   )
+              )",
+            ).map_err(err)?;
+            let rows = query.query_map([encode(&candidates)?], |row| row.get::<_, String>(0)).map_err(err)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)?
+        };
+        reader.progress_handler(0, None::<fn() -> bool>);
+        let mut conn = self.lock_connection()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        if done(&tx)? || version()? != before {
+            return Ok(0);
+        }
+        let mut changed = 0;
+        for id in ids {
+            changed += tx
+                .execute("UPDATE catalog_listings SET in_library=0 WHERE id=?1 AND in_library=1", [id])
+                .map_err(err)?;
+        }
+        tx.execute("INSERT INTO settings(key,value) VALUES(?1,'true')", [KEY])
+            .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(changed)
+    }
+
     pub fn preflight_download_move(
         &self,
         asset_id: &str,
@@ -20489,6 +20616,62 @@ mod tests {
             bitrate_origin: Some("stream".into()),
             processing: "managed copy".into(),
             track: track.clone(),
+        }
+    }
+
+    #[test]
+    fn reopening_demotes_only_unreferenced_direct_chapter_cache_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("library.sqlite");
+        let store = Store::open_for_test(&database).unwrap();
+        let staging = dir.path().join(".burrata-staging/.chapter-source-cache");
+        std::fs::create_dir_all(&staging).unwrap();
+        for id in ["stray", "favorite", "chapter-source"] {
+            let track = Track {
+                id: format!("local:{id}"),
+                provider: "local".into(),
+                provider_id: id.into(),
+                source_url: format!("local:{id}"),
+                title: id.into(),
+                ..Track::default()
+            };
+            let file = staging.join(format!("{id}.opus"));
+            std::fs::write(&file, b"unchanged cache").unwrap();
+            store.save_asset(&asset(id, &track, &file, id)).unwrap();
+            assert!(store.get_library_track(&track.id).unwrap().is_some());
+        }
+        store
+            .save_track(&Track {
+                id: "chapter:fixture".into(),
+                provider: "chapter".into(),
+                provider_id: "fixture".into(),
+                source_url: "local:chapter-source".into(),
+                title: "Chapter".into(),
+                ..Track::default()
+            })
+            .unwrap();
+        {
+            let conn = store.lock_connection().unwrap();
+            conn.execute("UPDATE recordings SET favorite=1 WHERE id='local:favorite'", [])
+                .unwrap();
+        }
+        drop(store);
+
+        for expected in [1, 0] {
+            let store = Store::open_for_test(&database).unwrap();
+            if expected == 1 {
+                assert!(store.get_library_track("local:stray").unwrap().is_some());
+            }
+            assert_eq!(store.repair_legacy_chapter_cache_membership().unwrap(), expected);
+            assert!(store.get_library_track("local:stray").unwrap().is_none());
+            assert!(store.get_library_track("local:favorite").unwrap().is_some());
+            assert!(store.get_library_track("local:chapter-source").unwrap().is_some());
+            let conn = store.lock_connection().unwrap();
+            let assets: i64 = conn
+                .query_row("SELECT COUNT(*) FROM local_assets", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(assets, 3);
+            assert_eq!(std::fs::read(staging.join("stray.opus")).unwrap(), b"unchanged cache");
         }
     }
 

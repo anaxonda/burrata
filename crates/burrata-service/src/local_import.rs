@@ -24,7 +24,9 @@ pub struct LocalAudioFileSeal {
 
 /// The identity of an audio file at preview time.
 pub fn file_seal(path: &Path) -> Result<LocalAudioFileSeal> {
+    reject_staging_path(path)?;
     let canonical = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+    reject_staging_path(&canonical)?;
     let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("Choose an audio file".into());
@@ -62,8 +64,26 @@ pub(crate) fn is_staging_entry(entry: &std::fs::DirEntry) -> bool {
         .eq_ignore_ascii_case(std::ffi::OsStr::new(".burrata-staging"))
 }
 
+pub(crate) fn is_staging_path(path: &Path) -> bool {
+    path.components().any(|part| {
+        part.as_os_str()
+            .eq_ignore_ascii_case(std::ffi::OsStr::new(".burrata-staging"))
+    })
+}
+
+fn reject_staging_path(path: &Path) -> Result<()> {
+    if is_staging_path(path) {
+        return Err("Burrata staging files cannot be imported into the Library".into());
+    }
+    Ok(())
+}
+
 /// Supported audio files under `directory` (symlinks skipped, depth and count bounded).
 pub fn collect_audio_files(directory: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<()> {
+    if depth == 0 {
+        reject_staging_path(directory)?;
+        reject_staging_path(&std::fs::canonicalize(directory).map_err(|error| error.to_string())?)?;
+    }
     if depth > MAX_DEPTH {
         return Ok(());
     }
@@ -116,7 +136,9 @@ pub async fn import_file(
     selected_path: &str,
     expected_seal: Option<&LocalAudioFileSeal>,
 ) -> Result<Track> {
+    reject_staging_path(Path::new(selected_path))?;
     let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
+    reject_staging_path(&path)?;
     if !path.is_file() || !is_supported_import_audio(&path) {
         return Err("Choose a supported audio file".into());
     }
@@ -218,6 +240,22 @@ mod tests {
         collect_audio_files(dir.path(), 0, &mut files).unwrap();
         assert_eq!(files.len(), 1);
         assert!(files[0].ends_with("sub/a.flac"));
+    }
+
+    #[test]
+    fn direct_selection_and_directory_root_cannot_enter_staging() {
+        let dir = Dir::new("staging");
+        let staging = dir.path().join(".BURRATA-STAGING").join("chapter");
+        std::fs::create_dir_all(&staging).unwrap();
+        let audio = staging.join("cache.opus");
+        std::fs::write(&audio, b"audio").unwrap();
+
+        assert!(file_seal(&audio).is_err());
+        assert!(collect_audio_files(&staging, 0, &mut Vec::new()).is_err());
+        assert!(audio.is_file());
+        assert!(!is_staging_path(Path::new(
+            ".burrata-staging-copy/audio.opus"
+        )));
     }
 
     #[test]

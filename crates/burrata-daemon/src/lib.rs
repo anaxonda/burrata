@@ -848,6 +848,26 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             }
         });
     }
+    {
+        let store = Arc::downgrade(&store);
+        let events = events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if let Some(store) = store.upgrade() {
+                match tokio::task::spawn_blocking(move || store.repair_legacy_chapter_cache_membership()).await {
+                    Ok(Ok(changed)) if changed > 0 => {
+                        let _ = burrata_core::event_sink::try_emit(
+                            events.as_ref(),
+                            "automation-library-changed",
+                            serde_json::json!({"at":chrono::Utc::now().to_rfc3339()}),
+                        );
+                    }
+                    Ok(Err(error)) => eprintln!("Legacy chapter cache Library repair failed: {error}"),
+                    _ => {}
+                }
+            }
+        });
+    }
     let ctx = ServiceCtx {
         caller: Default::default(),
         store,
