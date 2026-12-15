@@ -11,7 +11,7 @@ type Row = {
   importDone?: boolean;
   importPartial?: number | null;
   jellyfin?: string;
-  reasonCode?: "noSource" | "timeout" | "soulseekDown" | null;
+  reasonCode?: "noSource" | "timeout" | "soulseekDown" | "invalidDirectory" | null;
 };
 export type AlbumImport = { ready: number; waiting: number; total: number; decisionNeeded: boolean } | null;
 export type LinkedOperation = {

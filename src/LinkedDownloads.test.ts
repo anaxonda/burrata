@@ -55,3 +55,15 @@ it("shows the server's Jellyfin verification without a local Jellyfin connection
   expect(target.textContent).toContain("Available in Jellyfin");
   done();
 });
+
+it("explains an invalid server download folder without exposing server details", async () => {
+  const op = {
+    ...album([{ ...track(null), state: "failed", reasonCode: "invalidDirectory" }], 0),
+    state: "failed",
+  };
+  const { target, done } = await show(op);
+  expect(target.textContent).toContain("The server download folder is configured incorrectly.");
+  expect(target.textContent).toContain("check the download settings.");
+  expect(target.textContent).not.toContain("Expected an absolute directory");
+  done();
+});

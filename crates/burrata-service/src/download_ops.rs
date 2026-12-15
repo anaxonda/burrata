@@ -1206,8 +1206,8 @@ impl DownloadService {
                 });
                 // Do not forward raw provider failures or paths to the linked client:
                 // only a small vocabulary of reasons the client can explain.
-                let reason = row["reason"].as_str().unwrap_or_default().to_lowercase();
-                row["reasonCode"] = linked_reason_code(&reason).map_or(Value::Null, |c| json!(c));
+                row["reasonCode"] =
+                    linked_reason_code_from_row(row).map_or(Value::Null, |c| json!(c));
                 row["reason"] = Value::Null;
                 if row["job"].is_object() {
                     row["job"]["error"] = Value::Null;
@@ -2646,6 +2646,24 @@ mod destination_tests {
     }
 }
 
+/// Prefer the operation-level reason, falling back to the stored job error.
+/// The caller maps this to a small safe vocabulary and clears the source fields.
+fn linked_failure_reason(row: &Value) -> Option<&str> {
+    row["reason"]
+        .as_str()
+        .filter(|reason| !reason.trim().is_empty())
+        .or_else(|| {
+            row["job"]["error"]
+                .as_str()
+                .filter(|reason| !reason.trim().is_empty())
+        })
+}
+
+fn linked_reason_code_from_row(row: &Value) -> Option<&'static str> {
+    let reason = linked_failure_reason(row)?.trim().to_lowercase();
+    linked_reason_code(&reason)
+}
+
 /// The small vocabulary of failure reasons a linked client may be told.
 fn linked_reason_code(reason_lowercase: &str) -> Option<&'static str> {
     let r = reason_lowercase;
@@ -2655,6 +2673,8 @@ fn linked_reason_code(reason_lowercase: &str) -> Option<&'static str> {
         Some("noSource")
     } else if r.contains("timed out") || r.contains("timedout") {
         Some("timeout")
+    } else if r == "expected an absolute directory without traversal" {
+        Some("invalidDirectory")
     } else {
         None
     }
@@ -2662,7 +2682,8 @@ fn linked_reason_code(reason_lowercase: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod linked_reason_tests {
-    use super::linked_reason_code;
+    use super::{linked_failure_reason, linked_reason_code, linked_reason_code_from_row};
+    use serde_json::json;
 
     #[test]
     fn provider_failures_map_to_a_small_vocabulary() {
@@ -2679,7 +2700,31 @@ mod linked_reason_tests {
             Some("noSource")
         );
         assert_eq!(linked_reason_code("the wait timed out"), Some("timeout"));
+        assert_eq!(
+            linked_reason_code("expected an absolute directory without traversal"),
+            Some("invalidDirectory")
+        );
+        assert_eq!(
+            linked_reason_code("expected an absolute directory without traversal: /secret/path"),
+            None
+        );
         assert_eq!(linked_reason_code("/home/x/secret path failed"), None);
+    }
+
+    #[test]
+    fn linked_failure_reason_falls_back_to_job_error_without_overriding_reason() {
+        let row = json!({"reason": null, "job": {"error": "Expected an absolute directory without traversal"}});
+        assert_eq!(
+            linked_failure_reason(&row),
+            Some("Expected an absolute directory without traversal")
+        );
+        assert_eq!(linked_reason_code_from_row(&row), Some("invalidDirectory"));
+        let row = json!({"reason": "specific reason", "job": {"error": "/secret/path"}});
+        assert_eq!(linked_failure_reason(&row), Some("specific reason"));
+        assert_eq!(linked_reason_code_from_row(&row), None);
+        let row = json!({"reason": "  ", "job": {"error": "  "}});
+        assert_eq!(linked_failure_reason(&row), None);
+        assert_eq!(linked_reason_code_from_row(&row), None);
     }
 }
 
