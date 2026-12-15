@@ -103,6 +103,19 @@ describe("ShareIndicator", () => {
     expect(target.querySelector(".share-indicator-count")!.textContent).toBe("3");
   });
 
+  it("keeps Party visible with zero guests even while sharing settings are already open", async () => {
+    caps = { tauri: false, web: true };
+    handlers = { get_network_share: () => ({ ...running, party: true, connected: 5 }), get_party: () => ({ active: true, connected: 0, recentAdds: [] }) };
+    const onOpen = vi.fn();
+    const target = render(ShareIndicator, { here: true, onOpen });
+    await settle();
+    const button = target.querySelector<HTMLButtonElement>('.share-indicator-button[data-state="party"]')!;
+    expect(button.getAttribute("aria-label")).toBe("Party mode on · 0 connected");
+    expect(button.querySelector(".share-indicator-count")?.textContent).toBe("0");
+    button.click();
+    expect(onOpen).toHaveBeenCalledOnce();
+  });
+
   it("the web owner view shows the same icon, and guests never poll", async () => {
     caps = { tauri: false, web: true };
     handlers = { get_network_share: () => running };

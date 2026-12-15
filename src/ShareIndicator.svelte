@@ -3,7 +3,7 @@
   import { indicatorLabel, indicatorState, type ShareStatus } from "./lib/network-share";
   import { partyTool, type PartyHostState } from "./lib/party";
 
-  /** Status icon at the far left of the playback bar (neutral off, accent while sharing, accent plus a "Party" badge during a party): shows whether sharing or a party is on and sits on the playback bar and opens Settings → Connections → Devices and Sharing (hidden while already there). No controls here. */
+  /** Playback-bar status that opens Devices & Sharing. An active Party remains visible while its settings are open. */
   let { intervalMs = 15000, onMode, onOpen, here = false }: { intervalMs?: number; here?: boolean; onMode?: (mode: ReturnType<typeof indicatorState>) => void; onOpen?: () => void } = $props();
 
   let status = $state<ShareStatus | null>(null);
@@ -13,8 +13,9 @@
 
   const mode = $derived(indicatorState(status));
   $effect(() => onMode?.(mode));
-  const label = $derived(mode === "off" ? "Devices and Sharing" : indicatorLabel(status));
   const connectedCount = $derived(mode === "party" && party?.active ? party.connected ?? 0 : status?.connected ?? 0);
+  const label = $derived(mode === "party" ? `Party mode on · ${connectedCount} connected`
+    : mode === "off" ? "Devices and Sharing" : indicatorLabel(status));
 
   let refreshingStatus = false;
   let refreshStatusAgain = false;
@@ -153,7 +154,7 @@
   }
 </script>
 
-{#if status && !here}
+{#if status && (!here || mode === "party")}
   <button type="button" class="share-indicator-button" use:besideCover data-state={mode} aria-label={label} title={label} onclick={() => onOpen?.()}>
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2" fill="currentColor"/><path d="M4 4a5.7 5.7 0 0 0 0 8M12 4a5.7 5.7 0 0 1 0 8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
     {#if mode === "party"}<span class="share-indicator-text">Party</span>{/if}
