@@ -3343,12 +3343,27 @@ async fn connections_only_token_can_pair_and_exchange_without_unrelated_access()
         .unwrap();
     let joined = join_with_status(&phone, &desktop, json!(["connections"])).await;
     assert_eq!(joined["categories"], json!(["connections"]));
-    // The direct keyring write bypasses the connection-change notification.
-    // Seal on the responder, then let only the restricted initiator pull it.
+    // Confirmation pins the phone's keys. Its signed receive advertisement
+    // is published after an exchange and carried by the next exchange.
     let phone_id = phone.sync().device_id().unwrap();
+    let exchange = async || {
+        let result = phone.sync().sync_now(Some(&desktop.name)).await.unwrap();
+        assert_eq!(result["peers"][0]["ok"], true, "restricted exchange failed");
+    };
+    exchange().await;
+    exchange().await;
+    let (_, announcement) = desktop
+        .store()
+        .sync_record(burrata_store::storage::device_sync::KIND_DEVICE, &phone_id)
+        .unwrap()
+        .expect("the responder received the phone's signed device announcement");
+    assert_eq!(announcement["receivesConnections"], true);
+
+    // The fixture writes the keyring directly. Seal it on the responder, then
+    // let the restricted initiator pull it over the same authenticated link.
     desktop.sync().reseal(false).await.unwrap();
     assert!(sealed_for(&desktop, "slskd", &phone_id));
-    sync_all(&[&phone]).await;
+    exchange().await;
     assert!(sealed_for(&phone, "slskd", &phone_id));
     assert_eq!(
         phone.keyring.get("slskd").unwrap().as_deref(),
