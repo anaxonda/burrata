@@ -1159,30 +1159,61 @@ async fn linked_recording_does_not_need_a_cached_desktop_id() {
 async fn server_tools_take_a_track_id_of_any_length_and_name_the_accepted_sources() {
     let h = Harness::start().await;
     let track = h.save_track(1, "Track One");
-    // The harness's single-provider search is not wired to the fake peer, so the search itself
-    // fails the same way through both tools; what matters is that a plain trackId and a long
-    // providerId get past validation and reach the search, while a missing track does not.
     let direct = h
         .read_only(
             "find_download_candidates",
             json!({"trackId": track.id, "providerId": "slskd"}),
         )
-        .await;
+        .await
+        .unwrap();
     let through_server_tool = h
         .read_only(
             "find_server_candidates",
             json!({"trackId": track.id, "providerId": "slskd"}),
         )
-        .await;
-    assert_eq!(through_server_tool, direct);
-    assert_ne!(
+        .await
+        .unwrap();
+
+    // The server tool returns display-only offers. Compare the same candidates
+    // and scores across both tools, allowing equally scored rows to swap ranks.
+    let direct_facts: std::collections::BTreeMap<_, _> = direct["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["candidate"]["id"].as_str().unwrap().to_owned(),
+                row["score"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    let server_facts = |result: &Value| {
+        let items = result["items"].as_array().unwrap();
+        assert_eq!(items.len(), TITLES.len());
+        let mut facts = std::collections::BTreeMap::new();
+        for item in items {
+            assert!(item["key"].is_string(), "{item}");
+            assert_eq!(item["provider"], "slskd");
+            let source = item["source"].as_object().unwrap();
+            assert!(!source.contains_key("search_id"), "{item}");
+            let filename = source["filename"].as_str().unwrap();
+            assert!(!filename.contains(['/', '\\']), "{item}");
+            let id = item["id"].as_str().unwrap().to_owned();
+            let score = item["score"].as_f64().unwrap();
+            assert!(facts.insert(id, score).is_none(), "{item}");
+        }
+        facts
+    };
+    let through_server_facts = server_facts(&through_server_tool);
+    assert_eq!(through_server_facts, direct_facts);
+    assert_eq!(
         h.read_only(
             "find_server_candidates",
             json!({"trackId": "no-such-track", "providerId": "slskd"}),
         )
-        .await,
-        direct,
-        "an unknown track is refused before any search"
+        .await
+        .unwrap_err(),
+        "NOT_FOUND"
     );
     // download_on_server takes one trackId and starts the operation.
     let dry = h
@@ -1199,10 +1230,10 @@ async fn server_tools_take_a_track_id_of_any_length_and_name_the_accepted_source
             "find_server_candidates",
             json!({"trackId": track.id, "source": "soulseek"}),
         )
-        .await;
-    assert_eq!(named, through_server_tool);
-    // A 36 character recording id passed as providerId is refused with the accepted values,
-    // not a length error; a missing track is its own error.
+        .await
+        .unwrap();
+    assert_eq!(server_facts(&named), through_server_facts);
+    // A 36 character recording ID in providerId is rejected as an unknown source.
     let uuid = "0f6d1a52-4b0e-4f3a-9a3e-6a1f2d0c9b11";
     let wrong = h
         .read_only(
