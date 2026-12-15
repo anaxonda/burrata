@@ -19468,8 +19468,8 @@ Remixer: Bugz in the Attic"
         assert_ne!(
             key,
             key.replace(
-                "playback-source-search-retrieval-8",
-                "playback-source-search-retrieval-3"
+                "playback-source-search-retrieval-9",
+                "playback-source-search-retrieval-8"
             )
         );
         assert_ne!(key, key.replace("result-limit-20", "result-limit-10"));
