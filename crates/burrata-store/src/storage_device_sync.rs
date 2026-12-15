@@ -1467,32 +1467,28 @@ fn ops_for_in(
     let mut stmt = conn
         .prepare("SELECT kind,key,hlc,origin,deleted,payload FROM sync_records WHERE hlc>?1 ORDER BY hlc")
         .map_err(err)?;
-    // Rows the peer already has are skipped before their payload is parsed: a first sync pages through
-    // the whole log, so every batch walks past everything sent before.
-    let rows = stmt
-        .query_map([floor], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)? != 0,
-                r.get::<_, String>(5)?,
-            ))
-        })
-        .map_err(err)?;
+    // Pages walk earlier rows again. Read only the small routing columns first so peer-known
+    // records and records outside this link's categories do not allocate their keys or payloads.
+    let mut rows = stmt.query([floor]).map_err(err)?;
     let mut ops = Vec::new();
     let mut bytes = 0usize;
-    for row in rows {
-        let (kind, key, hlc, origin, deleted, payload) = row.map_err(err)?;
+    while let Some(row) = rows.next().map_err(err)? {
+        let kind: String = row.get(0).map_err(err)?;
+        let hlc: String = row.get(2).map_err(err)?;
+        let origin: String = row.get(3).map_err(err)?;
         if peer_vv.get(&origin).is_some_and(|seen| *seen >= hlc) || !kind_allowed(&kind, categories)
         {
             continue;
         }
+        // Once this page is full, the next eligible row is enough to report another page.
+        if limit.is_some_and(|l| ops.len() >= l) {
+            return Ok((ops, true));
+        }
+        let key: String = row.get(1).map_err(err)?;
+        let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
+        let payload: String = row.get(5).map_err(err)?;
         let size = payload.len() + key.len() + 128;
-        if limit
-            .is_some_and(|l| ops.len() >= l || (!ops.is_empty() && bytes + size > MAX_BATCH_BYTES))
-        {
+        if limit.is_some_and(|_| !ops.is_empty() && bytes + size > MAX_BATCH_BYTES) {
             return Ok((ops, true));
         }
         bytes += size;
@@ -1964,6 +1960,8 @@ impl Store {
     fn snapshot_playlists(&self, snap: &mut Snapshot) -> Result<()> {
         snap.kinds.insert(KIND_PLAYLIST);
         snap.kinds.insert(KIND_ENTRY);
+        // Even removing the last local binding must be observed as a deletion.
+        snap.kinds.insert(KIND_PLAYLIST_SOURCE);
         let legacy: Vec<String> = {
             let conn = self.lock_read_connection()?;
             let mut stmt = conn
@@ -1982,9 +1980,28 @@ impl Store {
         for id in legacy {
             self.ensure_playlist_occurrence_ids(&id)?;
         }
+        let device = self.sync_device_id()?;
         let conn = self.lock_read_connection()?;
         {
             let mut sources = local_playlist_sources(&conn)?;
+            // Bindings are device-local. Preserve peer-authored grouping while its
+            // playlist exists; absence of a binding here is not a remote deletion.
+            // Locally authored groups still disappear when their binding is removed.
+            // Only retain live records: a local binding below can repair a historical
+            // erroneous tombstone, but a peer without that binding must not revive it.
+            let mut shared = conn.prepare(
+                "SELECT key,payload FROM sync_records WHERE kind=?1 AND deleted=0 AND origin != ?2",
+            ).map_err(err)?;
+            let rows = shared
+                .query_map(params![KIND_PLAYLIST_SOURCE, device], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(err)?;
+            for row in rows {
+                let (id, payload) = row.map_err(err)?;
+                let provider: String = serde_json::from_str(&payload).map_err(err)?;
+                sources.entry(id).or_insert(provider);
+            }
             let mut playlists = conn.prepare(
                 "SELECT id,name FROM collections WHERE deleted_at IS NULL AND id != ?1 AND id NOT GLOB 'system:*'",
             ).map_err(err)?;
@@ -2242,21 +2259,11 @@ impl Store {
                 self.apply_playlist_organization(*dead, payload).is_ok(),
             );
         }
-        if !playlists.is_empty() {
-            let favorites = self
-                .get_json_preference(FAVORITES_PREFERENCE)?
-                .unwrap_or(Value::Null);
-            if favorites[FAVORITES_KEY]
-                .as_str()
-                .is_some_and(|id| playlists.contains(id))
-            {
-                self.sync_set_meta("favorites-adopted", "1")?;
-            }
-        }
         if of(KIND_SETTING)
             .iter()
             .any(|(_, key, _, _)| key == FAVORITES_KEY)
             || !of(KIND_PLAYLIST).is_empty()
+            || !playlists.is_empty()
         {
             note(
                 KIND_SETTING,
@@ -2395,9 +2402,6 @@ impl Store {
             .map_err(err)?
             .unwrap_or(Value::Null);
         let current = prefs[FAVORITES_KEY].as_str().unwrap_or_default();
-        if current == id {
-            return Ok(());
-        }
         let active: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
@@ -2408,6 +2412,11 @@ impl Store {
         if !active || meta_get(&tx, &format!("unmat:entries|{id}"))?.is_some() {
             return Err("the group's Liked Songs playlist has not arrived yet".into());
         }
+        if current == id {
+            // Older builds synchronized membership without updating the heart cache.
+            Self::sync_favorite_flags(&tx, id)?;
+            return tx.commit().map_err(err);
+        }
         if !explicit && !current.is_empty() {
             Self::merge_favorite_entries(&tx, current, id)?;
             // Only the old empty default is set aside. Nonempty lists, including
@@ -2415,8 +2424,55 @@ impl Store {
             tx.execute("UPDATE collections SET deleted_at=?2 WHERE id=?1 AND deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM collection_members WHERE collection_id=?1) AND NOT EXISTS(SELECT 1 FROM playlist_ordered_entries WHERE collection_id=?1)", params![current, chrono::Utc::now().to_rfc3339()]).map_err(err)?;
         }
         tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=json_set(settings.value,'$.favoritesPlaylistId',?3)", params![FAVORITES_PREFERENCE, json!({"favoritesPlaylistId": id}).to_string(), id]).map_err(err)?;
-        meta_set(&tx, "favorites-adopted", "1")?;
+        Self::sync_favorite_flags(&tx, id)?;
         tx.commit().map_err(err)
+    }
+
+    /// Hearts are a projection of the selected playlist's live membership, not
+    /// the embedded track snapshots (which can predate a later explicit unlike).
+    /// Work at recording identity so linked provider listings share the same flag.
+    fn sync_favorite_flags(tx: &Transaction<'_>, id: &str) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        // A missing versioned marker repairs older installations once. Thereafter
+        // compare only indexed member IDs; unchanged exchanges do not run UPDATEs.
+        // Read live membership so local edits are detected even before collection.
+        let mut digest = Sha256::new();
+        digest.update((id.len() as u64).to_le_bytes());
+        digest.update(id.as_bytes());
+        {
+            let mut stmt = tx.prepare(
+                "SELECT recording_id FROM collection_members WHERE collection_id=?1 ORDER BY recording_id",
+            ).map_err(err)?;
+            let rows = stmt
+                .query_map([id], |row| row.get::<_, String>(0))
+                .map_err(err)?;
+            for row in rows {
+                let recording = row.map_err(err)?;
+                digest.update((recording.len() as u64).to_le_bytes());
+                digest.update(recording.as_bytes());
+            }
+        }
+        let signature = format!("{:x}", digest.finalize());
+        if meta_get(tx, "favorites-hearts-v1")?.as_deref() == Some(signature.as_str()) {
+            return Ok(());
+        }
+        // Restrict reads to current hearts and target members, not the whole catalog.
+        tx.execute(
+            "UPDATE recordings SET favorite=0 WHERE favorite=1 AND NOT EXISTS(
+                 SELECT 1 FROM collection_members m WHERE m.collection_id=?1 AND m.recording_id=recordings.id)",
+            [id],
+        ).map_err(err)?;
+        tx.execute(
+            "UPDATE recordings SET favorite=1 WHERE favorite=0 AND id IN(
+                 SELECT recording_id FROM collection_members WHERE collection_id=?1)",
+            [id],
+        )
+        .map_err(err)?;
+        meta_set(tx, "favorites-hearts-v1", &signature)?;
+        // Retire the older service-layer hydration request in the same transaction.
+        tx.execute("DELETE FROM sync_meta WHERE key='favorites-adopted'", [])
+            .map_err(err)?;
+        Ok(())
     }
 
     fn merge_favorite_entries(tx: &Transaction<'_>, source: &str, target: &str) -> Result<()> {
@@ -3347,6 +3403,16 @@ mod tests {
                 entry_titles(store, &phone_id),
                 ["fixture:unliked", "fixture:2", "fixture:4", "fixture:3"]
             );
+            for id in ["1", "2", "3", "4"] {
+                assert!(store.get_track(&track(id).id).unwrap().unwrap().favorite);
+            }
+            assert!(
+                !store
+                    .get_track(&track("unliked").id)
+                    .unwrap()
+                    .unwrap()
+                    .favorite
+            );
         }
         phone
             .remove_from_collection(&desktop_id, &[track("4").id])
@@ -3360,6 +3426,64 @@ mod tests {
             entry_titles(&phone, &desktop_id),
             entry_titles(&desktop, &desktop_id)
         );
+    }
+
+    #[test]
+    fn favorites_hearts_repair_existing_targets_and_follow_entry_only_changes() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["liked", "removed"]);
+        a.set_json_preference(FAVORITES_PREFERENCE, &json!({"favoritesPlaylistId": pid}))
+            .unwrap();
+        // Stale true snapshots must not resurrect an explicitly removed like.
+        a.set_favorite(&track("liked"), true).unwrap();
+        a.set_favorite(&track("removed"), true).unwrap();
+        settle(&a, &b);
+        assert!(b.get_track(&track("liked").id).unwrap().unwrap().favorite);
+        // Model an upgraded peer with converged entries and a stale heart cache.
+        b.sync_delete_meta("favorites-hearts-v1").unwrap();
+        b.set_favorite(&track("liked"), false).unwrap();
+        assert_eq!(b.sync_collect().unwrap(), 0);
+        assert!(b.get_track(&track("liked").id).unwrap().unwrap().favorite);
+        assert_eq!(b.sync_collect().unwrap(), 0);
+        let signature = b.sync_meta("favorites-hearts-v1").unwrap().unwrap();
+        // A flag-only write is not a membership edit. Unchanged reconciliation
+        // must skip the heart updates, rather than overwrite it on every poll.
+        b.set_favorite(&track("liked"), false).unwrap();
+        let total_changes = || {
+            b.lock_connection()
+                .unwrap()
+                .query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = total_changes();
+        b.sync_reconcile_favorites().unwrap();
+        assert_eq!(total_changes(), before);
+        assert!(!b.get_track(&track("liked").id).unwrap().unwrap().favorite);
+        assert_eq!(
+            b.sync_meta("favorites-hearts-v1").unwrap().unwrap(),
+            signature
+        );
+        b.set_favorite(&track("liked"), true).unwrap();
+
+        a.remove_from_collection(&pid, &[track("removed").id])
+            .unwrap();
+        push(&a, &b);
+        // Assert immediately after materialization, before b's next collect.
+        assert!(!b.get_track(&track("removed").id).unwrap().unwrap().favorite);
+        assert!(b.get_track(&track("liked").id).unwrap().unwrap().favorite);
+        settle(&b, &a);
+        for store in [&a, &b] {
+            assert!(
+                !store
+                    .get_track(&track("removed").id)
+                    .unwrap()
+                    .unwrap()
+                    .favorite
+            );
+            assert_eq!(entry_titles(store, &pid), ["fixture:liked"]);
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        }
     }
 
     #[test]
@@ -3382,6 +3506,15 @@ mod tests {
         );
         assert_eq!(entry_titles(&b, &old), ["fixture:original"]);
         assert!(entry_titles(&b, &new).is_empty());
+        for store in [&a, &b] {
+            assert!(
+                !store
+                    .get_track(&track("original").id)
+                    .unwrap()
+                    .unwrap()
+                    .favorite
+            );
+        }
     }
 
     #[test]
@@ -3643,6 +3776,106 @@ mod tests {
             .get_json_preference("remotePlaylists.v1")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn mixed_playlist_sources_preserve_peers_repair_tombstones_and_delete() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let local = playlist_with(&a, &["desktop"]);
+        let provider = playlist_with(&a, &["provider"]);
+        let phone = playlist_with(&b, &["phone"]);
+        a.set_json_preference(
+            "playlistSync.v1",
+            &json!({
+                "sources": {"/fixture/desktop.m3u": {"collectionId": local}}
+            }),
+        )
+        .unwrap();
+        a.set_json_preference(
+            "remotePlaylists.v1",
+            &json!({
+                "bindings": [{"collectionId": provider, "provider": "spotify"}]
+            }),
+        )
+        .unwrap();
+        b.set_json_preference(
+            "playlistSync.v1",
+            &json!({
+                "sources": {"/fixture/phone.m3u": {"collectionId": phone}}
+            }),
+        )
+        .unwrap();
+        settle(&a, &b);
+        b.rename_collection(&provider, "Phone rename").unwrap();
+        settle(&b, &a);
+        let assert_groups = || {
+            for store in [&a, &b] {
+                for (id, group) in [(&local, "local"), (&provider, "spotify"), (&phone, "local")] {
+                    assert_eq!(
+                        store
+                            .sync_record(KIND_PLAYLIST_SOURCE, id)
+                            .unwrap()
+                            .unwrap()
+                            .1,
+                        json!(group)
+                    );
+                }
+                assert_eq!(store.sync_collect().unwrap(), 0);
+            }
+        };
+        assert_groups();
+
+        // Reproduce a tombstone produced by the former incomplete phone snapshot.
+        {
+            let conn = b.lock_connection().unwrap();
+            let device = sync_device_id_in(&conn).unwrap();
+            let hlc = Store::next_hlc(&conn, &device).unwrap();
+            write_record(
+                &conn,
+                KIND_PLAYLIST_SOURCE,
+                &local,
+                &hlc,
+                &device,
+                true,
+                "",
+                &json!("local"),
+            )
+            .unwrap();
+        }
+        push(&b, &a);
+        assert!(a
+            .sync_record(KIND_PLAYLIST_SOURCE, &local)
+            .unwrap()
+            .is_none());
+        settle(&a, &b);
+        assert_groups();
+
+        // Removing the owner's last binding is a real deletion, not a label to retain.
+        b.set_json_preference("playlistSync.v1", &json!({"sources": {}}))
+            .unwrap();
+        settle(&b, &a);
+        for store in [&a, &b] {
+            assert!(store
+                .sync_record(KIND_PLAYLIST_SOURCE, &phone)
+                .unwrap()
+                .is_none());
+            assert!(store
+                .list_collection_views()
+                .unwrap()
+                .iter()
+                .any(|view| view.collection.id == phone && view.source_provider.is_none()));
+        }
+        // Deleting a peer-authored playlist also deletes its grouping.
+        b.delete_collection(&provider).unwrap();
+        settle(&b, &a);
+        for store in [&a, &b] {
+            assert!(store
+                .sync_record(KIND_PLAYLIST_SOURCE, &provider)
+                .unwrap()
+                .is_none());
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        }
     }
 
     #[test]
@@ -4278,6 +4511,77 @@ mod tests {
         a.sync_peer_progress("p", Some(&vv), 0, None).unwrap();
         let stored = a.sync_peer("p").unwrap().unwrap().vv;
         assert!(stored.contains_key("y") && !stored.contains_key("x"));
+    }
+
+    #[test]
+    fn paged_ops_skip_known_and_disallowed_rows_without_fetching_payloads() {
+        let (_d, store) = open();
+        let now = chrono::Utc::now().timestamp_millis() - 5_000;
+        let mut clocks = BTreeMap::new();
+        {
+            let conn = store.lock_connection().unwrap();
+            let seed = |origin: &str, offset: i64, kind: &str, key: &str| {
+                let hlc = format_hlc(now + offset, 0, origin);
+                let payload = if kind == KIND_SEALED {
+                    json!({"from": origin, "secret": "not part of this link"})
+                } else {
+                    json!({"name": key})
+                };
+                write_record(
+                    &conn,
+                    kind,
+                    key,
+                    &hlc,
+                    origin,
+                    false,
+                    &fingerprint(kind, &payload),
+                    &payload,
+                )
+                .unwrap();
+                hlc
+            };
+            let seed_skipped = |origin: &str, offset: i64, kind: &str, key: &str| {
+                let hlc = format_hlc(now + offset, 0, origin);
+                conn.execute(
+                    "INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp,payload) VALUES(?1,?2,?3,?4,0,'',X'FF')",
+                    params![kind, key, hlc, origin],
+                )
+                .unwrap();
+                vv_bump(&conn, origin, &hlc).unwrap();
+                hlc
+            };
+            clocks.insert(
+                "seen".to_owned(),
+                seed_skipped("seen", 0, KIND_BOOKMARK, "known"),
+            );
+            seed_skipped("private", 1, KIND_SEALED, "excluded");
+            clocks.insert(
+                "first".to_owned(),
+                seed("first", 2, KIND_BOOKMARK, "page-one"),
+            );
+            clocks.insert(
+                "second".to_owned(),
+                seed("second", 3, KIND_BOOKMARK, "page-two"),
+            );
+        }
+
+        let categories = vec![CATEGORY_LIBRARY.to_owned()];
+        let peer_vv = BTreeMap::from([("seen".to_owned(), clocks["seen"].clone())]);
+        let (first, more) = store.sync_ops_for(&peer_vv, &categories, 1).unwrap();
+        assert_eq!(
+            first.iter().map(|op| op.key.as_str()).collect::<Vec<_>>(),
+            vec!["page-one"]
+        );
+        assert!(more);
+
+        let mut next_vv = peer_vv;
+        next_vv.insert("first".to_owned(), clocks["first"].clone());
+        let (second, more) = store.sync_ops_for(&next_vv, &categories, 1).unwrap();
+        assert_eq!(
+            second.iter().map(|op| op.key.as_str()).collect::<Vec<_>>(),
+            vec!["page-two"]
+        );
+        assert!(!more);
     }
 
     #[test]

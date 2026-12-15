@@ -2608,23 +2608,6 @@ impl DeviceSyncService {
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let _ = on_store_gated(&self.store, gate, |s| s.sync_reconcile_favorites()).await;
         }
-        // The group's Liked Songs playlist was adopted: bring the hearts in line with it.
-        if self
-            .store
-            .sync_meta("favorites-adopted")
-            .ok()
-            .flatten()
-            .is_some()
-        {
-            let gate = Arc::clone(&self.gate).lock_owned().await;
-            if let Ok((Ok(()), _gate)) = on_store_gated(&self.store, gate, |s| {
-                burrata_providers::playlist_preferences::resync_favorite_flags(s)
-            })
-            .await
-            {
-                let _ = self.store.sync_delete_meta("favorites-adopted");
-            }
-        }
         let _ = self.reseal(false).await;
         let _ = self.receive_sealed().await;
         {
