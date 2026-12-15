@@ -13,8 +13,9 @@ const albumNavigation = ts.createSourceFile("album-navigation.ts", fs.readFileSy
 const albumHelpers = albumNavigation.statements.filter(node =>
   ts.isFunctionDeclaration(node) && ["record", "exactYouTubeMusicTrack"].includes(node.name?.text));
 assert.equal(albumHelpers.length, 2, "the production YouTube Music classifier and its helper were extracted");
+const queuePage = fs.readFileSync("src/lib/queue-page.ts", "utf8").replace(/export /g, "");
 const javascript = ts.transpileModule([
-  lock, ...albumHelpers.map(node => node.getText(albumNavigation).replace(/^export /, "")), ...functions.map(node => node.getText(ast)),
+  lock, queuePage, ...albumHelpers.map(node => node.getText(albumNavigation).replace(/^export /, "")), ...functions.map(node => node.getText(ast)),
 ].join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
@@ -34,6 +35,8 @@ function context() {
     playbackOperationTrace: () => ({}), playbackRunGeneration: 0,
     cancelRadioIdentification: () => {}, autoTimer: undefined, setAutomationPlaybackOwner: () => {},
     systemPausedTrack: false, queueTracks: [], view: "search", historyItems: [], sorted: [], activeWorkspaceLabel: "Search", collectionId: null, playlistPosition: () => null,
+    get queueTotal() { return this.nativeSnapshot?.queueTotal ?? this.nativeSnapshot?.queue?.length ?? this.queueTracks.length; },
+    get queueOffset() { return this.nativeSnapshot?.queueOffset ?? 0; },
     queueCandidates: {}, audioSearchTrackIds: new Set(), settings: {}, candidateForQueue: () => null,
     importedAudioCandidate: track => track.provenance?.audioCandidate,
     nativeCommand: async command => commands.push(command), call: async () => {},
