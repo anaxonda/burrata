@@ -83,11 +83,17 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
 - Per-record last-writer-wins. State per `(kind,key)`: `{hlc, origin, deleted, fp, payload}`.
 - A *conflict resolved* is counted when an op and the local state came from different origins and
   differ, and one overwrote the other.
-- Local changes are found by diffing the live tables against `sync_records` (`collect`); no
-  existing write path is hooked. An untouched default setting is not a local edit.
+- Most local changes are found by diffing the live tables against `sync_records` (`collect`).
+  An untouched default setting is not a local edit.
 - Playlist entries have a stable **entry id** and a **position key** (base-62 fractional index);
   order is `(position, entry id)`. Moves rewrite one key; concurrent inserts at one spot keep both;
   concurrent reorders of different entries both survive; same entry is LWW.
+- A playlist section assignment is a separate library record keyed by playlist and stable
+  entry ID, so moving an entry and assigning that entry to a section can merge independently.
+  A section UUID assigns the entry, and explicit null clears it. A missing legacy record
+  leaves the local assignment intact. Local changes record the edit with the hierarchy
+  update. Sync projects received assignments when the entry and section are available.
+  Reordering duplicate recordings preserves each local occurrence's annotations.
 
 ### 5.2 Version vectors, relay, no echo
 - Each device keeps `vv[origin] = highest hlc seen`. `sync_records` *is* the replica and the log
@@ -100,6 +106,9 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
   summary. Offline devices catch up from any peer's replica, including a hub alone.
 - The link's initiator dials; the loop runs every 30 s and on demand (`syncNow`). Offline is a status,
   not an error.
+- Devices negotiate assignment support and track assignments in a separate vector.
+  Upgraded peers can receive assignment records through an upgraded hub even if an
+  older peer's library cursor already passed the assignments' original clocks.
 
 ### 5.3 Deletions and the 30-day Trash
 - Deleting a playlist, bookmark, note, radio station or saved item produces a tombstone that keeps

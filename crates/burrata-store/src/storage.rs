@@ -6803,27 +6803,14 @@ impl Store {
             collection_id,
             tracks.iter().map(|track| track.id.as_str()),
         )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM collection_members WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        for (position, (track, occurrence_id)) in tracks.iter().zip(&occurrence_ids).enumerate() {
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,track.id,occurrence_id]).map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,track.id]).map_err(err)?;
-        }
-        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        write_ordered_playlist_rows(
+            &tx,
+            collection_id,
+            tracks
+                .iter()
+                .zip(&occurrence_ids)
+                .map(|(track, occurrence)| (track.id.as_str(), occurrence.as_str())),
+        )?;
         tx.commit().map_err(err)
     }
     /// Replace ordered entries and apply reviewed portable section names/assignments in the
@@ -6889,28 +6876,14 @@ impl Store {
             collection_id,
             tracks.iter().map(|track| track.id.as_str()),
         )?;
-        tx.execute(
-            "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        tx.execute(
-            "DELETE FROM collection_members WHERE collection_id=?1",
-            [collection_id],
-        )
-        .map_err(err)?;
-        for (position, (track, occurrence_id)) in tracks.iter().zip(&occurrence_ids).enumerate() {
-            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,track.id,occurrence_id]).map_err(err)?;
-            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,track.id]).map_err(err)?;
-        }
-        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
-        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
-
+        write_ordered_playlist_rows(
+            &tx,
+            collection_id,
+            tracks
+                .iter()
+                .zip(&occurrence_ids)
+                .map(|(track, occurrence)| (track.id.as_str(), occurrence.as_str())),
+        )?;
         let raw: String = tx
             .query_row(
                 "SELECT value FROM settings WHERE key='playlistHierarchy.v1'",
@@ -6920,6 +6893,7 @@ impl Store {
             .map_err(err)?;
         let mut hierarchy: burrata_core::playlist_hierarchy::PlaylistHierarchy =
             serde_json::from_str(&raw).map_err(err)?;
+        let previous = hierarchy.clone();
         let placement = hierarchy
             .playlists
             .iter_mut()
@@ -6943,7 +6917,7 @@ impl Store {
                 position: position as u32,
             });
         }
-        if occurrences.len() != assignments.len() {
+        if placement.occurrences.len() != assignments.len() {
             return Err("Playlist occurrences changed while applying mirror metadata".into());
         }
         placement.sections = updated_sections;
@@ -6959,6 +6933,7 @@ impl Store {
                 .transpose()?;
         }
         burrata_core::playlist_hierarchy::validate(&hierarchy)?;
+        Self::capture_playlist_section_assignments(&tx, &previous, &hierarchy)?;
         let encoded = serde_json::to_string(&hierarchy).map_err(err)?;
         tx.execute(
             "INSERT INTO settings(key,value) VALUES('playlistHierarchy.v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -10109,6 +10084,46 @@ fn reused_occurrence_ids<'a>(
 fn portable_section_index(token: &str) -> Option<usize> {
     let number = token.strip_prefix('s')?.parse::<usize>().ok()?;
     (number > 0 && number <= 256 && token == format!("s{number}")).then_some(number)
+}
+
+/// Write a caller-validated ordered playlist and synchronize its legacy membership and annotations.
+fn write_ordered_playlist_rows<'a>(
+    tx: &Transaction<'_>,
+    collection_id: &str,
+    rows: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO playlist_ordered_collections(collection_id) VALUES(?1)",
+        [collection_id],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+        [collection_id],
+    )
+    .map_err(err)?;
+    tx.execute(
+        "DELETE FROM collection_members WHERE collection_id=?1",
+        [collection_id],
+    )
+    .map_err(err)?;
+    for (position, (listing, occurrence)) in rows.enumerate() {
+        tx.execute(
+            "INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)",
+            params![collection_id, position as i64, listing, occurrence],
+        ).map_err(err)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position)
+             SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3",
+            params![collection_id, position as i64, listing],
+        )
+        .map_err(err)?;
+    }
+    sync_hierarchy_occurrences(
+        tx,
+        collection_id,
+        &ordered_occurrence_rows(tx, collection_id)?,
+    )
 }
 
 /// Reconcile the annotation overlay inside the same SQLite transaction as an

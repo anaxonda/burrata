@@ -17,6 +17,7 @@ pub const KIND_NOTE: &str = "note";
 pub const KIND_PLAYLIST: &str = "playlist";
 const KIND_PLAYLIST_SOURCE: &str = "playlist_source";
 pub const KIND_ENTRY: &str = "playlist_entry";
+pub const KIND_PLAYLIST_SECTION_ASSIGNMENT: &str = "playlist_section_assignment";
 pub const KIND_SAVED_ENTITY: &str = "saved_entity";
 pub const KIND_RADIO: &str = "radio_station";
 /// Playlist sections, the playlist-to-section assignments and playlist display names: one record.
@@ -47,6 +48,12 @@ pub const KIND_SEALED: &str = "sealed_secret";
 pub const KIND_REMOVAL: &str = "device_removal";
 pub const LIBRARY_CURSOR: &str = "@library-v1";
 pub const LIBRARY_ENABLED: &str = "@library-enabled";
+pub const PLAYLIST_SECTIONS_CURSOR: &str = "@playlist-sections-v1";
+pub const PLAYLIST_SECTIONS_VV_PREFIX: &str = "@playlist-sections:";
+
+pub fn supports_playlist_sections(vv: &BTreeMap<String, String>) -> bool {
+    vv.get(PLAYLIST_SECTIONS_CURSOR).is_some_and(|v| v == "~1")
+}
 
 pub fn is_library_kind(kind: &str) -> bool {
     !matches!(kind, KIND_SEALED | KIND_DEVICE | KIND_GRANT | KIND_REMOVAL)
@@ -74,7 +81,8 @@ pub const ALL_CATEGORIES: [&str; 5] = [
 ];
 /// Deleted records stay recoverable (and are not purged) for this long.
 pub const TRASH_DAYS: i64 = 30;
-pub const LIBRARY_KINDS: [&str; 11] = [
+pub const LIBRARY_KINDS: [&str; 12] = [
+    KIND_PLAYLIST_SECTION_ASSIGNMENT,
     KIND_PLAYLIST_ORGANIZATION,
     KIND_SIDEBAR,
     KIND_SETTING,
@@ -179,6 +187,7 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS sync_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_connection_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_library_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS sync_playlist_sections_vv(origin TEXT PRIMARY KEY,hlc TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS sync_peers(
             peer_id TEXT PRIMARY KEY,name TEXT NOT NULL,categories TEXT NOT NULL,state TEXT NOT NULL,
             role TEXT NOT NULL,vv TEXT NOT NULL DEFAULT '{}',
@@ -449,6 +458,23 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
         Some((_, counter, _)) if counter <= MAX_HLC_COUNTER => {}
         _ => return Err("invalid clock".into()),
     }
+    if op.kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
+        let valid_key = op.key.split_once('/').is_some_and(|(playlist, entry)| {
+            !playlist.is_empty() && !entry.is_empty() && !entry.contains('/')
+        });
+        let valid_assignment = op.payload.as_object().is_some_and(|fields| {
+            fields.len() == 1
+                && fields.get("sectionId").is_some_and(|value| {
+                    value.is_null()
+                        || value
+                            .as_str()
+                            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+                })
+        });
+        if op.deleted || !valid_key || !valid_assignment {
+            return Err("invalid playlist section assignment".into());
+        }
+    }
     if !op.deleted && op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
         return Err("payload too large".into());
     }
@@ -592,6 +618,7 @@ impl Store {
         let saved_track_stamp = self.sync_saved_track_stamp()?;
         let skip_saved_tracks =
             *self.sync_saved_tracks_clean.lock().map_err(err)? == Some(saved_track_stamp);
+        let seeded_assignments = self.seed_playlist_section_assignments()?;
         let snapshot = self.sync_snapshot(skip_saved_tracks)?;
         let mut existing: BTreeMap<(String, String), (String, bool)> = BTreeMap::new();
         {
@@ -653,7 +680,7 @@ impl Store {
             })
             .map(|(k, _)| k)
             .collect();
-        let mut changed = 0;
+        let mut changed = seeded_assignments;
         for chunk in upserts.chunks(COLLECT_CHUNK) {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
@@ -753,10 +780,16 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             tx.execute(
                 "INSERT INTO sync_library_vv(origin,hlc)
-                   SELECT origin,MAX(hlc) FROM sync_records WHERE kind NOT IN (?1,?2,?3,?4)
+                   SELECT origin,MAX(hlc) FROM sync_records WHERE kind NOT IN (?1,?2,?3,?4,?5)
                    GROUP BY origin
                  ON CONFLICT(origin) DO UPDATE SET hlc=MAX(hlc,excluded.hlc)",
-                params![KIND_SEALED, KIND_DEVICE, KIND_GRANT, KIND_REMOVAL],
+                params![
+                    KIND_SEALED,
+                    KIND_DEVICE,
+                    KIND_GRANT,
+                    KIND_REMOVAL,
+                    KIND_PLAYLIST_SECTION_ASSIGNMENT
+                ],
             )
             .map_err(err)?;
             meta_set(&tx, "library-cursor-v1", "1")?;
@@ -767,9 +800,14 @@ impl Store {
         // request fields that older command schemas reject. Legacy peers ignore them.
         vv.insert("@connections-v1".into(), "1".into());
         vv.insert(LIBRARY_CURSOR.into(), "~1".into());
+        vv.insert(PLAYLIST_SECTIONS_CURSOR.into(), "~1".into());
         for (prefix, sql) in [
-            ("@connections", "SELECT origin,hlc FROM sync_connection_vv"),
-            ("@library", "SELECT origin,hlc FROM sync_library_vv"),
+            ("@connections:", "SELECT origin,hlc FROM sync_connection_vv"),
+            ("@library:", "SELECT origin,hlc FROM sync_library_vv"),
+            (
+                PLAYLIST_SECTIONS_VV_PREFIX,
+                "SELECT origin,hlc FROM sync_playlist_sections_vv",
+            ),
         ] {
             let mut stmt = conn.prepare(sql).map_err(err)?;
             let rows = stmt
@@ -777,7 +815,7 @@ impl Store {
                 .map_err(err)?;
             for row in rows {
                 let (origin, hlc) = row.map_err(err)?;
-                vv.insert(format!("{prefix}:{origin}"), hlc);
+                vv.insert(format!("{prefix}{origin}"), hlc);
             }
         }
         Ok(vv)
@@ -974,12 +1012,27 @@ impl Store {
             let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') else {
                 continue;
             };
+            if matches!(kind, "section-assignments" | "section-assignments-all") {
+                let playlist = (kind == "section-assignments").then_some(key);
+                if self
+                    .materialize_playlist_section_assignments(playlist)
+                    .is_ok()
+                {
+                    self.sync_delete_meta(&marker)?;
+                }
+                continue;
+            }
             let touched = if kind == "entries" || kind == KIND_ENTRY {
                 // Entries are written by rebuilding their playlist.
                 let pid = key.split_once('/').map(|(p, _)| p).unwrap_or(key);
                 self.sync_delete_meta(&marker)?;
                 if self.rebuild_playlist_entries(pid).is_err() {
                     self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
+                } else if self
+                    .materialize_playlist_section_assignments(Some(pid))
+                    .is_err()
+                {
+                    self.sync_set_meta(&format!("unmat:section-assignments|{pid}"), "1")?;
                 }
                 continue;
             } else {
@@ -1613,7 +1666,7 @@ impl Store {
                 .filter(|(key, h)| match key.as_str() {
                     "@connections-v1" => matches!(h.as_str(), "1" | "~1"),
                     "@connections-enabled" => matches!(h.as_str(), "0" | "1" | "~0" | "~1"),
-                    LIBRARY_CURSOR => h.as_str() == "~1",
+                    LIBRARY_CURSOR | PLAYLIST_SECTIONS_CURSOR => h.as_str() == "~1",
                     LIBRARY_ENABLED => matches!(h.as_str(), "~0" | "~1"),
                     _ => parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER),
                 })
@@ -1661,9 +1714,10 @@ fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
     } else {
         ("kind,hlc,origin", "")
     };
-    // Bound the library stream by its clock, independently of sealed secrets.
+    // Each stream must be bounded by its own clock.
     let shared_records = if has_library {
-        "sync_records INDEXED BY sync_records_hlc WHERE kind!='sealed_secret' AND hlc>?1"
+        "sync_records INDEXED BY sync_records_hlc
+         WHERE kind NOT IN ('sealed_secret', 'playlist_section_assignment') AND hlc>?1"
     } else {
         "sync_records WHERE kind IN ('device', 'link_grant', 'device_removal') AND hlc>?1"
     };
@@ -1672,6 +1726,9 @@ fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
          UNION ALL
          SELECT {columns} FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
          WHERE kind='sealed_secret' AND hlc>?2 AND ?3
+         UNION ALL
+         SELECT {columns} FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
+         WHERE kind='playlist_section_assignment' AND hlc>?4 AND ?5
          {order}"
     )
 }
@@ -1685,6 +1742,8 @@ struct SyncOpSelection<'a> {
     separate_connections: bool,
     library_floor: String,
     connection_floor: String,
+    sections_floor: String,
+    has_sections: bool,
 }
 
 fn sync_op_selection<'a>(
@@ -1757,6 +1816,26 @@ fn sync_op_selection<'a>(
     } else {
         shared_floor
     };
+    let has_sections =
+        supports_playlist_sections(peer_vv) && categories.iter().any(|c| c == CATEGORY_LIBRARY);
+    let sections_floor = if has_sections {
+        let mut stmt = conn
+            .prepare("SELECT origin FROM sync_playlist_sections_vv")
+            .map_err(err)?;
+        let origins = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(err)?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(err)?;
+        origins
+            .iter()
+            .map(|origin| peer_vv.get(&format!("{PLAYLIST_SECTIONS_VV_PREFIX}{origin}")))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|clocks| clocks.into_iter().min().cloned())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     Ok(SyncOpSelection {
         peer_vv,
         categories,
@@ -1766,12 +1845,19 @@ fn sync_op_selection<'a>(
         separate_connections,
         library_floor,
         connection_floor,
+        sections_floor,
+        has_sections,
     })
 }
 
 impl SyncOpSelection<'_> {
     fn matches(&self, kind: &str, hlc: &str, origin: &str) -> bool {
-        let cursor_key = if kind == KIND_SEALED && self.separate_connections {
+        let cursor_key = if kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
+            if !self.has_sections {
+                return false;
+            }
+            Some(format!("{PLAYLIST_SECTIONS_VV_PREFIX}{origin}"))
+        } else if kind == KIND_SEALED && self.separate_connections {
             Some(format!("@connections:{origin}"))
         } else if self.separate_library && is_library_kind(kind) {
             Some(format!("@library:{origin}"))
@@ -1803,6 +1889,8 @@ fn pending_ops_in(
             selection.library_floor,
             selection.connection_floor,
             selection.has_connections,
+            selection.sections_floor,
+            selection.has_sections,
         ])
         .map_err(err)?;
     let mut pending = 0;
@@ -1847,6 +1935,8 @@ fn ops_for_in(
             selection.library_floor,
             selection.connection_floor,
             selection.has_connections,
+            selection.sections_floor,
+            selection.has_sections,
         ])
         .map_err(err)?;
     let mut ops = Vec::new();
@@ -1976,6 +2066,9 @@ fn write_record(
 fn category_vv_bump(conn: &Connection, kind: &str, origin: &str, hlc: &str) -> Result<()> {
     let sql = if kind == KIND_SEALED {
         "INSERT INTO sync_connection_vv(origin,hlc) VALUES(?1,?2)
+         ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
+    } else if kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
+        "INSERT INTO sync_playlist_sections_vv(origin,hlc) VALUES(?1,?2)
          ON CONFLICT(origin) DO UPDATE SET hlc=?2 WHERE hlc<?2"
     } else if is_library_kind(kind) {
         "INSERT INTO sync_library_vv(origin,hlc) VALUES(?1,?2)
@@ -2148,19 +2241,7 @@ impl Store {
         use burrata_core::playlist_hierarchy::PlaylistHierarchy;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;
-        let raw: Option<String> = tx
-            .query_row(
-                "SELECT value FROM settings WHERE key=?1",
-                [HIERARCHY_PREFERENCE],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(err)?;
-        let prior: PlaylistHierarchy = raw
-            .map(|raw| serde_json::from_str(&raw))
-            .transpose()
-            .map_err(err)?
-            .unwrap_or_default();
+        let prior: PlaylistHierarchy = read_playlist_hierarchy(&tx)?;
         let previous: BTreeMap<_, _> = prior
             .playlists
             .iter()
@@ -2188,9 +2269,98 @@ impl Store {
                 &serde_json::to_string(&root_ids).map_err(err)?,
             )?;
         }
+        Self::capture_playlist_section_assignments(&tx, &prior, hierarchy)?;
         let encoded = serde_json::to_string(hierarchy).map_err(err)?;
         tx.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value != excluded.value", params![HIERARCHY_PREFERENCE, encoded]).map_err(err)?;
         tx.commit().map_err(err)
+    }
+
+    pub(super) fn capture_playlist_section_assignments(
+        tx: &Transaction<'_>,
+        before: &burrata_core::playlist_hierarchy::PlaylistHierarchy,
+        after: &burrata_core::playlist_hierarchy::PlaylistHierarchy,
+    ) -> Result<()> {
+        let before = local_section_assignments(before);
+        let mut changed = after
+            .playlists
+            .iter()
+            .flat_map(|playlist| {
+                playlist.occurrences.iter().map(|occurrence| {
+                    (
+                        (playlist.collection_id.as_str(), occurrence.id.as_str()),
+                        occurrence.section_id.as_deref(),
+                    )
+                })
+            })
+            .filter(|(key, section)| before.get(key).copied() != *section)
+            .peekable();
+        // A removed or omitted occurrence is not an explicit section clear.
+        if changed.peek().is_none() {
+            return Ok(());
+        }
+        let device = sync_device_id_in(tx)?;
+        for ((playlist, occurrence), section) in changed {
+            if let Some(key) = live_section_assignment_key(tx, playlist, occurrence)? {
+                Self::write_section_assignment(tx, &device, &key, section)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_section_assignment(
+        conn: &Connection,
+        device: &str,
+        key: &str,
+        section: Option<&str>,
+    ) -> Result<()> {
+        let payload = json!({"sectionId": section});
+        let fp = fingerprint(KIND_PLAYLIST_SECTION_ASSIGNMENT, &payload);
+        write_record(
+            conn,
+            KIND_PLAYLIST_SECTION_ASSIGNMENT,
+            key,
+            &Self::next_hlc(conn, device)?,
+            device,
+            false,
+            &fp,
+            &payload,
+        )
+    }
+
+    /// Existing local assignments predate the wire kind. Seed once and never
+    /// replace an existing winner, including an unapplied record or tombstone.
+    fn seed_playlist_section_assignments(&self) -> Result<usize> {
+        const SEEDED: &str = "playlist-section-assignments-seeded-v1";
+        if self.sync_meta(SEEDED)?.is_some() {
+            return Ok(0);
+        }
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        if meta_get(&tx, SEEDED)?.is_some() {
+            return Ok(0);
+        }
+        let hierarchy = read_playlist_hierarchy(&tx)?;
+        let mut seeded = 0;
+        let device = sync_device_id_in(&tx)?;
+        for ((playlist, occurrence), section) in local_section_assignments(&hierarchy) {
+            let Some(key) = live_section_assignment_key(&tx, playlist, occurrence)? else {
+                continue;
+            };
+            let existing: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_records WHERE kind=?1 AND key=?2)",
+                    params![KIND_PLAYLIST_SECTION_ASSIGNMENT, key],
+                    |row| row.get(0),
+                )
+                .map_err(err)?;
+            if !existing {
+                Self::write_section_assignment(&tx, &device, &key, Some(section))?;
+                seeded += 1;
+            }
+        }
+        meta_set(&tx, SEEDED, "1")?;
+        tx.commit().map_err(err)?;
+        Ok(seeded)
     }
 
     fn snapshot_playlist_organization(&self, snap: &mut Snapshot) -> Result<()> {
@@ -2522,7 +2692,173 @@ impl Store {
 
 // ------------------------------------------------------- adapters: write
 
+fn read_playlist_hierarchy(
+    conn: &Connection,
+) -> Result<burrata_core::playlist_hierarchy::PlaylistHierarchy> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [HIERARCHY_PREFERENCE],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(err)?;
+    raw.map(|value| serde_json::from_str(&value).map_err(err))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn local_section_assignments(
+    hierarchy: &burrata_core::playlist_hierarchy::PlaylistHierarchy,
+) -> BTreeMap<(&str, &str), &str> {
+    hierarchy
+        .playlists
+        .iter()
+        .flat_map(|playlist| {
+            playlist.occurrences.iter().filter_map(move |occurrence| {
+                occurrence
+                    .section_id
+                    .as_deref()
+                    .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+                    .map(|section| {
+                        (
+                            (playlist.collection_id.as_str(), occurrence.id.as_str()),
+                            section,
+                        )
+                    })
+            })
+        })
+        .collect()
+}
+
+fn live_section_assignment_key(
+    conn: &Connection,
+    playlist: &str,
+    occurrence: &str,
+) -> Result<Option<String>> {
+    if SYSTEM_PLAYLIST_IDS.contains(&playlist)
+        || playlist.starts_with("system:")
+        || playlist.contains('/')
+    {
+        return Ok(None);
+    }
+    let entry: Option<String> = conn.query_row(
+        "SELECT COALESCE(m.entry_id,e.occurrence_id) FROM playlist_ordered_entries e
+         JOIN collections c ON c.id=e.collection_id AND c.deleted_at IS NULL
+         LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+         WHERE e.collection_id=?1 AND e.occurrence_id=?2",
+        params![playlist, occurrence],
+        |row| row.get(0),
+    ).optional().map_err(err)?;
+    Ok(entry.map(|entry| format!("{playlist}/{entry}")))
+}
+
 impl Store {
+    fn materialize_playlist_section_assignments(&self, playlist: Option<&str>) -> Result<()> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let mut assignments: HashMap<String, HashMap<String, Option<String>>> = HashMap::new();
+        {
+            let mut statement = tx
+                .prepare(if playlist.is_some() {
+                    "SELECT key,deleted,payload FROM sync_records
+                 WHERE kind=?1 AND key>=?2 AND key<?3"
+                } else {
+                    "SELECT key,deleted,payload FROM sync_records WHERE kind=?1"
+                })
+                .map_err(err)?;
+            let mut rows = match playlist {
+                Some(id) => statement.query(params![
+                    KIND_PLAYLIST_SECTION_ASSIGNMENT,
+                    format!("{id}/"),
+                    format!("{id}0")
+                ]),
+                None => statement.query([KIND_PLAYLIST_SECTION_ASSIGNMENT]),
+            }
+            .map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let key: String = row.get(0).map_err(err)?;
+                let deleted: bool = row.get(1).map_err(err)?;
+                let raw: String = row.get(2).map_err(err)?;
+                let Some((pid, entry)) = key.split_once('/') else {
+                    continue;
+                };
+                let payload: Value = serde_json::from_str(&raw).map_err(err)?;
+                let section = match payload.get("sectionId") {
+                    _ if deleted => None,
+                    Some(Value::Null) => None,
+                    Some(Value::String(id)) => Some(id.clone()),
+                    _ => continue,
+                };
+                assignments
+                    .entry(pid.to_owned())
+                    .or_default()
+                    .insert(entry.to_owned(), section);
+            }
+        }
+        if assignments.is_empty() {
+            return Ok(());
+        }
+
+        let mut hierarchy = read_playlist_hierarchy(&tx)?;
+        let mut changed = false;
+        {
+            let mut entries = tx.prepare(
+                "SELECT COALESCE(m.entry_id,e.occurrence_id),e.occurrence_id FROM playlist_ordered_entries e
+                 JOIN collections c ON c.id=e.collection_id AND c.deleted_at IS NULL
+                 LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+                 LEFT JOIN sync_records entry ON entry.kind='playlist_entry'
+                     AND entry.key=e.collection_id || '/' || COALESCE(m.entry_id,e.occurrence_id)
+                 WHERE e.collection_id=?1 AND COALESCE(entry.deleted,0)=0"
+            ).map_err(err)?;
+            for placement in &mut hierarchy.playlists {
+                let Some(section_by_entry) = assignments.get(&placement.collection_id) else {
+                    continue;
+                };
+                let sections: BTreeSet<_> = placement
+                    .sections
+                    .iter()
+                    .map(|section| section.id.as_str())
+                    .collect();
+                let mut occurrences: HashMap<_, _> = placement
+                    .occurrences
+                    .iter_mut()
+                    .map(|entry| (entry.id.as_str(), &mut entry.section_id))
+                    .collect();
+                let mut rows = entries.query([&placement.collection_id]).map_err(err)?;
+                while let Some(row) = rows.next().map_err(err)? {
+                    let entry: String = row.get(0).map_err(err)?;
+                    let occurrence: String = row.get(1).map_err(err)?;
+                    let Some(section) = section_by_entry.get(&entry) else {
+                        continue;
+                    };
+                    // Missing layouts and entries are retried when their records arrive.
+                    if section.as_deref().is_some_and(|id| !sections.contains(id)) {
+                        continue;
+                    }
+                    if let Some(current) = occurrences.get_mut(occurrence.as_str()) {
+                        if **current != *section {
+                            **current = section.clone();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            burrata_core::playlist_hierarchy::validate(&hierarchy)?;
+            tx.execute(
+                "UPDATE settings SET value=?2 WHERE key=?1",
+                params![
+                    HIERARCHY_PREFERENCE,
+                    serde_json::to_string(&hierarchy).map_err(err)?
+                ],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
     /// Write the winning state of the touched records into the live tables.
     fn sync_materialize(&self, touched: &[(String, String)]) -> Result<()> {
         let records = {
@@ -2651,6 +2987,29 @@ impl Store {
                 KIND_PLAYLIST_ORGANIZATION,
                 key,
                 self.apply_playlist_organization(*dead, payload).is_ok(),
+            );
+        }
+        let mut assignment_playlists = playlists.clone();
+        assignment_playlists.extend(of(KIND_PLAYLIST).iter().map(|(_, key, _, _)| key.clone()));
+        for (_, key, _, _) in of(KIND_PLAYLIST_SECTION_ASSIGNMENT) {
+            if let Some((playlist, _)) = key.rsplit_once('/') {
+                assignment_playlists.insert(playlist.to_owned());
+            }
+        }
+        if of(KIND_PLAYLIST_ORGANIZATION).is_empty() {
+            for pid in &assignment_playlists {
+                note(
+                    "section-assignments",
+                    pid,
+                    self.materialize_playlist_section_assignments(Some(pid))
+                        .is_ok(),
+                );
+            }
+        } else {
+            note(
+                "section-assignments-all",
+                SIDEBAR_KEY,
+                self.materialize_playlist_section_assignments(None).is_ok(),
             );
         }
         if of(KIND_SETTING)
@@ -3377,48 +3736,73 @@ impl Store {
             self.sync_set_meta(&format!("unmat:{KIND_ENTRY}|{key}"), "1")?;
         }
         entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        // Already identical? Compare the local ordered entry ids and tracks.
-        let local = self.list_playlist_occurrences(pid)?;
-        let local_ids: Vec<(String, String)> = {
-            let conn = self.lock_connection()?;
-            let mut out = Vec::new();
-            for occ in &local {
-                let entry: Option<String> = conn
-                    .query_row(
-                        "SELECT entry_id FROM sync_entry_ids WHERE playlist_id=?1 AND occurrence_id=?2",
-                        params![pid, occ.occurrence_id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(err)?;
-                out.push((
-                    entry.unwrap_or_else(|| occ.occurrence_id.clone()),
-                    occ.listing_id.clone(),
-                ));
-            }
-            out
-        };
-        let wanted: Vec<(String, String)> = entries
-            .iter()
-            .map(|e| (e.1.clone(), e.2.id.clone()))
-            .collect();
-        if local_ids == wanted {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let alive: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
+                [pid],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        if !alive {
             return Ok(());
         }
-        let tracks: Vec<Track> = entries.iter().map(|e| e.2.clone()).collect();
-        self.replace_playlist_entries(pid, &tracks)?;
-        let occurrences = self.list_playlist_occurrences(pid)?;
-        let conn = self.lock_connection()?;
-        conn.execute("DELETE FROM sync_entry_ids WHERE playlist_id=?1", [pid])
+        let local: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT COALESCE(m.entry_id,e.occurrence_id),e.listing_id,e.occurrence_id
+                 FROM playlist_ordered_entries e
+                 LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+                 WHERE e.collection_id=?1 ORDER BY e.position",
+            ).map_err(err)?;
+            let rows = stmt
+                .query_map([pid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        if local
+            .iter()
+            .map(|(id, track, _)| (id, track))
+            .eq(entries.iter().map(|(_, id, track)| (id, &track.id)))
+        {
+            return Ok(());
+        }
+        // These IDs identify occurrences, even when two positions use the same
+        // recording. Reusing IDs by listing would swap their local annotations.
+        let mut by_entry: HashMap<_, _> = local
+            .into_iter()
+            .map(|(id, _, occurrence)| (id, occurrence))
+            .collect();
+        for (_, _, track) in &entries {
+            ensure_track(&tx, track)?;
+            promote_track(&tx, &track.id)?;
+        }
+        let occurrence_ids: Vec<_> = entries
+            .iter()
+            .map(|(_, entry, _)| {
+                by_entry
+                    .remove(entry)
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+            })
+            .collect();
+        write_ordered_playlist_rows(
+            &tx,
+            pid,
+            entries
+                .iter()
+                .zip(&occurrence_ids)
+                .map(|((_, _, track), occurrence)| (track.id.as_str(), occurrence.as_str())),
+        )?;
+        tx.execute("DELETE FROM sync_entry_ids WHERE playlist_id=?1", [pid])
             .map_err(err)?;
-        for (occ, (_, entry_id, _)) in occurrences.iter().zip(&entries) {
-            conn.execute(
-                "INSERT OR REPLACE INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?3)",
-                params![pid, occ.occurrence_id, entry_id],
+        for ((_, entry, _), occurrence) in entries.iter().zip(&occurrence_ids) {
+            tx.execute(
+                "INSERT INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?3)",
+                params![pid, occurrence, entry],
             )
             .map_err(err)?;
         }
-        Ok(())
+        tx.commit().map_err(err)
     }
 
     fn apply_note(&self, dead: bool, p: &Value, record_key: &str) -> Result<()> {
@@ -4007,6 +4391,211 @@ mod tests {
             phone.sync_collect().unwrap() + desktop.sync_collect().unwrap(),
             0
         );
+    }
+
+    fn section_fixture(store: &Store, pid: &str) -> String {
+        let section = uuid::Uuid::new_v4().to_string();
+        let mut hierarchy =
+            read_playlist_hierarchy(&store.lock_read_connection().unwrap()).unwrap();
+        let placement = hierarchy
+            .playlists
+            .iter_mut()
+            .find(|p| p.collection_id == pid)
+            .unwrap();
+        placement
+            .sections
+            .push(burrata_core::playlist_hierarchy::PlaylistSection {
+                id: section.clone(),
+                name: "Intro".into(),
+                position: 0,
+            });
+        placement.occurrences[0].section_id = Some(section.clone());
+        store.save_playlist_hierarchy(&hierarchy).unwrap();
+        section
+    }
+
+    fn occurrence_metadata(
+        store: &Store,
+        pid: &str,
+    ) -> Vec<burrata_core::playlist_hierarchy::OccurrenceMetadata> {
+        read_playlist_hierarchy(&store.lock_read_connection().unwrap())
+            .unwrap()
+            .playlists
+            .into_iter()
+            .find(|p| p.collection_id == pid)
+            .unwrap()
+            .occurrences
+    }
+
+    #[test]
+    fn occurrence_section_direct_sync_keeps_duplicate_annotations_and_explicit_unassignment() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["1", "1"]);
+        let section = section_fixture(&a, &pid);
+        settle(&a, &b);
+        let mut local = read_playlist_hierarchy(&b.lock_read_connection().unwrap()).unwrap();
+        let playlist = local
+            .playlists
+            .iter_mut()
+            .find(|p| p.collection_id == pid)
+            .unwrap();
+        let first = playlist.occurrences[0].id.clone();
+        let second = playlist.occurrences[1].id.clone();
+        assert_eq!(
+            playlist.occurrences[0].section_id.as_deref(),
+            Some(section.as_str())
+        );
+        assert_eq!(playlist.occurrences[1].section_id, None);
+        playlist.occurrences[0].note = Some("local first".into());
+        playlist.occurrences[0].cue_points = vec![1.25];
+        playlist.occurrences[0].playback_range =
+            Some(burrata_core::portable_playlist::PlaybackRange {
+                start_seconds: 1.0,
+                end_seconds: 4.0,
+                extensions: Default::default(),
+            });
+        playlist.occurrences[1].note = Some("local second".into());
+        b.save_playlist_hierarchy(&local).unwrap();
+
+        a.move_playlist_occurrence(&pid, 0, 1).unwrap();
+        push(&a, &b);
+        let remote = occurrence_metadata(&b, &pid);
+        assert_eq!(remote[0].id, second);
+        assert_eq!(remote[0].note.as_deref(), Some("local second"));
+        assert_eq!(remote[0].section_id, None);
+        assert_eq!(remote[1].id, first);
+        assert_eq!(remote[1].note.as_deref(), Some("local first"));
+        assert_eq!(remote[1].cue_points, vec![1.25]);
+        assert_eq!(remote[1].playback_range.as_ref().unwrap().end_seconds, 4.0);
+        assert_eq!(remote[1].section_id.as_deref(), Some(section.as_str()));
+
+        let mut changed = read_playlist_hierarchy(&a.lock_read_connection().unwrap()).unwrap();
+        changed
+            .playlists
+            .iter_mut()
+            .find(|p| p.collection_id == pid)
+            .unwrap()
+            .occurrences[1]
+            .section_id = None;
+        a.save_playlist_hierarchy(&changed).unwrap();
+        push(&a, &b);
+        let remote = occurrence_metadata(&b, &pid);
+        assert_eq!(remote[1].section_id, None);
+        assert_eq!(remote[1].note.as_deref(), Some("local first"));
+        assert_eq!(remote[1].cue_points, vec![1.25]);
+        assert_eq!(b.sync_collect().unwrap(), 0);
+    }
+
+    #[test]
+    fn occurrence_section_hub_relay_holds_assignments_until_entries_and_layout_arrive() {
+        let (_da, a) = open();
+        let (_dh, hub) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["1", "1"]);
+        let section = section_fixture(&a, &pid);
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&hub.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let (assignments, structural): (Vec<_>, Vec<_>) = ops
+            .into_iter()
+            .partition(|op| op.kind == KIND_PLAYLIST_SECTION_ASSIGNMENT);
+        assert_eq!(assignments.len(), 1);
+        hub.sync_apply(&assignments, &all()).unwrap();
+        assert_eq!(hub.sync_collect().unwrap(), 0);
+        let (relayed, _) = hub
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        assert_eq!(relayed, assignments);
+        b.sync_apply(&relayed, &all()).unwrap();
+        assert_eq!(b.sync_collect().unwrap(), 0);
+        let (layout, other): (Vec<_>, Vec<_>) = structural
+            .into_iter()
+            .partition(|op| op.kind == KIND_PLAYLIST_ORGANIZATION);
+        hub.sync_apply(&other, &all()).unwrap();
+        assert_eq!(occurrence_metadata(&hub, &pid)[0].section_id, None);
+        hub.sync_apply(&layout, &all()).unwrap();
+        let (relayed, _) = hub
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let (layout, other): (Vec<_>, Vec<_>) = relayed
+            .into_iter()
+            .partition(|op| op.kind == KIND_PLAYLIST_ORGANIZATION);
+        assert_eq!(layout.len(), 1);
+        b.sync_apply(&layout, &all()).unwrap();
+        assert!(occurrence_metadata(&b, &pid).is_empty());
+        b.sync_apply(&other, &all()).unwrap();
+        for store in [&hub, &b] {
+            let rows = occurrence_metadata(store, &pid);
+            assert_eq!(rows[0].section_id.as_deref(), Some(section.as_str()));
+            assert_eq!(rows[1].section_id, None);
+            assert_eq!(store.sync_collect().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn legacy_section_assignments_seed_once_without_exporting_default_nulls() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["1", "1"]);
+        let section = uuid::Uuid::new_v4().to_string();
+        let mut hierarchy = a
+            .get_json_preference(HIERARCHY_PREFERENCE)
+            .unwrap()
+            .unwrap();
+        hierarchy["playlists"][0]["sections"] =
+            json!([{"id":section,"name":"Legacy","position":0}]);
+        hierarchy["playlists"][0]["occurrences"][1]["sectionId"] = json!(section);
+        a.set_json_preference(HIERARCHY_PREFERENCE, &hierarchy)
+            .unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let records: Vec<_> = ops
+            .iter()
+            .filter(|op| op.kind == KIND_PLAYLIST_SECTION_ASSIGNMENT)
+            .collect();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].payload, json!({"sectionId":section}));
+        assert_eq!(a.sync_collect().unwrap(), 0);
+        b.sync_apply(&ops, &all()).unwrap();
+        assert_eq!(occurrence_metadata(&b, &pid)[0].section_id, None);
+        assert_eq!(
+            occurrence_metadata(&b, &pid)[1].section_id.as_deref(),
+            Some(section.as_str())
+        );
+        assert_eq!(b.sync_collect().unwrap(), 0);
+    }
+
+    #[test]
+    fn portable_section_edits_publish_after_legacy_seed() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = playlist_with(&a, &["1", "1"]);
+        settle(&a, &b);
+        let tracks = [track("1"), track("1")];
+        let sections = [burrata_core::portable_playlist::NamedItem {
+            id: "s1".into(),
+            name: "Portable".into(),
+            extensions: Default::default(),
+        }];
+        a.replace_playlist_entries_with_portable_sections(
+            &pid,
+            &tracks,
+            &sections,
+            &[None, Some("s1".into())],
+        )
+        .unwrap();
+        push(&a, &b);
+        assert_eq!(occurrence_metadata(&b, &pid)[0].section_id, None);
+        assert!(occurrence_metadata(&b, &pid)[1].section_id.is_some());
+        a.replace_playlist_entries_with_portable_sections(&pid, &tracks, &sections, &[None, None])
+            .unwrap();
+        push(&a, &b);
+        assert_eq!(occurrence_metadata(&b, &pid)[1].section_id, None);
+        assert_eq!(b.sync_collect().unwrap(), 0);
     }
 
     fn warm_saved_track_collection(store: &Store) {
@@ -4655,7 +5244,7 @@ mod tests {
             ))
             .unwrap();
         let plan = stmt
-            .query_map(params!["", "", true], |r| r.get::<_, String>(3))
+            .query_map(params!["", "", true, "", true], |r| r.get::<_, String>(3))
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap()
@@ -4714,6 +5303,57 @@ mod tests {
             .unwrap();
         assert_eq!(store.sync_peer("modern").unwrap().unwrap().vv, vv);
         assert_eq!(store.sync_pending_for("modern").unwrap(), 1);
+    }
+
+    #[test]
+    fn playlist_sections_replay_through_hub_after_legacy_library_progress() {
+        let (_dd, desktop) = open();
+        let (_dh, hub) = open();
+        let (_dp, phone) = open();
+        let origin = desktop.sync_device_id().unwrap();
+        let hlc = format_hlc(chrono::Utc::now().timestamp_millis(), 1, &origin);
+        let assignment = SyncOp {
+            kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
+            key: "playlist/stable-entry".into(),
+            hlc: hlc.clone(),
+            origin: origin.clone(),
+            deleted: false,
+            payload: json!({"sectionId":null}),
+        };
+        assert!(validate_op(&assignment).is_ok());
+        assert!(validate_op(&SyncOp {
+            payload: json!({}),
+            ..assignment.clone()
+        })
+        .is_err());
+        assert_eq!(
+            desktop
+                .sync_apply(&[assignment.clone()], &all())
+                .unwrap()
+                .applied,
+            1
+        );
+
+        let mut legacy_vv = phone.sync_vv().unwrap();
+        legacy_vv.remove(PLAYLIST_SECTIONS_CURSOR);
+        legacy_vv.insert(origin.clone(), hlc.clone());
+        legacy_vv.insert(format!("@library:{origin}"), hlc);
+        let (legacy_ops, _) = desktop.sync_ops_for(&legacy_vv, &all(), 100).unwrap();
+        assert!(!legacy_ops
+            .iter()
+            .any(|op| op.kind == KIND_PLAYLIST_SECTION_ASSIGNMENT));
+
+        // The upgraded hub receives the original op. The phone's separate
+        // stream starts empty even though its old library cursor passed it.
+        assert_eq!(push(&desktop, &hub).rejected, 0);
+        legacy_vv.insert(PLAYLIST_SECTIONS_CURSOR.into(), "~1".into());
+        let (ops, _) = hub.sync_ops_for(&legacy_vv, &all(), 100).unwrap();
+        assert!(ops.contains(&assignment));
+        assert_eq!(phone.sync_apply(&ops, &all()).unwrap().rejected, 0);
+        let (repeat, _) = hub
+            .sync_ops_for(&phone.sync_vv().unwrap(), &all(), 100)
+            .unwrap();
+        assert!(!repeat.contains(&assignment));
     }
 
     #[test]

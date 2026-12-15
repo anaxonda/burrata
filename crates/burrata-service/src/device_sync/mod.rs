@@ -8,8 +8,9 @@ pub mod session_sign_ins;
 use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
-    is_library_kind, library_replay_key, SyncPeer, ALL_CATEGORIES, CATEGORY_CONNECTIONS,
-    KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR, LIBRARY_ENABLED,
+    is_library_kind, library_replay_key, supports_playlist_sections, SyncPeer, ALL_CATEGORIES,
+    CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR, LIBRARY_ENABLED,
+    PLAYLIST_SECTIONS_VV_PREFIX,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -596,6 +597,9 @@ fn library_wire_vv(
 ) -> BTreeMap<String, String> {
     if !supports_library_cursor(peer_vv) {
         vv.retain(|key, _| !key.starts_with("@library:"));
+    }
+    if !supports_playlist_sections(peer_vv) {
+        vv.retain(|key, _| !key.starts_with(PLAYLIST_SECTIONS_VV_PREFIX));
     }
     // Capability entries sort above operation clocks, so older peers' shared
     // cursor floor is unchanged.
@@ -2684,6 +2688,7 @@ impl DeviceSyncService {
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
             let was_library_allowed = peer_allows_library(&peer_vv);
             let supported_library_cursor = supports_library_cursor(&peer_vv);
+            let supported_playlist_sections = supports_playlist_sections(&peer_vv);
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
@@ -2692,7 +2697,8 @@ impl DeviceSyncService {
             let library_resumed = library_negotiated
                 && categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
                 && (!was_library_allowed
-                    || (!supported_library_cursor && supports_library_cursor(&vv)));
+                    || (!supported_library_cursor && supports_library_cursor(&vv))
+                    || (!supported_playlist_sections && supports_playlist_sections(&vv)));
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 let outcome = s.sync_apply_peer_with(
                     &peer_id,
