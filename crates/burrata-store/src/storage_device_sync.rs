@@ -794,7 +794,7 @@ impl Store {
     ) -> Result<(Vec<SyncOp>, bool)> {
         // Read-only: a WAL reader, so a batch listing never holds the writer.
         let conn = self.lock_read_connection()?;
-        ops_for_in(&conn, peer_vv, categories, Some(limit))
+        ops_for_in(&conn, peer_vv, categories, limit)
     }
 
     /// Records not yet seen by this peer (the "pending changes" count).
@@ -803,7 +803,7 @@ impl Store {
             return Ok(0);
         };
         let conn = self.lock_read_connection()?;
-        Ok(ops_for_in(&conn, &peer.vv, &peer.categories, None)?.0.len() as i64)
+        pending_ops_in(&conn, &peer.vv, &peer.categories)
     }
 
     /// Insert or change a record that is not mirrored from a live table
@@ -1655,29 +1655,43 @@ fn vv_bump(conn: &Connection, origin: &str, hlc: &str) -> Result<()> {
     Ok(())
 }
 
-const OPS_FOR_SQL: &str = "SELECT kind,key,hlc,origin,deleted,payload FROM sync_records INDEXED BY sync_records_hlc
-    WHERE kind!='sealed_secret' AND hlc>?1
-    UNION ALL
-    SELECT kind,key,hlc,origin,deleted,payload FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
-    WHERE kind='sealed_secret' AND hlc>?2 AND ?3
-    ORDER BY hlc";
+fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
+    let (columns, order) = if include_payload {
+        ("kind,hlc,origin,key,deleted,payload", "ORDER BY hlc")
+    } else {
+        ("kind,hlc,origin", "")
+    };
+    // Bound the library stream by its clock, independently of sealed secrets.
+    let shared_records = if has_library {
+        "sync_records INDEXED BY sync_records_hlc WHERE kind!='sealed_secret' AND hlc>?1"
+    } else {
+        "sync_records WHERE kind IN ('device', 'link_grant', 'device_removal') AND hlc>?1"
+    };
+    format!(
+        "SELECT {columns} FROM {shared_records}
+         UNION ALL
+         SELECT {columns} FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
+         WHERE kind='sealed_secret' AND hlc>?2 AND ?3
+         {order}"
+    )
+}
 
-const OPS_FOR_CONNECTIONS_SQL: &str = "SELECT kind,key,hlc,origin,deleted,payload FROM sync_records
-    WHERE kind IN ('device', 'link_grant', 'device_removal') AND hlc>?1
-    UNION ALL
-    SELECT kind,key,hlc,origin,deleted,payload FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
-    WHERE kind='sealed_secret' AND hlc>?2 AND ?3
-    ORDER BY hlc";
+struct SyncOpSelection<'a> {
+    peer_vv: &'a BTreeMap<String, String>,
+    categories: &'a [String],
+    has_library: bool,
+    has_connections: bool,
+    separate_library: bool,
+    separate_connections: bool,
+    library_floor: String,
+    connection_floor: String,
+}
 
-fn ops_for_in(
+fn sync_op_selection<'a>(
     conn: &Connection,
-    peer_vv: &BTreeMap<String, String>,
-    categories: &[String],
-    limit: Option<usize>,
-) -> Result<(Vec<SyncOp>, bool)> {
-    if categories.is_empty() {
-        return Ok((Vec::new(), false));
-    }
+    peer_vv: &'a BTreeMap<String, String>,
+    categories: &'a [String],
+) -> Result<SyncOpSelection<'a>> {
     // Only origins we hold affect the clock floors.
     let ours = vv_in(conn)?;
     let separate_connections = peer_vv
@@ -1743,47 +1757,116 @@ fn ops_for_in(
     } else {
         shared_floor
     };
-    // UNION ALL preserves original HLC order. Existing indexes bound the library
-    // by its clock and restrict the small connection stream by kind; no startup
-    // index build is needed. Never scan the library at the connection floor.
-    let sql = if has_library {
-        OPS_FOR_SQL
-    } else {
-        OPS_FOR_CONNECTIONS_SQL
-    };
-    let mut stmt = conn.prepare(sql).map_err(err)?;
+    Ok(SyncOpSelection {
+        peer_vv,
+        categories,
+        has_library,
+        has_connections,
+        separate_library,
+        separate_connections,
+        library_floor,
+        connection_floor,
+    })
+}
+
+impl SyncOpSelection<'_> {
+    fn matches(&self, kind: &str, hlc: &str, origin: &str) -> bool {
+        let cursor_key = if kind == KIND_SEALED && self.separate_connections {
+            Some(format!("@connections:{origin}"))
+        } else if self.separate_library && is_library_kind(kind) {
+            Some(format!("@library:{origin}"))
+        } else {
+            None
+        };
+        !self
+            .peer_vv
+            .get(cursor_key.as_deref().unwrap_or(origin))
+            .is_some_and(|seen| seen.as_str() >= hlc)
+            && kind_allowed(kind, self.categories)
+    }
+}
+
+fn pending_ops_in(
+    conn: &Connection,
+    peer_vv: &BTreeMap<String, String>,
+    categories: &[String],
+) -> Result<i64> {
+    if categories.is_empty() {
+        return Ok(0);
+    }
+    let selection = sync_op_selection(conn, peer_vv, categories)?;
+    let mut stmt = conn
+        .prepare(&sync_op_candidates_sql(selection.has_library, false))
+        .map_err(err)?;
     let mut rows = stmt
-        .query(params![library_floor, connection_floor, has_connections])
+        .query(params![
+            selection.library_floor,
+            selection.connection_floor,
+            selection.has_connections,
+        ])
+        .map_err(err)?;
+    let mut pending = 0;
+    while let Some(row) = rows.next().map_err(err)? {
+        let kind: &str = row
+            .get_ref(0)
+            .map_err(err)?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        let hlc: &str = row
+            .get_ref(1)
+            .map_err(err)?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        let origin: &str = row
+            .get_ref(2)
+            .map_err(err)?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        if selection.matches(kind, hlc, origin) {
+            pending += 1;
+        }
+    }
+    Ok(pending)
+}
+
+fn ops_for_in(
+    conn: &Connection,
+    peer_vv: &BTreeMap<String, String>,
+    categories: &[String],
+    limit: usize,
+) -> Result<(Vec<SyncOp>, bool)> {
+    if categories.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    let selection = sync_op_selection(conn, peer_vv, categories)?;
+    let mut stmt = conn
+        .prepare(&sync_op_candidates_sql(selection.has_library, true))
+        .map_err(err)?;
+    let mut rows = stmt
+        .query(params![
+            selection.library_floor,
+            selection.connection_floor,
+            selection.has_connections,
+        ])
         .map_err(err)?;
     let mut ops = Vec::new();
     let mut bytes = 0usize;
     while let Some(row) = rows.next().map_err(err)? {
         let kind: String = row.get(0).map_err(err)?;
-        let hlc: String = row.get(2).map_err(err)?;
-        let origin: String = row.get(3).map_err(err)?;
-        let cursor_key = if kind == KIND_SEALED && separate_connections {
-            Some(format!("@connections:{origin}"))
-        } else if separate_library && is_library_kind(&kind) {
-            Some(format!("@library:{origin}"))
-        } else {
-            None
-        };
-        if peer_vv
-            .get(cursor_key.as_deref().unwrap_or(&origin))
-            .is_some_and(|seen| *seen >= hlc)
-            || !kind_allowed(&kind, categories)
-        {
+        let hlc: String = row.get(1).map_err(err)?;
+        let origin: String = row.get(2).map_err(err)?;
+        if !selection.matches(&kind, &hlc, &origin) {
             continue;
         }
         // Once this page is full, the next eligible row is enough to report another page.
-        if limit.is_some_and(|l| ops.len() >= l) {
+        if ops.len() >= limit {
             return Ok((ops, true));
         }
-        let key: String = row.get(1).map_err(err)?;
+        let key: String = row.get(3).map_err(err)?;
         let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
         let payload: String = row.get(5).map_err(err)?;
         let size = payload.len() + key.len() + 128;
-        if limit.is_some_and(|_| !ops.is_empty() && bytes + size > MAX_BATCH_BYTES) {
+        if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
             return Ok((ops, true));
         }
         bytes += size;
@@ -4541,6 +4624,11 @@ mod tests {
         a.sync_collect().unwrap();
         let pending = a.sync_pending_for("peer1").unwrap();
         assert!(pending >= 1);
+        let (ops, more) = a
+            .sync_ops_for(&BTreeMap::new(), &["library".into()], 100)
+            .unwrap();
+        assert!(!more);
+        assert_eq!(pending, ops.len() as i64);
         let vv = a.sync_vv().unwrap();
         a.sync_peer_progress("peer1", Some(&vv), 2, None).unwrap();
         assert_eq!(a.sync_pending_for("peer1").unwrap(), 0);
@@ -4561,7 +4649,10 @@ mod tests {
         let (_dir, store) = open();
         let conn = store.lock_connection().unwrap();
         let mut stmt = conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {OPS_FOR_SQL}"))
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                sync_op_candidates_sql(true, true)
+            ))
             .unwrap();
         let plan = stmt
             .query_map(params!["", "", true], |r| r.get::<_, String>(3))
@@ -4622,6 +4713,7 @@ mod tests {
             .sync_peer_progress("modern", Some(&vv), 0, None)
             .unwrap();
         assert_eq!(store.sync_peer("modern").unwrap().unwrap().vv, vv);
+        assert_eq!(store.sync_pending_for("modern").unwrap(), 1);
     }
 
     #[test]

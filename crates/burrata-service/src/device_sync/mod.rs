@@ -13,6 +13,7 @@ use burrata_store::storage::device_sync::{
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
+use futures_util::{stream, StreamExt};
 use ring::hmac;
 use seal::{hex, SyncKeys};
 use serde_json::{json, Value};
@@ -232,6 +233,46 @@ struct Progress {
 
 /// How long one sync batch may take on the peer, queueing included.
 const BATCH_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+// Candidate reachability is a hint for status, so it has its own latency budget.
+const CANDIDATE_PROBE_CONCURRENCY: usize = 4;
+const CANDIDATE_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
+const CANDIDATE_STATUS_BUDGET: Duration = Duration::from_secs(1);
+
+/// Complete a bounded set of probes without losing or reordering directory rows.
+async fn probe_candidates<F>(peers: Vec<DirPeer>, mut probe: impl FnMut(String) -> F) -> Vec<Value>
+where
+    F: std::future::Future<Output = Option<bool>>,
+{
+    let mut candidates: Vec<_> = peers
+        .iter()
+        .map(|peer| json!({"peer": peer.id, "name": peer.name, "reachable": false, "hub": false}))
+        .collect();
+    let deadline = tokio::time::Instant::now() + CANDIDATE_STATUS_BUDGET;
+    let probes = stream::iter(peers.into_iter().enumerate())
+        .map(|(index, peer)| {
+            let probe = probe(peer.id);
+            async move {
+                let hub = tokio::time::timeout(CANDIDATE_PROBE_TIMEOUT, probe)
+                    .await
+                    .ok()
+                    .flatten();
+                (index, hub)
+            }
+        })
+        .buffer_unordered(CANDIDATE_PROBE_CONCURRENCY);
+    futures_util::pin_mut!(probes);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(Some((index, hub))) = tokio::time::timeout_at(deadline, probes.next()).await else {
+            break;
+        };
+        if let Some(hub) = hub {
+            candidates[index]["reachable"] = json!(true);
+            candidates[index]["hub"] = json!(hub);
+        }
+    }
+    candidates
+}
 
 type GateGuard = tokio::sync::OwnedMutexGuard<()>;
 
@@ -1965,22 +2006,15 @@ impl DeviceSyncService {
 
     /// The paired devices this one could sync with, with hub hints.
     pub async fn candidates(&self) -> Vec<Value> {
-        let mut out = Vec::new();
-        for p in self.peers.list() {
-            let hello = match self.dial(&p.id) {
-                Ok(client) => client
-                    .call_tool("device_sync_peer", json!({"op":"hello"}))
-                    .await
-                    .ok(),
-                Err(_) => None,
-            };
-            out.push(json!({
-                "peer": p.id, "name": p.name,
-                "reachable": hello.is_some(),
-                "hub": hello.as_ref().is_some_and(|h| h["hub"].as_bool() == Some(true)),
-            }));
-        }
-        out
+        probe_candidates(self.peers.list(), |peer_id| async move {
+            let client = self.dial(&peer_id).ok()?;
+            let hello = client
+                .call_tool("device_sync_peer", json!({"op":"hello"}))
+                .await
+                .ok()?;
+            Some(hello["hub"].as_bool() == Some(true))
+        })
+        .await
     }
 
     /// Redeem a pairing code shown by another device and keep the owner-tier
@@ -3438,6 +3472,45 @@ mod tailnet_tests {
 #[cfg(test)]
 mod exchange_tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_candidate_probes_keep_status_bounded_and_ordered() {
+        let count = 12;
+        let peers = (0..count)
+            .map(|index| DirPeer {
+                id: index.to_string(),
+                name: format!("Peer {index}"),
+            })
+            .collect();
+        let mut started = 0;
+        let before = tokio::time::Instant::now();
+        let candidates = probe_candidates(peers, |id| {
+            started += 1;
+            async move {
+                match id.as_str() {
+                    "1" => Some(true),
+                    "2" => Some(false),
+                    _ => std::future::pending().await,
+                }
+            }
+        })
+        .await;
+
+        assert!(before.elapsed() >= CANDIDATE_STATUS_BUDGET);
+        assert!(before.elapsed() < CANDIDATE_PROBE_TIMEOUT * 2);
+        assert!(started > CANDIDATE_PROBE_CONCURRENCY);
+        assert!(started < count);
+        assert_eq!(candidates.len(), count);
+        for (index, candidate) in candidates.iter().enumerate() {
+            assert_eq!(
+                *candidate,
+                json!({
+                    "peer": index.to_string(), "name": format!("Peer {index}"),
+                    "reachable": matches!(index, 1 | 2), "hub": index == 1,
+                })
+            );
+        }
+    }
 
     #[test]
     fn connection_advertisement_does_not_lower_legacy_floor() {

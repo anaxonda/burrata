@@ -11718,7 +11718,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
         {#if connectionsVisited}<div class="settings-connections" hidden={settingsCategory !== "connections"}>
           {#if capabilities().web}<InstallApp />{/if}
-          {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing />{/if}
+          {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<DevicesAndSharing active={settingsCategory === "connections"} />{/if}
           <BrowserConnections {call} onWriteSyncChange={(provider,enabled)=>remotePlaylistWriteSyncEnabled={...remotePlaylistWriteSyncEnabled,[provider]:enabled}} onChanged={() => { void refreshSearchSources(); }} onBrowse={(source)=>void searchProviderPlaylists(source)}
             sidebarPlaylists={sidebarLayout.showAccountPlaylists} onSidebarPlaylistsChange={(value) => void persistSidebar({...sidebarLayout,showAccountPlaylists:value})}>
             {#snippet services()}<ConnectionsSetup onChanged={(status) => { updateSoulseekConfiguration(status); lyricsTranslationLanguage=status.settings.lyricsTranslation?.targetLanguage ?? "en";lyricsTranslationEnabled=status.settings.lyricsTranslation?.enabled===true; lyricsTranslationCredentialPresent=status.settings.lyricsTranslation?.provider === "googleFree" || status.settings.lyricsTranslation?.provider === "auto" || status.lyricsTranslationCredential?.present===true;contextLookupConfigured=status.contextLookupAvailable===true;contextLookupRevision++; sourceCapabilities={soulseek:soulseekConfigured,discogs:status.settings.discogsEnabled}; void refreshSearchSources(); void loadAutotagState().catch(()=>{}); }} />{/snippet}

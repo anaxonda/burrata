@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+// @ts-expect-error Use the same client signals as the compiled component.
+import { get, set, state as signal } from "svelte/internal/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
@@ -21,10 +23,10 @@ import DevicesAndSharing from "./DevicesAndSharing.svelte";
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
-function render() {
+function render(props: { active?: boolean } = {}) {
   const target = document.createElement("div");
   document.body.append(target);
-  const instance = mount(DevicesAndSharing, { target, props: {} });
+  const instance = mount(DevicesAndSharing, { target, props });
   destroy = () => unmount(instance);
   return target;
 }
@@ -53,6 +55,83 @@ const rowOf = (target: Element, name: string) => [...target.querySelectorAll("[d
 const menuItem = (row: Element, label: string) => [...row.querySelectorAll("label, button")].find((el) => el.textContent?.includes(label))!;
 
 describe("Devices and Sharing", () => {
+  it("pauses both polls while the tab or document is hidden and refreshes when visible", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const active = signal(true);
+    standard({ get_network_share: () => ({ ...base, tls: { state: "pending" } }) });
+    const reads = (tool: string) => calls.filter(({ command }) => command === tool).length;
+    const setVisibility = (value: DocumentVisibilityState) => {
+      visibility.mockReturnValue(value);
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    try {
+      render({ get active() { return get(active); } });
+      await tick();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(reads("get_network_share")).toBe(0);
+      expect(reads("get_device_sync_status")).toBe(0);
+
+      setVisibility("visible");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads("get_device_sync_status")).toBe(1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reads("get_network_share")).toBe(2);
+      expect(reads("get_device_sync_status")).toBe(1);
+
+      set(active, false);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(reads("get_network_share")).toBe(2);
+      expect(reads("get_device_sync_status")).toBe(1);
+      set(active, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads("get_network_share")).toBe(3);
+      expect(reads("get_device_sync_status")).toBe(2);
+
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(reads("get_network_share")).toBe(3);
+      expect(reads("get_device_sync_status")).toBe(2);
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("polls pending TLS without overlapping full refreshes and follows a slow poll with a post-action read", async () => {
+    vi.useFakeTimers();
+    let finishInitialSync!: (value: typeof syncStatus) => void;
+    let syncReads = 0;
+    standard({
+      get_network_share: () => ({ ...base, tls: { state: "pending" } }),
+      get_device_sync_status: () => ++syncReads === 1
+        ? new Promise<typeof syncStatus>(resolve => { finishInitialSync = resolve; })
+        : { ...syncStatus, connectionsEnabled: false },
+      start_device_sync: () => ({}),
+    });
+    try {
+      const target = render();
+      await tick();
+      await vi.advanceTimersByTimeAsync(4500);
+      expect(syncReads).toBe(1);
+      expect(calls.filter(({ command }) => command === "get_network_share")).toHaveLength(3);
+
+      const signIns = target.querySelector<HTMLInputElement>(".devices-connections-switch input")!;
+      signIns.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toContainEqual({ command: "start_device_sync", args: { action: "setConnections", enabled: false } });
+      expect(syncReads).toBe(1);
+
+      finishInitialSync(syncStatus);
+      await vi.advanceTimersByTimeAsync(0);
+      await tick();
+      expect(syncReads).toBe(2);
+      expect(signIns.checked).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("opts this device into Jellyfin without changing its other provider choices", async () => {
     standard({ get_device_sync_status: () => ({ ...syncStatus, connectionProviders: ["spotify"] }), start_device_sync: () => ({}) });
     const target = render();

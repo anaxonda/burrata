@@ -19,7 +19,9 @@
   import GuestAccessSection from "./GuestAccessSection.svelte";
 
   /** Settings → Devices & Sharing: linked devices, guest invitations, and network controls. */
-  let { intervalMs = 3000, guestLinkOpen = $bindable(false) }: { intervalMs?: number; guestLinkOpen?: boolean } = $props();
+  let { active = true, intervalMs = 3000, guestLinkOpen = $bindable(false) }: { active?: boolean; intervalMs?: number; guestLinkOpen?: boolean } = $props();
+  let documentVisible = $state(typeof document !== "undefined" && document.visibilityState !== "hidden");
+  const shouldPoll = $derived(active && documentVisible);
 
   let status = $state<ShareStatus>({ running: false });
   let sync = $state<DeviceSyncStatus | null>(null);
@@ -112,18 +114,24 @@
     }
   }
 
-  async function refresh(): Promise<void> {
+  async function readSharing(): Promise<void> {
     try {
       status = await call<ShareStatus>("get_network_share");
       if (!busy && !(choice === "custom" && !status.portChosen)) syncChoice(status);
     } catch {
       /* sharing is not available here (older build) */
     }
-    try {
-      sync = await call<DeviceSyncStatus>("get_device_sync_status");
-    } catch {
-      sync = null;
-    }
+  }
+
+  let sharingRefresh: Promise<void> | null = null;
+  function refreshSharing(): Promise<void> {
+    return sharingRefresh ??= readSharing().finally(() => { sharingRefresh = null; });
+  }
+
+  async function readFullRefresh(freshSharing: boolean): Promise<void> {
+    if (freshSharing && sharingRefresh) await sharingRefresh;
+    await refreshSharing();
+    await refreshSync();
     try {
       ownName = await call<{ name: string; default: string; custom: boolean }>("get_device_name");
     } catch {
@@ -134,14 +142,34 @@
       if (hasDownloadServer) download = await linkCall<RemoteStatus>("status").catch(() => ({ paired: false, enabled: false }));
     }
   }
+  let fullRefresh: Promise<void> | null = null;
+  let queuedRefresh: Promise<void> | null = null;
+
+  function startFullRefresh(freshSharing: boolean): Promise<void> {
+    return fullRefresh = readFullRefresh(freshSharing).finally(() => { fullRefresh = null; });
+  }
+
+  function refresh(): Promise<void> {
+    if (!fullRefresh) return startFullRefresh(true);
+    // A post-action refresh must read after the action, even if a poll already started.
+    return queuedRefresh ??= fullRefresh.then(() => {
+      queuedRefresh = null;
+      return startFullRefresh(true);
+    });
+  }
+
   $effect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), intervalMs);
+    if (!shouldPoll) return;
+    function poll() {
+      if (!fullRefresh) void startFullRefresh(false);
+    }
+    poll();
+    const timer = setInterval(poll, intervalMs);
     return () => clearInterval(timer);
   });
   $effect(() => {
-    if (!status.running || (status.tls?.state && status.tls.state !== "pending")) return;
-    const timer = setInterval(() => void refresh(), 2000);
+    if (!shouldPoll || !status.running || (status.tls?.state && status.tls.state !== "pending")) return;
+    const timer = setInterval(() => void refreshSharing(), 2000);
     return () => clearInterval(timer);
   });
   // A device that joined while the Add panel is open gets the one short question.
@@ -420,6 +448,8 @@
   }
   const answerFor = $derived(justAdded ? rows.find((row) => row.key === justAdded!.key) ?? justAdded : null);
 </script>
+
+<svelte:document onvisibilitychange={() => { documentVisible = document.visibilityState !== "hidden"; }} />
 
 <section class="settings-group" aria-labelledby="devices-sharing-title" data-testid="devices-and-sharing">
   <h2 id="devices-sharing-title">Devices &amp; Sharing</h2>
