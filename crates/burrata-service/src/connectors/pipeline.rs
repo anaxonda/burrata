@@ -1200,10 +1200,21 @@ impl Manifest {
             {
                 continue;
             }
-            if safe_copy::seal(survivor)
-                .and_then(|seal| ticket.retire(survivor, &file.hash, &seal))
-                .is_err()
-            {
+            let retire_stage = || {
+                #[cfg(target_os = "macos")]
+                if self.settings.lidarr.import_mode == ImportMode::Copy && file.kept {
+                    return discard_macos_stage_copy(
+                        root,
+                        self.stage_root,
+                        ticket,
+                        survivor,
+                        &file.hash,
+                    );
+                }
+                safe_copy::seal(survivor)
+                    .and_then(|seal| ticket.retire(survivor, &file.hash, &seal))
+            };
+            if retire_stage().is_err() {
                 clean = false;
                 continue;
             }
@@ -1214,6 +1225,101 @@ impl Manifest {
             }
         }
         clean && !root.try_exists().unwrap_or(true)
+    }
+}
+
+/// macOS lacks the exclusive leases used for retiring an original. A sealed
+/// handoff copy in our private staging root is disposable once the untouched
+/// original is verified durable. No source name is removed by this path.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn discard_macos_stage_copy(
+    root: &Path,
+    root_identity: Option<Identity>,
+    ticket: &safe_copy::Retirement,
+    survivor: &Path,
+    hash: &str,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let stage_is_owned = || {
+        root_identity.is_some()
+            && safe_copy::dir_id(root).ok() == root_identity
+            && fs::symlink_metadata(root).is_ok_and(|metadata| metadata.mode() & 0o777 == 0o700)
+    };
+    if !ticket.path.starts_with(root)
+        || survivor.starts_with(root)
+        || ticket.hash != hash
+        || !stage_is_owned()
+    {
+        return Err("Unsafe handoff copy cleanup".into());
+    }
+
+    let proof = safe_copy::seal(survivor)?;
+    if ticket.owner.same_inode(survivor) {
+        return Err("Handoff copy aliases its survivor".into());
+    }
+    safe_copy::durable(survivor, hash)?;
+    if safe_copy::seal(survivor)? != proof || !stage_is_owned() {
+        return Err("Handoff stage or survivor changed".into());
+    }
+
+    // If an earlier attempt already unlinked the copy, finish its directory
+    // sync after rechecking the survivor. A replacement still needs the seal.
+    let parent = ticket.path.parent().ok_or("Missing handoff parent")?;
+    match safe_copy::regular(&ticket.path)? {
+        Some(_) => safe_copy::remove_staging_entry(&ticket.path, Some(&ticket.owner), hash),
+        None => safe_copy::sync_dir(parent),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod macos_stage_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn owned_stage_copy_checks_survivor_and_is_retryable() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("stage");
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let staged = root.join("copy");
+        let survivor = base.join("original");
+        fs::write(&staged, b"content").unwrap();
+        let hash = safe_copy::digest(&staged).unwrap();
+        let root_identity = Some(safe_copy::dir_id(&root).unwrap());
+        let ticket = safe_copy::Retirement::new(&staged, &hash, safe_copy::seal(&staged).unwrap());
+        let cleanup = || discard_macos_stage_copy(&root, root_identity, &ticket, &survivor, &hash);
+
+        assert!(cleanup().is_err());
+        assert!(staged.is_file());
+        fs::hard_link(&staged, &survivor).unwrap();
+        assert!(cleanup().is_err());
+        assert!(staged.is_file());
+        fs::remove_file(&survivor).unwrap();
+        fs::write(&survivor, b"changed").unwrap();
+        assert!(cleanup().is_err());
+        assert!(staged.is_file());
+        fs::write(&survivor, b"content").unwrap();
+        let replacement = root.join("replacement");
+        fs::write(&replacement, b"content").unwrap();
+        assert_ne!(
+            safe_copy::identity(&fs::metadata(&replacement).unwrap()),
+            safe_copy::identity(&fs::metadata(&staged).unwrap()),
+        );
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(cleanup().is_err());
+        assert!(staged.is_file());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        cleanup().unwrap();
+        cleanup().unwrap();
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&survivor).unwrap(), b"content");
+
+        fs::rename(replacement, &staged).unwrap();
+        assert!(cleanup().is_err());
+        assert!(staged.is_file());
     }
 }
 

@@ -3481,33 +3481,59 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn successful_ping_still_wins_if_helper_exits_after_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
         let dir = tempfile::tempdir().unwrap();
-        let manager = helper_test_manager(
-            dir.path(),
-            "import http.server, sys\nport = int(sys.argv[2])\nclass Handler(http.server.BaseHTTPRequestHandler):\n def do_GET(self):\n  if self.path != '/ping':\n   self.send_error(404); return\n  self.send_response(200); self.end_headers(); self.wfile.write(b'{\"version\":\"2.0.2\"}')\n def log_message(self, *args):\n  pass\nwith http.server.HTTPServer(('127.0.0.1', port), Handler) as server:\n server.timeout = 6\n server.handle_timeout = lambda: sys.exit(3)\n server.handle_request()\n",
-        );
-        fs::write(
-            dir.path().join("fake-node"),
-            r#"#!/bin/sh
-folder="${0%/*}"
-python3 "$@" 2>"$folder/helper-stderr"
-status=$?
-printf '%s\n' "$status" >"$folder/helper-exit"
-exit "$status"
-"#,
-        )
-        .unwrap();
-        let ready = match manager.ensure_provider().await {
-            Ok(url) => url,
-            Err(error) => {
-                let stderr = fs::read_to_string(dir.path().join("helper-stderr"))
-                    .unwrap_or_else(|_| "(unavailable)".into());
-                let status = fs::read_to_string(dir.path().join("helper-exit"))
-                    .unwrap_or_else(|_| "(still running or unavailable)".into());
-                manager.shutdown().await.unwrap();
-                panic!("Child-served BgUtils fixture failed: {error}; exit: {status}; stderr: {stderr}");
+        let manager = helper_test_manager(dir.path(), "");
+        fs::write(dir.path().join("fake-node"), "#!/bin/sh\nexec sleep 60\n").unwrap();
+
+        let (listener_tx, mut listener_rx) = tokio::sync::mpsc::channel(1);
+        let readiness = manager.ensure_provider_with_probe_gate(|_| {
+            let manager = &manager;
+            let listener_tx = &listener_tx;
+            async move {
+                let port = manager.helper_port.load(Ordering::Relaxed) as u16;
+                let listener = tokio::net::TcpListener::bind((HELPER_HOST, port))
+                    .await
+                    .map_err(|error| format!("Could not bind BgUtils fixture: {error}"))?;
+                listener_tx
+                    .send(listener)
+                    .await
+                    .map_err(|_| "BgUtils fixture closed before probing".to_owned())
             }
+        });
+        let responder = async {
+            let listener = listener_rx.recv().await.expect("BgUtils fixture listener");
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            assert!(request.starts_with(b"GET /ping HTTP/1.1\r\n"));
+            assert!(request.ends_with(b"\r\n\r\n"));
+
+            // Hold the state lock until the child has exited. The real HTTP
+            // response is available first, but the readiness check must observe
+            // both facts together when it gets the lock.
+            let mut helper = manager.helper.lock().await;
+            let child = helper.as_mut().expect("BgUtils fixture child");
+            let body = r#"{"version":"2.0.2"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+            child.start_kill().unwrap();
+            child.wait().await.unwrap();
         };
+
+        let (ready, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(readiness, responder)
+        })
+        .await
+        .expect("BgUtils fixture did not complete");
+        let ready = ready.unwrap();
         assert!(ready.starts_with("http://127.0.0.1:"));
         assert!(!ready.contains('?'));
         manager.shutdown().await.unwrap();
