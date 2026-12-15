@@ -1276,10 +1276,11 @@ mod tests {
         let mut with_alias = recording;
         with_alias["aliases"] = json!([{"name":"白い花"}]);
         store
-            .set_retained_provider_cache(
+            .set_provider_cache(
                 "lyrics.alias-recording.musicbrainz.v1",
                 recording_id,
                 &with_alias,
+                3600,
             )
             .unwrap();
         let matched = assess(&candidate);
