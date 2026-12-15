@@ -508,3 +508,150 @@ async fn fixture_arguments(
     );
     out
 }
+
+async fn replay_tool(ctx: &burrata_service::ServiceCtx, tool: &str, args: Value) -> Value {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        burrata_service::handlers::call(ctx, tool, args),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{tool} timed out"))
+    .unwrap_or_else(|error| panic!("{tool}: {}", error.code.as_str()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn populated_library_and_history_results_decode() {
+    use burrata_core::models::Track;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = start(config).await.unwrap();
+    let mut ctx = daemon.service.ctx.clone();
+    ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
+
+    // Use the existing catalog fixture as input and decode the actual handler outputs.
+    let track_json: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/playback/poso-main-catalog.json"
+    ))
+    .unwrap();
+    let track: Track = serde_json::from_value(track_json.clone()).unwrap();
+    ctx.store.save_track(&track).unwrap();
+    let session_id = "typed-contract-history";
+    let recorded = replay_tool(
+        &ctx,
+        "record_playback",
+        json!({"sessionId": session_id, "provider": track.provider, "track": track_json}),
+    )
+    .await;
+    assert_eq!(recorded["recorded"], true);
+
+    let page = replay_tool(&ctx, "search_playback_history", json!({})).await;
+    let history: crate::playback_history::PlaybackHistoryPage =
+        serde_json::from_value(page).expect("search_playback_history result must decode");
+    assert_eq!(history.total, 1);
+    assert_eq!(history.items[0].session_id, session_id);
+    assert_eq!(history.items[0].track.id, track.id);
+
+    let mut page = replay_tool(
+        &ctx,
+        "search_tracks",
+        json!({"query": "Poso", "providers": ["library"]}),
+    )
+    .await;
+    let items: Vec<Track> =
+        serde_json::from_value(page["items"].take()).expect("search_tracks items must decode");
+    assert!(items.iter().any(|item| item.id == track.id));
+    daemon.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn captured_playlist_and_album_import_results_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.use_memory_credentials();
+    let daemon = start(config).await.unwrap();
+    let mut ctx = daemon.service.ctx.clone();
+    ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
+    // These inputs are extension parser outputs, verified by host-snapshots.test.mjs.
+    for fixture in [
+        include_str!(
+            "../../crates/burrata-daemon/tests/fixtures/browser_snapshots/spotify-playlist.json"
+        ),
+        include_str!(
+            "../../crates/burrata-daemon/tests/fixtures/browser_snapshots/bandcamp-album.json"
+        ),
+    ] {
+        let snapshot: Value = serde_json::from_str(fixture).unwrap();
+        let preview = replay_tool(
+            &ctx,
+            "preview_browser_snapshot",
+            json!({"snapshot": snapshot}),
+        )
+        .await;
+        let applied = replay_tool(
+            &ctx,
+            "apply_collection_import",
+            json!({"previewId": preview["previewId"]}),
+        )
+        .await;
+        let result: crate::browser_bridge::BrowserImportResult =
+            serde_json::from_value(applied).expect("apply_collection_import result must decode");
+        assert_eq!(snapshot["kind"], result.kind);
+        assert!(result.captured_count > 0);
+        assert!(result.imported_count > 0);
+    }
+    daemon.shutdown().await;
+}
+
+#[cfg(not(windows))]
+#[path = "../../crates/burrata-daemon/tests/fixtures/spotify_session_http.rs"]
+mod spotify_session_http;
+
+#[cfg(not(windows))]
+#[tokio::test(flavor = "multi_thread")]
+async fn signed_in_provider_status_and_remote_playlist_results_decode() {
+    use spotify_session_http::{Spotify, COOKIE};
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = DaemonConfig::new(dir.path().to_path_buf());
+    config.start_playback = false;
+    config.use_memory_credentials();
+    config.remote_manage = true;
+    // Use the daemon test's stubbed provider HTTP. Every result below comes from a real handler.
+    config.provider_http = Some(Arc::new(Spotify {
+        token_status: Mutex::new(200),
+        calls: Mutex::new(Vec::new()),
+    }));
+    let daemon = start(config).await.unwrap();
+    let mut ctx = daemon.service.ctx.clone();
+    ctx.caller = burrata_service::tracks::CallerScope::LocalApp;
+    replay_tool(
+        &ctx,
+        "import_provider_session",
+        json!({"provider": "spotify", "cookieHeader": COOKIE}),
+    )
+    .await;
+
+    let status = replay_tool(&ctx, "get_managed_provider_session_status", json!({})).await;
+    let status: crate::managed_provider_session::ManagedProviderSessionStatus =
+        serde_json::from_value(status).expect("get_managed_provider_session_status must decode");
+    assert_eq!(status.mode, "native-ready");
+    assert_eq!(status.spotify_account_id.as_deref(), Some("31abcdefg"));
+
+    let listed = replay_tool(
+        &ctx,
+        "list_remote_playlists",
+        json!({"provider": "spotify"}),
+    )
+    .await;
+    let listed: crate::remote_playlists::RemotePlaylistPage =
+        serde_json::from_value(listed).expect("list_remote_playlists result must decode");
+    assert_eq!(listed.account_id, status.spotify_account_id);
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].title, "Concertos");
+    daemon.shutdown().await;
+}
