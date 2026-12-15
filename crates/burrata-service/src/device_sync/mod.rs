@@ -2735,6 +2735,17 @@ impl DeviceSyncService {
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
             let ops_received = incoming.len();
+            if let Some(origin) = sample {
+                use burrata_store::storage::device_sync::{KIND_ENTRY, KIND_SAVED_TRACK};
+                let playlist_entries = incoming.iter().filter(|op| op.kind == KIND_ENTRY).count();
+                let saved_tracks = incoming
+                    .iter()
+                    .filter(|op| op.kind == KIND_SAVED_TRACK)
+                    .count();
+                eprintln!(
+                    "[sync-fixture] origin={origin} round={round} playlist_entries={playlist_entries} saved_tracks={saved_tracks}"
+                );
+            }
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
             let was_library_allowed = peer_allows_library(&peer_vv);
             let supported_library_cursor = supports_library_cursor(&peer_vv);

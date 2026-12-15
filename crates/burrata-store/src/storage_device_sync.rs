@@ -34,6 +34,8 @@ impl PlaylistEntrySnapshotState {
     }
 }
 
+const APPLY_CHUNK: usize = 50;
+
 pub const KIND_SETTING: &str = "setting";
 pub const KIND_BOOKMARK: &str = "bookmark";
 pub const KIND_NOTE: &str = "note";
@@ -1483,7 +1485,6 @@ impl Store {
         let mut keep_both: Vec<(String, String, String, String)> = Vec::new();
         // Short transactions: the writer is released every APPLY_CHUNK ops so a large
         // incoming batch does not hold up every other request behind it.
-        const APPLY_CHUNK: usize = 50;
         for chunk in ops.chunks(APPLY_CHUNK) {
             let mut conn = self.lock_connection()?;
             let device = sync_device_id_in(&conn)?;
@@ -2059,6 +2060,12 @@ fn pending_ops_in(
         }
     }
     Ok(pending)
+}
+
+fn saved_track_payload(payload: &Value) -> Option<Track> {
+    serde_json::from_value::<Track>(payload["track"].clone())
+        .ok()
+        .filter(|track| track.provider != "local")
 }
 
 fn ops_for_in(
@@ -3079,12 +3086,30 @@ impl Store {
                 self.apply_bookmark(key, *dead, payload).is_ok(),
             );
         }
-        for (_, key, dead, payload) in of(KIND_SAVED_TRACK) {
-            note(
-                KIND_SAVED_TRACK,
-                key,
-                self.apply_saved_track(key, *dead, payload).is_ok(),
-            );
+        for chunk in of(KIND_SAVED_TRACK).chunks(APPLY_CHUNK) {
+            let tracks = chunk
+                .iter()
+                .map(|row| {
+                    if row.2 {
+                        return None;
+                    }
+                    saved_track_payload(&row.3).filter(|track| track.id == row.1)
+                })
+                .collect::<Option<Vec<_>>>();
+            let saved = tracks.is_some_and(|tracks| {
+                // Batch saves deduplicate by ID. In an irregular chunk keep
+                // the original per-row operation order and marker outcomes.
+                let mut ids = std::collections::HashSet::with_capacity(tracks.len());
+                tracks.iter().all(|track| ids.insert(track.id.as_str()))
+                    && self.save_library_tracks(&tracks).is_ok()
+            });
+            for (_, key, dead, payload) in chunk {
+                note(
+                    KIND_SAVED_TRACK,
+                    key,
+                    saved || self.apply_saved_track(key, *dead, payload).is_ok(),
+                );
+            }
         }
         for (_, key, dead, payload) in of(KIND_PLAYBACK_SOURCE) {
             note(
@@ -3603,13 +3628,9 @@ impl Store {
 
     fn apply_saved_track(&self, id: &str, dead: bool, p: &Value) -> Result<()> {
         if !dead {
-            let Ok(track) = serde_json::from_value::<Track>(p["track"].clone()) else {
-                return Ok(());
-            };
-            if track.provider == "local" {
-                return Ok(());
+            if let Some(track) = saved_track_payload(p) {
+                self.save_library_tracks(&[track])?;
             }
-            self.save_library_tracks(&[track])?;
             return Ok(());
         }
         // Never un-save something still in a playlist, favourited or backed by a file here.
@@ -6285,6 +6306,51 @@ mod tests {
         a.set_sync_verifier(Arc::new(|_, _, _| false));
         let out = a.sync_apply(&[op("late".into(), false)], &all()).unwrap();
         assert_eq!((out.applied, out.rejected), (0, 1));
+    }
+
+    #[test]
+    fn failed_saved_track_batch_preserves_per_record_recovery() {
+        let (_dir, store) = open();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER reject_one_sync_track BEFORE INSERT ON main.catalog_listings
+             WHEN NEW.id='fixture:blocked' BEGIN SELECT RAISE(ABORT, 'fixture rejection'); END;",
+            )
+            .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let ops: Vec<_> = ["before", "blocked", "after"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let track = track(id);
+                SyncOp {
+                    kind: KIND_SAVED_TRACK.into(),
+                    key: track.id.clone(),
+                    hlc: format_hlc(now, index as u32, "fixture-peer"),
+                    origin: "fixture-peer".into(),
+                    deleted: false,
+                    payload: json!({"track": track}),
+                }
+            })
+            .collect();
+        let outcome = store.sync_apply_with(&ops, &all(), false).unwrap();
+        assert_eq!(outcome.applied, 3);
+        assert!(store.recording_is_in_library("fixture:before").unwrap());
+        assert!(!store.recording_is_in_library("fixture:blocked").unwrap());
+        assert!(store.recording_is_in_library("fixture:after").unwrap());
+        assert_eq!(
+            store.sync_unmaterialized().unwrap(),
+            vec!["unmat:saved_track|fixture:blocked".to_owned()]
+        );
+        store
+            .lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER reject_one_sync_track")
+            .unwrap();
+        assert_eq!(store.sync_retry_unmaterialized().unwrap(), 0);
+        assert!(store.recording_is_in_library("fixture:blocked").unwrap());
     }
 
     #[test]
