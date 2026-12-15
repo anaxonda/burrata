@@ -6124,7 +6124,9 @@ describe("saved recording navigation", () => {
       filters.click(); await settle();
       expect(fields.hidden).toBe(true);
       expect(minimum.value).toBe("2:00");
-      expect(filters.textContent).toContain("1");
+      expect(filters.classList.contains("active")).toBe(true);
+      expect(filters.textContent?.trim()).toBe("");
+      expect(document.getElementById(filters.getAttribute("aria-describedby")!)?.textContent).toBe("1 active filter");
     }
   });
 
@@ -6344,9 +6346,13 @@ describe("saved recording navigation", () => {
       jellyfinResult.click();
       await settle();
       expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent).toBe("Connections");
-      expect(document.activeElement).toBe(document.getElementById("jellyfin-settings"));
-      expect(document.activeElement?.querySelector("h3")?.textContent).toBe("Jellyfin");
-      expect(document.activeElement?.querySelector("details")?.open).toBe(true);
+      const jellyfin = document.getElementById("jellyfin-settings")!;
+      const jellyfinDisclosure = jellyfin.querySelector<HTMLDetailsElement>(":scope > details")!;
+      const jellyfinSummary = jellyfinDisclosure.querySelector(":scope > summary");
+      expect(jellyfin.parentElement?.closest("details")?.open).toBe(true);
+      expect(jellyfinDisclosure.open).toBe(true);
+      expect(jellyfinSummary?.textContent).toContain("Jellyfin");
+      expect(document.activeElement).toBe(jellyfinSummary);
       expect(search.value).toBe("");
 
       await searchFor("startup time");
@@ -8473,9 +8479,10 @@ describe("saved recording navigation", () => {
         indicator.click();
         await settle();
         expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent?.trim()).toBe("Connections");
-        const heading = document.querySelector("#devices-sharing-title");
-        expect(heading).not.toBeNull();
-        expect(document.activeElement).toBe(heading);
+        const summary = document.querySelector("summary:has(#devices-sharing-title)");
+        expect(summary).not.toBeNull();
+        expect(summary?.closest("details")?.open).toBe(true);
+        expect(document.activeElement).toBe(summary);
         expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
       }
     } finally {

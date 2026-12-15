@@ -48,23 +48,43 @@ describe("SearchPanel on a phone", () => {
     expect(document.activeElement).toBe(target.querySelector('[aria-label="Search music"]'));
   });
 
-  it("keeps scope, sources, result type and sort in one Filters sheet with an active count", async () => {
-    const { target } = render();
+  it("keeps provider filters in one sheet and loaded results controls in the list", async () => {
+    const id = "test-track";
+    const track = { id, provider: "bandcamp", providerId: id, sourceUrl: "", title: "Night", artist: "Artist", favorite: false, provenance: {} };
+    const { target } = render({
+      initialSources: undefined,
+      searchSource: vi.fn(async () => ({ complete: false, nextCursor: "next", results: [{ id, sourceId: "bandcamp", kind: "track", title: track.title, track }] })),
+    });
     await settle();
     const toolbar = target.querySelector<HTMLElement>(".search-toolbar")!;
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(false);
-    const count = () => Number(target.querySelector(".phone-filters-badge")?.textContent ?? 0);
-    const before = count();
-    target.querySelector<HTMLButtonElement>(".phone-filters-open")!.click();
+    const filters = target.querySelector<HTMLButtonElement>(".phone-filters-open")!;
+    expect(filters.classList.contains("filters-active")).toBe(false);
+    filters.click();
     await settle();
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(true);
     expect(target.querySelector(".phone-sheet-scrim")).not.toBeNull();
-    target.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')?.click();
+    for (const label of ["Search scope", "Result type", "Sort loaded tracks"]) {
+      expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    }
+    expect(toolbar.querySelector(".sources-toggle")).not.toBeNull();
+    toolbar.querySelector<HTMLButtonElement>('[aria-label="Merged catalogs"]')!.click();
     await settle();
-    expect(count()).toBe(before + 1);
+    expect(filters.classList.contains("filters-active")).toBe(true);
+    expect(filters.getAttribute("aria-label")).toBe("Filters, active");
+    expect(filters.textContent?.trim()).toBe("");
     toolbar.querySelector<HTMLButtonElement>(".phone-sheet-head button")!.click();
     await settle();
     expect(toolbar.classList.contains("phone-sheet-open")).toBe(false);
+    const input = target.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "night";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    const resultsFilter = target.querySelector(".phone-results-heading + .phone-results-filter .list-header");
+    expect(resultsFilter?.querySelector('[aria-label="Filter results"]')).not.toBeNull();
+    expect(target.querySelector(".source-results .phone-results-more")?.textContent).toBe("Load more results");
+    expect(toolbar.querySelector('[aria-label="Filter results"], .collect-more, .phone-results-more')).toBeNull();
   });
 
   it("shows recent searches as the desktop dropdown never as chips", async () => {

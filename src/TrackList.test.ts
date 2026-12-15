@@ -62,6 +62,22 @@ describe("TrackList", () => {
     }
   });
 
+  it("keeps the phone Jellyfin touch target outside the two-line track copy", async () => {
+    vi.spyOn(phone, "isPhone").mockReturnValue(true);
+    const match = { ...tracks[0]!, id: "jellyfin:fixture", provider: "jellyfin" };
+    vi.spyOn(downloadLink, "match").mockImplementation(track => track.id === tracks[0]!.id ? match : undefined);
+    const onPlay = vi.fn();
+    const target = render({ onPlay, presentation: "playlist", fixedRowHeight: 56 });
+    await tick();
+
+    const row = target.querySelector("li[data-track-index]")!;
+    const action = row.querySelector<HTMLButtonElement>(":scope > button.jellyfin-availability")!;
+    expect(row.querySelector(".track-copy .jellyfin-availability")).toBeNull();
+    expect(action.getAttribute("aria-label")).toBe("Play Song Title from Jellyfin");
+    action.click();
+    expect(onPlay).toHaveBeenCalledExactlyOnceWith(match, [match], 0);
+  });
+
   it("uses the shared selection bar and menu: standard actions in order, a whole-selection menu inside the selection, single row outside", async () => {
     const rows = Array.from({ length: 6 }, (_, i) => ({ ...tracks[0]!, id: `m-${i}`, providerId: `m-${i}`, title: `Mix ${i}` }));
     const handlers = { onPlay: vi.fn(), onNext: vi.fn(), onQueue: vi.fn(), onFavorite: vi.fn(), onDownload: vi.fn(), onAddSelectedToPlaylist: vi.fn(), onRemoveSelected: vi.fn() };

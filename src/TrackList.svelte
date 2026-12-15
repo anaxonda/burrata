@@ -736,6 +736,11 @@
         {@render artwork()}
         {#if presentation !== "playlist"}{@render playbackStatus()}{/if}
       {/if}
+      {#snippet playJellyfin(match: Track)}
+        <button type="button" class="jellyfin-availability" title="Available in Jellyfin"
+          aria-label={`Play ${track.title} from Jellyfin`}
+          onclick={() => onPlay?.(match, [match], 0)}>Jellyfin</button>
+      {/snippet}
       <div class="track-copy">
         {#snippet creditLinks(credits: ClassicalCredit[])}
           {#each credits as credit, creditIndex (`${credit.artist.id}:${credit.role}`)}
@@ -750,9 +755,7 @@
           </button>
           {#if jellyfinMatch}
             {#if onPlay}
-              <button type="button" class="jellyfin-availability" title="Available in Jellyfin"
-                aria-label={`Play ${track.title} from Jellyfin`}
-                onclick={() => onPlay?.(jellyfinMatch, [jellyfinMatch], 0)}>Jellyfin</button>
+              {#if !phoneLayout}{@render playJellyfin(jellyfinMatch)}{/if}
             {:else}
               <span class="jellyfin-availability" title="Available in Jellyfin">Jellyfin</span>
             {/if}
@@ -789,6 +792,7 @@
         {/if}
         {#if presentation !== "playlist" && timestamp?.(track, index)}<time class="track-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
       </div>
+      {#if phoneLayout && onPlay && jellyfinMatch}{@render playJellyfin(jellyfinMatch)}{/if}
       {#if showLibraryStatus && (libraryMembership ?? ownedIds).has(track.id)}<span class="library-saved-status" aria-label="In library" title={`${track.title} is in your library`}>In library</span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
       {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{/if}{/if}
@@ -845,9 +849,8 @@
   .title-line { display:flex; align-items:center; min-width:0; max-width:100%; }
   .needs-source { margin-left:.5em; padding:0 .4em; border:1px solid currentColor; border-radius:.6em; font-size:.7em; opacity:.7; white-space:nowrap; }
   .title-line .track-title { flex:0 1 auto; min-width:0; }
-  .title-line .jellyfin-availability {
+  .jellyfin-availability {
     flex:none;
-    margin-inline-start:.5em;
     padding:0 .4em;
     border:1px solid var(--line);
     border-radius:.6em;
@@ -857,6 +860,7 @@
     line-height:1.5;
     white-space:nowrap;
   }
+  .title-line .jellyfin-availability { margin-inline-start:.5em; }
   button.jellyfin-availability { min-width:44px; min-height:24px; }
   button.jellyfin-availability:hover, button.jellyfin-availability:focus-visible { color:var(--text); }
   button.jellyfin-availability:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
