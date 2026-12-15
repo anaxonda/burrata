@@ -295,7 +295,13 @@ fn scoped_occurrence_title_alias(
                 .or(metadata["track"].as_str())
         })
         .unwrap_or(&candidate.title);
-    if explicit_recording_titles.matches(&variant.recording_id, candidate_title) {
+    if explicit_recording_titles.matches(&variant.recording_id, candidate_title)
+        && candidate
+            .source_metadata
+            .as_ref()
+            .and_then(|metadata| metadata["track"].as_str())
+            .is_none_or(|title| explicit_recording_titles.matches(&variant.recording_id, title))
+    {
         return Some(candidate_title.to_owned());
     }
     (crate::artist_alias_discovery::recording_title_variant_compatible(
@@ -1283,6 +1289,9 @@ mod tests {
             .unwrap()
             .recording_scoped_title_alias
             .is_some());
+        candidate.source_metadata.as_mut().unwrap()["track"] = json!("別の曲");
+        assert_ne!(assess(&candidate).action, MatchAction::Accept);
+        candidate.source_metadata.as_mut().unwrap()["track"] = json!("白い花");
         candidate.source_metadata.as_mut().unwrap()["isrc"] = json!("CH1648980010");
         assert_ne!(assess(&candidate).action, MatchAction::Accept);
     }
