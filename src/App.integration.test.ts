@@ -5638,7 +5638,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Find recordings by Fulu Miziki"]')!.click();
     await waitFor(() => expect(document.querySelector(`.artist-page a[href="${origin.id}"]`)?.textContent)
-      .toContain("Label: Fixture Label"));
+      .toContain("Label · Fixture Label"));
     expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists"
       && String(args?.query).includes("Fulu Miziki"))).toBe(true);
   });
@@ -5915,14 +5915,25 @@ describe("saved recording navigation", () => {
   });
 
   it("waits for the saved import when history reuses the chart shell", async () => {
-    directBrowserImport = { ...oldImport, sourceUrl: "https://example.test/other-chart" };
-    delayedBrowserImports = Promise.resolve([latestImport, directBrowserImport]);
+    const otherImport = { ...oldImport, title: "Other Saved Import",
+      sourceUrl: "https://example.test/other-chart", collectionId: "collection-other-chart" };
+    directBrowserImport = otherImport;
+    delayedBrowserImports = Promise.resolve([latestImport, otherImport]);
     let holdImport = false;
     let finishImport: (() => void) | undefined;
     const original = mocks.call.getMockImplementation()!;
     mocks.call.mockImplementation(async (command, args) => {
-      if (holdImport && command === "load_browser_import" && args?.id === latestImport.id) {
-        await new Promise<void>(resolve => { finishImport = resolve; });
+      if (command === "list_collections") return [
+        ...collections, { id: otherImport.collectionId, name: otherImport.title, trackCount: otherImport.importedCount },
+      ];
+      if (command === "load_browser_import") {
+        if (args?.id === otherImport.id) return {
+          ...chart, id: otherImport.id, title: otherImport.title, sourceUrl: otherImport.sourceUrl,
+          tracks: savedChartTracks,
+        };
+        if (holdImport && args?.id === latestImport.id) {
+          await new Promise<void>(resolve => { finishImport = resolve; });
+        }
       }
       return original(command, args);
     });
@@ -5932,8 +5943,9 @@ describe("saved recording navigation", () => {
     await refreshSidebarBrowserImports();
     importedPlaylistCard(latestImport.title).click();
     await settle();
-    importedPlaylistCard(oldImport.title).click();
+    importedPlaylistCard(otherImport.title).click();
     await settle();
+    expect(document.querySelector("h1")?.textContent).toBe(otherImport.title);
 
     holdImport = true;
     eventHandlers.get("automation-ui-navigation")!({
@@ -5951,6 +5963,7 @@ describe("saved recording navigation", () => {
     finishImport!();
     await settle();
     expect(completion()).toMatchObject({ destination: "back", status: "complete" });
+    expect(document.querySelector("h1")?.textContent).toBe(latestImport.title);
     const timings = completion()?.navigationTimings as { firstContentMs: number; settledMs: number };
     expect(timings.firstContentMs).toBeGreaterThanOrEqual(importAvailableAt);
     expect(timings.settledMs).toBeGreaterThanOrEqual(timings.firstContentMs);
