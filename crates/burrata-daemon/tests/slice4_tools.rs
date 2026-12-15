@@ -353,10 +353,29 @@ async fn create_inspect_and_restore_round_trip() {
         h.store().get_track("local:later").unwrap().is_some(),
         "not applied until the restart"
     );
+    let late_backup = h.dir.path().join("out/after-staging.burrata-backup");
+    assert_eq!(
+        h.full("create_backup", json!({"path":late_backup}))
+            .await
+            .unwrap_err(),
+        "OPERATION_FAILED",
+        "a pending restore prevents a new backup job"
+    );
+    assert!(!late_backup.exists());
 
-    // The restart: the next start applies the staged restore.
+    // The restart: the next start applies the staged restore. An old daemon
+    // must release both DB handles, especially on Windows.
+    let old_store = std::sync::Arc::downgrade(&h.daemon.service.ctx.store);
+    let old_history = std::sync::Arc::downgrade(&h.daemon.service.ctx.history);
     let Harness { dir, daemon, .. } = h;
     daemon.shutdown().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while old_store.strong_count() != 0 || old_history.strong_count() != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the stopped daemon retained a library or playback history handle");
     let mut config = DaemonConfig::new(dir.path().join("data"));
     config.use_memory_credentials();
     config.start_playback = false;

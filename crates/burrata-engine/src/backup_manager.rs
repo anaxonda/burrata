@@ -1801,12 +1801,16 @@ impl BackupManager {
     }
 
     pub fn start_scheduler(self: &Arc<Self>, app: Arc<dyn EventSink>) {
-        let manager = self.clone();
+        let scheduler = Arc::downgrade(self);
         burrata_core::rt::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
             interval.tick().await;
             loop {
                 interval.tick().await;
+                // A sleeping scheduler must not retain both profile databases.
+                let Some(manager) = scheduler.upgrade() else {
+                    break;
+                };
                 if manager.schedule_job_running.load(Ordering::Acquire) {
                     continue;
                 }
@@ -1836,11 +1840,14 @@ impl BackupManager {
                             continue;
                         }
                     };
-                let manager_for_wait = manager.clone();
+                let manager_for_wait = Arc::downgrade(&manager);
                 burrata_core::rt::spawn(async move {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                        match manager_for_wait.status(&job_id).map(|status| status.state) {
+                        let Some(manager) = manager_for_wait.upgrade() else {
+                            return;
+                        };
+                        match manager.status(&job_id).map(|status| status.state) {
                             Ok(state)
                                 if matches!(state.as_str(), "complete" | "failed" | "canceled") =>
                             {
@@ -1850,9 +1857,9 @@ impl BackupManager {
                             Err(_) => break,
                         }
                     }
-                    manager_for_wait
-                        .schedule_job_running
-                        .store(false, Ordering::Release);
+                    if let Some(manager) = manager_for_wait.upgrade() {
+                        manager.schedule_job_running.store(false, Ordering::Release);
+                    }
                 });
             }
         });
@@ -1902,6 +1909,9 @@ impl BackupManager {
             .map_err(|_| "Backup active-job lock was poisoned")?;
         if active.is_some() {
             return Err("Another backup or restore is already running".into());
+        }
+        if pending_restore_exists(&self.data_dir)? {
+            return Err("A backup restore is already pending. Restart Burrata to complete the restore first.".into());
         }
         *active = Some(job_id.into());
         Ok(())
@@ -3017,12 +3027,15 @@ pub fn apply_pending_restore_with_staging(
                 return Err("Pre-restore recovery archive identity is invalid".into());
             }
             drop(verified_recovery);
-            prepare_recovery_pair(data_dir, &pending)?;
+            prepare_recovery_pair(data_dir, &pending)
+                .map_err(|error| format!("Cannot prepare the restore recovery pair: {error}"))?;
             pending.phase = "swapping".into();
-            atomic_json(&journal_path, &pending)?;
+            atomic_json(&journal_path, &pending)
+                .map_err(|error| format!("Cannot record the restore swap phase: {error}"))?;
             install_staged_pair(data_dir, &pending)?;
             pending.phase = "committed".into();
-            atomic_json(&journal_path, &pending)?;
+            atomic_json(&journal_path, &pending)
+                .map_err(|error| format!("Cannot record the restore commit phase: {error}"))?;
             Ok(true)
         }
         "swapping" => {
@@ -3089,13 +3102,20 @@ fn install_staged_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Result<
         "playback-history.sqlite-shm",
     ];
     for name in names {
-        let _ = fs::remove_file(data_dir.join(name));
+        match fs::remove_file(data_dir.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Cannot remove live restore file {name}: {error}")),
+        }
     }
     for name in ["burrata.sqlite", "playback-history.sqlite"] {
-        fs::rename(stage.join(name), data_dir.join(name)).map_err(|e| e.to_string())?;
+        fs::rename(stage.join(name), data_dir.join(name))
+            .map_err(|error| format!("Cannot install staged restore file {name}: {error}"))?;
     }
-    sync_directory(data_dir).map_err(|e| e.to_string())?;
+    sync_directory(data_dir)
+        .map_err(|error| format!("Cannot sync the installed restore directory: {error}"))?;
     validate_installed_pair(data_dir)
+        .map_err(|error| format!("Cannot validate the installed restore pair: {error}"))
 }
 
 /// Copy and validate the old DB pair while the live files are still untouched.
@@ -3115,14 +3135,15 @@ fn prepare_recovery_pair(data_dir: &Path, pending: &PendingRestoreWire) -> Resul
         let source = data_dir.join(name);
         let destination = recovery.join(name);
         if source.is_file() {
-            fs::copy(&source, &destination).map_err(|e| e.to_string())?;
+            fs::copy(&source, &destination)
+                .map_err(|error| format!("Cannot copy live recovery file {name}: {error}"))?;
             // Windows requires a write-capable handle for FlushFileBuffers;
             // opening the freshly copied backup read-only reports ACCESS_DENIED.
             OpenOptions::new()
                 .write(true)
                 .open(&destination)
                 .and_then(|file| file.sync_all())
-                .map_err(|e| e.to_string())?;
+                .map_err(|error| format!("Cannot sync recovery file {name}: {error}"))?;
         } else {
             let _ = fs::remove_file(destination);
         }
@@ -3309,7 +3330,13 @@ impl BackupManager {
         let manager = self.clone();
         let task_id = job_id.clone();
         burrata_core::rt::spawn_blocking(move || {
-            manager.run_restore(app.as_ref(), &task_id, job, &preview_id, request)
+            let restart = manager.run_restore(app.as_ref(), &task_id, job, &preview_id, request);
+            // The restart observer may open the same profile immediately.
+            // Release this worker's store and history references first.
+            drop(manager);
+            if restart {
+                app.restart();
+            }
         });
         Ok(job_id)
     }
@@ -3321,7 +3348,7 @@ impl BackupManager {
         job: Arc<JobRecord>,
         preview_id: &str,
         request: RestoreRequest,
-    ) {
+    ) -> bool {
         let events = app.events();
         let events = events.as_ref();
         self.update(
@@ -3358,10 +3385,9 @@ impl BackupManager {
                 Some(error),
             ),
         }
-        if self.pending_exists() {
-            app.restart();
-        }
+        let restart = self.pending_exists();
         self.release_job(job_id);
+        restart
     }
 
     fn pending_exists(&self) -> bool {

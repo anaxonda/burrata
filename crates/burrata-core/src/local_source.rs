@@ -144,7 +144,8 @@ pub fn stage(path: &Path) -> io::Result<Option<Staged>> {
         name.push('.');
         name.push_str(extension);
     }
-    let target = std::env::temp_dir().join(name);
+    // Match consumers that require an already canonical plain path, including the Windows path prefix.
+    let target = std::fs::canonicalize(std::env::temp_dir())?.join(name);
     let mut out = File::create(&target)?;
     if let Err(error) = io::copy(&mut source, &mut out) {
         drop(out);

@@ -22,6 +22,9 @@ pub use burrata_core::download_organize::OrganizeEntry;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrganizePreview {
+    /// Canonical root used to generate both groups of paths in this preview.
+    #[serde(skip)]
+    pub root: PathBuf,
     rows: Vec<DownloadMovePreview>,
     undo_rows: Vec<DownloadMovePreview>,
 }
@@ -123,7 +126,11 @@ pub fn preview(
             }
         })
         .collect();
-    Ok(OrganizePreview { rows, undo_rows })
+    Ok(OrganizePreview {
+        root,
+        rows,
+        undo_rows,
+    })
 }
 
 fn canonical_root(settings: &Settings) -> Result<PathBuf, String> {

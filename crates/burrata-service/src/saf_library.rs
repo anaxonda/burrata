@@ -763,6 +763,8 @@ mod tests {
         assert_eq!(cover_art(&host, "doc:gone"), None);
     }
 
+    // This exercises the inherited Unix descriptor used for Android SAF media probing.
+    #[cfg(unix)]
     #[tokio::test]
     async fn import_reads_the_document_and_records_a_saf_locator_without_a_path() {
         if std::process::Command::new("ffprobe")

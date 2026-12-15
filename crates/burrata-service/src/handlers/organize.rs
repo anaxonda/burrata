@@ -39,10 +39,10 @@ fn host(ctx: &ServiceCtx) -> OrganizeHost {
     }
 }
 
-fn relative(root: &str, path: &str) -> String {
+fn relative(root: &Path, path: &str) -> String {
     Path::new(path)
         .strip_prefix(root)
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
         .unwrap_or_else(|_| {
             Path::new(path)
                 .file_name()
@@ -51,7 +51,7 @@ fn relative(root: &str, path: &str) -> String {
         })
 }
 
-fn rows_json(root: &str, rows: &Value) -> Vec<Value> {
+fn rows_json(root: &Path, rows: &Value) -> Vec<Value> {
     rows.as_array()
         .map(|rows| {
             rows.iter()
@@ -97,13 +97,8 @@ pub(super) fn call<'a>(
                 let preview: OrganizePreview = OrganizeJobs::preview(&host(ctx))
                     .await
                     .map_err(CommandError::failed)?;
-                let value = serde_json::to_value(preview)
+                let value = serde_json::to_value(&preview)
                     .map_err(|e| CommandError::failed(e.to_string()))?;
-                let root = ctx
-                    .store
-                    .settings()
-                    .map_err(CommandError::failed)?
-                    .music_directory;
                 let id = uuid::Uuid::new_v4().to_string();
                 let movable = requests(&value["rows"]);
                 {
@@ -120,8 +115,8 @@ pub(super) fn call<'a>(
                 Ok(json!({
                     "previewId": id,
                     "movable": movable.len(),
-                    "rows": rows_json(&root, &value["rows"]),
-                    "undoRows": rows_json(&root, &value["undoRows"]),
+                    "rows": rows_json(&preview.root, &value["rows"]),
+                    "undoRows": rows_json(&preview.root, &value["undoRows"]),
                 }))
             }
             "start_organize_downloads" => {

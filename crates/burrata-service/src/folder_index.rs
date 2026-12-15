@@ -704,10 +704,12 @@ mod tests {
         assert_eq!(pass().await.missing, 0);
     }
 
+    #[cfg(unix)]
     struct FakeDocuments {
         dir: PathBuf,
         names: Mutex<Vec<String>>,
     }
+    #[cfg(unix)]
     impl SafLibraryHost for FakeDocuments {
         fn folders(&self) -> Result<Vec<SafFolder>, String> {
             Ok(vec![SafFolder {
@@ -744,6 +746,8 @@ mod tests {
         }
     }
 
+    // Granted documents are probed through a Unix descriptor inherited by ffprobe.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_granted_folder_reads_only_the_documents_it_has_not_seen() {
         if !have_ffprobe() {

@@ -115,6 +115,10 @@ fn relative_to(root: &str, path: &str) -> String {
         })
 }
 
+fn relocate_relative_path(root: &str, path: &str) -> String {
+    relative_to(root, path).replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 /// Relocation preview as returned: rows without host paths, with the path of
 /// each match relative to the root it was found under.
 fn preview_json(preview: &library_files::RelocateAssetsPreview) -> Result<Value, CommandError> {
@@ -122,8 +126,14 @@ fn preview_json(preview: &library_files::RelocateAssetsPreview) -> Result<Value,
         .map_err(|_| CommandError::failed("Result could not be encoded"))?;
     if let Some(rows) = value["relinkable"].as_array_mut() {
         for (row, candidate) in rows.iter_mut().zip(&preview.relinkable) {
-            row["oldRelativePath"] = json!(relative_to(&preview.old_root, &candidate.old_path));
-            row["newRelativePath"] = json!(relative_to(&preview.new_root, &candidate.new_path));
+            row["oldRelativePath"] = json!(relocate_relative_path(
+                &preview.old_root,
+                &candidate.old_path
+            ));
+            row["newRelativePath"] = json!(relocate_relative_path(
+                &preview.new_root,
+                &candidate.new_path
+            ));
         }
     }
     for (key, olds) in [
@@ -154,7 +164,7 @@ fn preview_json(preview: &library_files::RelocateAssetsPreview) -> Result<Value,
     ] {
         if let Some(rows) = value[key].as_array_mut() {
             for (row, old) in rows.iter_mut().zip(olds) {
-                row["oldRelativePath"] = json!(relative_to(&preview.old_root, &old));
+                row["oldRelativePath"] = json!(relocate_relative_path(&preview.old_root, &old));
             }
         }
     }

@@ -1808,7 +1808,10 @@ async fn organize_moves_a_download_and_undo_restores_it() {
     assert_eq!(preview["movable"], 1, "{preview}");
     let row = &preview["rows"][0];
     assert_eq!(row["status"], "ready");
-    assert!(row["from"].as_str().unwrap().starts_with("Fixture Artist"));
+    assert_eq!(
+        row["from"],
+        "Fixture Artist/Fixture Album/01 - Track One.wav"
+    );
     assert!(!row["to"].as_str().unwrap().contains('/'));
     let moved_to = h.dir.path().join("music").join(row["to"].as_str().unwrap());
     let preview_id = preview["previewId"].as_str().unwrap().to_owned();

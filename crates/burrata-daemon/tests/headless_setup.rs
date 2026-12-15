@@ -35,10 +35,9 @@ async fn a_headless_daemon_sets_a_validated_music_directory() {
     // A fresh headless daemon has no folder picker: it starts with a working default
     // under its data directory instead of refusing every download.
     let default = daemon.service.ctx.store.settings().unwrap().music_directory;
-    assert!(
-        default.ends_with("/music") && std::path::Path::new(&default).is_dir(),
-        "{default}"
-    );
+    let expected_default = std::fs::canonicalize(dir.path().join("data").join("music")).unwrap();
+    assert_eq!(std::path::Path::new(&default), expected_default.as_path());
+    assert!(expected_default.is_dir());
     let music = dir.path().join("chosen-library");
     std::fs::create_dir_all(&music).unwrap();
     let canonical = std::fs::canonicalize(&music).unwrap();

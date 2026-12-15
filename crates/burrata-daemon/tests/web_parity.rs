@@ -678,7 +678,9 @@ async fn host_paths_reach_only_the_desktop_app_scope() {
     let h = Harness::start().await;
     let (track, path) = register_local_file(&h.daemon.service.ctx.store, h._dir.path(), "paths");
     let args = json!({"ids":[track.id.clone()]});
-    let secret = path.trim_end_matches(".flac").to_owned();
+    // Escape the private path fragment the same way as the JSON response below.
+    let secret = serde_json::to_string(path.trim_end_matches(".flac")).unwrap();
+    let secret = &secret[1..secret.len() - 1];
     // Every network caller is stripped: no localPath, no absolute path.
     for result in [
         h.full("get_tracks", args.clone()).await.unwrap(),
@@ -690,7 +692,7 @@ async fn host_paths_reach_only_the_desktop_app_scope() {
     ] {
         let text = result.to_string();
         assert!(
-            !text.contains("localPath") && !text.contains(&secret),
+            !text.contains("localPath") && !text.contains(secret),
             "{text}"
         );
     }
@@ -699,6 +701,7 @@ async fn host_paths_reach_only_the_desktop_app_scope() {
         burrata_service::tracks::CallerScope::Remote
     );
     // Only the desktop's in-process scope keeps the host path.
+    let artwork_url = format!("file://{path}.jpg");
     let mut local = h.daemon.service.ctx.clone();
     local.caller = burrata_service::tracks::CallerScope::LocalApp;
     for (tool, call_args) in [
@@ -708,19 +711,26 @@ async fn host_paths_reach_only_the_desktop_app_scope() {
         let value = burrata_service::handlers::call(&local, tool, call_args.clone())
             .await
             .unwrap();
-        let text = value.to_string();
-        assert!(
-            text.contains("localPath") && text.contains(&path),
-            "{tool}: {text}"
-        );
-        assert!(
-            text.contains(&format!("file://{path}.jpg")),
-            "{tool}: {text}"
+        let row = value
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"].as_str() == Some(track.id.as_str()))
+            .expect("local result includes the fixture track");
+        assert_eq!(row["localPath"].as_str(), Some(path.as_str()), "{tool}");
+        assert_eq!(
+            row["artworkUrl"].as_str(),
+            Some(artwork_url.as_str()),
+            "{tool}"
         );
         let remote = burrata_service::handlers::call(&h.daemon.service.ctx, tool, call_args)
             .await
             .unwrap();
-        assert!(!remote.to_string().contains(&secret), "{tool}: {remote}");
+        let text = remote.to_string();
+        assert!(
+            !text.contains("localPath") && !text.contains(secret),
+            "{tool}: {remote}"
+        );
     }
     h.daemon.shutdown().await;
 }

@@ -118,6 +118,10 @@ fn cats(v: Value) -> Vec<String> {
 
 /// Full two-device confirmation: request, accept on the responder, code on the initiator.
 async fn join(initiator: &Node, responder: &Node, categories: Value) {
+    let _ = join_with_status(initiator, responder, categories).await;
+}
+
+async fn join_with_status(initiator: &Node, responder: &Node, categories: Value) -> Value {
     initiator
         .sync()
         .start(&responder.name, cats(categories), false)
@@ -138,7 +142,7 @@ async fn join(initiator: &Node, responder: &Node, categories: Value) {
         .sync()
         .confirm(&responder.name, &code)
         .await
-        .unwrap();
+        .unwrap()
 }
 
 async fn sync_all(nodes: &[&Node]) {
@@ -2075,7 +2079,10 @@ fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
             .block_on(run_large_library_sync_fixture());
         return;
     }
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    #[cfg(all(windows, debug_assertions))]
+    command.env("BURRATA_SYNC_FIXTURE_TRACE", "1");
+    let mut child = command
         .env(CHILD, "1")
         .args([
             "--exact",
@@ -2103,7 +2110,7 @@ fn first_sync_of_a_large_library_survives_concurrent_syncs_and_local_writes() {
 }
 
 async fn run_large_library_sync_fixture() {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     struct StopWriters(Arc<AtomicBool>);
@@ -2146,13 +2153,23 @@ async fn run_large_library_sync_fixture() {
         }
     }
     eprintln!("large-sync fixture: pair and start first exchange");
-    join(&phone, &desktop, all()).await;
+    let pairing = join_with_status(&phone, &desktop, all()).await;
+    let diagnostics =
+        cfg!(debug_assertions) && std::env::var("BURRATA_SYNC_FIXTURE_TRACE").as_deref() == Ok("1");
+    if diagnostics {
+        eprintln!(
+            "[sync-fixture] confirm syncing={:?}",
+            pairing["syncing"].as_bool()
+        );
+    }
 
+    let commits = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
     let writers_done = Arc::new(AtomicBool::new(false));
     let stop_writers = StopWriters(writers_done.clone());
-    let write_on = |node: &Node, label: &'static str| {
+    let write_on = |node: &Node, label: &'static str, index: usize| {
         let store = node.store();
         let done = writers_done.clone();
+        let commits = commits.clone();
         tokio::task::spawn_blocking(move || {
             let mut n = 0;
             // Keep real commits at both endpoints without making every
@@ -2168,12 +2185,15 @@ async fn run_large_library_sync_fixture() {
                     )
                     .expect("a local write is never refused while syncing");
                 n += 1;
+                if diagnostics {
+                    commits[index].store(n, Ordering::Relaxed);
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
             n
         })
     };
-    let writers = [write_on(&phone, "p"), write_on(&desktop, "d")];
+    let writers = [write_on(&phone, "p", 0), write_on(&desktop, "d", 1)];
 
     eprintln!("large-sync fixture: concurrent sync calls and local writers");
     let started = Instant::now();
@@ -2181,14 +2201,29 @@ async fn run_large_library_sync_fixture() {
     let timed = |label: &'static str, sync: Arc<DeviceSyncService>| async move {
         let result = sync.sync_now(None).await;
         eprintln!(
-            "{label} finished at {:?}: {:?}",
+            "{label} finished at {:?}: call_ok={}",
             started.elapsed(),
-            result
-                .as_ref()
-                .map(|r| r.to_string().chars().take(200).collect::<String>())
+            result.is_ok()
         );
         result
     };
+    let print_commits = move |commits: &[AtomicUsize; 2]| {
+        eprintln!(
+            "[sync-fixture] elapsed_ms={} phone_commits={} desktop_commits={}",
+            started.elapsed().as_millis(),
+            commits[0].load(Ordering::Relaxed),
+            commits[1].load(Ordering::Relaxed),
+        );
+    };
+    let reporter = diagnostics.then(|| {
+        let commits = commits.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                print_commits(&commits);
+            }
+        })
+    });
     let deadline = tokio::time::Instant::from_std(started + Duration::from_secs(300));
     let results = tokio::time::timeout_at(deadline, async {
         tokio::join!(
@@ -2200,6 +2235,10 @@ async fn run_large_library_sync_fixture() {
     .await;
     // Signal the writers before any timeout assertion can unwind the test.
     drop(stop_writers);
+    if let Some(reporter) = reporter {
+        reporter.abort();
+        print_commits(&commits);
+    }
     let (a, b, c) = results.expect("concurrent large sync calls exceeded the 300s deadline");
     for writer in writers {
         let writes = tokio::time::timeout_at(deadline, writer)

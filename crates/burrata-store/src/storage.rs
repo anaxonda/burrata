@@ -1269,6 +1269,7 @@ impl Store {
     /// cache their hydrated sort projection, which remains stable when that
     /// file appears or disappears because hydration selects the same sole asset.
     pub fn backfill_sort_availability_batch(&self, limit: usize) -> Result<usize> {
+        let _permit = self.try_library_write()?;
         let limit = limit.clamp(1, 500) as i64;
         let mut conn = self.lock_connection()?;
         let tx = conn.transaction().map_err(err)?;

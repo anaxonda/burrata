@@ -276,6 +276,19 @@ fn assert_no_secrets(env: &Env, extra: &str) {
     }
 }
 
+fn assert_stage_cleanup(scan: &std::path::Path, outcome: &PostDownloadOutcome) {
+    if cfg!(unix) {
+        assert!(!scan.exists());
+    } else {
+        assert!(scan.join("01.flac").is_file());
+        assert!(scan.join("02.flac").is_file());
+        assert!(outcome
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("Unverified handoff files retained")));
+    }
+}
+
 #[tokio::test]
 async fn album_is_scanned_privately_and_jellyfin_gets_one_refresh() {
     let env = env();
@@ -303,7 +316,7 @@ async fn album_is_scanned_privately_and_jellyfin_gets_one_refresh() {
     let scan = PathBuf::from(post.body["path"].as_str().unwrap());
     assert!(scan.starts_with(env.dir.join("stage")));
     assert_ne!(scan, env.dir.join("stage/Art/Alb"));
-    assert!(!scan.exists());
+    assert_stage_cleanup(&scan, &outcome);
     let polls = lseen
         .iter()
         .filter(|s| s.path == "/api/v1/command/7")
@@ -820,11 +833,10 @@ async fn the_scan_gets_the_lidarr_path_and_a_foreign_album_is_staged_then_cleane
         path.starts_with("/media/downloads/burrata/burrata-handoff-")
             && path.ends_with("/Art - Alb")
     );
-    // Copy mode: originals stay; our hand-over copy is gone.
+    // Copy mode always retains originals.
     assert!(library.join("01.flac").exists());
-    assert!(!stage
-        .join(path.strip_prefix("/media/downloads/burrata/").unwrap())
-        .exists());
+    let scan = stage.join(path.strip_prefix("/media/downloads/burrata/").unwrap());
+    assert_stage_cleanup(&scan, &outcome);
 }
 
 #[tokio::test]
@@ -1230,12 +1242,22 @@ async fn copy_never_redirects_registered_jobs_and_a_bad_mount_cannot_authorize_m
         let out = setup.env.connector().on_download_finished(event).await;
         assert_eq!(
             out.status,
-            if mode == "move" {
-                ImportStatus::Failed
-            } else {
+            if mode == "copy" && cfg!(unix) {
                 ImportStatus::Available
-            }
+            } else {
+                ImportStatus::Failed
+            },
+            "{out:?}"
         );
+        if mode == "copy" && !cfg!(unix) {
+            assert!(out
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Unverified handoff files retained")));
+            for name in ["01.flac", "02.flac"] {
+                assert!(out.library_paths.contains(&setup.held_dir.join(name)));
+            }
+        }
         assert_eq!(
             setup
                 .env
@@ -1883,6 +1905,33 @@ fn publish_direct_fixtures(
         .collect()
 }
 
+fn direct_jellyfin_fixture_root(env: &Env) -> PathBuf {
+    if cfg!(windows) {
+        env.dir.join("jellyfin-view")
+    } else {
+        PathBuf::from("/music")
+    }
+}
+
+fn assert_unsealed_direct_publication_is_retained(
+    env: &Env,
+    outcome: &PostDownloadOutcome,
+    published: &[(String, PathBuf, String)],
+) {
+    assert_eq!(outcome.status, ImportStatus::Failed, "{outcome:?}");
+    assert!(outcome
+        .message
+        .as_deref()
+        .is_some_and(|message| message.contains("Published file identity changed")));
+    for (job, path, hash) in published {
+        assert_eq!(burrata_core::file_identity::hash_file(path).unwrap(), *hash);
+        assert_eq!(
+            env.store.download_import(job).unwrap().unwrap()["done"],
+            json!(false)
+        );
+    }
+}
+
 #[tokio::test]
 async fn direct_album_and_mixed_events_retry_confirmation_without_republishing() {
     use burrata_core::models::Settings;
@@ -1910,6 +1959,8 @@ async fn direct_album_and_mixed_events_retry_confirmation_without_republishing()
         let mut env = env();
         let root = env.dir.join("music");
         std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let jellyfin_root = direct_jellyfin_fixture_root(&env);
         let online = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (lidarr_url, lidarr_calls) = serve(lidarr(vec![("completed", None)])).await;
         let jelly_paths = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -1933,7 +1984,7 @@ async fn direct_album_and_mixed_events_retry_confirmation_without_republishing()
             .await;
         let mut connector_settings = load_settings(&env.store).unwrap();
         connector_settings.direct_library_folder = root.to_string_lossy().into_owned();
-        connector_settings.jellyfin_library_folder = "/music".into();
+        connector_settings.jellyfin_library_folder = jellyfin_root.to_string_lossy().into_owned();
         save_settings(&env.store, &connector_settings).unwrap();
 
         let published = publish_direct_fixtures(&env, &root, &tracks);
@@ -1941,10 +1992,7 @@ async fn direct_album_and_mixed_events_retry_confirmation_without_republishing()
             .iter()
             .map(|(_, path, _)| {
                 let relative = path.strip_prefix(&root).unwrap();
-                PathBuf::from("/music")
-                    .join(relative)
-                    .to_string_lossy()
-                    .into_owned()
+                jellyfin_root.join(relative).to_string_lossy().into_owned()
             })
             .collect();
         let download_settings = Settings {
@@ -1973,6 +2021,12 @@ async fn direct_album_and_mixed_events_retry_confirmation_without_republishing()
         };
         let connector = env.connector();
         let failed = connector.on_download_finished(event.clone()).await;
+        if !cfg!(unix) {
+            assert_unsealed_direct_publication_is_retained(&env, &failed, &published);
+            assert!(jellyfin_calls.lock().unwrap().is_empty());
+            assert!(lidarr_calls.lock().unwrap().is_empty());
+            continue;
+        }
         assert_eq!(failed.status, ImportStatus::Failed, "{failed:?}");
         assert_eq!(failed.jellyfin, "failed");
         for (job, path, hash) in &published {
@@ -2029,6 +2083,8 @@ async fn direct_visibility_retry_after_restart_does_not_notify_or_republish_agai
     let mut env = env();
     let root = env.dir.join("music");
     std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let jellyfin_root = direct_jellyfin_fixture_root(&env);
     let indexed = Arc::new(AtomicBool::new(false));
     let poll_started = Arc::new(tokio::sync::Notify::new());
     let expected = Arc::new(Mutex::new(String::new()));
@@ -2053,7 +2109,7 @@ async fn direct_visibility_retry_after_restart_does_not_notify_or_republish_agai
     env.configure(None, Some(&url), "", "move").await;
     let mut settings = load_settings(&env.store).unwrap();
     settings.direct_library_folder = root.to_string_lossy().into_owned();
-    settings.jellyfin_library_folder = "/music".into();
+    settings.jellyfin_library_folder = jellyfin_root.to_string_lossy().into_owned();
     save_settings(&env.store, &settings).unwrap();
     let published = publish_direct_fixtures(
         &env,
@@ -2061,7 +2117,7 @@ async fn direct_visibility_retry_after_restart_does_not_notify_or_republish_agai
         &[("late-index", "Fixture Artist", "Fixture Album", 1)],
     );
     let (job, path, hash) = &published[0];
-    *expected.lock().unwrap() = PathBuf::from("/music")
+    *expected.lock().unwrap() = jellyfin_root
         .join(path.strip_prefix(&root).unwrap())
         .to_string_lossy()
         .into_owned();
@@ -2082,6 +2138,12 @@ async fn direct_visibility_retry_after_restart_does_not_notify_or_republish_agai
         album: AlbumMeta::default(),
     };
     let connector = env.connector();
+    if !cfg!(unix) {
+        let failed = connector.on_download_finished(event).await;
+        assert_unsealed_direct_publication_is_retained(&env, &failed, &published);
+        assert!(calls.lock().unwrap().is_empty());
+        return;
+    }
     let (failed, pending_status) =
         tokio::join!(connector.on_download_finished(event.clone()), async {
             poll_started.notified().await;

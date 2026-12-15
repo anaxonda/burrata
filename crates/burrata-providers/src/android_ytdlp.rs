@@ -444,11 +444,23 @@ mod tests {
         assert_eq!(parse_sums(sums, "missing"), None);
     }
 
-    /// Host stand-in for the Android launcher: /bin/sh runs a script that plays the zipapp.
+    /// Run a host script in place of the Android Python launcher while exercising the real probe.
     fn fixture(dir: &Path) -> Arc<AndroidYtdlp> {
         let root = dir.join("youtube-support");
+        #[cfg(not(windows))]
+        let launcher = PathBuf::from("/bin/sh");
+        #[cfg(windows)]
+        let launcher = {
+            let launcher = dir.join("launcher.cmd");
+            std::fs::write(
+                &launcher,
+                "@echo off\r\nif not exist \"%~1\" exit /b 2\r\ncall \"%~1.cmd\" %2\r\nexit /b %errorlevel%\r\n",
+            )
+            .unwrap();
+            launcher
+        };
         let launch = Launch {
-            launcher: PathBuf::from("/bin/sh"),
+            launcher,
             env: vec![],
         };
         Arc::new(AndroidYtdlp { root, launch })
@@ -458,6 +470,15 @@ mod tests {
         let slot = manager.root.join(slot);
         std::fs::create_dir_all(&slot).unwrap();
         std::fs::write(slot.join("yt-dlp"), body).unwrap();
+        #[cfg(windows)]
+        {
+            // The batch script follows its zipapp when the slot is promoted or rolled back.
+            let body = match body {
+                "exit 3" => "exit /b 3",
+                body => body,
+            };
+            std::fs::write(slot.join("yt-dlp.cmd"), format!("@echo off\r\n{body}\r\n")).unwrap();
+        }
     }
 
     #[tokio::test]
@@ -489,7 +510,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let m = fixture(dir.path());
         install(&m, "active", "echo hello");
-        assert!(m.probe(&m.active()).await.is_err());
+        let error = m.probe(&m.active()).await.unwrap_err();
+        assert!(error.starts_with("yt-dlp probe failed ("), "{error}");
     }
 
     #[test]

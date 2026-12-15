@@ -399,10 +399,15 @@ impl RunningDaemon {
         if let Some(plain) = self.plain_server {
             let _ = plain.await;
         }
+        self.sync_task.abort();
         if let Some(task) = self.chain_task {
             task.abort();
+            let _ = task.await;
         }
-        self.sync_task.abort();
+        let _ = self.sync_task.await;
+        if let Some(sync) = &self.service.ctx.device_sync {
+            sync.wait_for_store_idle().await;
+        }
         // Stop the download workers (and wait for them) before the data-dir
         // lock is released, so a successor never races a ghost worker that
         // still moves staged files or rewrites job rows.
@@ -660,20 +665,26 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // system tools are.
     let youtube_support = hosts::youtube_support(&data_dir);
     {
-        let (jobs_store, settings_store) = (store.clone(), store.clone());
-        let playing = playback.clone();
+        // The update task can sleep through shutdown. Its idle callbacks
+        // must not keep the profile databases alive across a restart.
+        let jobs_store = Arc::downgrade(&store);
+        let settings_store = jobs_store.clone();
+        let playing = playback.as_ref().map(Arc::downgrade);
         let bus_events = events.clone();
         youtube_support.spawn_update_scheduler(
             burrata_providers::youtube_support::UpdateEnvironment {
                 uses_managed: Box::new(move || {
                     settings_store
-                        .settings()
-                        .map(|s| burrata_providers::acquisition::uses_managed_ytdlp(&s.yt_dlp_path))
-                        .unwrap_or(false)
+                        .upgrade()
+                        .and_then(|store| store.settings().ok())
+                        .is_some_and(|s| {
+                            burrata_providers::acquisition::uses_managed_ytdlp(&s.yt_dlp_path)
+                        })
                 }),
                 active_downloads: Box::new(move || {
                     jobs_store
-                        .list_jobs()
+                        .upgrade()
+                        .and_then(|store| store.list_jobs().ok())
                         .map(|jobs| {
                             jobs.iter().any(|j| {
                                 !matches!(j.state.as_str(), "completed" | "failed" | "cancelled")
@@ -682,12 +693,15 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                         .unwrap_or(true)
                 }),
                 playback_starting: Box::new(move || {
-                    playing.as_ref().is_some_and(|playback| {
-                        matches!(
-                            playback.snapshot()["status"].as_str(),
-                            Some("resolving" | "buffering")
-                        )
-                    })
+                    playing
+                        .as_ref()
+                        .and_then(|playback| playback.upgrade())
+                        .is_some_and(|playback| {
+                            matches!(
+                                playback.snapshot()["status"].as_str(),
+                                Some("resolving" | "buffering")
+                            )
+                        })
                 }),
                 changed: Box::new(move |status| {
                     burrata_core::event_sink::emit(
@@ -826,10 +840,12 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     // daemon runs this one (once shortly after start, then whenever a listing finds a sort pending).
     let sort_backfill = burrata_service::StoreSortBackfill::new(store.clone(), events.clone());
     {
-        let backfill = sort_backfill.clone();
+        let backfill = Arc::downgrade(&sort_backfill);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-            burrata_service::LibraryBackfillHost::request_sort_availability(backfill.as_ref());
+            if let Some(backfill) = backfill.upgrade() {
+                burrata_service::LibraryBackfillHost::request_sort_availability(backfill.as_ref());
+            }
         });
     }
     let ctx = ServiceCtx {

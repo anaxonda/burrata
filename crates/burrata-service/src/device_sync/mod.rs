@@ -2478,7 +2478,7 @@ impl DeviceSyncService {
                 self.first_sync_wait_ms
                     .load(std::sync::atomic::Ordering::Relaxed),
             ),
-            self.sync_now(Some(peer_id)),
+            self.sync_now_from(Some(peer_id), "pairing"),
         )
         .await
         {
@@ -2503,6 +2503,17 @@ impl DeviceSyncService {
     /// background loop never revives one on its own. A link the other device no longer has stays
     /// stopped and says so.
     pub async fn sync_now(&self, peer: Option<&str>) -> Result<Value, CommandError> {
+        self.sync_now_from(peer, "explicit").await
+    }
+
+    async fn sync_now_from(
+        &self,
+        peer: Option<&str>,
+        origin: &'static str,
+    ) -> Result<Value, CommandError> {
+        let probe = (cfg!(debug_assertions)
+            && std::env::var("BURRATA_SYNC_FIXTURE_TRACE").as_deref() == Ok("1"))
+        .then_some(origin);
         let peers = self.store.sync_peers().map_err(fail)?;
         let mut reports = Vec::new();
         'peers: for p in peers {
@@ -2523,8 +2534,17 @@ impl DeviceSyncService {
             // One exchange per link at a time: wait for the one that is running (the
             // `syncNow` tool answers "already syncing" at once instead, see `already_syncing`).
             let waited = Instant::now();
+            if let Some(origin) = probe {
+                eprintln!("[sync-fixture] origin={origin} claim_start");
+            }
             let _active = loop {
                 if let Some(active) = self.claim_exchange(&p.peer_id)? {
+                    if let Some(origin) = probe {
+                        eprintln!(
+                            "[sync-fixture] origin={origin} claimed wait_ms={}",
+                            waited.elapsed().as_millis()
+                        );
+                    }
                     break active;
                 }
                 if waited.elapsed() >= Duration::from_secs(900) {
@@ -2555,7 +2575,13 @@ impl DeviceSyncService {
             }
             // For a stopped link the other end must still hold it: its "exchange" answers
             // "link is not active" when it does not.
-            let result = self.exchange_with(&link).await;
+            let result = self.exchange_with(&link, probe).await;
+            if let Some(origin) = probe {
+                eprintln!(
+                    "[sync-fixture] origin={origin} exchange_end ok={}",
+                    result.is_ok()
+                );
+            }
             let error = result.as_ref().err().map(|e| e.message.clone());
             let _gate = Arc::clone(&self.gate).lock_owned().await;
             if let Some(message) = &error {
@@ -2607,7 +2633,11 @@ impl DeviceSyncService {
         Ok(json!({"peers": reports}))
     }
 
-    async fn exchange_with(&self, link: &SyncPeer) -> Result<(), CommandError> {
+    async fn exchange_with(
+        &self,
+        link: &SyncPeer,
+        probe: Option<&'static str>,
+    ) -> Result<(), CommandError> {
         let dir_id = self
             .store
             .sync_meta(&format!("peer_ref:{}", link.peer_id))
@@ -2616,7 +2646,7 @@ impl DeviceSyncService {
         let client = self.dial(&dir_id)?;
         let me = self.device_id()?;
         let peer_vv = link.vv.clone();
-        self.exchange_rounds(link, client, me, peer_vv).await
+        self.exchange_rounds(link, client, me, peer_vv, probe).await
     }
 
     async fn exchange_rounds(
@@ -2625,11 +2655,14 @@ impl DeviceSyncService {
         client: RemoteClient,
         me: String,
         mut peer_vv: BTreeMap<String, String>,
+        probe: Option<&'static str>,
     ) -> Result<(), CommandError> {
         let mut older_peer = false;
         let library_negotiated = link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         for round in 0..200 {
             let first = round == 0;
+            let sample = probe.filter(|_| round < 2 || round % 8 == 0);
+            let prepare_probe = sync_fixture_phase(sample, round, "collect_select");
             // The gate is held only around local store work, never across the
             // network, so two devices linked both ways cannot deadlock.
             let (ops, more_out, our_vv) = {
@@ -2662,12 +2695,14 @@ impl DeviceSyncService {
                     library_wire_vv(vv, &peer_vv, permissions.library),
                 )
             };
+            finish_sync_fixture_phase(prepare_probe, round, "collect_select");
             let ops_sent = ops.len();
             let mut message = json!({"op":"exchange","from": me,"vv": our_vv,"ops": ops});
             if round > 0 && !older_peer {
                 message["continue"] = json!(true);
             }
             let called = Instant::now();
+            let request_probe = sync_fixture_phase(sample, round, "request");
             let reply = match client.call_tool("device_sync_peer", message.clone()).await {
                 // A peer from before `continue` refuses the unknown field: repeat without it.
                 Err(error)
@@ -2688,6 +2723,7 @@ impl DeviceSyncService {
                     remote_error(error)
                 })?,
             };
+            finish_sync_fixture_phase(request_probe, round, "request");
             if called.elapsed() > Duration::from_secs(10) {
                 eprintln!(
                     "device sync: exchange call (round {round}, {} ops sent) took {:?}",
@@ -2695,8 +2731,10 @@ impl DeviceSyncService {
                     called.elapsed()
                 );
             }
+            let apply_probe = sync_fixture_phase(sample, round, "apply");
             let incoming: Vec<burrata_store::storage::device_sync::SyncOp> =
                 serde_json::from_value(reply["ops"].clone()).map_err(|_| fail("bad reply"))?;
+            let ops_received = incoming.len();
             self.note_progress(&link.peer_id, incoming.len(), ops_sent);
             let was_library_allowed = peer_allows_library(&peer_vv);
             let supported_library_cursor = supports_library_cursor(&peer_vv);
@@ -2727,6 +2765,12 @@ impl DeviceSyncService {
             .await?;
             let skewed = result.map_err(fail)?;
             inline(|| self.note_skew(&link.peer_id, skewed));
+            finish_sync_fixture_phase(apply_probe, round, "apply");
+            if let Some(origin) = sample {
+                eprintln!(
+                    "[sync-fixture] origin={origin} round={round} sent={ops_sent} received={ops_received}"
+                );
+            }
             if !more_out && !library_resumed && reply["more"].as_bool() != Some(true) {
                 break;
             }
@@ -3285,6 +3329,12 @@ impl DeviceSyncService {
         }))
     }
 
+    /// After stopping exchange admission and joining the background task,
+    /// drain store work that retained the gate after its waiter was cancelled.
+    pub async fn wait_for_store_idle(&self) {
+        let _gate = self.gate.lock().await;
+    }
+
     /// Background loop: periodic exchange on every initiator link.
     pub fn spawn(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let service = Arc::clone(self);
@@ -3298,9 +3348,33 @@ impl DeviceSyncService {
                     _ = changed.changed() => {}
                     _ = changed_any.changed() => {}
                 }
-                let _ = service.sync_now(None).await;
+                let _ = service.sync_now_from(None, "background").await;
             }
         })
+    }
+}
+
+fn sync_fixture_phase(
+    origin: Option<&'static str>,
+    round: usize,
+    phase: &'static str,
+) -> Option<(&'static str, Instant)> {
+    origin.map(|origin| {
+        eprintln!("[sync-fixture] origin={origin} round={round} phase={phase} start");
+        (origin, Instant::now())
+    })
+}
+
+fn finish_sync_fixture_phase(
+    probe: Option<(&'static str, Instant)>,
+    round: usize,
+    phase: &'static str,
+) {
+    if let Some((origin, started)) = probe {
+        eprintln!(
+            "[sync-fixture] origin={origin} round={round} phase={phase} end elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
     }
 }
 
