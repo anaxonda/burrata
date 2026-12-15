@@ -12676,23 +12676,32 @@ describe("native playback frontend", () => {
   });
 
   it.each([
-    ["► Fixture Album | Test Artist", "Fixture Album"],
-    ["▶ Fixture Album | Another Artist", "▶ Fixture Album | Another Artist"],
-    ["Fixture Album | Test Artist", "Fixture Album | Test Artist"],
-  ])("shows the phone Now Playing album caption for %s", async (album, expected) => {
+    ["► Fixture Album | Test Artist", "Fixture Album", "Test Artist"],
+    ["▶\uFE0F Fixture Album | Test Artist", "Fixture Album", "Test Artist"],
+    ["▶\uFE0E N'Djila Wa Mudujimu | Lady Aicha & Pisko Crane's Original Fulu Miziki of Kinshasa | Nyege Nyege Tapes",
+      "N'Djila Wa Mudujimu | Nyege Nyege Tapes", "Lady Aicha & Pisko Crane's Original Fulu Miziki of Kinshasa"],
+    ["▶ Fixture Album | Another Artist | Fixture Label", "▶ Fixture Album | Another Artist | Fixture Label", "Test Artist"],
+    ["Fixture Album | Test Artist", "Fixture Album | Test Artist", "Test Artist"],
+    ["▶ Fixture Album | Test Artist | Part II | Part III", "▶ Fixture Album | Test Artist | Part II | Part III", "Test Artist"],
+  ])("shows the phone Now Playing album caption for %s", async (album, expected, artist) => {
     mocks.webPhone = true;
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
     vi.stubGlobal("innerWidth", 390);
-    const track = { ...savedTrack, artist: "Test Artist", album };
+    const track = { ...savedTrack, artist, album };
     mountNative(makeNativeSnapshot({ status: "playing", track, trackId: track.id, queue: [track], currentIndex: 0, paused: false }));
     await settle();
     document.querySelector<HTMLButtonElement>("footer .now-playing-open")!.click();
     await settle();
     const links = document.querySelector("footer .phone-recording-links");
-    expect(links?.querySelector(".artist-link")?.textContent).toBe(track.artist);
-    const albumLink = links?.querySelector(".album-link");
+    expect(links?.querySelector(".artist-link")?.getAttribute("title")).toBe(track.artist);
+    const albumLink = links?.querySelector<HTMLButtonElement>(".album-link");
     expect(albumLink?.textContent).toBe(expected);
     expect(albumLink?.getAttribute("title")).toBe(expected);
+    albumLink!.click();
+    await settle();
+    expect(mocks.call).toHaveBeenCalledWith("get_cached_track_album", {
+      track: expect.objectContaining({ id: track.id, album, artist }),
+    });
   });
 
   it.each(["row", "Now Playing"])("opens artist and album pages from the web phone %s", async (surface) => {

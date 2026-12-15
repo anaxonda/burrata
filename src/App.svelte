@@ -10664,9 +10664,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const phonePlayingAlbumCaption = $derived.by(() => {
     const album = playingAlbumTarget?.album;
     if (!album) return "";
-    const decorated = album.trim().match(/^[►▶]\s+(.+?)\s+\|\s+(.+)$/u);
-    return decorated && normalizeArtistLookup(decorated[2]) === normalizeArtistLookup(playerArtistLine.full)
-      ? decorated[1] : album;
+    const decorated = album.trim().match(/^[►▶][\uFE0E\uFE0F]?\s+([^|]+?)\s+\|\s+([^|]+?)(?:\s+\|\s+([^|]+))?$/u);
+    if (!decorated || normalizeArtistLookup(decorated[2]) !== normalizeArtistLookup(playerArtistLine.full)) return album;
+    const [, title, , label] = decorated;
+    return label?.trim() ? `${title} | ${label.trim()}` : title;
   });
   function openPlayingAlbum() {
     const track = playingAlbumTarget;
