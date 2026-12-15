@@ -268,7 +268,10 @@ pub fn linked_metadata(a: &Value) -> Result<Value, CommandError> {
         None if a.get("sourceProvider").is_none_or(Value::is_null) => {
             args["sourceProvider"] = json!("slskd")
         }
-        None => {}
+        // Both the sending device and the server sanitize this payload. Preserve
+        // explicit "best" until start_operation, or the second pass applies
+        // the legacy Soulseek default to a missing field.
+        None => args["sourceProvider"] = json!("best"),
     }
     if let Some(id) = operation_id(a)? {
         args["operationId"] = json!(id);
@@ -591,7 +594,16 @@ fn linked_payload_is_bounded_and_metadata_only() {
     };
     assert_eq!(with(json!("youtube"))["sourceProvider"], "youtube");
     assert_eq!(with(json!("bandcamp"))["sourceProvider"], "bandcamp");
-    assert!(with(json!("best")).get("sourceProvider").is_none());
+    for source in [json!("best"), json!("slskd"), json!("youtube"), Value::Null] {
+        let sent = with(source.clone());
+        let received = linked_metadata(&sent).unwrap();
+        let expected = match source.as_str() {
+            Some("best") => None,
+            Some(provider) => Some(provider),
+            None => Some("slskd"),
+        };
+        assert_eq!(source_provider(&received).unwrap().as_deref(), expected);
+    }
     assert!(
         linked_metadata(&json!({"kind":"track","tracks":row,"sourceProvider":"napster"})).is_err()
     );
