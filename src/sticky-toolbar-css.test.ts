@@ -26,9 +26,13 @@ describe("desktop sticky track toolbars", () => {
     expect(css).toMatch(/compact-track-filter-bar > \.list-filter/);
     expect(css).toMatch(/\.table-tools\.compact-tools > \.list-filter/);
   });
-  it("uses the navigation row for playlist search and collapses idle actions", () => {
+  it("keeps playlist search sticky below the banner and collapses idle actions", () => {
     const app = read("./App.svelte");
-    expect(app).toMatch(/else if playlistHeroVisible\}\s*<h1 class="sr-only">.*<\/h1>\s*\{@render listSearch\(\)\}/);
+    expect(app).toMatch(/else if playlistHeroVisible\}\s*<h1 class="sr-only">.*<\/h1>/);
+    const sticky = /\{#if playlistHeroVisible\}\s*<div class="playlist-scroll-search sticky-toolbar"[^>]*>\s*\{@render listSearch\(\)\}\s*<\/div>/.exec(app);
+    const banner = app.indexOf('class="playlist-hero-name"');
+    expect(banner).toBeGreaterThanOrEqual(0);
+    expect(sticky?.index ?? -1).toBeGreaterThan(banner);
     expect(css).toMatch(/\.table-tools\.selection-only \{[^}]*height: 0;[^}]*padding: 0;/);
     expect(app).not.toContain("playlistFiltersHeight");
   });
