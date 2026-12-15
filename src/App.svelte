@@ -12485,7 +12485,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/key}
   </main>
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
-    <PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused} />
+    {@const artworkTrack = playingTrack}
+    {@const entryId = nativeSnapshot?.entryId}
+    {@const source = artworkTrack?.artworkUrl}
+    {@const display = (source && (artworkDisplayUrls[source] ?? (!failedArtwork[source] ? source : null))) || playingFallbackCover}
+    <PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused}
+      currentArtwork={entryId && artworkTrack && display ? { entryId, trackId: artworkTrack.id, url: display } : undefined}
+      onCurrentArtworkError={url => {
+        if (artworkTrack && url === source && !url.startsWith("data:")) void recoverDisplayArtwork(artworkTrack, url);
+      }} />
   {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">

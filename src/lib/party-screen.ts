@@ -2,7 +2,7 @@
 
 export type ScreenLayout = "wide" | "stacked" | "phone";
 
-/** Phone: the short side is under 600 px (cover, title and QR only). Wide: landscape TV or tablet (cover left, info right). Stacked: portrait tablet. */
+/** Phone: the short side is under 600 px. Wide: landscape TV or tablet (cover left, info right). Stacked: portrait tablet. */
 export function screenLayout(width: number, height: number): ScreenLayout {
   if (Math.min(width, height) < 600) return "phone";
   return height > width ? "stacked" : "wide";

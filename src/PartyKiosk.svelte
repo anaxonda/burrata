@@ -1,13 +1,24 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import { call, capabilities, playable } from "./lib/api";
+  import { inAndroidApp, remoteConnectAvailable } from "./lib/android-app";
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import { activeSyncedLine, canControlParty, cleanSyncedLines, keepScreenAwake, partyIsEmpty, plainLink, progressFraction, remainingText, screenLayout, type SyncedLine } from "./lib/party-screen";
 
   /** `onplaypause`, `onnext` and `paused` come from the main player, so the app's own paused state stays right. */
-  let { onclose, intervalMs = 2000, onplaypause, onnext, paused }: { onclose: () => void; intervalMs?: number; onplaypause?: () => void; onnext?: () => void; paused?: boolean } = $props();
+  type CurrentArtwork = { entryId: string; trackId: string; url: string };
+  let { onclose, intervalMs = 2000, onplaypause, onnext, paused, currentArtwork, onCurrentArtworkError }: {
+    onclose: () => void;
+    intervalMs?: number;
+    onplaypause?: () => void;
+    onnext?: () => void;
+    paused?: boolean;
+    currentArtwork?: CurrentArtwork;
+    onCurrentArtworkError?: (url: string) => void;
+  } = $props();
   let party = $state<PartyHostState | null>(null);
   let error = $state("");
+  let showQr = $state(true);
   let width = $state(typeof window === "undefined" ? 1920 : window.innerWidth);
   let height = $state(typeof window === "undefined" ? 1080 : window.innerHeight);
   const layout = $derived(screenLayout(width, height));
@@ -41,12 +52,49 @@
     } finally { refreshing = false; }
   }
 
-  const nativeFullscreen = capabilities().tauri;
-  let fullscreen = $state(!nativeFullscreen && typeof document !== "undefined" && document.fullscreenElement != null);
+  type AndroidFullscreen = {
+    postMessage: (request: "enter" | "exit") => void;
+    onmessage: ((event: MessageEvent<string>) => void) | null;
+  };
+  const localAndroid = inAndroidApp();
+  const android = localAndroid || remoteConnectAvailable();
+  const androidFullscreen = localAndroid && !capabilities().guest
+    ? (globalThis as { BurrataPartyFullscreen?: AndroidFullscreen }).BurrataPartyFullscreen
+    : undefined;
+  const nativeFullscreen = !android && capabilities().tauri;
+  const browserFullscreen = !android && !nativeFullscreen &&
+    typeof document !== "undefined" && typeof document.documentElement?.requestFullscreen === "function";
+  let fullscreen = $state(browserFullscreen && document.fullscreenElement != null);
   let fullscreenPending = $state(false);
   let ownsNativeFullscreen = false;
   let mounted = true;
-  const canFullscreen = nativeFullscreen || (typeof document !== "undefined" && typeof document.documentElement?.requestFullscreen === "function");
+  const canFullscreen = nativeFullscreen || typeof androidFullscreen?.postMessage === "function" || browserFullscreen;
+  let androidFullscreenRequested = false;
+
+  function releaseAndroidFullscreen() {
+    if (!androidFullscreenRequested) return;
+    androidFullscreenRequested = false;
+    try { androidFullscreen?.postMessage("exit"); } catch { /* The Activity is closing. */ }
+  }
+
+  $effect(() => {
+    if (!androidFullscreen) return;
+    androidFullscreen.onmessage = ({ data }) => {
+      if (data === "entered") fullscreen = true;
+      else if (data === "exited") fullscreen = false;
+      else if (data === "unavailable") {
+        androidFullscreenRequested = false;
+        error = "Could not change full-screen mode.";
+      } else return;
+      fullscreenPending = false;
+    };
+    window.addEventListener("pagehide", releaseAndroidFullscreen);
+    return () => {
+      releaseAndroidFullscreen();
+      window.removeEventListener("pagehide", releaseAndroidFullscreen);
+      androidFullscreen.onmessage = null;
+    };
+  });
 
   function releaseNativeFullscreen(): void {
     if (!ownsNativeFullscreen) return;
@@ -60,12 +108,25 @@
   });
 
   async function toggleFullscreen(): Promise<void> {
-    if (!nativeFullscreen) {
+    if (fullscreenPending) return;
+    if (androidFullscreen) {
+      fullscreenPending = true;
+      try {
+        androidFullscreenRequested = !fullscreen;
+        androidFullscreen.postMessage(fullscreen ? "exit" : "enter");
+      } catch {
+        androidFullscreenRequested = fullscreen;
+        fullscreenPending = false;
+        error = "Could not change full-screen mode.";
+      }
+      return;
+    }
+    if (browserFullscreen) {
       if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
       else await document.documentElement.requestFullscreen().catch(() => {});
       return;
     }
-    if (fullscreenPending) return;
+    if (!nativeFullscreen) return;
     fullscreenPending = true;
     try {
       const next = !fullscreen;
@@ -104,7 +165,7 @@
     if (document.visibilityState !== "hidden") { void refresh(); startTimers(); }
     const key = (event: KeyboardEvent) => event.key === "Escape" && onclose();
     const resize = () => { width = window.innerWidth; height = window.innerHeight; };
-    const fs = () => { if (!nativeFullscreen) fullscreen = document.fullscreenElement != null; };
+    const fs = () => { if (browserFullscreen) fullscreen = document.fullscreenElement != null; };
     window.addEventListener("keydown", key);
     window.addEventListener("resize", resize);
     document.addEventListener("fullscreenchange", fs);
@@ -118,6 +179,17 @@
   });
 
   const playing = $derived(party?.nowPlaying ?? null);
+  let failedCurrentArtwork = $state<CurrentArtwork>();
+  const ownerArtwork = $derived(!capabilities().guest &&
+    playing && currentArtwork?.entryId === playing.entryId && currentArtwork.trackId === playing.track.id &&
+    !(failedCurrentArtwork?.entryId === currentArtwork.entryId && failedCurrentArtwork.url === currentArtwork.url)
+    ? currentArtwork : undefined);
+  const artwork = $derived(ownerArtwork?.url ?? (playing?.track.artworkUrl ? playable(playing.track.artworkUrl) : undefined));
+  function artworkFailed(url: string) {
+    if (ownerArtwork?.url !== url) return;
+    failedCurrentArtwork = ownerArtwork;
+    onCurrentArtworkError?.(url);
+  }
   const queue = $derived(party?.queue ?? []);
   const empty = $derived(partyIsEmpty(playing, queue));
   const duration = $derived(playing?.duration ?? playing?.track.durationSeconds);
@@ -128,7 +200,7 @@
   });
   const name = $derived(party?.partyName || party?.settings?.hostName || "");
   const link = $derived(plainLink(party?.link?.link));
-  const upNext = $derived(layout === "phone" ? [] : queue.slice(0, layout === "wide" ? 5 : 4));
+  const upNext = $derived(queue.slice(0, layout === "wide" ? 5 : layout === "phone" ? 3 : 4));
   const skipVotes = $derived(party?.skip && party.skip.mode === "vote" && party.skip.votes > 0 ? skipText(party.skip) : "");
 
   // Synced lyrics for the current track, when there are any.
@@ -178,26 +250,29 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-<div class="kiosk" data-layout={layout} data-empty={empty} role="dialog" tabindex="-1" aria-modal="true" aria-label="Party display" data-testid="party-kiosk-view" onclick={reveal}>
-  {#if playing?.track.artworkUrl}<div class="kiosk-backdrop" data-testid="kiosk-backdrop" style:background-image={`url("${playable(playing.track.artworkUrl)}")`}></div>{/if}
+<div class="kiosk" data-layout={layout} data-phone-landscape={layout === "phone" && width > height} data-empty={empty} role="dialog" tabindex="-1" aria-modal="true" aria-label="Party display" data-testid="party-kiosk-view" onclick={reveal}>
+  {#if artwork}<div class="kiosk-backdrop" data-testid="kiosk-backdrop" style:background-image={`url("${artwork}")`}></div>{/if}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <header class="kiosk-top" onclick={(event) => event.stopPropagation()}>
     <h3 class="kiosk-name" data-testid="kiosk-name">{name}</h3>
     {#if hasLyrics}<button type="button" class="kiosk-btn" data-testid="kiosk-lyrics-toggle" aria-pressed={lyricsOn} onclick={() => setLyrics(!lyricsOn)}>Lyrics {lyricsOn ? "on" : "off"}</button>{/if}
     {#if canFullscreen}<button type="button" class="kiosk-btn" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
+    {#if party?.active}<button type="button" class="kiosk-btn" data-testid="kiosk-qr-toggle" onclick={() => showQr = !showQr}>{showQr ? "Hide QR" : "Show QR"}</button>{/if}
     <button class="kiosk-btn kiosk-close" type="button" aria-label="Close" onclick={onclose}>✕</button>
   </header>
   {#if party?.active}
     {#if empty}
       <section class="kiosk-first" data-testid="kiosk-empty">
         <h1>Add the first song</h1>
-        <div class="kiosk-qr kiosk-qr-big">{#if party.link?.qrSvg}{@html party.link.qrSvg}{/if}</div>
-        <p class="kiosk-scan">Scan to add songs</p>
-        <p class="kiosk-link" data-testid="kiosk-link">{link}</p>
+        {#if showQr}
+          <div class="kiosk-qr kiosk-qr-big">{#if party.link?.qrSvg}{@html party.link.qrSvg}{/if}</div>
+          <p class="kiosk-scan">Scan to add songs</p>
+          <p class="kiosk-link" data-testid="kiosk-link">{link}</p>
+        {/if}
       </section>
     {:else}
       <section class="kiosk-now">
-        {#if playing?.track.artworkUrl}<img src={playable(playing.track.artworkUrl)} alt="" data-testid="kiosk-cover" />{:else}<div class="kiosk-cover-empty" aria-hidden="true">♪</div>{/if}
+        {#if artwork}{@const url = artwork}{#key url}<img src={url} alt="" data-testid="kiosk-cover" onerror={() => artworkFailed(url)} />{/key}{:else}<div class="kiosk-cover-empty" aria-hidden="true">♪</div>{/if}
         <div class="kiosk-info">
           <h1 data-testid="kiosk-title">{playing?.track.title ?? "Nothing playing yet"}</h1>
           {#if playing}<h2>{playing.track.artist ?? ""}</h2>{/if}
@@ -226,11 +301,13 @@
           </div>
         {/if}
       </section>
-      <aside class="kiosk-join" data-testid="kiosk-join">
-        <div class="kiosk-qr">{#if party.link?.qrSvg}{@html party.link.qrSvg}{/if}</div>
+      <aside class="kiosk-join" class:qr-hidden={!showQr} data-testid="kiosk-join">
+        {#if showQr}<div class="kiosk-qr">{#if party.link?.qrSvg}{@html party.link.qrSvg}{/if}</div>{/if}
         <div class="kiosk-join-text">
-          <p class="kiosk-scan">Scan to add songs</p>
-          <p class="kiosk-link" data-testid="kiosk-link">{link}</p>
+          {#if showQr}
+            <p class="kiosk-scan">Scan to add songs</p>
+            <p class="kiosk-link" data-testid="kiosk-link">{link}</p>
+          {/if}
           <p class="kiosk-guests" data-testid="kiosk-guests">{party.connected ?? 0} here</p>
         </div>
       </aside>
@@ -300,9 +377,9 @@
   .kiosk[data-layout="stacked"] .kiosk-scan { font-size: clamp(1rem, 2.6vw, 1.6rem); }
   .kiosk[data-layout="stacked"] .kiosk-link { font-size: clamp(0.8rem, 2vw, 1.2rem); }
 
-  /* Small phone: cover, title and the QR only. */
-  .kiosk[data-layout="phone"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; gap: 1rem; }
-  .kiosk[data-layout="phone"] .kiosk-now { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cover" "info"; justify-items: center; text-align: center; }
+  /* Phone layouts let long titles and the bounded queue scroll with the QR. */
+  .kiosk[data-layout="phone"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; align-content: start; gap: 1rem; }
+  .kiosk[data-layout="phone"] .kiosk-now { grid-template-columns: minmax(0, 1fr); grid-template-areas: "cover" "info" "next"; justify-items: center; text-align: center; }
   .kiosk[data-layout="phone"] .kiosk-now img, .kiosk[data-layout="phone"] .kiosk-cover-empty { width: min(62vw, 34vh); }
   .kiosk[data-layout="phone"] h1 { font-size: clamp(1.4rem, 7vw, 2.4rem); }
   .kiosk[data-layout="phone"] h2 { font-size: clamp(1rem, 4.5vw, 1.5rem); }
@@ -310,8 +387,24 @@
   .kiosk[data-layout="phone"] .kiosk-join .kiosk-qr { width: min(34vw, 9rem); }
   .kiosk[data-layout="phone"] .kiosk-scan { font-size: 1rem; }
   .kiosk[data-layout="phone"] .kiosk-link { font-size: 0.8rem; }
-  .kiosk[data-layout="phone"] .kiosk-name { font-size: 1rem; }
+  .kiosk[data-layout="phone"] .kiosk-top { flex-wrap: wrap; }
+  .kiosk[data-layout="phone"] .kiosk-name { min-width: 0; font-size: 1rem; overflow-wrap: anywhere; }
   .kiosk[data-layout="phone"] .kiosk-qr-big { width: min(60vw, 40vh); }
+
+  .kiosk[data-layout="phone"] .kiosk-next { min-width: 0; justify-self: stretch; text-align: left; overflow-wrap: anywhere; }
+  .kiosk[data-layout="phone"] .kiosk-next ol { font-size: 1rem; }
+  .kiosk[data-phone-landscape="true"] .kiosk-now {
+    grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+    grid-template-areas: "cover info" "next next";
+    text-align: left;
+    justify-items: stretch;
+  }
+  .kiosk[data-phone-landscape="true"] .kiosk-now img,
+  .kiosk[data-phone-landscape="true"] .kiosk-cover-empty { width: min(28vw, 42vh); }
+  .kiosk[data-phone-landscape="true"] .kiosk-join { width: min(100%, 24rem); }
+  .kiosk[data-phone-landscape="true"] .kiosk-join .kiosk-qr { width: min(24vw, 7rem); }
+
+  .kiosk .kiosk-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
 
   /* Wide: the join code sits in the bottom-right corner, over nothing important. */
   .kiosk[data-layout="wide"] { grid-template-columns: minmax(0, 1fr); overflow: hidden; }

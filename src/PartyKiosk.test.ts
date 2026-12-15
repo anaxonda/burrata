@@ -40,15 +40,15 @@ vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyKiosk from "./PartyKiosk.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; h.nativeFullscreen = false; h.nativeFullscreenGate = null; vi.useRealTimers(); });
+afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; h.nativeFullscreen = false; h.nativeFullscreenGate = null; vi.unstubAllGlobals(); vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); if (!vi.isFakeTimers()) await new Promise((r) => setTimeout(r, 0)); await tick(); }
-async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000) {
+async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000, currentArtwork?: { entryId: string; trackId: string; url: string }, onCurrentArtworkError?: (url: string) => void) {
   h.state = state;
   if (size) { Object.assign(window, { innerWidth: size[0], innerHeight: size[1] }); }
   const target = document.createElement("div");
   document.body.append(target);
   const onclose = vi.fn();
-  const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs } });
+  const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs, currentArtwork, onCurrentArtworkError } });
   destroy = () => unmount(instance);
   await settle();
   return { target, onclose };
@@ -56,6 +56,28 @@ async function open(state: Record<string, unknown>, size?: [number, number], int
 const q = (target: HTMLElement, id: string) => target.querySelector(`[data-testid=${id}]`);
 
 describe("PartyKiosk", () => {
+  it("reuses the current owner's cover only for the matching Party occurrence", async () => {
+    const display = { entryId: "e0", trackId: "n", url: "blob:registered-cover" };
+    const onError = vi.fn();
+    const current = await open(full(), undefined, 60_000, display, onError);
+    expect(q(current.target, "kiosk-cover")?.getAttribute("src")).toBe(display.url);
+    expect(q(current.target, "kiosk-backdrop")?.getAttribute("style")).toContain(display.url);
+    q(current.target, "kiosk-cover")!.dispatchEvent(new Event("error"));
+    await settle();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(display.url);
+    expect(q(current.target, "kiosk-cover")?.getAttribute("src")).toBe("cover.png");
+    destroy!();
+
+    const stale = await open(full(), undefined, 60_000, { ...display, entryId: "stale" });
+    expect(q(stale.target, "kiosk-cover")?.getAttribute("src")).toBe("cover.png");
+    destroy!();
+
+    h.caps = { web: true, guest: true };
+    const guest = await open(full(), undefined, 60_000, display);
+    expect(q(guest.target, "kiosk-cover")?.getAttribute("src")).toBe("cover.png");
+  });
+
+
   it("shows now playing, who added what, progress, the party name and the join QR with the plain link", async () => {
     const { target, onclose } = await open(full(), [1920, 1080]);
     expect(q(target, "kiosk-title")!.textContent).toBe("Big Song");
@@ -72,6 +94,77 @@ describe("PartyKiosk", () => {
     expect(target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("wide");
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onclose).toHaveBeenCalled();
+  });
+
+  it("restores Android system bars when the kiosk closes before entry is acknowledged", async () => {
+    h.caps = { web: true };
+    vi.stubGlobal("__BURRATA_NATIVE_OUTPUT__", true);
+    const channel = { postMessage: vi.fn(), onmessage: null as ((event: MessageEvent<string>) => void) | null };
+    vi.stubGlobal("BurrataPartyFullscreen", channel);
+    const { target } = await open(full());
+    const button = q(target, "kiosk-fullscreen") as HTMLButtonElement;
+    button.click();
+    await settle();
+    expect(button.disabled).toBe(true);
+    channel.onmessage?.(new MessageEvent("message", { data: "entered" }));
+    await settle();
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    button.click();
+    channel.onmessage?.(new MessageEvent("message", { data: "exited" }));
+    await settle();
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    button.click();
+    destroy!();
+    destroy = undefined;
+    await settle();
+    expect(channel.postMessage.mock.calls).toEqual([["enter"], ["exit"], ["enter"], ["exit"]]);
+    expect(h.calls.some(([tool]) => tool === "set_now_playing_fullscreen")).toBe(false);
+  });
+
+  it("hides fullscreen in an older Android shell without the channel", async () => {
+    h.caps = { web: true };
+    vi.stubGlobal("__BURRATA_NATIVE_OUTPUT__", true);
+    const { target } = await open(full());
+    expect(q(target, "kiosk-fullscreen")).toBeNull();
+  });
+
+  it("does not offer fullscreen to a remote page inside the Android shell", async () => {
+    h.caps = { web: true };
+    vi.stubGlobal("BurrataAndroid", { connectRemote: vi.fn() });
+    vi.stubGlobal("BurrataPartyFullscreen", { postMessage: vi.fn() });
+    const { target } = await open(full());
+    expect(q(target, "kiosk-fullscreen")).toBeNull();
+  });
+
+  it.each([[412, 915], [915, 412]] as [number, number][])("shows a bounded queue and independent QR toggle at %i by %i", async (width, height) => {
+    const playing = full();
+    const { target } = await open({ ...playing, queue: Array.from({ length: 6 }, (_, index) => ({
+      entryId: `next-${index}`, track: { id: `track-${index}`, title: `Queued track ${index}` },
+    })) }, [width, height]);
+    expect(q(target, "party-kiosk-view")?.getAttribute("data-phone-landscape")).toBe(String(width > height));
+    expect(q(target, "kiosk-cover")).not.toBeNull();
+    expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(3);
+    const toggle = q(target, "kiosk-qr-toggle") as HTMLButtonElement;
+    const calls = h.calls.length;
+    expect(target.querySelector("#kq")).not.toBeNull();
+    toggle.click();
+    await settle();
+    expect(target.querySelector("#kq")).toBeNull();
+    expect(toggle.textContent).toBe("Show QR");
+    expect(q(target, "kiosk-next")).not.toBeNull();
+    toggle.click();
+    await settle();
+    expect(target.querySelector("#kq")).not.toBeNull();
+    expect(h.calls).toHaveLength(calls);
+  });
+
+  it("keeps the empty kiosk usable when the QR is hidden", async () => {
+    const { target } = await open({ ...full(), nowPlaying: null, queue: [] });
+    (q(target, "kiosk-qr-toggle") as HTMLButtonElement).click();
+    await settle();
+    expect(target.querySelector("#kq")).toBeNull();
+    expect(q(target, "kiosk-empty")?.textContent).toContain("Add the first song");
+    expect(target.querySelector('[aria-label="Close"]')).not.toBeNull();
   });
 
   it("uses native window fullscreen and releases it when the Kiosk closes", async () => {
@@ -119,14 +212,14 @@ describe("PartyKiosk", () => {
     expect(h.nativeFullscreen).toBe(true);
   });
 
-  it("follows the screen size: stacked on a portrait tablet, cover + title + QR only on a phone", async () => {
+  it("follows the screen size: stacked on a portrait tablet and compact on a phone", async () => {
     let view = await open(full(), [800, 1280]);
     expect(view.target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("stacked");
     expect(q(view.target, "kiosk-next")).not.toBeNull();
     destroy!(); document.body.innerHTML = "";
     view = await open(full(), [412, 915]);
     expect(view.target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("phone");
-    expect(q(view.target, "kiosk-next")).toBeNull();
+    expect(q(view.target, "kiosk-next")).not.toBeNull();
     expect(q(view.target, "kiosk-title")).not.toBeNull();
     expect(q(view.target, "kiosk-join")).not.toBeNull();
   });

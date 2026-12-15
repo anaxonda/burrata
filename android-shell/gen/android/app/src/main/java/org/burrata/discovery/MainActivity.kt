@@ -6,6 +6,8 @@ import android.view.View
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.util.zip.ZipInputStream
@@ -45,11 +47,13 @@ class MainActivity : TauriActivity() {
     }
     this.webView = view
     view.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
+    installPartyFullscreen(view)
     setContentView(view)
     view.loadUrl("$origin/")
   }
 
   override fun onDestroy() {
+    restorePartyBars()
     alive = false
     super.onDestroy()
   }
@@ -204,6 +208,7 @@ class MainActivity : TauriActivity() {
         val view = webView ?: return@post
         if (localUrl == null) localUrl = view.url?.substringBefore('#')
         installPinning(view)
+        restorePartyBars()
         remoteOrigin = origin
         remoteFingerprint = pin
         // The Rust navigation guard reads this file: only this one https origin may be shown.
@@ -282,10 +287,56 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  private data class PartyBars(val behavior: Int, val visibility: Map<Int, Boolean>)
+  private var partyBars: PartyBars? = null
+
+  private fun enterPartyFullscreen(): Boolean {
+    if (partyBars != null) return true
+    val insets = ViewCompat.getRootWindowInsets(window.decorView) ?: return false
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    val types = listOf(WindowInsetsCompat.Type.statusBars(), WindowInsetsCompat.Type.navigationBars(),
+      WindowInsetsCompat.Type.captionBar())
+    partyBars = PartyBars(controller.systemBarsBehavior, types.associateWith(insets::isVisible))
+    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.systemBars())
+    return true
+  }
+
+  private fun restorePartyBars() {
+    val original = partyBars ?: return
+    partyBars = null
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior = original.behavior
+    original.visibility.forEach { (type, wasVisible) ->
+      if (wasVisible) controller.show(type) else controller.hide(type)
+    }
+  }
+
+  private fun installPartyFullscreen(view: android.webkit.WebView) {
+    if (!androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) return
+    val addr = try { File(filesDir, "daemon-addr").readText().trim() } catch (_: Exception) { return }
+    val port = addr.substringAfterLast(':').toIntOrNull() ?: return
+    if (addr != "127.0.0.1:$port" || port !in 1..65535) return
+    val origin = "http://$addr"
+    androidx.webkit.WebViewCompat.addWebMessageListener(view, "BurrataPartyFullscreen", setOf(origin)) {
+      _, message, sourceOrigin, isMainFrame, reply ->
+      if (isMainFrame && remoteOrigin == null && "${sourceOrigin.scheme}://${sourceOrigin.authority}" == origin) {
+        when (message.data) {
+          "enter" -> reply.postMessage(if (enterPartyFullscreen()) "entered" else "unavailable")
+          "exit" -> {
+            restorePartyBars()
+            reply.postMessage("exited")
+          }
+        }
+      }
+    }
+  }
+
   override fun onWebViewCreate(webView: android.webkit.WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
     webView.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
+    installPartyFullscreen(webView)
   }
 
   override fun onNewIntent(intent: android.content.Intent) {
