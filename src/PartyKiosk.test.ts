@@ -10,6 +10,8 @@ const h = vi.hoisted(() => ({
   calls: [] as [string, unknown][],
   state: {} as Record<string, unknown>,
   lyrics: { status: "notFound" } as Record<string, unknown>,
+  nativeFullscreen: false,
+  nativeFullscreenGate: null as Promise<void> | null,
 }));
 const link = { code: "A", display: "A", url: null, link: "https://h/#party=A", qrSvg: "<svg id=\"kq\"></svg>", expiresAt: 0 };
 const full = () => ({
@@ -25,6 +27,12 @@ vi.mock("./lib/api", () => ({
   call: async (tool: string, args: unknown) => {
     h.calls.push([tool, args]);
     if (tool === "get_current_track_lyrics") return h.lyrics;
+    if (tool === "set_now_playing_fullscreen") {
+      await h.nativeFullscreenGate;
+      const previous = h.nativeFullscreen;
+      h.nativeFullscreen = (args as { fullscreen: boolean }).fullscreen;
+      return previous;
+    }
     return tool === "playback_command" ? {} : h.state;
   },
 }));
@@ -32,7 +40,7 @@ vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
 import PartyKiosk from "./PartyKiosk.svelte";
 
 let destroy: (() => void) | undefined;
-afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; vi.useRealTimers(); });
+afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; h.nativeFullscreen = false; h.nativeFullscreenGate = null; vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); if (!vi.isFakeTimers()) await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000) {
   h.state = state;
@@ -64,6 +72,51 @@ describe("PartyKiosk", () => {
     expect(target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("wide");
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onclose).toHaveBeenCalled();
+  });
+
+  it("uses native window fullscreen and releases it when the Kiosk closes", async () => {
+    const { target } = await open(full(), [1280, 800]);
+    const fullscreen = q(target, "kiosk-fullscreen") as HTMLButtonElement;
+    fullscreen.click();
+    await settle();
+    expect(h.calls).toContainEqual(["set_now_playing_fullscreen", { fullscreen: true }]);
+    expect(fullscreen.getAttribute("aria-pressed")).toBe("true");
+    destroy!();
+    destroy = undefined;
+    await settle();
+    expect(h.calls).toContainEqual(["set_now_playing_fullscreen", { fullscreen: false }]);
+    expect(h.nativeFullscreen).toBe(false);
+  });
+
+  it("restores the native window when Kiosk closes during fullscreen entry", async () => {
+    let allowFullscreen!: () => void;
+    h.nativeFullscreenGate = new Promise<void>(resolve => { allowFullscreen = resolve; });
+    const { target } = await open(full(), [1280, 800]);
+    const fullscreen = q(target, "kiosk-fullscreen") as HTMLButtonElement;
+    fullscreen.click();
+    await settle();
+    expect(fullscreen.disabled).toBe(true);
+    destroy!();
+    destroy = undefined;
+    allowFullscreen();
+    await settle();
+    expect(h.calls.filter(([tool]) => tool === "set_now_playing_fullscreen")).toEqual([
+      ["set_now_playing_fullscreen", { fullscreen: true }],
+      ["set_now_playing_fullscreen", { fullscreen: false }],
+    ]);
+    expect(h.nativeFullscreen).toBe(false);
+  });
+
+  it("keeps a native fullscreen session that was already active", async () => {
+    h.nativeFullscreen = true;
+    const { target } = await open(full(), [1280, 800]);
+    (q(target, "kiosk-fullscreen") as HTMLButtonElement).click();
+    await settle();
+    destroy!();
+    destroy = undefined;
+    await settle();
+    expect(h.calls).not.toContainEqual(["set_now_playing_fullscreen", { fullscreen: false }]);
+    expect(h.nativeFullscreen).toBe(true);
   });
 
   it("follows the screen size: stacked on a portrait tablet, cover + title + QR only on a phone", async () => {

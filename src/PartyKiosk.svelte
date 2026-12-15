@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { call, capabilities, playable } from "./lib/api";
   import { partyTool, skipText, trackLine, type PartyHostState } from "./lib/party";
   import { activeSyncedLine, canControlParty, cleanSyncedLines, keepScreenAwake, partyIsEmpty, plainLink, progressFraction, remainingText, screenLayout, type SyncedLine } from "./lib/party-screen";
@@ -41,11 +41,44 @@
     } finally { refreshing = false; }
   }
 
-  let fullscreen = $state(typeof document !== "undefined" && document.fullscreenElement != null);
-  const canFullscreen = typeof document !== "undefined" && typeof document.documentElement?.requestFullscreen === "function";
-  function toggleFullscreen(): void {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else void document.documentElement.requestFullscreen().catch(() => {});
+  const nativeFullscreen = capabilities().tauri;
+  let fullscreen = $state(!nativeFullscreen && typeof document !== "undefined" && document.fullscreenElement != null);
+  let fullscreenPending = $state(false);
+  let ownsNativeFullscreen = false;
+  let mounted = true;
+  const canFullscreen = nativeFullscreen || (typeof document !== "undefined" && typeof document.documentElement?.requestFullscreen === "function");
+
+  function releaseNativeFullscreen(): void {
+    if (!ownsNativeFullscreen) return;
+    ownsNativeFullscreen = false;
+    void call("set_now_playing_fullscreen", { fullscreen: false }).catch(() => {});
+  }
+
+  onDestroy(() => {
+    mounted = false;
+    if (!fullscreenPending) releaseNativeFullscreen();
+  });
+
+  async function toggleFullscreen(): Promise<void> {
+    if (!nativeFullscreen) {
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      else await document.documentElement.requestFullscreen().catch(() => {});
+      return;
+    }
+    if (fullscreenPending) return;
+    fullscreenPending = true;
+    try {
+      const next = !fullscreen;
+      // Match native Now Playing. WebKit's DOM fullscreen transition can abort the desktop process.
+      const previous = await call<boolean>("set_now_playing_fullscreen", { fullscreen: next });
+      ownsNativeFullscreen = next && !previous;
+      fullscreen = next;
+    } catch {
+      error = "Could not change full-screen mode.";
+    } finally {
+      fullscreenPending = false;
+      if (!mounted) releaseNativeFullscreen();
+    }
   }
 
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
@@ -71,7 +104,7 @@
     if (document.visibilityState !== "hidden") { void refresh(); startTimers(); }
     const key = (event: KeyboardEvent) => event.key === "Escape" && onclose();
     const resize = () => { width = window.innerWidth; height = window.innerHeight; };
-    const fs = () => (fullscreen = document.fullscreenElement != null);
+    const fs = () => { if (!nativeFullscreen) fullscreen = document.fullscreenElement != null; };
     window.addEventListener("keydown", key);
     window.addEventListener("resize", resize);
     document.addEventListener("fullscreenchange", fs);
@@ -151,7 +184,7 @@
   <header class="kiosk-top" onclick={(event) => event.stopPropagation()}>
     <h3 class="kiosk-name" data-testid="kiosk-name">{name}</h3>
     {#if hasLyrics}<button type="button" class="kiosk-btn" data-testid="kiosk-lyrics-toggle" aria-pressed={lyricsOn} onclick={() => setLyrics(!lyricsOn)}>Lyrics {lyricsOn ? "on" : "off"}</button>{/if}
-    {#if canFullscreen}<button type="button" class="kiosk-btn" data-testid="kiosk-fullscreen" onclick={toggleFullscreen}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
+    {#if canFullscreen}<button type="button" class="kiosk-btn" data-testid="kiosk-fullscreen" aria-pressed={fullscreen} disabled={fullscreenPending} onclick={() => void toggleFullscreen()}>{fullscreen ? "Exit full screen" : "Full screen"}</button>{/if}
     <button class="kiosk-btn kiosk-close" type="button" aria-label="Close" onclick={onclose}>✕</button>
   </header>
   {#if party?.active}
