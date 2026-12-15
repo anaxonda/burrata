@@ -8,23 +8,17 @@ const results = recorded.results as Record<string, unknown>;
 const mapped = Object.entries(COMMAND_TOOLS).filter(([, mapping]) => mapping.result);
 
 const NOT_YET_RECORDED = [
-  "search_tracks",
   "prepare_search_result_sources",
   "review_autotag_candidate",
   "request_browser_import",
   "delete_track_bookmark",
-  "get_chart_memberships",
   "resolve_portable_playback_candidate",
   "start_slskd_search",
   "queue_download_watch",
-  "cancel_public_spotify_duration_repair",
   "remove_missing_downloads",
-  "render_portable_playlist_export",
-  "render_history_playlist_export",
   "start_loudness_analysis",
   "start_local_waveform_analysis",
   "get_local_waveform_analysis",
-  "get_jellyfin_track_artwork",
   "get_subsonic_track_artwork",
   "enqueue_download",
   "update_track",
@@ -78,6 +72,12 @@ const expected: Record<string, unknown> = {
   edit_radio_station_url: [editedStation],
   remove_radio_station: [editedStation],
   get_release_tracks: [{ id: "t1", title: "T" }],
+  search_tracks: [],
+  cancel_public_spotify_duration_repair: false,
+  get_chart_memberships: [],
+  render_history_playlist_export: "#EXTM3U\n#PLAYLIST:Listening History\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Listening History\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n",
+  render_portable_playlist_export: "#EXTM3U\n#PLAYLIST:Fixture Playlist\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Fixture Playlist\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n",
+  get_jellyfin_track_artwork: null,
 };
 
 describe("recorded shared results through the web transport", () => {

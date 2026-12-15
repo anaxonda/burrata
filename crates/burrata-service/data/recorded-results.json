@@ -1,5 +1,5 @@
 {
-  "about": "Recorded shapes of shared-tool results that a client reshapes or reads strictly. The desktop guard (src-tauri/src/typed_decode_guard_tests.rs) decodes the typed ones into the desktop structs; src/lib/recorded-results.test.ts runs the rest through the web transport's result mappers.",
+  "about": "Recorded shapes of shared-tool results that a client reshapes or reads strictly. The desktop guard (src-tauri/src/typed_decode_guard_tests.rs) decodes the typed ones into the desktop structs; src/lib/recorded-results.test.ts runs the rest through the web transport's result mappers. Five additional exact daemon replies were captured in isolated direct API replay of candidate 12fc59af; source receipt: .cache/evidence/linux-12fc59af/isolated-direct-api.json (private qualification evidence, empty offline profile). One more exact search_tracks reply was captured using only the library provider in a disposable loopback profile; source: .cache/evidence/linux-12fc59af/web-mapper-captures.json.",
   "results": {
     "analysis_status": {"hasMore": false, "items": [], "limit": 10, "offset": 0, "total": 0},
     "get_autotag_status": {"hasMore": false, "items": [], "limit": 10, "offset": 0, "total": 0},
@@ -31,6 +31,12 @@
     "add_custom_radio_station": {"stations": [{"id": "custom:97df258fd650907e", "isCustom": true, "name": "Custom Fixture", "provider": "custom", "sourceUrl": "https://stream.example.test/custom.mp3", "streamUrl": "https://stream.example.test/custom.mp3"}]},
     "edit_radio_station_url": {"stations": [{"id": "custom:97df258fd650907e", "isCustom": true, "name": "Custom Fixture", "provider": "custom", "sourceUrl": "https://stream.example.test/custom.mp3", "streamUrl": "https://stream.example.test/replacement.mp3"}]},
     "remove_radio_station": {"stations": [{"id": "custom:97df258fd650907e", "isCustom": true, "name": "Custom Fixture", "provider": "custom", "sourceUrl": "https://stream.example.test/custom.mp3", "streamUrl": "https://stream.example.test/replacement.mp3"}]},
-    "get_release_tracks": {"tracks": [{"id": "t1", "title": "T"}], "total": 1}
+    "get_release_tracks": {"tracks": [{"id": "t1", "title": "T"}], "total": 1},
+    "cancel_public_spotify_duration_repair": {"cancelled":false},
+    "get_chart_memberships": {"memberships":[]},
+    "render_history_playlist_export": {"fileName":"history.m3u8","text":"#EXTM3U\n#PLAYLIST:Listening History\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Listening History\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n"},
+    "render_portable_playlist_export": {"fileName":"playlist.m3u8","text":"#EXTM3U\n#PLAYLIST:Fixture Playlist\n#BURRATA-PLAYLIST:{\"createdAt\":null,\"description\":null,\"folderAncestry\":[],\"id\":\"p1\",\"name\":\"Fixture Playlist\",\"purpose\":\"share\",\"schemaVersion\":1,\"sections\":[],\"updatedAt\":null}\n"},
+    "get_jellyfin_track_artwork": {"artwork":null},
+    "search_tracks": {"items":[],"pages":[{"complete":true,"nextCursor":null,"progress":null,"results":[],"sourceId":"library","warnings":[]}],"partial":false,"sources":[{"count":0,"id":"library","status":"ok"}],"warnings":[]}
   }
 }
