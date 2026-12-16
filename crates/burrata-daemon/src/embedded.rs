@@ -2213,7 +2213,7 @@ mod listening_tests {
         let initial = get();
         assert_eq!(
             initial,
-            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null, "libraryAccessVersion": 1})
+            json!({"policy": null, "guests": [], "link": null, "qrSvg": null, "admission": null, "libraryAccessVersion": 1, "resumeAfterRestart": false})
         );
 
         let token_file = data.join(tokens::TOKENS_FILE);
@@ -2248,6 +2248,12 @@ mod listening_tests {
             set(json!({"permissions": null})).unwrap()["policy"],
             Value::Null
         );
+        assert_eq!(get(), initial);
+        set(json!({"permissions": policy, "resumeAfterRestart": true})).unwrap();
+        let opted_in = get();
+        assert_eq!(opted_in["resumeAfterRestart"], true);
+        assert!(opted_in["admission"].is_null());
+        set(json!({"permissions": null, "resumeAfterRestart": false})).unwrap();
         assert_eq!(get(), initial);
     }
 
