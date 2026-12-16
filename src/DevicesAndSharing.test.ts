@@ -19,6 +19,7 @@ vi.mock("./lib/api", () => ({
   },
 }));
 import DevicesAndSharing from "./DevicesAndSharing.svelte";
+import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
 
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; calls.length = 0; });
@@ -129,6 +130,36 @@ describe("Devices and Sharing", () => {
       expect(signIns.checked).toBe(false);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("lists download-only grants under downloads, not among real devices", async () => {
+    const downloadGrant = { ...tablet, id: "download-1", name: "Desktop downloads", tier: "downloads" };
+    const phoneWithDownloads = {
+      ...phone,
+      access: { permissions: { downloadOnServer: true, syncLibrary: true }, available: { downloads: true, syncLibrary: true } },
+    };
+    standard({ get_network_share: () => ({ ...base, clients: [phoneWithDownloads, downloadGrant] }) });
+    const devices = render();
+    const downloads = document.createElement("div");
+    document.body.append(downloads);
+    const instance = mount(ServerDownloadSettings, { target: downloads, props: { autoPick: true, onAutoPick: () => {}, manageIncoming: true } });
+    try {
+      await settle();
+      expect(rowOf(devices, "Phone")).toBeDefined();
+      expect(devices.textContent).not.toContain("Desktop downloads");
+      expect(downloads.textContent).not.toContain("Phone");
+      click(downloads.querySelector('[aria-label="Remove download access for Desktop downloads"]'));
+      await settle();
+      expect(calls.some((entry) => entry.command === "revoke_paired_device")).toBe(false);
+      click(menuItem(downloads, "Remove access"));
+      await settle();
+      expect(calls.filter((entry) => entry.command === "revoke_paired_device")).toEqual([
+        { command: "revoke_paired_device", args: { deviceId: downloadGrant.id } },
+      ]);
+      expect(downloads.textContent).not.toContain("Desktop downloads");
+    } finally {
+      await unmount(instance);
     }
   });
 

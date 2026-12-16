@@ -11839,7 +11839,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               <option value="lossless">Lossless only</option><option value="lossy">Allow lossy fallback</option>
             </select>
           </SettingRow>
-          <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)} />
+          <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)}
+            manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
             <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
           </SettingRow>

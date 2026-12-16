@@ -77,7 +77,10 @@
     { role: "remote", ...remote },
     { role: "download", ...download, defaultDestination: destination === "server" },
   ]);
-  const rows = $derived([...buildDeviceRows(status.clients ?? [], sync), ...serverRows(hasServers ? servers : [])]);
+  const rows = $derived([
+    ...buildDeviceRows(status.clients?.filter((client) => client.tier !== "downloads") ?? [], sync),
+    ...serverRows(hasServers ? servers : []),
+  ]);
   /** What a pasted link or typed number links to. */
   let role = $state<"device" | "remote" | "download">("device");
   let reviewing = $state<{ payload: PairingPayload; fingerprint: string; fromLink: boolean } | null>(null);
