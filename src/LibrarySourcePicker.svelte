@@ -64,24 +64,30 @@
 </div>
 
 <style>
-  .library-source-filter { position: relative; font-size: .8rem; }
+  .library-source-filter {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+    font-size: .8rem;
+  }
   .source-trigger {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     min-width: 125px;
-    max-width: min(240px, 54vw);
+    justify-self: start;
+    max-width: 100%;
     padding: 5px 9px;
   }
   .source-trigger span { overflow: hidden; text-overflow: ellipsis; }
   .source-trigger :global(svg) { flex: none; width: 14px; height: 14px; color: var(--muted); }
   .source-menu {
-    position: absolute;
-    z-index: 8;
-    top: calc(100% + 5px);
-    right: 0;
-    width: max(178px, 100%);
+    grid-column: 1 / -1;
+    background: var(--surface, Canvas);
+    box-shadow: none;
   }
   .source-menu label { flex-direction: row; margin: 0; }
   .source-menu input { flex: none; width: 15px; min-width: 0; height: 15px; margin: 0; accent-color: var(--accent); }

@@ -1056,9 +1056,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let jellyfinStatus = $state<SubsonicStatus | null>(null);
   let jellyfinStatusRevision = 0;
   function mediaServerStatus(provider: "subsonic" | "jellyfin") { return provider === "jellyfin" ? jellyfinStatus : subsonicStatus; }
+  let savedMediaServerRows = $state({ jellyfin: false, subsonic: false });
   const libraryServers = $derived({
-    jellyfin: Boolean(jellyfinStatus?.endpoint && jellyfinStatus.visible),
-    subsonic: Boolean(subsonicStatus?.endpoint && subsonicStatus.visible),
+    jellyfin: jellyfinStatus?.visible === true || (!jellyfinStatus?.endpoint && savedMediaServerRows.jellyfin),
+    subsonic: subsonicStatus?.visible === true || (!subsonicStatus?.endpoint && savedMediaServerRows.subsonic),
   });
   let subsonicStatusRevision = 0;
   function setMediaServerStatus(provider: "subsonic" | "jellyfin", status: SubsonicStatus) {
@@ -1069,7 +1070,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!status.visible && mediaServerScope === provider) {
       libraryBrowser = initialLibraryBrowserState();
     }
-    if (!status.visible) {
+    if (!status.visible && (status.endpoint || !savedMediaServerRows[provider])) {
       if (librarySource === provider) librarySource = "all";
       else if (librarySource.split(",").includes(provider)) librarySource = librarySource.split(",").filter(source => source !== provider).join(",");
       const currentSource = libraryBrowser.entitySource;
@@ -1112,6 +1113,30 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     loadMediaServerConnection("subsonic");
     loadMediaServerConnection("jellyfin");
   });
+  async function refreshLibrarySourceChoice(provider: "subsonic" | "jellyfin") {
+    const revision = () => provider === "jellyfin" ? jellyfinStatusRevision : subsonicStatusRevision;
+    const initialRevision = revision();
+    try {
+      const fetched = await call<SubsonicStatus>(`get_${provider}_status`);
+      const current = mediaServerStatus(provider);
+      const status = revision() === initialRevision ? fetched : current;
+      if (!status) return;
+      if (!status.endpoint && !status.visible) {
+        // Borrowed/synced listings can remain in the Library without a sign-in.
+        const page = await call<LocalTrackPage<Track>>("list_tracks_page", { view: "library", provider, limit: 1, offset: 0 });
+        if (mediaServerStatus(provider)?.endpoint || mediaServerStatus(provider)?.visible) return;
+        savedMediaServerRows[provider] = page?.tracks?.some(track => track.provider === provider) === true;
+      }
+      if (!current || status.visible !== current.visible || status.endpoint !== current.endpoint) {
+        if (revision() === initialRevision) setMediaServerStatus(provider, status);
+      }
+    } catch { /* Keep the last confirmed source availability. */ }
+  }
+  function refreshLibrarySourceChoices() {
+    if (view !== "library" || !desktop() || capabilities().guest) return;
+    void refreshLibrarySourceChoice("jellyfin");
+    void refreshLibrarySourceChoice("subsonic");
+  }
   $effect(() => {
     if (view !== "settings") {
       connectionsVisited = false;
@@ -11329,7 +11354,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)"><input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} /> Hide duplicates</label>
         {/if}
       {/snippet}
-      <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeMainFilterCount} options={listOptions} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
+      <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeMainFilterCount} options={listOptions} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
         localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
         if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
       }} />

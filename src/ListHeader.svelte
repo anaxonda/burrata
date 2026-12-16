@@ -5,7 +5,7 @@
   import type { Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
-  let { value = $bindable(""), listName, options, trailing, activeCount = 0, ariaLabel, oninput, onClear }: {
+  let { value = $bindable(""), listName, options, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear }: {
     value?: string;
     /** Name of the list, used in "Search in <name>". */
     listName: string;
@@ -17,6 +17,7 @@
     /** Accessible name when it should differ from the placeholder. */
     ariaLabel?: string;
     oninput?: () => void;
+    onOptionsOpen?: () => void;
     onClear?: () => void;
   } = $props();
   const phone = $derived(isPhone());
@@ -37,12 +38,15 @@
   $effect(() => {
     if (phone || !popover || typeof popover.showPopover !== "function") return;
     floating = true;
-    if (open) {
-      popover.showPopover();
-      positionPopover();
-    } else {
+    if (!open) {
       popover.hidePopover();
+      return;
     }
+    popover.showPopover();
+    positionPopover();
+    const observer = new ResizeObserver(positionPopover);
+    observer.observe(popover);
+    return () => observer.disconnect();
   });
   const label = $derived(`Search in ${listName}`);
   const countDescriptionId = $props.id();
@@ -61,7 +65,7 @@
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
   {#if options}
     <span class="list-header-tools">
-      <button type="button" class="icon-button list-header-options" class:active={activeCount > 0} aria-label="Sort and filter" aria-describedby={activeCount > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => open = !open}>
+      <button type="button" class="icon-button list-header-options" class:active={activeCount > 0} aria-label="Sort and filter" aria-describedby={activeCount > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
       </button>
       {#if activeCount > 0}<span class="sr-only" id={countDescriptionId}>{activeCount} active {activeCount === 1 ? "filter" : "filters"}</span>{/if}

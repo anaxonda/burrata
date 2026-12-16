@@ -13315,6 +13315,50 @@ it("filters combined Library sources immediately and carries the selection betwe
   expect(mocks.call.mock.calls.some(([command]) => command === "set_jellyfin_preferences")).toBe(false);
 });
 
+it.each([false, true])("filters Jellyfin rows when source availability changes (phone: %s)", async phone => {
+  vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
+  vi.stubGlobal("innerWidth", phone ? 390 : 1280);
+  const original = mocks.call.getMockImplementation()!;
+  let visible = false;
+  const track: Track = { ...savedTrack, id: "jellyfin:fixture", provider: "jellyfin",
+    providerId: "fixture", title: "Saved from Jellyfin" };
+  mocks.call.mockImplementation(async (command, args) => {
+    if (command === "get_jellyfin_status") return {
+      endpoint: visible ? "https://fixture.invalid" : null, visible, trackCount: visible ? 1 : 0,
+    };
+    if (command === "list_tracks_page" && args?.view === "library" && args.provider === "jellyfin") {
+      return { tracks: [track], total: 1, offset: 0 };
+    }
+    return original(command, args);
+  });
+  const instance = mount(App, { target: document.body });
+  unmountApp = () => { void unmount(instance); };
+  await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("get_jellyfin_status"));
+  await settle();
+  if (phone) {
+    const tracks = [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
+      .find(button => button.querySelector(".phone-home-name")?.textContent === "Tracks")!;
+    tracks.click();
+  } else {
+    document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Library"]')!.click();
+    visible = true; // The connection became visible after this UI mounted.
+  }
+  const filters = () => document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]');
+  await waitFor(() => expect(filters()).not.toBeNull());
+  filters()!.click();
+  await waitFor(() => expect(document.querySelector<HTMLButtonElement>(".source-trigger")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>(".source-trigger")!.click();
+  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>(".source-menu label")]
+    .find(label => label.textContent?.trim() === name)?.querySelector("input");
+  await waitFor(() => expect(choice("Jellyfin")?.checked).toBe(true));
+  choice("Local library")!.click();
+  await waitFor(() => {
+    expect(document.querySelector(".source-trigger")?.textContent).toContain("Jellyfin");
+    expect(document.querySelector(".track-list-viewport")?.textContent).toContain(track.title);
+    expect(document.querySelector(".track-list-viewport")?.textContent).not.toContain(savedTrack.title);
+  });
+});
+
 describe("authoritative startup folder status",()=>{
  it("defers optional tagging and external-player queries until a view needs them", async () => {
   const instance = mount(App, { target: document.body });
