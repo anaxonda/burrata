@@ -1150,20 +1150,7 @@ impl DownloadService {
 
     fn emit(&self, ctx: &ServiceCtx, op: &Arc<Operation>, track_index: Option<usize>) {
         persist(ctx, op);
-        let mut payload = status_summary(ctx, op);
-        if let Some(index) = track_index {
-            if let Ok(inner) = op.inner.lock() {
-                if let Some(entry) = inner.tracks.get(index) {
-                    payload["track"] = json!({
-                        "index": index,
-                        "trackId": entry.track.id,
-                        "state": entry.state,
-                        "jobId": entry.job_id,
-                        "reason": entry.reason,
-                    });
-                }
-            }
-        }
+        let payload = operation_status(ctx, op, false, track_index);
         let _ = ctx.emit_event(OPERATION_EVENT, payload);
     }
 
@@ -1706,19 +1693,13 @@ fn linked_source(track: &Track) -> Option<Candidate> {
 /// has ended is completed, failed (with the job's reason) or cancelled, so an
 /// operation never keeps showing `queued` for work that is over. Returns
 /// whether anything changed.
-fn reconcile_inner(inner: &mut OpInner, store: &burrata_store::storage::Store) -> bool {
+fn reconcile_inner(inner: &mut OpInner, jobs: &[Option<DownloadJob>]) -> bool {
     let mut changed = false;
-    for entry in &mut inner.tracks {
+    for (entry, job) in inner.tracks.iter_mut().zip(jobs) {
         if entry.state != track_state::QUEUED {
             continue;
         }
-        let Some(job) = entry
-            .job_id
-            .as_deref()
-            .and_then(|id| store.get_job_if_exists(id).ok().flatten())
-        else {
-            continue;
-        };
+        let Some(job) = job else { continue };
         match job.state.as_str() {
             "completed" => {
                 entry.state = track_state::COMPLETED;
@@ -1755,30 +1736,46 @@ fn reconcile_inner(inner: &mut OpInner, store: &burrata_store::storage::Store) -
     changed
 }
 
-fn reconcile(ctx: &ServiceCtx, op: &Arc<Operation>) {
-    let changed = op
-        .inner
-        .lock()
-        .map(|mut inner| reconcile_inner(&mut inner, &ctx.store))
-        .unwrap_or(false);
+fn with_operation_jobs<T>(
+    ctx: &ServiceCtx,
+    op: &Arc<Operation>,
+    project: impl FnOnce(&OpInner, &[Option<DownloadJob>]) -> T,
+) -> Option<T> {
+    let mut inner = op.inner.lock().ok()?;
+    // Acquisition can commit independently of the operation lock. Observe
+    // each job once, then use that same state for both summary and track rows.
+    let jobs = inner
+        .tracks
+        .iter()
+        .map(|entry| {
+            entry
+                .job_id
+                .as_deref()
+                .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+        })
+        .collect::<Vec<_>>();
+    let changed = reconcile_inner(&mut inner, &jobs);
+    let result = project(&inner, &jobs);
+    drop(inner);
     if changed {
         persist(ctx, op);
     }
+    Some(result)
 }
 
-fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
+fn reconcile(ctx: &ServiceCtx, op: &Arc<Operation>) {
+    with_operation_jobs(ctx, op, |_, _| ());
+}
+
+fn counts(inner: &OpInner, jobs: &[Option<DownloadJob>]) -> Value {
     let mut by_state = std::collections::BTreeMap::<&str, usize>::new();
     let mut downloading = 0usize;
     let mut completed = 0usize;
     let mut job_failed = 0usize;
     let mut interrupted = 0usize;
-    for entry in &inner.tracks {
+    for (entry, job) in inner.tracks.iter().zip(jobs) {
         *by_state.entry(entry.state).or_default() += 1;
-        if let Some(job) = entry
-            .job_id
-            .as_deref()
-            .and_then(|id| store.get_job_if_exists(id).ok().flatten())
-        {
+        if let Some(job) = job {
             match job.state.as_str() {
                 "completed" => completed += 1,
                 "interrupted" => {
@@ -1809,23 +1806,17 @@ fn counts(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
 }
 
 /// matching | downloading | completed | partial | failed | cancelled
-fn op_state_in(inner: &OpInner, store: &burrata_store::storage::Store) -> &'static str {
+fn op_state_in(inner: &OpInner, jobs: &[Option<DownloadJob>]) -> &'static str {
     if inner.matching {
         return "matching";
     }
     let mut active = false;
     let mut completed = 0usize;
-    for entry in &inner.tracks {
-        if let Some(job) = entry
-            .job_id
-            .as_deref()
-            .and_then(|id| store.get_job_if_exists(id).ok().flatten())
-        {
-            if job.state == "completed" {
-                completed += 1;
-            } else if !job_terminal(&job.state) {
-                active = true;
-            }
+    for job in jobs.iter().flatten() {
+        if job.state == "completed" {
+            completed += 1;
+        } else if !job_terminal(&job.state) {
+            active = true;
         }
     }
     if inner.cancelled && !active {
@@ -1849,45 +1840,24 @@ fn op_state_in(inner: &OpInner, store: &burrata_store::storage::Store) -> &'stat
 }
 
 fn op_state(ctx: &ServiceCtx, op: &Arc<Operation>) -> String {
-    reconcile(ctx, op);
-    op.inner
-        .lock()
-        .map(|inner| {
-            format!(
-                "{}|{}",
-                op_state_in(&inner, &ctx.store),
-                counts(&inner, &ctx.store)
-            )
-        })
-        .unwrap_or_default()
+    with_operation_jobs(ctx, op, |inner, jobs| {
+        format!("{}|{}", op_state_in(inner, jobs), counts(inner, jobs))
+    })
+    .unwrap_or_default()
 }
 
 fn status_summary(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
-    reconcile(ctx, op);
-    let Ok(inner) = op.inner.lock() else {
-        return json!({"operationId": op.id, "state": "unknown"});
-    };
-    json!({
-        "operationId": op.id,
-        "kind": op.kind,
-        "name": op.name,
-        "destination": op.destination,
-        "createdAt": op.created_at,
-        "state": op_state_in(&inner, &ctx.store),
-        "counts": counts(&inner, &ctx.store),
-        "albumImport": album_import(&inner, &ctx.store),
-    })
+    operation_status(ctx, op, false, None)
 }
 
 /// For an album with finished tracks and others still waiting: how many are
 /// ready, and whether it has waited long enough to ask the user whether to
 /// import what is ready ("7 of 10 ready: Import now / Keep waiting").
-fn album_import(inner: &OpInner, store: &burrata_store::storage::Store) -> Value {
+fn album_import(inner: &OpInner, counts: &Value) -> Value {
     let Some(since) = inner.ready_since else {
         return Value::Null;
     };
-    let c = counts(inner, store);
-    let n = |key: &str| c[key].as_u64().unwrap_or(0);
+    let n = |key: &str| counts[key].as_u64().unwrap_or(0);
     json!({
         "ready": n("completed"),
         "waiting": n("queued") + n("downloading") + n("pending"),
@@ -1927,54 +1897,79 @@ fn attach_import_verdict(
 }
 
 fn status_full(ctx: &ServiceCtx, op: &Arc<Operation>) -> Value {
-    let mut value = status_summary(ctx, op);
-    let Ok(inner) = op.inner.lock() else {
-        return value;
-    };
-    let mut manifests = std::collections::HashMap::new();
-    value["tracks"] = Value::Array(
-        inner
-            .tracks
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                let job = entry
-                    .job_id
-                    .as_deref()
-                    .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten());
-                let job_state_interrupted =
-                    job.as_ref().is_some_and(|job| job.state == "interrupted");
-                let job = job.map(|job| {
-                    json!({
-                        "state": job.state,
-                        "progress": job.progress,
-                        "error": job.error,
+    operation_status(ctx, op, true, None)
+}
+
+fn operation_status(
+    ctx: &ServiceCtx,
+    op: &Arc<Operation>,
+    include_tracks: bool,
+    track_index: Option<usize>,
+) -> Value {
+    with_operation_jobs(ctx, op, |inner, jobs| {
+        let counts = counts(inner, jobs);
+        let album_import = album_import(inner, &counts);
+        let mut value = json!({
+            "operationId": op.id,
+            "kind": op.kind,
+            "name": op.name,
+            "destination": op.destination,
+            "createdAt": op.created_at,
+            "state": op_state_in(inner, jobs),
+            "counts": counts,
+            "albumImport": album_import,
+        });
+        if let Some((index, entry)) = track_index.and_then(|i| inner.tracks.get(i).map(|t| (i, t)))
+        {
+            value["track"] = json!({
+                "index": index,
+                "trackId": entry.track.id,
+                "state": entry.state,
+                "jobId": entry.job_id,
+                "reason": entry.reason,
+            });
+        }
+        if include_tracks {
+            let mut manifests = std::collections::HashMap::new();
+            value["tracks"] = Value::Array(
+                inner
+                    .tracks
+                    .iter()
+                    .zip(jobs)
+                    .enumerate()
+                    .map(|(index, (entry, job))| {
+                        let job_state_interrupted =
+                            job.as_ref().is_some_and(|job| job.state == "interrupted");
+                        let job = job.as_ref().map(|job| {
+                        json!({"state": job.state, "progress": job.progress, "error": job.error})
+                    });
+                        let mut row = json!({
+                            "index": index,
+                            "trackId": entry.track.id,
+                            "artist": entry.track.artist,
+                            "title": entry.track.title,
+                            "state": entry.state,
+                            "provider": entry.provider,
+                            "jobId": entry.job_id,
+                            "watchId": entry.watch_id,
+                            "reason": entry.reason,
+                            "interrupted": job_state_interrupted,
+                            "job": job,
+                        });
+                        attach_import_verdict(
+                            &ctx.store,
+                            &mut row,
+                            entry.job_id.as_deref(),
+                            &mut manifests,
+                        );
+                        row
                     })
-                });
-                let mut row = json!({
-                    "index": index,
-                    "trackId": entry.track.id,
-                    "artist": entry.track.artist,
-                    "title": entry.track.title,
-                    "state": entry.state,
-                    "provider": entry.provider,
-                    "jobId": entry.job_id,
-                    "watchId": entry.watch_id,
-                    "reason": entry.reason,
-                    "interrupted": job_state_interrupted,
-                    "job": job,
-                });
-                attach_import_verdict(
-                    &ctx.store,
-                    &mut row,
-                    entry.job_id.as_deref(),
-                    &mut manifests,
-                );
-                row
-            })
-            .collect(),
-    );
-    value
+                    .collect(),
+            );
+        }
+        value
+    })
+    .unwrap_or_else(|| json!({"operationId": op.id, "state": "unknown"}))
 }
 
 struct DownloadEventTap {

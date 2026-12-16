@@ -119,7 +119,7 @@ fn desktop_args(args: &Value) -> Value {
 fn normalise(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            for key in ["id", "createdAt", "updatedAt", "bookmarkId", "playlistId"] {
+            for key in ["id", "bookmarkId", "playlistId"] {
                 if map
                     .get(key)
                     .is_some_and(|v| v.as_str().is_some_and(|s| s.len() >= 32))
