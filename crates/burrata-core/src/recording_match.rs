@@ -5477,6 +5477,7 @@ fn build_comparison(
     ComparisonFacts {
         dimensions,
         uncorroborated_title_first_caption: provider_caption
+            .as_ref()
             .is_some_and(|caption| !caption.corroborated),
         topic_credit_superset_official,
         topic_credit_superset_credits_covered,
