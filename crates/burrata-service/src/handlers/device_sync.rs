@@ -2,7 +2,7 @@
 //! internal `device_sync_peer` channel between linked devices.
 use crate::{
     args::{optional_str_arg, str_arg, string_array},
-    support::dry_run_requested,
+    support::{dry_run_requested, planned_change},
     BoxFuture, CommandError, ServiceCtx,
 };
 use serde_json::{json, Value};
@@ -156,7 +156,31 @@ pub(super) fn call<'a>(
                         service.set_connections_enabled(enabled)
                     }
                     "sendConnections" => {
-                        let sealed = service.reseal(true).await?;
+                        let peer = optional_str_arg(&a, "peer", 128)?;
+                        let providers = a
+                            .get("providers")
+                            .map(|_| string_array(&a, "providers", 16))
+                            .transpose()?;
+                        match (&peer, &providers) {
+                            (None, None) => {}
+                            (Some(id), Some(providers))
+                                if !id.is_empty() && !providers.is_empty() => {}
+                            _ => return Err(CommandError::invalid_argument(
+                                "Use both a recipient device ID and a nonempty list of providers to resend selected sign-ins",
+                            )),
+                        }
+                        if dry_run_requested(&a)? {
+                            return Ok(planned_change(
+                                "sendConnections",
+                                json!({"peer": peer, "providers": providers}),
+                            ));
+                        }
+                        let sealed = match (peer.as_deref(), providers.as_deref()) {
+                            (Some(id), Some(providers)) => {
+                                service.resend_connections(id, providers).await?
+                            }
+                            _ => service.reseal(true).await?,
+                        };
                         Ok(json!({"sealedFor": sealed}))
                     }
                     other => Err(CommandError::invalid_argument(format!(

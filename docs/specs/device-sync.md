@@ -301,7 +301,9 @@ Spotify copy; an API-key sign-in mode for Jellyfin in the desktop app.
   live sealed secret by its sender.
 - Rule for connections (replaces "Send connections again overwrites"): a receiving device never
   overwrites a sign-in it already has. To replace one, disconnect it on the receiver first.
-  `sendConnections` only seals again (for example after approving a device).
+  `sendConnections` only seals again (for example after approving a device). Pass both `peer`
+  (the recipient's device ID) and `providers` (the sign-ins to resend) to limit a recovery
+  to those sign-ins and that device. Existing device and connection permissions still apply.
 - Clock: an op more than 5 minutes ahead is refused, and the link shows "the clocks differ by more
   than 5 minutes". Records that cannot be written locally are kept, retried on every exchange and
   counted in the status (`unappliedRecords`).

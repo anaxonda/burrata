@@ -837,6 +837,7 @@ async fn connection_secrets_are_sealed_for_the_phone_and_unreadable_by_the_hub()
         node("Home server", true).await,
     );
     desktop.keyring.set("slskd", SECRET).unwrap();
+    desktop.keyring.set("lastfm", "fixture-lastfm-key").unwrap();
     desktop.pair_to(&hub, Tier::Manage);
     phone.pair_to(&hub, Tier::Manage);
     join(&desktop, &hub, all()).await;
@@ -884,6 +885,55 @@ async fn connection_secrets_are_sealed_for_the_phone_and_unreadable_by_the_hub()
         .unwrap();
     sync_all(&[&hub, &desktop, &hub]).await;
     assert_eq!(hub.keyring.get("slskd").unwrap().as_deref(), Some(SECRET));
+
+    let store = desktop.store();
+    let envelope = |key: &str| store.sync_record("sealed_secret", key).unwrap().unwrap();
+    let original = envelope(&key);
+    let sibling_key = format!("lastfm/{phone_id}");
+    let sibling = envelope(&sibling_key);
+    let hub_key = format!("slskd/{hub_id}");
+    let hub_before = envelope(&hub_key);
+    let client = burrata_remote::RemoteClient::new(&burrata_remote::Connection {
+        address: format!("http://{}", desktop.daemon.addr),
+        token: desktop.daemon.tokens.full.clone(),
+        fingerprint: None,
+    })
+    .unwrap();
+    assert!(client
+        .call_tool(
+            "start_device_sync",
+            json!({"action":"sendConnections","providers":["slskd"]}),
+        )
+        .await
+        .is_err());
+    let preview = client
+        .call_tool(
+            "start_device_sync",
+            json!({"action":"sendConnections","peer":phone_id,"providers":["slskd"],"dryRun":true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview["dryRun"], true);
+    assert_eq!(envelope(&key), original);
+
+    let resent = client
+        .call_tool(
+            "start_device_sync",
+            json!({"action":"sendConnections","peer":phone_id,"providers":["slskd"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resent["sealedFor"], 1);
+    let replacement = envelope(&key);
+    assert_ne!(replacement.0, original.0);
+    assert_eq!(envelope(&sibling_key), sibling);
+    assert_eq!(envelope(&hub_key), hub_before);
+    sync_all(&[&desktop, &phone]).await;
+    assert_eq!(
+        phone.store().sync_record("sealed_secret", &key).unwrap(),
+        Some(replacement)
+    );
+    assert_eq!(phone.keyring.get("slskd").unwrap().as_deref(), Some(SECRET));
 }
 
 struct FakeSignIns {

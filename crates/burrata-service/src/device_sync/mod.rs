@@ -3051,6 +3051,23 @@ impl DeviceSyncService {
     /// Seal this device's connection secrets for every known device that
     /// receives connections and has no sealed copy yet (or `force`).
     pub async fn reseal(&self, force: bool) -> Result<usize, CommandError> {
+        self.reseal_matching(force, None).await
+    }
+
+    pub(crate) async fn resend_connections(
+        &self,
+        device_id: &str,
+        providers: &[String],
+    ) -> Result<usize, CommandError> {
+        self.reseal_matching(true, Some((device_id, providers)))
+            .await
+    }
+
+    async fn reseal_matching(
+        &self,
+        force: bool,
+        scope: Option<(&str, &[String])>,
+    ) -> Result<usize, CommandError> {
         if !self.connections_enabled() || !self.connection_links_exist() {
             return Ok(0);
         }
@@ -3064,20 +3081,22 @@ impl DeviceSyncService {
         // Only devices whose keys were confirmed or approved here can receive secrets.
         for (device, member) in self.trusted_devices()? {
             if device == me
+                || scope.is_some_and(|(recipient, _)| device != recipient)
                 || !member.receives
                 || !self.peer_connections_allowed(&device)?
                 || self.store.sync_device_removed(&device).map_err(fail)?
             {
                 continue;
             }
-            let allowed = member.providers.clone();
             let pubkey = member.pubkey.as_str();
             for item in &items {
-                if allowed
-                    .as_ref()
-                    .is_some_and(|l| !l.contains(&item.provider))
+                if scope.is_some_and(|(_, providers)| !providers.contains(&item.provider))
+                    || member
+                        .providers
+                        .as_ref()
+                        .is_some_and(|l| !l.contains(&item.provider))
                 {
-                    continue; // a hub only holds what its owner opted in
+                    continue;
                 }
                 let legacy = format!("{}/{device}", item.provider);
                 let own_slot = format!("{}/{me}/{device}", item.provider);
