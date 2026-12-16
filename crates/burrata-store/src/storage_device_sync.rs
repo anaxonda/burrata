@@ -77,6 +77,8 @@ pub const LIBRARY_CURSOR: &str = "@library-v1";
 pub const LIBRARY_ENABLED: &str = "@library-enabled";
 pub const PLAYLIST_SECTIONS_CURSOR: &str = "@playlist-sections-v1";
 pub const PLAYLIST_SECTIONS_VV_PREFIX: &str = "@playlist-sections:";
+pub const LIKED_SONGS_CURSOR: &str = "@liked-songs-v1";
+pub const LIKED_SONGS_CLOCK: &str = "@liked-songs";
 
 pub fn supports_playlist_sections(vv: &BTreeMap<String, String>) -> bool {
     vv.get(PLAYLIST_SECTIONS_CURSOR).is_some_and(|v| v == "~1")
@@ -940,6 +942,21 @@ impl Store {
         vv.insert("@connections-v1".into(), "1".into());
         vv.insert(LIBRARY_CURSOR.into(), "~1".into());
         vv.insert(PLAYLIST_SECTIONS_CURSOR.into(), "~1".into());
+        vv.insert(LIKED_SONGS_CURSOR.into(), "~1".into());
+        // This singleton needs its own acknowledgment: an older build may
+        // already have acknowledged newer playlist operations on a library-only
+        // link without ever receiving the group's Liked Songs choice.
+        let choice_clock: Option<String> = conn
+            .query_row(
+                "SELECT hlc FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=0",
+                params![KIND_SETTING, FAVORITES_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some(clock) = choice_clock {
+            vv.insert(LIKED_SONGS_CLOCK.into(), clock);
+        }
         for (prefix, sql) in [
             ("@connections:", "SELECT origin,hlc FROM sync_connection_vv"),
             ("@library:", "SELECT origin,hlc FROM sync_library_vv"),
@@ -1500,7 +1517,15 @@ impl Store {
             let now = chrono::Utc::now().timestamp_millis();
             let verifier = self.sync_verifier.lock().map_err(err)?.clone();
             for op in chunk {
-                if validate_op(op).is_err() || !kind_allowed(&op.kind, categories) {
+                let library_choice = op.kind == KIND_SETTING
+                    && op.key == FAVORITES_KEY
+                    && !op.deleted
+                    && categories
+                        .iter()
+                        .any(|category| category == CATEGORY_LIBRARY);
+                if validate_op(op).is_err()
+                    || !(library_choice || kind_allowed(&op.kind, categories))
+                {
                     outcome.rejected += 1;
                     continue;
                 }
@@ -1819,7 +1844,9 @@ impl Store {
                 .filter(|(key, h)| match key.as_str() {
                     "@connections-v1" => matches!(h.as_str(), "1" | "~1"),
                     "@connections-enabled" => matches!(h.as_str(), "0" | "1" | "~0" | "~1"),
-                    LIBRARY_CURSOR | PLAYLIST_SECTIONS_CURSOR => h.as_str() == "~1",
+                    LIBRARY_CURSOR | PLAYLIST_SECTIONS_CURSOR | LIKED_SONGS_CURSOR => {
+                        h.as_str() == "~1"
+                    }
                     LIBRARY_ENABLED => matches!(h.as_str(), "~0" | "~1"),
                     _ => parse_hlc(h).is_some_and(|(w, c, _)| w <= limit && c <= MAX_HLC_COUNTER),
                 })
@@ -1865,12 +1892,13 @@ fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
     let (columns, order) = if include_payload {
         ("kind,hlc,origin,key,deleted,payload", "ORDER BY hlc")
     } else {
-        ("kind,hlc,origin", "")
+        ("kind,hlc,origin,key,deleted", "")
     };
     // Each stream must be bounded by its own clock.
     let shared_records = if has_library {
         "sync_records INDEXED BY sync_records_hlc
-         WHERE kind NOT IN ('sealed_secret', 'playlist_section_assignment') AND hlc>?1"
+         WHERE kind NOT IN ('sealed_secret', 'playlist_section_assignment') AND hlc>?1
+         AND (?6 IS NULL OR (kind,key)!=('setting','favoritesPlaylistId') OR deleted<>0)"
     } else {
         "sync_records WHERE kind IN ('device', 'link_grant', 'device_removal') AND hlc>?1"
     };
@@ -1882,6 +1910,9 @@ fn sync_op_candidates_sql(has_library: bool, include_payload: bool) -> String {
          UNION ALL
          SELECT {columns} FROM sync_records INDEXED BY sqlite_autoindex_sync_records_1
          WHERE kind='playlist_section_assignment' AND hlc>?4 AND ?5
+         UNION ALL
+         SELECT {columns} FROM sync_records
+         WHERE kind='setting' AND key='favoritesPlaylistId' AND deleted=0 AND hlc>?6
          {order}"
     )
 }
@@ -1897,6 +1928,7 @@ struct SyncOpSelection<'a> {
     connection_floor: String,
     sections_floor: String,
     has_sections: bool,
+    liked_songs_clock: Option<&'a str>,
 }
 
 fn sync_op_selection<'a>(
@@ -2000,11 +2032,21 @@ fn sync_op_selection<'a>(
         connection_floor,
         sections_floor,
         has_sections,
+        liked_songs_clock: (categories
+            .iter()
+            .any(|category| category == CATEGORY_LIBRARY)
+            && peer_vv.get(LIKED_SONGS_CURSOR).is_some_and(|v| v == "~1"))
+        .then(|| peer_vv.get(LIKED_SONGS_CLOCK).map_or("", String::as_str)),
     })
 }
 
 impl SyncOpSelection<'_> {
-    fn matches(&self, kind: &str, hlc: &str, origin: &str) -> bool {
+    fn matches(&self, kind: &str, key: &str, deleted: bool, hlc: &str, origin: &str) -> bool {
+        if kind == KIND_SETTING && key == FAVORITES_KEY && !deleted {
+            if let Some(clock) = self.liked_songs_clock {
+                return clock < hlc;
+            }
+        }
         let cursor_key = if kind == KIND_PLAYLIST_SECTION_ASSIGNMENT {
             if !self.has_sections {
                 return false;
@@ -2044,6 +2086,7 @@ fn pending_ops_in(
             selection.has_connections,
             selection.sections_floor,
             selection.has_sections,
+            selection.liked_songs_clock,
         ])
         .map_err(err)?;
     let mut pending = 0;
@@ -2063,7 +2106,13 @@ fn pending_ops_in(
             .map_err(err)?
             .as_str()
             .map_err(|e| e.to_string())?;
-        if selection.matches(kind, hlc, origin) {
+        let key: &str = row
+            .get_ref(3)
+            .map_err(err)?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
+        if selection.matches(kind, key, deleted, hlc, origin) {
             pending += 1;
         }
     }
@@ -2096,6 +2145,7 @@ fn ops_for_in(
             selection.has_connections,
             selection.sections_floor,
             selection.has_sections,
+            selection.liked_songs_clock,
         ])
         .map_err(err)?;
     let mut ops = Vec::new();
@@ -2104,15 +2154,19 @@ fn ops_for_in(
         let kind: String = row.get(0).map_err(err)?;
         let hlc: String = row.get(1).map_err(err)?;
         let origin: String = row.get(2).map_err(err)?;
-        if !selection.matches(&kind, &hlc, &origin) {
+        let key: &str = row
+            .get_ref(3)
+            .map_err(err)?
+            .as_str()
+            .map_err(|e| e.to_string())?;
+        let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
+        if !selection.matches(&kind, key, deleted, &hlc, &origin) {
             continue;
         }
         // Once this page is full, the next eligible row is enough to report another page.
         if ops.len() >= limit {
             return Ok((ops, true));
         }
-        let key: String = row.get(3).map_err(err)?;
-        let deleted = row.get::<_, i64>(4).map_err(err)? != 0;
         let payload: String = row.get(5).map_err(err)?;
         let size = payload.len() + key.len() + 128;
         if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
@@ -2121,7 +2175,7 @@ fn ops_for_in(
         bytes += size;
         ops.push(SyncOp {
             kind,
-            key,
+            key: key.to_owned(),
             hlc,
             origin,
             deleted,
@@ -4434,6 +4488,83 @@ mod tests {
         assert_eq!(
             entry_titles(&phone, &desktop_id),
             entry_titles(&desktop, &desktop_id)
+        );
+    }
+
+    #[test]
+    fn library_only_replays_missed_liked_songs_through_a_hub_without_settings() {
+        let (_da, a) = open();
+        let (_dh, hub) = open();
+        let (_db, b) = open();
+        let library = vec![CATEGORY_LIBRARY.to_owned()];
+        let liked = track("liked");
+        let target = playlist_with(&a, &["liked"]);
+        a.set_json_preference(
+            FAVORITES_PREFERENCE,
+            &json!({"favoritesPlaylistId": target}),
+        )
+        .unwrap();
+        a.sync_collect().unwrap();
+        let later = playlist_with(&a, &["later"]);
+        a.sync_collect().unwrap();
+        {
+            let mut conn = a.lock_connection().unwrap();
+            let origin = sync_device_id_in(&conn).unwrap();
+            let tx = conn.transaction().unwrap();
+            let clock = Store::next_hlc(&tx, &origin).unwrap();
+            let theme = json!("dark");
+            write_record(
+                &tx,
+                KIND_SETTING,
+                "theme",
+                &clock,
+                &origin,
+                false,
+                &fingerprint(KIND_SETTING, &theme),
+                &theme,
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        for (from, to) in [(&a, &hub), (&hub, &b)] {
+            // Simulate an older peer that received newer playlists but skipped
+            // the Liked Songs choice because it did not enable Settings.
+            let mut legacy_vv = to.sync_vv().unwrap();
+            legacy_vv.remove(LIKED_SONGS_CURSOR);
+            let (ops, _) = from.sync_ops_for(&legacy_vv, &library, 100).unwrap();
+            assert!(!ops.iter().any(|op| op.kind == KIND_SETTING));
+            to.sync_apply_with(&ops, &library, false).unwrap();
+            assert_eq!(entry_titles(to, &later), ["fixture:later"]);
+            assert!(!to.get_track(&liked.id).unwrap().unwrap().favorite);
+
+            let vv = to.sync_vv().unwrap();
+            let (ops, _) = from.sync_ops_for(&vv, &library, 100).unwrap();
+            assert_eq!(ops.len(), 1);
+            assert_eq!(ops[0].key, FAVORITES_KEY);
+            to.sync_apply_with(&ops, &library, false).unwrap();
+            assert_eq!(
+                to.get_json_preference(FAVORITES_PREFERENCE)
+                    .unwrap()
+                    .unwrap()[FAVORITES_KEY],
+                target
+            );
+            assert!(to.get_track(&liked.id).unwrap().unwrap().favorite);
+            assert!(from
+                .sync_ops_for(&to.sync_vv().unwrap(), &library, 100)
+                .unwrap()
+                .0
+                .is_empty());
+        }
+        let (settings, _) = a
+            .sync_ops_for(&BTreeMap::new(), &[CATEGORY_SETTINGS.to_owned()], 100)
+            .unwrap();
+        let theme = settings.into_iter().find(|op| op.key == "theme").unwrap();
+        assert_eq!(
+            b.sync_apply_with(&[theme], &library, false)
+                .unwrap()
+                .rejected,
+            1
         );
     }
 

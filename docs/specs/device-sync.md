@@ -45,7 +45,7 @@ never used.
 
 | Category | Records | Notes |
 |---|---|---|
-| `library` | playlists + entries (order, entry notes), saved albums/artists, custom radio stations, bookmarks, notes | |
+| `library` | playlists + entries (order, entry notes), Liked Songs, saved albums/artists, custom radio stations, bookmarks, notes | Liked Songs syncs without enabling Settings or connections. |
 | `history` | play history | category and kind slot exist; the adapter is *not yet* built (history lives in the engine crate) |
 | `settings` | shared settings | only the allow-list `SYNCED_SETTING_KEYS`; never audio device, paths, window, tab bar, secrets |
 | `connections` | sealed connection secrets | section 7; YouTube included |

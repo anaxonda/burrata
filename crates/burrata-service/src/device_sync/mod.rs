@@ -16,7 +16,7 @@ use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
     is_library_kind, library_replay_key, supports_playlist_sections, SyncPeer, ALL_CATEGORIES,
     CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR, LIBRARY_ENABLED,
-    PLAYLIST_SECTIONS_VV_PREFIX,
+    LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR, PLAYLIST_SECTIONS_VV_PREFIX,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -610,6 +610,13 @@ fn library_wire_vv(
     }
     if !supports_playlist_sections(peer_vv) {
         vv.retain(|key, _| !key.starts_with(PLAYLIST_SECTIONS_VV_PREFIX));
+    }
+    if !allowed
+        || !peer_vv
+            .get(LIKED_SONGS_CURSOR)
+            .is_some_and(|value| value == "~1")
+    {
+        vv.remove(LIKED_SONGS_CLOCK);
     }
     // Capability entries sort above operation clocks, so older peers' shared
     // cursor floor is unchanged.
