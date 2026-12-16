@@ -271,6 +271,7 @@ describe("GuestAccessSection", () => {
     expect(restart().checked).toBe(false);
 
     restart().click();
+    await settle();
     byId("guest-defaults-save")!.click();
     await settle();
     expect(writes()).toHaveLength(1);
@@ -309,7 +310,8 @@ describe("GuestAccessSection", () => {
       .find((label) => label.textContent?.includes("Can start a Party"))!.querySelector<HTMLInputElement>("input")!;
     party.click();
     await settle();
-    const guestWrite = writes().at(-1)!;
+    const guestWrites = writes();
+    const guestWrite = guestWrites[guestWrites.length - 1]!;
     expect(guestWrite).toHaveProperty("guestId", "g1");
     expect(guestWrite).not.toHaveProperty("resumeAfterRestart");
   });

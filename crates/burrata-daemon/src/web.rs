@@ -644,7 +644,7 @@ impl Invitations {
         if guest_entry
             && state.guest_entry.as_ref().is_some_and(|entry| {
                 entry.is_open(now)
-                    && entry.code.as_ref().is_some_and(|expected| {
+                    && entry.saved.code.as_ref().is_some_and(|expected| {
                         code.len() == CODE_LEN
                             && auth::constant_time_eq(expected.as_bytes(), code.as_bytes())
                     })
