@@ -458,7 +458,7 @@ async fn pairing_needs_both_devices_the_right_code_and_an_owner_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn upgraded_library_link_replays_liked_songs_on_the_first_exchange() {
+async fn device_sync_replays_liked_songs_on_the_first_upgraded_exchange() {
     use burrata_store::storage::device_sync::{LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR};
 
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);

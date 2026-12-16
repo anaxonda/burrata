@@ -32,6 +32,11 @@ on:
         description: Run only native tests matching this name substring on Linux
         type: string
         default: ''
+      test_packages:
+        description: Space-separated workspace packages for test_filter (default burrata)
+        type: string
+        required: false
+        default: ''
       test_all_targets:
         description: Include binary and integration targets in focused Cargo tests
         type: boolean
@@ -348,6 +353,7 @@ jobs:
         shell: bash
         env:
           TEST_FILTER: ${{ inputs.test_filter }}
+          TEST_PACKAGES: ${{ inputs.test_packages }}
           TEST_ALL_TARGETS: ${{ inputs.test_all_targets }}
           RUST_MIN_STACK: '16777216'
           BURRATA_NATIVE_YOUTUBE_SEARCH: '0'
@@ -358,9 +364,21 @@ jobs:
             echo "Use a test-name substring as test_filter." >&2
             exit 1
           fi
-          targets=(--lib)
-          if [[ "$TEST_ALL_TARGETS" == true ]]; then targets=(); fi
-          cargo test --locked --no-fail-fast --manifest-path src-tauri/Cargo.toml "${targets[@]}" "$TEST_FILTER"
+          read -r -a packages <<< "${TEST_PACKAGES:-burrata}"
+          if ((${#packages[@]} == 0)); then
+            echo "Provide at least one workspace package." >&2
+            exit 1
+          fi
+          targets=()
+          for package in "${packages[@]}"; do
+            if [[ ! "$package" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+              echo "Provide workspace package names, not Cargo options or patterns." >&2
+              exit 1
+            fi
+            targets+=(--package "$package")
+          done
+          if [[ "$TEST_ALL_TARGETS" != true ]]; then targets+=(--lib); fi
+          cargo test --locked --no-fail-fast "${targets[@]}" "$TEST_FILTER"
       - name: Run requested Vitest files
         if: inputs.vitest_files
         shell: bash
