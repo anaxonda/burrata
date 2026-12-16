@@ -1173,11 +1173,38 @@ fn run_worker(
     let mut last_position = Instant::now();
     let mut progress_watch = OutputProgressWatch::default();
     let mut pending = None;
+    let mut idle_sink_since = None;
     loop {
-        let command = pending
-            .take()
-            .map(Ok)
-            .unwrap_or_else(|| rx.recv_timeout(Duration::from_millis(40)));
+        // Keep the device warm between tracks, but don't render silence indefinitely after
+        // the last voice is retired. A paused voice still owns its decoder and sink.
+        let wait = if player.is_some() || reconnect.is_some() {
+            idle_sink_since = None;
+            Some(Duration::from_millis(40))
+        } else if sink.is_some() {
+            let since = idle_sink_since.get_or_insert_with(Instant::now);
+            let remaining = Duration::from_secs(2).saturating_sub(since.elapsed());
+            if remaining.is_zero() {
+                sink = None;
+                idle_sink_since = None;
+                device_lost.store(false, Ordering::Relaxed);
+                device_error
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                None
+            } else {
+                Some(remaining)
+            }
+        } else {
+            idle_sink_since = None;
+            None
+        };
+        let command = pending.take().map(Ok).unwrap_or_else(|| match wait {
+            Some(wait) => rx.recv_timeout(wait),
+            None => rx
+                .recv()
+                .map_err(|_| std_mpsc::RecvTimeoutError::Disconnected),
+        });
         let command = coalesce_seeks(command, &rx, &mut pending);
         // Preserve the unity-gain legacy commands while allowing the resolver
         // to provide a resource-specific value before first output.
