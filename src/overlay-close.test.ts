@@ -47,7 +47,7 @@ describe("every overlay can be closed", () => {
     await settle();
     escape();
     expect(onclose).toHaveBeenCalledTimes(1);
-    target.querySelector<HTMLButtonElement>(".kiosk-close")!.click();
+    target.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Party display"] button[aria-label="Close"]')!.click();
     expect(onclose).toHaveBeenCalledTimes(2);
   });
 
