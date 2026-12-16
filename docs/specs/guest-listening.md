@@ -67,8 +67,10 @@ The link ends in `/#guest` and points to the guest entry on this host. Opening *
 leaves network visibility and admission unchanged. The minimal defaults grant no capabilities,
 close the window at local midnight, and leave the code optional. A code, when required, is shown to the owner
 separately from the QR. New sessions end by the admission deadline. Stopping admission revokes guest listening
-sessions and codes. The link stays the same while the host keeps the same browser address. Admission closes when
-the host process restarts, and the defaults persist. Party admission and paired devices keep their own controls.
+sessions and codes. The link stays the same while the host keeps the same browser address. Defaults persist
+across a restart, but admission closes unless the owner enabled **Keep guest access open after restart**.
+That option restores only an open, unexpired admission with its original code and deadline. It does not change
+which networks can reach the link. Party admission and paired devices keep their own controls.
 
 Selected playlists are filtered before pagination and in the sidebar list. Guests can page tracks in a shared
 playlist and stream tracks belonging to one. The Spotify and YouTube playlist switches also expose the

@@ -3827,16 +3827,21 @@ impl Store {
         {
             return Ok(());
         }
-        let known: bool = connection
+        let canonical: Option<bool> = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM catalog_listings WHERE id=?1 AND id=recording_id)",
+                "SELECT id=recording_id FROM catalog_listings WHERE id=?1",
                 [recording],
                 |r| r.get(0),
             )
+            .optional()
             .map_err(err)?;
-        if !known {
-            // The saved track has not arrived yet: kept as unapplied and retried.
-            return Err("the track of this source match is not here yet".into());
+        match canonical {
+            Some(true) => {}
+            // This listing resolves to another recording on this device. A
+            // verified source for the old identity must never follow that link.
+            Some(false) => return Ok(()),
+            // The listing has not arrived yet; retain the source for a later exchange.
+            None => return Err("the track of this source match is not here yet".into()),
         }
         let updated = p["updatedAt"]
             .as_str()
@@ -4201,6 +4206,54 @@ mod tests {
             .iter()
             .map(|o| o.listing_id.clone())
             .collect()
+    }
+
+    #[test]
+    fn synced_playback_sources_wait_for_missing_listings_but_never_follow_relinked_ones() {
+        let (_da, sender) = open();
+        let (_db, receiver) = open();
+        let original = track("original");
+        let late = track("late");
+        let survivor = track("survivor");
+        let fingerprint = "a".repeat(64);
+        let video = "4-XSYttqtls";
+        let url = format!("https://www.youtube.com/watch?v={video}");
+        for item in [&original, &late] {
+            sender.save_track(item).unwrap();
+            sender
+                .save_verified_playback_source(&item.id, &fingerprint, "youtube", video, &url)
+                .unwrap();
+        }
+        sender.sync_collect().unwrap();
+        let (ops, _) = sender
+            .sync_ops_for(&receiver.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let sources: Vec<_> = ops
+            .into_iter()
+            .filter(|op| op.kind == KIND_PLAYBACK_SOURCE)
+            .collect();
+        receiver.sync_apply(&sources, &all()).unwrap();
+        assert_eq!(receiver.sync_unmaterialized().unwrap().len(), 2);
+
+        for item in [&original, &late, &survivor] {
+            receiver.save_track(item).unwrap();
+        }
+        receiver
+            .merge_recordings(&survivor.id, std::slice::from_ref(&original.id))
+            .unwrap();
+        assert_eq!(receiver.sync_retry_unmaterialized().unwrap(), 0);
+        assert!(receiver
+            .verified_playback_source(&survivor.id, &fingerprint, "youtube")
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            receiver
+                .verified_playback_source(&late.id, &fingerprint, "youtube")
+                .unwrap()
+                .unwrap()
+                .permanent_url,
+            url
+        );
     }
 
     #[test]
