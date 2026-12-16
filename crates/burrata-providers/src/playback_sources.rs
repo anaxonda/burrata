@@ -3069,9 +3069,11 @@ pub async fn resolve_inner(
     }
     // An explicit "Play anyway" choice for this recording replaces search.
     // A playable local file still wins over the remembered online source.
-    let user_choice = (selected.is_none() && !bypass_local && track.local_path.is_none())
-        .then(|| user_chosen_candidate(store, track))
-        .flatten();
+    let local_only = is_local_only_request(track);
+    let user_choice =
+        (selected.is_none() && !bypass_local && !local_only && track.local_path.is_none())
+            .then(|| user_chosen_candidate(store, track))
+            .flatten();
     let user_chosen = user_choice.is_some();
     if user_chosen {
         trace.event(
@@ -3111,7 +3113,10 @@ pub async fn resolve_inner(
         && selected
             .as_ref()
             .is_none_or(|candidate| candidate.provider == "slskd");
-    let use_saved_local = selected.is_none() && exact_youtube_music_selection(track);
+    // Web playback rows omit host-private paths. A pin to the local recording
+    // itself still needs to resolve that recording's file on the host.
+    let use_saved_local =
+        selected.is_none() && (local_only || exact_youtube_music_selection(track));
     let local_preflight_started = Instant::now();
     trace.event("local_asset_preflight_start", &track.provider, json!({}));
     let result = resolve_after_local_preflight(store, track, (explicit_source && !soulseek_file && !use_saved_local) || bypass_local, |prepared_track| {
@@ -4542,26 +4547,29 @@ where
         }
         Ok(prepared)
     })?;
-    let source_url = prepared_track
-        .playback_range
-        .as_ref()
-        .map(|range| range.source_url.as_str())
-        .filter(|url| !url.trim().is_empty())
-        .unwrap_or(&prepared_track.source_url);
-    let local_only = source_url.starts_with("local:")
-        || source_url.starts_with("file:")
-        || (prepared_track.provider == "local"
-            && (source_url.is_empty() || Path::new(source_url).is_absolute()));
     // Hydration removes unusable paths. A local-only identity must not turn
     // into a remote catalog lookup merely because its file disappeared or
     // changed; catalog tracks with a remote source keep their existing fallback.
-    if local_only && prepared_track.local_path.is_none() {
+    if is_local_only_request(&prepared_track) && prepared_track.local_path.is_none() {
         return Err(
             "Local file is missing or has changed. Reconnect its folder or choose another file."
                 .into(),
         );
     }
     resolve(prepared_track).await
+}
+
+fn is_local_only_request(track: &Track) -> bool {
+    let source_url = track
+        .playback_range
+        .as_ref()
+        .map(|range| range.source_url.as_str())
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or(&track.source_url);
+    source_url.starts_with("local:")
+        || source_url.starts_with("file:")
+        || (track.provider == "local"
+            && (source_url.is_empty() || Path::new(source_url).is_absolute()))
 }
 
 pub fn reconcile_stale_local_asset(
@@ -20894,6 +20902,51 @@ mod tests {
         assert_eq!(prepared.artist, "User-edited artist");
         assert_eq!(prepared.title, "User-edited title");
         assert_eq!(prepared.duration_seconds, Some(222.0));
+    }
+
+    #[tokio::test]
+    async fn path_free_local_only_playback_resolves_the_registered_file_on_the_host() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            crate::test_support::open_store(&directory.path().join("path-free-local.sqlite"))
+                .unwrap(),
+        );
+        let connections =
+            std::sync::Arc::new(crate::connections::ConnectionManager::new(store.clone()));
+        let acquisition = crate::acquisition::AcquisitionManager::new_for_playback_test(
+            store.clone(),
+            connections,
+        );
+        // The web client gets a local listing's identity, but not its path.
+        let track = Track {
+            id: "local:host-file".into(),
+            provider: "local".into(),
+            provider_id: "host-file".into(),
+            source_url: "local:host-file".into(),
+            artist: "Artist".into(),
+            title: "Local recording".into(),
+            ..Track::default()
+        };
+        store.save_track(&track).unwrap();
+        let path = directory.path().join("host-file.flac");
+        std::fs::write(&path, b"registered local recording").unwrap();
+        store
+            .save_asset(&stored_asset("host-file", &track, &path))
+            .unwrap();
+
+        let (_sender, cancel) = watch::channel(false);
+        let resolved = resolve(&store, &acquisition, &track, None, cancel.clone())
+            .await
+            .unwrap();
+        assert_eq!(Path::new(&resolved.source.input), path.as_path());
+        assert_eq!(resolved.quality["assetId"], "host-file");
+
+        std::fs::remove_file(&path).unwrap();
+        let error = resolve(&store, &acquisition, &track, None, cancel)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.starts_with("Local file is missing or has changed"));
     }
 
     #[tokio::test]
