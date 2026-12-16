@@ -319,17 +319,22 @@ async fn leases_support_direct_ranges_seekable_conversion_chapters_and_tagged_re
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// A tiny upstream: optional Range support with a per-response cap, ETag per
-/// request, a request that lands one byte off, and a gate that holds back the
-/// tail of a full response.
+#[derive(Clone, Copy, Debug)]
+enum RangeFault {
+    ChangedEtag,
+    Gap,
+    Overlap,
+    MissingEtag,
+}
+
+/// A tiny upstream: optional capped ranges, an optional fault on continuation
+/// ranges, and a gate that holds back the tail of a full response.
 struct Object {
     data: Vec<u8>,
     ranges: bool,
     cap: usize,
     hits: AtomicUsize,
-    etag: Box<dyn Fn(usize) -> Option<String> + Send + Sync>,
-    /// Request index whose body starts this many bytes off what was asked.
-    shift_at: Option<(usize, i64)>,
+    range_fault: Option<RangeFault>,
     /// Bytes sent before the rest waits for `release`.
     gate: Option<usize>,
     release: tokio::sync::Notify,
@@ -343,8 +348,7 @@ impl Object {
             ranges: true,
             cap: usize::MAX,
             hits: AtomicUsize::new(0),
-            etag: Box::new(|_| Some("\"v1\"".into())),
-            shift_at: None,
+            range_fault: None,
             gate: None,
             release: tokio::sync::Notify::new(),
             waiting: AtomicBool::new(false),
@@ -366,21 +370,30 @@ impl Object {
         axum::extract::State(object): axum::extract::State<Arc<Object>>,
         headers: HeaderMap,
     ) -> Response<Body> {
-        let index = object.hits.fetch_add(1, Ordering::SeqCst);
+        object.hits.fetch_add(1, Ordering::SeqCst);
         let len = object.data.len() as u64;
         let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+        let range = parse_range(range.filter(|_| object.ranges), len);
+        // FFmpeg can probe or reopen from zero; do not count on its request
+        // order. Only a nonzero start can exhibit a one-byte overlap.
+        let fault = match range {
+            ByteRange::Part(a, _) if a > 0 => object.range_fault,
+            _ => None,
+        };
         let mut builder = Response::builder();
-        if let Some(etag) = (object.etag)(index) {
-            builder = builder.header(header::ETAG, etag);
+        match fault {
+            Some(RangeFault::MissingEtag) => {}
+            Some(RangeFault::ChangedEtag) => builder = builder.header(header::ETAG, "\"v2\""),
+            _ => builder = builder.header(header::ETAG, "\"v1\""),
         }
-        match parse_range(range.filter(|_| object.ranges), len) {
-            ByteRange::Part(mut a, b) => {
+        match range {
+            ByteRange::Part(a, b) => {
                 let b = b.min(a.saturating_add(object.cap as u64 - 1).min(len - 1));
-                if let Some((at, delta)) = object.shift_at {
-                    if at == index {
-                        a = a.saturating_add_signed(delta).min(b);
-                    }
-                }
+                let a = match fault {
+                    Some(RangeFault::Gap) => (a + 1).min(b),
+                    Some(RangeFault::Overlap) => a - 1,
+                    _ => a,
+                };
                 builder
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(header::CONTENT_RANGE, format!("bytes {a}-{b}/{len}"))
@@ -536,24 +549,22 @@ async fn ranges_that_are_not_the_same_object_fail_instead_of_splicing() {
     let dir = tempfile::tempdir().unwrap();
     let Some(data) = wav(dir.path()) else { return };
     let limits = StreamLimits::new(dir.path());
-    for case in ["etag changes", "gap", "overlap", "validator disappears"] {
+    for fault in [
+        RangeFault::ChangedEtag,
+        RangeFault::Gap,
+        RangeFault::Overlap,
+        RangeFault::MissingEtag,
+    ] {
         let mut object = Object::new(data.clone());
         object.cap = 100_000;
-        match case {
-            "etag changes" => {
-                object.etag = Box::new(|n| Some(format!("\"v{}\"", usize::from(n >= 3))))
-            }
-            "gap" => object.shift_at = Some((3, 1)),
-            "overlap" => object.shift_at = Some((3, -1)),
-            _ => object.etag = Box::new(|n| (n < 3).then(|| "\"v1\"".into())),
-        }
+        object.range_fault = Some(fault);
         let (_object, url, task) = object.serve().await;
         let response = convert(&limits, lease_plan(&url, None), true, 0.).await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{case}");
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{fault:?}");
         assert_eq!(
             std::fs::read_dir(&limits.tmp_dir).unwrap().count(),
             0,
-            "{case}"
+            "{fault:?}"
         );
         task.abort();
     }
