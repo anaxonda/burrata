@@ -4002,6 +4002,82 @@ mod tests {
     }
 
     #[test]
+    fn flexible_caption_inspection_cannot_create_unverified_playback() {
+        let (_directory, store) = store();
+        let options = crate::recording_match::FlexibleMatchingOptions {
+            allow_different_lengths: true,
+            max_shorter_by_seconds: 30,
+            max_longer_by_seconds: 30,
+            ..Default::default()
+        };
+        let track = Track {
+            title: "Águas de Março".into(),
+            artist: "João Gilberto".into(),
+            duration_seconds: Some(323.657),
+            ..request()
+        };
+        let caption = "ÁGUAS DE MARÇO - JOÃO GILBERTO";
+        let row = Candidate {
+            title: caption.into(),
+            uploader: Some("Fixture uploader".into()),
+            duration_seconds: Some(324.0),
+            source_metadata: None,
+            ..candidate()
+        };
+        let gate = evaluate_with_options(
+            &track,
+            &[],
+            &[],
+            None,
+            &row,
+            MatchLevel::Flexible,
+            &store,
+            options,
+        );
+        assert_eq!(gate.path, CandidateGatePath::PolicyInspect);
+        assert_eq!(gate.shared.proof_strength, ProofStrength::MetadataOnly);
+
+        let mut extracted = audio(caption, json!([]));
+        extracted.duration_seconds = row.duration_seconds;
+        let metadata = extracted.source_metadata.as_mut().unwrap();
+        metadata["sourceMetadataOrigin"] = json!("ytDlpFullInfo");
+        metadata["resolvedProviderId"] = json!("abcdefghijk");
+        metadata["catalogTitle"] = json!(caption);
+        metadata["artistCount"] = json!(0);
+        assert!(verify_with_discogs_credit_variant_and_options(
+            &track,
+            &[],
+            &[],
+            None,
+            &mut row.clone(),
+            &extracted,
+            true,
+            MatchLevel::Flexible,
+            &store,
+            None,
+            options,
+        )
+        .is_none());
+
+        let mut exact = audio("Águas de Março", json!(["João Gilberto"]));
+        exact.duration_seconds = row.duration_seconds;
+        assert!(verify_with_discogs_credit_variant_and_options(
+            &track,
+            &[],
+            &[],
+            None,
+            &mut row.clone(),
+            &exact,
+            true,
+            MatchLevel::Flexible,
+            &store,
+            None,
+            options,
+        )
+        .is_some());
+    }
+
+    #[test]
     fn traced_verification_rejects_album_credit_projection_for_another_request() {
         let (_directory, store) = store();
         let mut track = request();
@@ -5413,82 +5489,6 @@ mod retained_locator_tests {
                 CandidateGatePath::Rejected
             );
         }
-    }
-
-    #[test]
-    fn flexible_caption_inspection_cannot_create_unverified_playback() {
-        let (_directory, store) = store();
-        let options = crate::recording_match::FlexibleMatchingOptions {
-            allow_different_lengths: true,
-            max_shorter_by_seconds: 30,
-            max_longer_by_seconds: 30,
-            ..Default::default()
-        };
-        let track = Track {
-            title: "Águas de Março".into(),
-            artist: "João Gilberto".into(),
-            duration_seconds: Some(323.657),
-            ..request()
-        };
-        let caption = "ÁGUAS DE MARÇO - JOÃO GILBERTO";
-        let row = Candidate {
-            title: caption.into(),
-            uploader: Some("Fixture uploader".into()),
-            duration_seconds: Some(324.0),
-            source_metadata: None,
-            ..candidate()
-        };
-        let gate = evaluate_with_options(
-            &track,
-            &[],
-            &[],
-            None,
-            &row,
-            MatchLevel::Flexible,
-            &store,
-            options,
-        );
-        assert_eq!(gate.path, CandidateGatePath::PolicyInspect);
-        assert_eq!(gate.shared.proof_strength, ProofStrength::MetadataOnly);
-
-        let mut extracted = audio(caption, json!([]));
-        extracted.duration_seconds = row.duration_seconds;
-        let metadata = extracted.source_metadata.as_mut().unwrap();
-        metadata["sourceMetadataOrigin"] = json!("ytDlpFullInfo");
-        metadata["resolvedProviderId"] = json!("abcdefghijk");
-        metadata["catalogTitle"] = json!(caption);
-        metadata["artistCount"] = json!(0);
-        assert!(verify_with_discogs_credit_variant_and_options(
-            &track,
-            &[],
-            &[],
-            None,
-            &mut row.clone(),
-            &extracted,
-            true,
-            MatchLevel::Flexible,
-            &store,
-            None,
-            options,
-        )
-        .is_none());
-
-        let mut exact = audio("Águas de Março", json!(["João Gilberto"]));
-        exact.duration_seconds = row.duration_seconds;
-        assert!(verify_with_discogs_credit_variant_and_options(
-            &track,
-            &[],
-            &[],
-            None,
-            &mut row.clone(),
-            &exact,
-            true,
-            MatchLevel::Flexible,
-            &store,
-            None,
-            options,
-        )
-        .is_some());
     }
 
     #[test]
