@@ -93,6 +93,7 @@ jobs:
           cargo_version="$(sed -n 's/^version = \"\([^\"]*\)\"/\1/p' src-tauri/Cargo.toml | head -1)"
           test "$package_version" = "$tauri_version"
           test "$package_version" = "$cargo_version"
+          test "$package_version" = "$(node -p "require('./android-shell/tauri.conf.json').version")"
           if [[ "$EXTENSIONS_ONLY" == "true" ]]; then
             test "$WORKFLOW_EVENT" = workflow_dispatch
             if [[ -n "$REQUESTED_TAG" ]]; then

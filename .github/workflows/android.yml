@@ -153,8 +153,15 @@ jobs:
             exit 1
           fi
           mkdir -p out
+          version="$(node -p "require('./package.json').version")"
           for apk in "${apks[@]}"; do
             echo "checking $apk"
+            badging="$("${APKSIGNER%/*}/aapt" dump badging "$apk")"
+            apk_version="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
+            if [[ "$apk_version" != "$version" ]]; then
+              echo "Unexpected APK version '$apk_version' (expected '$version')" >&2
+              exit 1
+            fi
             # Only public certificate data is printed.
             if ! "$APKSIGNER" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/signer.txt" 2>&1; then
               cat "$RUNNER_TEMP/signer.txt"
