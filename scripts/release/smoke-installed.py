@@ -1771,7 +1771,9 @@ def main() -> int:
     if sys.platform == "win32":
         (home / "webview2").mkdir()
     env = platform_environment(home, app_data)
-    if args.windows_diagnostic or args.defer_windows_audio_output:
+    # Collect the sanitized failure category on strict runs too. Only the
+    # explicit deferral option can change the outcome of a failed audio check.
+    if sys.platform == "win32":
         env["BURRATA_WINDOWS_NATIVE_DIAGNOSTIC"] = "1"
     try:
         if sys.platform == "linux":

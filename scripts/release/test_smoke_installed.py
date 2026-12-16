@@ -1147,9 +1147,13 @@ class WindowsAudioOutputDeferralTests(unittest.TestCase):
     def test_main_without_optin_other_audio_failures_and_required_mcp_failure_still_fail(self):
         for options in [{"opt_in":False},{"category":"decode"},{"category":"output_configuration"},{"category":"timeout"},{"earlier_failure":"run_mcp_entrypoints"}]:
             with self.subTest(options=options):
-                code,result,_,_,_,stops=self.run_mock_windows(**options)
+                code,result,_,_,env,stops=self.run_mock_windows(**options)
                 self.assertEqual(code,1); self.assertEqual(result["status"],"failed"); self.assertGreater(stops,0)
                 self.assertNotIn("deferredChecks",result)
+                self.assertEqual(env["BURRATA_WINDOWS_NATIVE_DIAGNOSTIC"],"1")
+                if not options.get("earlier_failure"):
+                    diagnostic=result["checks"]["nativeAudio"]["diagnostics"]["windowsDiagnostic"]
+                    self.assertEqual(diagnostic["failure"]["category"],options.get("category","output_device_unavailable"))
 
     def test_flag_rejects_other_platforms_or_diagnostic_only_before_install(self):
         for platform,extra in [("linux",[]),("darwin",[]),("win32",["--windows-diagnostic"])]:
