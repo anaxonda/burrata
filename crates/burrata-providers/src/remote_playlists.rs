@@ -3464,8 +3464,12 @@ impl RemotePlaylistService {
         } else {
             Some(self.require_account(provider).await?)
         };
-        let mut args =
-            json!({"limit":if provider == "spotify" && owner_id.is_some() { 30 } else { 50 }});
+        let mut args = if provider == "spotify" {
+            json!({"limit": if owner_id.is_some() { 30 } else { 50 }})
+        } else {
+            // YouTube continuation tokens determine page size.
+            json!({})
+        };
         if let Some(owner) = owner_id {
             args["ownerId"] = json!(owner);
         }
@@ -8092,7 +8096,7 @@ mod tests {
 
         async fn provider_operation(
             &self,
-            _provider: &str,
+            provider: &str,
             operation: &str,
             args: Value,
         ) -> std::result::Result<Value, String> {
@@ -8102,6 +8106,25 @@ mod tests {
                 .push((operation.to_owned(), args.clone()));
             match operation {
                 "status" => Ok(json!({"accountId":"browse-account","displayName":"Fixture"})),
+                "listPlaylists" if provider == "youtube" => {
+                    if args.get("limit").is_some() {
+                        return Err("YouTube cannot accept a playlist page limit".into());
+                    }
+                    let (id, title, next) = match args["cursor"].as_str() {
+                        None => (
+                            "PLfixture12345",
+                            "First library playlist",
+                            Some("opaque-next"),
+                        ),
+                        Some("opaque-next") => ("PLfixture67890", "Next library playlist", None),
+                        _ => return Err("Unknown YouTube continuation".into()),
+                    };
+                    Ok(json!({
+                        "accountId":"browse-account",
+                        "items":[{"id":id,"title":title,"url":format!("https://www.youtube.com/playlist?list={id}")}],
+                        "nextCursor":next,
+                    }))
+                }
                 "getPlaylist" => Ok(json!({
                     "accountId":"browse-account",
                     "playlist":{"id":"1234567890123456789012","url":"https://open.spotify.com/playlist/1234567890123456789012","title":"Fixture","total":2},
@@ -8185,6 +8208,30 @@ mod tests {
         ) -> std::result::Result<Value, String> {
             self.provider_operation(provider, operation, args).await
         }
+    }
+
+    #[tokio::test]
+    async fn youtube_account_playlists_follow_provider_continuation_without_page_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Arc::new(crate::test_support::open_store(&dir.path().join("library.sqlite")).unwrap());
+        let service = RemotePlaylistService::new(
+            store,
+            Arc::new(BrowseFixtureTransport {
+                calls: Mutex::new(Vec::new()),
+                gapped_album_page: false,
+                invalid_album_position: false,
+            }),
+        );
+
+        let first = service.list_playlists("youtube", None, None).await.unwrap();
+        assert_eq!(first.items[0].title, "First library playlist");
+        let second = service
+            .list_playlists("youtube", None, first.next_cursor.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(second.items[0].title, "Next library playlist");
+        assert!(second.next_cursor.is_none());
     }
 
     #[tokio::test]
