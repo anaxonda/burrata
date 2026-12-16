@@ -501,8 +501,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-np > footer.player .np-return .player-track-artist { font-size: 13px; color: var(--muted); }
 .app-shell.phone.phone-np > footer.player .np-return :is(strong, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-shell.phone.phone-np > footer.player .now-playing .play-button {
-  position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
-  background: var(--accent); color: var(--accent-ink); border: none; border-radius: 50%;
+  position: relative; display: grid; place-items: center; flex: none;
+  width: 44px; height: 44px; padding: 0; border-radius: var(--button-round);
 }
 .app-shell.phone.phone-np .now-playing-view { overflow: hidden; }
 .app-shell.phone.phone-np .now-playing-view .content { display: none; }
@@ -861,8 +861,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-overflow { position: absolute; right: 4px; bottom: env(safe-area-inset-bottom, 0px); }
   .app-shell.phone.phone-np > footer.player .player-live-pill { display: flex; grid-column: 1 / -1; min-height: 48px; align-items: center; justify-content: center; gap: 8px; }
 }
-/* Heart: a plain icon, no box. */
-.app-shell.phone.phone-np .now-playing .player-heart { background: transparent; border: 0; box-shadow: none; }
 /* Artist and album links read as plain text on the phone. */
 .app-shell.phone .phone-recording-links :is(.artist-link, .album-link, .station-link),
 .app-shell.phone.phone-np > footer.player .phone-recording-links button { text-decoration: none; }

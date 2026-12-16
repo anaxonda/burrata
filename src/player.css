@@ -146,8 +146,8 @@ footer.player .player-transport {
   min-width: 0;
 }
 
-footer.player .player-transport button,
-footer.player .player-right > button {
+footer.player .player-transport > button,
+footer.player .player-right > .icon-button {
   display: grid;
   place-items: center;
   flex: 0 0 auto;
@@ -155,28 +155,13 @@ footer.player .player-right > button {
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 15px;
-}
-
-footer.player .player-transport button:hover,
-footer.player .player-right > button:hover,
-footer.player .player-transport button.active {
-  background: var(--raised);
-  color: var(--accent);
 }
 
 footer.player .player-transport .play-button {
   min-width: 38px;
   width: 38px;
   height: 38px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 14px;
+  border-radius: var(--button-round);
 }
 
 footer.player .player-scrubber {
