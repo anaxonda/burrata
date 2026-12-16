@@ -18,7 +18,7 @@
     spotify: "off" | "matching" | "search" | "playlists"; youtube: "off" | "playlists";
     duration: "oneHour" | "today" | "untilStopped"; requireCode: boolean; canStartParty: boolean;
   };
-  type Guest = { id: string; name: string; expiresAt?: number | null; lastUsedAt?: number | null; permissions: Perms | null };
+  type Guest = { id: string; name: string; expiresAt?: number | null; lastUsedAt?: number | null; permissions: Perms | null; localOnly?: boolean };
 
   const minimal = (): Perms => ({
     library: { mode: "none", playlists: [] }, searchOnline: false, playback: "none",
@@ -37,6 +37,9 @@
   let saving = $state(false);
   let link = $state<string | null>(null);
   let qrSvg = $state<string | null>(null);
+  let lanLink = $state<string | null>(null);
+  let lanQr = $state<string | null>(null);
+  let copiedLan = $state(false);
   let admission = $state<{ expiresAt: number | null; code: string | null } | null>(null);
   let copied = $state(false);
   let permissionsOpen = $state(false);
@@ -76,6 +79,7 @@
     try {
       const reply = await call<{
         libraryAccessVersion?: number; policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
+        lanGuestLink?: string | null; lanGuestQrSvg?: string | null;
         admission: { expiresAt: number | null; code: string | null } | null;
       }>("get_guest_access", {});
       if (request !== revision) return false;
@@ -86,6 +90,8 @@
       guests = reply.guests ?? [];
       link = reply.link ?? null;
       qrSvg = reply.qrSvg ?? null;
+      lanLink = reply.lanGuestLink ?? null;
+      lanQr = reply.lanGuestQrSvg ?? null;
       admission = reply.admission ?? null;
       loaded = true;
       return true;
@@ -121,7 +127,7 @@
   $effect(() => {
     if (!waitingForAddress) return;
     if (!showLink || !active || !running) { waitingForAddress = false; return; }
-    if (addressPending || opening || busy || saving) return;
+    if ((addressPending && !lanLink) || opening || busy || saving) return;
     waitingForAddress = false;
     void invite();
   });
@@ -132,19 +138,20 @@
     if (opening || busy || saving) return;
     opening = true;
     copied = false;
+    copiedLan = false;
     error = "";
     try {
       if (!running && !(await ensureSharing?.(true))) return;
       await tick();
       if (!active) return;
       showLink = true;
-      if (addressPending) { waitingForAddress = true; return; }
+      if (addressPending && !lanLink) { waitingForAddress = true; return; }
       if (!(await refresh()) || !active || !running || !showLink) {
         error = "Could not load guest permissions.";
         return;
       }
       if (admission) return;
-      if (!link) {
+      if (!link && !lanLink) {
         error = "No guest address is available. Check the network in This device → Manage.";
         return;
       }
@@ -152,11 +159,13 @@
     } finally { opening = false; }
   }
 
-  async function copyLink(): Promise<void> {
-    if (!link) return;
+  async function copyLink(local = false): Promise<void> {
+    const address = local ? lanLink : link;
+    if (!address) return;
     try {
-      await navigator.clipboard.writeText(link);
-      copied = true;
+      await navigator.clipboard.writeText(address);
+      if (local) copiedLan = true;
+      else copied = true;
     } catch { error = "Copy the guest link from the address shown."; }
   }
 
@@ -323,11 +332,11 @@
               <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}{guest.permissions?.canStartParty ? " · Can start a party" : ""}</span>
               <span class="guest-actions">
                 <button type="button" class="secondary" data-testid="guest-edit" aria-expanded={open === guest.id} onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
-                <button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={() => {
+                {#if !guest.localOnly}<button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={() => {
                   if (window.confirm(`Give ${guest.name} lasting access as one of your devices?`)) {
                     void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");
                   }
-                }}>Give lasting access</button>
+                }}>Give lasting access</button>{/if}
                 <button type="button" class="danger" data-testid="guest-remove" disabled={busy} onclick={() => void act("revoke_paired_device", { deviceId: guest.id }, "Could not remove the guest.")}>Remove</button>
               </span>
             </div>
@@ -360,10 +369,21 @@
     <div class="guest-link">
       {#if opening || waitingForAddress}
         <p role="status">Preparing guest link…</p>
-      {:else if loaded && running && link}
-        {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
-        <a href={link} target="_blank" rel="noreferrer">{link}</a>
-        <button type="button" class="primary" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
+      {:else if loaded && running && (link || lanLink)}
+        {#if link}
+          {#if qrSvg}<div class="guest-qr">{@html qrSvg}</div>{/if}
+          <a href={link} target="_blank" rel="noreferrer">{link}</a>
+          <button type="button" class="primary" onclick={() => void copyLink()}>{copied ? "Copied" : "Copy link"}</button>
+        {/if}
+        {#if lanLink}
+          <details open={!link}>
+            <summary>Same local network</summary>
+            <p>No hostname or certificate needed. This link uses unencrypted HTTP.</p>
+            {#if lanQr}<div class="guest-qr">{@html lanQr}</div>{/if}
+            <a href={lanLink} target="_blank" rel="noreferrer">{lanLink}</a>
+            <button type="button" class="secondary" onclick={() => void copyLink(true)}>{copiedLan ? "Copied" : "Copy local link"}</button>
+          </details>
+        {/if}
         {#if admission}
           {#if admission.code}<p>Guest code <strong>{admission.code}</strong></p>{/if}
           <small>{admission.expiresAt ? `Guests can join until ${new Date(admission.expiresAt * 1000).toLocaleString()}.` : "Guests can join until you stop sharing."}</small>
@@ -380,7 +400,7 @@
       {#if !opening && !waitingForAddress && admission}
         <button type="button" class="danger" disabled={busy || saving} onclick={() => void save(null, saved, "stop")}>Stop guest access</button>
       {:else if !opening && !waitingForAddress && running}
-        <button type="button" class="primary" disabled={busy || saving} onclick={() => void invite()}>{link ? "Allow guests" : "Try again"}</button>
+        <button type="button" class="primary" disabled={busy || saving} onclick={() => void invite()}>{link || lanLink ? "Allow guests" : "Try again"}</button>
       {/if}
       <button type="button" class="secondary" onclick={() => (showLink = false)}>Done</button>
     {/snippet}

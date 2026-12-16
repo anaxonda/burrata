@@ -248,6 +248,13 @@ impl StreamSigner {
         Self { key, devices }
     }
 
+    pub(crate) fn for_lan_guests(devices: Arc<crate::tokens::TokenStore>) -> Self {
+        let mut key = Vec::with_capacity(32);
+        key.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
+        Self::new(key, devices)
+    }
+
     fn mac(&self, id: &str, device: &str, download: bool, exp: u64) -> Hmac<Sha256> {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).expect("HMAC accepts any key");
         for part in [
@@ -2137,6 +2144,20 @@ pub fn device_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer 
             return None;
         }
         cookie_caller(&devices, headers)
+    })
+}
+
+pub(crate) fn lan_guest_authorizer(devices: Arc<crate::tokens::TokenStore>) -> Authorizer {
+    Arc::new(move |headers| {
+        if headers.contains_key(header::AUTHORIZATION) || !crate::web::same_origin(headers) {
+            return None;
+        }
+        let device = devices.authenticate_lan_guest(&crate::web::session_cookie(headers)?)?;
+        Some(Caller {
+            owner_diagnostics: false,
+            key: format!("device:{}", device.id),
+            device: Some(device),
+        })
     })
 }
 

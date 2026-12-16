@@ -220,6 +220,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             }
         }
         config.guest_http = binds.guest;
+        config.allow_ordinary_lan_guests = file
+            .guest_http
+            .is_some_and(|guest| guest.enabled && guest.allow_ordinary_guests);
     }
     // A device of the same Tailscale account may pair without a code (never when switched off).
     if !file.disable_tailnet_pairing && !file.disable_tailscale {

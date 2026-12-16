@@ -87,6 +87,7 @@ pub struct DaemonConfig {
     pub extra_listen: Vec<SocketAddr>,
     /// The plain-HTTP guest page, on the local network address only.
     pub guest_http: Option<SocketAddr>,
+    pub allow_ordinary_lan_guests: bool,
     /// Pairing without a code for devices of the same Tailscale account (None: off).
     pub tailnet_identity: Option<Arc<dyn tailscale::TailnetIdentity>>,
     /// What the file or command line resolved to, for `get_server_visibility`.
@@ -182,6 +183,7 @@ impl DaemonConfig {
             listen: DEFAULT_LISTEN.parse().expect("default listen address"),
             extra_listen: Vec::new(),
             guest_http: None,
+            allow_ordinary_lan_guests: false,
             tailnet_identity: None,
             visibility: Default::default(),
             allow_network: false,
@@ -1131,22 +1133,36 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             ));
         }
         if let Some(wanted) = config.guest_http {
-            // The guest page: plain HTTP, local network only, party scope only (see plain_http).
+            // LAN guests never share the owner HTTPS listener or its cookies.
             match plain_http::bind_searching(wanted.ip(), wanted.port(), 50, Some(bound.port()))
                 .await
             {
                 Ok(listener) => {
                     let address = listener.local_addr().map_err(|error| error.to_string())?;
-                    let app = remote_http::router_with_shutdown(
+                    let remote = if config.allow_ordinary_lan_guests {
+                        remote_state.clone().for_lan_guests()
+                    } else {
+                        remote_state.clone()
+                    };
+                    let api = remote_http::router_with_shutdown(
                         bus.clone(),
-                        remote_state.clone(),
+                        remote.clone(),
                         Some(stop.clone()),
-                    )
-                    .merge(web::party_router(web.clone(), remote_state.clone()))
-                    .layer(axum::middleware::from_fn(version::negotiate));
-                    let app = plain_http::scope(app, remote_state.clone());
+                    );
+                    let app = if config.allow_ordinary_lan_guests {
+                        let app = api.merge(web::lan_guest_router(web.clone(), remote.clone()));
+                        plain_http::lan_guest_scope(app, remote)
+                    } else {
+                        let app = api.merge(web::party_router(web.clone(), remote.clone()));
+                        plain_http::scope(app, remote)
+                    };
+                    let app = app.layer(axum::middleware::from_fn(version::negotiate));
                     let app = web::guard_host(app, address, None);
-                    web.set_plain_url(Some(format!("http://{}:{}", address.ip(), address.port())));
+                    let url = format!("http://{address}");
+                    if config.allow_ordinary_lan_guests {
+                        web.set_ordinary_lan_url(url.clone());
+                    }
+                    web.set_plain_url(Some(url));
                     guest_server_pending =
                         Some(plain_http::serve(listener, app, stop.clone(), true));
                     guest_http_addr = Some(address);
@@ -1200,6 +1216,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
             )
             .collect();
         running.guest = guest_http_addr;
+        running.ordinary_lan_guests = guest_http_addr.is_some() && config.allow_ordinary_lan_guests;
         running.port = network_addr.map_or(running.port, |a| a.port());
         let _ = service.visibility.set(running);
         let _ = service.restart_signal.set(restart.clone());

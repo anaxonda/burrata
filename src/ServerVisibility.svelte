@@ -5,9 +5,9 @@
   /** Owner HTTPS visibility and the separate LAN Party listener. */
   type Visibility = {
     visibleOn: { tailscale: boolean; localNetwork: boolean };
-    guestHttp: { enabled: boolean; port: number };
+    guestHttp: { enabled: boolean; port: number; allowOrdinaryGuests?: boolean };
     available: { tailscale: string | null; localNetwork: string | null };
-    running: { localNetwork: boolean; tailscale: boolean; guestHttp: string | null };
+    running: { localNetwork: boolean; tailscale: boolean; guestHttp: string | null; ordinaryLanGuests?: boolean };
     canRestart: boolean;
     note?: string;
     restarting?: boolean;
@@ -19,14 +19,14 @@
   let busy = $state(false);
   let error = $state("");
   let notice = $state("");
-  let confirming = $state<null | { tailscale?: boolean; localNetwork?: boolean; guestHttp?: boolean }>(null);
+  let confirming = $state<Change | null>(null);
 
   async function load(): Promise<void> {
     try { vis = await call<Visibility>("get_server_visibility"); } catch { vis = null; }
   }
   $effect(() => { void load(); });
 
-  type Change = Partial<{ tailscale: boolean; localNetwork: boolean; guestHttp: boolean; acknowledged: boolean }>;
+  type Change = Partial<{ tailscale: boolean; localNetwork: boolean; guestHttp: boolean; ordinaryLanGuests: boolean; acknowledged: boolean }>;
   let pending = $state<Change | null>(null);
 
   // The save response describes the old listeners. Verify only the requested
@@ -45,7 +45,8 @@
         vis = current;
         if ((change?.localNetwork === undefined || current.running.localNetwork === change.localNetwork)
           && (change?.tailscale === undefined || current.running.tailscale === change.tailscale)
-          && (change?.guestHttp === undefined || Boolean(current.running.guestHttp) === change.guestHttp)) {
+          && (change?.guestHttp === undefined || Boolean(current.running.guestHttp) === change.guestHttp)
+          && (change?.ordinaryLanGuests === undefined || current.running.ordinaryLanGuests === change.ordinaryLanGuests)) {
           pending = null;
           notice = "Server reconnected. " + (current.warnings ?? []).join(". ");
           onchanged?.();
@@ -112,7 +113,7 @@
     {#if !editable}<p class="settings-group-hint">This device can view network settings. Changes require management access on the server.</p>{/if}
     {#if confirming}
       <div class="settings-confirm" role="alertdialog" aria-label="Confirm visibility">
-        <p>{#if confirming.localNetwork}Everyone on this local network can reach the sign-in page for {name || "this server"}.{:else if confirming.guestHttp}People on this local network can reach the Party guest page for {name || "this server"}.{:else}People on the selected network can reach the sign-in page for {name || "this server"}.{/if} Access still requires pairing or an invitation.</p>
+        <p>{#if confirming.ordinaryLanGuests}Only enable this on a trusted local network. Guest traffic is unencrypted. Owner access still uses HTTPS.{:else}{#if confirming.localNetwork}Everyone on this local network can reach the sign-in page for {name || "this server"}.{:else if confirming.guestHttp}People on this local network can reach the Party guest page for {name || "this server"}.{:else}People on the selected network can reach the sign-in page for {name || "this server"}.{/if} Access still requires pairing or an invitation.{/if}</p>
         {#if vis.canRestart && confirming.localNetwork}<p>The server may restart. This page will reconnect.</p>{/if}
         <button type="button" class="primary" disabled={busy} onclick={() => void apply({ ...confirming, acknowledged: true })}>Turn on</button>
         <button type="button" class="secondary" onclick={() => (confirming = null)}>Cancel</button>
@@ -146,7 +147,21 @@
         <span>Off</span>
       {/if}
     </p>
-    <p class="settings-group-hint">Party guests on this network can join over unencrypted HTTP. Use this on a trusted local network.</p>
+    <p class="settings-group-hint">LAN guest traffic is unencrypted. Use this on a trusted local network.</p>
+    {#if vis.guestHttp.allowOrdinaryGuests !== undefined}
+      <label class="visibility-option">
+        <input type="checkbox" checked={vis.guestHttp.allowOrdinaryGuests}
+          disabled={!editable || busy || !!pending || (!vis.available.localNetwork && !vis.guestHttp.allowOrdinaryGuests)}
+          onchange={(event) => {
+            const enable = event.currentTarget.checked;
+            event.currentTarget.checked = !enable;
+            if (enable) confirming = { guestHttp: true, ordinaryLanGuests: true };
+            else void apply({ ordinaryLanGuests: false });
+          }} />
+        <span>Allow ordinary guests on this network</span>
+      </label>
+      <p class="settings-group-hint">Guests use a local IP link. No hostname or certificate needed.</p>
+    {/if}
     {#if vis.available.localNetwork}
       <p class="settings-group-hint">Reserve this device’s local address in your router to keep the Party link stable.</p>
     {/if}

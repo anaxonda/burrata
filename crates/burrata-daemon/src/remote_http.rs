@@ -39,6 +39,7 @@ pub struct RemoteState {
     policy: RemotePolicy,
     confirmations: Arc<Confirmations>,
     signer: Arc<crate::stream::StreamSigner>,
+    lan_guests: bool,
 }
 
 impl RemoteState {
@@ -54,11 +55,20 @@ impl RemoteState {
             signer,
             policy,
             confirmations: Arc::new(Confirmations::default()),
+            lan_guests: false,
         }
     }
 
-    /// The device behind a bearer token or, for the served web UI, the
-    /// session cookie.
+    pub(crate) fn for_lan_guests(mut self) -> Self {
+        if !self.lan_guests {
+            self.signer = Arc::new(crate::stream::StreamSigner::for_lan_guests(
+                self.devices.clone(),
+            ));
+            self.lan_guests = true;
+        }
+        self
+    }
+
     pub fn service(&self) -> &Arc<DaemonService> {
         &self.service
     }
@@ -86,7 +96,11 @@ pub fn router_with_shutdown(
     let events_state = state.clone();
     // Streaming accepts device tokens, cookie sessions and signed links.
     let stream_service = state.service.clone();
-    let stream_devices = state.devices.clone();
+    let stream_auth = if state.lan_guests {
+        crate::stream::lan_guest_authorizer(state.devices.clone())
+    } else {
+        crate::stream::device_authorizer(state.devices.clone())
+    };
     let stream_signer = state.signer.clone();
     let auth: events_http::Authenticator = Arc::new(move |headers| {
         browser_origin_ok(headers) && device(&events_state, headers).is_some()
@@ -109,7 +123,7 @@ pub fn router_with_shutdown(
         ))
         .merge(crate::stream::router(
             stream_service,
-            crate::stream::device_authorizer(stream_devices),
+            stream_auth,
             stream_signer,
         ))
 }
@@ -181,11 +195,20 @@ fn device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
 }
 
 fn call_device(state: &RemoteState, headers: &HeaderMap) -> Option<Device> {
-    let device = match bearer(headers) {
-        Some(token) => state.devices.authenticate(token),
-        None => state
+    let device = if state.lan_guests {
+        if headers.contains_key(header::AUTHORIZATION) {
+            return None;
+        }
+        state
             .devices
-            .authenticate(&crate::web::session_cookie(headers)?),
+            .authenticate_lan_guest(&crate::web::session_cookie(headers)?)
+    } else {
+        match bearer(headers) {
+            Some(token) => state.devices.authenticate(token),
+            None => state
+                .devices
+                .authenticate(&crate::web::session_cookie(headers)?),
+        }
     }?;
     (!device.is_party_guest() || state.service.party.touch(&device.id)).then_some(device)
 }

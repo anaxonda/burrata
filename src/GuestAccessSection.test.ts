@@ -10,12 +10,13 @@ let libraryAccessVersion: number | undefined;
 let policy: unknown = null;
 let guestPermissions: unknown = null;
 let available = true;
+let lanGuestLink: string | null = null;
 let admission: { expiresAt: number | null; code: string | null } | null = null;
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
-    if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
+    if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", lanGuestLink, lanGuestQrSvg: lanGuestLink ? '<svg aria-label="Local guest QR"></svg>' : null, guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
     if (command === "set_guest_access" && !args?.guestId) {
       policy = args?.permissions;
       if (args?.admission === "start") admission = { expiresAt: null, code: null };
@@ -28,7 +29,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; available = true; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; available = true; lanGuestLink = null; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -45,6 +46,20 @@ describe("GuestAccessSection", () => {
     .find(row => row.textContent?.trim() === label)!.querySelector("input")!;
   const writes = () => calls.filter(call => call.command === "set_guest_access").map(call => call.args);
   const none = { mode: "none", playlists: [] };
+
+  it("starts admission and shows the LAN QR without waiting for a TLS address", async () => {
+    available = false;
+    lanGuestLink = "http://192.168.20.225:8788/#guest";
+    await render({ running: true, addressPending: true });
+    expect(writes()).toEqual([]);
+    byId("guest-start")!.click();
+    await settle();
+    expect(writes()).toMatchObject([{ admission: "start" }]);
+    const dialog = document.querySelector('dialog[aria-label="Guest QR & link"]')!;
+    expect(dialog.querySelector('a')?.getAttribute("href")).toBe(lanGuestLink);
+    expect(dialog.querySelector('[aria-label="Local guest QR"]')).not.toBeNull();
+    expect(dialog.textContent).not.toContain("Preparing guest link");
+  });
 
   it("keeps the legacy scope editor on an older host", async () => {
     await render({ running: true });

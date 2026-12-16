@@ -80,6 +80,24 @@ describe("Visible on", () => {
     expect(boxes[1].checked).toBe(true);
   });
 
+  it("confirms the ordinary LAN guest opt-in without enabling owner LAN access", async () => {
+    const current = base();
+    visibility = { ...current, guestHttp: { ...current.guestHttp, enabled: true, allowOrdinaryGuests: false } };
+    const target = await render();
+    const toggle = [...target.querySelectorAll("label")].find(label => label.textContent?.includes("Allow ordinary guests"))!.querySelector("input")!;
+    expect(toggle.checked).toBe(false);
+    toggle.click();
+    await settle();
+    const confirm = target.querySelector('[role="alertdialog"]')!;
+    expect(confirm.textContent).toContain("Guest traffic is unencrypted");
+    expect(calls.some(([tool]) => tool === "set_server_visibility")).toBe(false);
+    [...confirm.querySelectorAll("button")].find(button => button.textContent === "Turn on")!.click();
+    await settle();
+    expect(calls.find(([tool]) => tool === "set_server_visibility")?.[1]).toEqual({
+      guestHttp: true, ordinaryLanGuests: true, acknowledged: true,
+    });
+  });
+
   it("enables LAN Party from folded Advanced on a Tailscale-only owner", async () => {
     visibility = base();
     const target = await render();

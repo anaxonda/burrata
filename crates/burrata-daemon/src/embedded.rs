@@ -259,18 +259,23 @@ fn guest_access_tool(
                 })
                 .map(|info| {
                     json!({"id": info.id, "name": info.name, "expiresAt": info.expires_at.map(|expires| expires.timestamp()),
-                           "lastUsedAt": info.last_used_at.map(|used| used.timestamp()), "permissions": info.guest_permissions})
+                           "lastUsedAt": info.last_used_at.map(|used| used.timestamp()),
+                           "localOnly": info.name.starts_with(tokens::LAN_GUEST_PREFIX), "permissions": info.guest_permissions})
                 })
                 .collect();
             let entry = web.invites.guest_entry(std::time::Instant::now());
             let link = web.primary_url().map(|url| format!("{url}/#guest"));
             let qr = link.as_deref().and_then(|link| qr_svg(link).ok());
+            let lan_link = web.ordinary_lan_url().map(|url| format!("{url}/#guest"));
+            let lan_qr = lan_link.as_deref().and_then(|link| qr_svg(link).ok());
             Ok(json!({
                 "policy": devices.guest_policy(),
                 "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
                 "guests": guests,
                 "link": link,
                 "qrSvg": qr,
+                "lanGuestLink": lan_link,
+                "lanGuestQrSvg": lan_qr,
                 "admission": entry.map(|(expires, code)| json!({
                     "expiresAt": expires,
                     "code": code.as_deref().map(web::display_code),
@@ -837,6 +842,7 @@ impl Inner {
         let running = visibility_running(&self.listening, self.port, plain);
         let guest = saved.map(|_| visibility::GuestHttp {
             enabled: guest_enabled,
+            allow_ordinary_guests: false,
             port: plain.map(|a| a.port()),
         });
         // An embedded server applies a change at once (it restarts its own listeners).
@@ -1428,6 +1434,7 @@ fn visibility_running(
     visibility::Running {
         https,
         guest: plain,
+        ordinary_lan_guests: false,
         tailscale_ip,
         lan_ip,
         port,
@@ -1487,6 +1494,7 @@ pub async fn start_embedded(
             https: ips.map(|ip| SocketAddr::new(ip, bound.port())).collect(),
             port: bound.port(),
             guest: None,
+            ordinary_lan_guests: false,
         });
     }
     let devices = Arc::new(tokens::TokenStore::open(&data_dir)?);
@@ -1745,6 +1753,7 @@ impl ShareManager {
                 let running = visibility_running(&None, 0, None);
                 let guest = visibility::GuestHttp {
                     enabled: self.guest_enabled(),
+                    allow_ordinary_guests: false,
                     port: None,
                 };
                 let mut shown = visibility::render(Some(visible), Some(guest), &running, true);
@@ -1785,6 +1794,7 @@ impl ShareManager {
         let running = visibility::Running {
             https: Vec::new(),
             guest: None,
+            ordinary_lan_guests: false,
             tailscale_ip,
             lan_ip,
             port: saved["port"]

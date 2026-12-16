@@ -122,9 +122,9 @@ pub(crate) fn guard_host(
 }
 
 pub const COOKIE: &str = "burrata_session";
-/// The session cookie of the plain-HTTP party listener. A different name from
+/// The session cookie of the plain-HTTP guest listeners. A different name from
 /// [`COOKIE`], so cookies never cross between the listeners (browsers share
-/// cookies across ports): the plain listener never sees an HTTPS session and
+/// cookies across ports): the plain listeners never see an HTTPS session and
 /// the HTTPS listener never sees a plain one.
 pub const PLAIN_COOKIE: &str = "burrata_party";
 pub const CSRF_HEADER: &str = "x-burrata-request";
@@ -693,6 +693,8 @@ pub struct Web {
     setup: std::sync::RwLock<Value>,
     /// The LAN plain-HTTP address of the party guest listener, while it runs.
     plain_url: std::sync::RwLock<Option<String>>,
+    /// The ordinary Guest link is advertised only on the opt-in LAN listener.
+    ordinary_lan_url: OnceLock<String>,
     /// Why there is no plain-HTTP guest link although it was asked for.
     plain_note: std::sync::RwLock<Option<String>>,
     /// Who is signed in to this machine's Tailscale account; set when same-account pairing is on.
@@ -737,6 +739,7 @@ impl Web {
             identity: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
+            ordinary_lan_url: OnceLock::new(),
             plain_note: std::sync::RwLock::new(None),
             tailnet: OnceLock::new(),
             url_key,
@@ -876,6 +879,14 @@ impl Web {
         *self.plain_url.write().unwrap_or_else(|p| p.into_inner()) = url;
     }
 
+    pub(crate) fn set_ordinary_lan_url(&self, url: String) {
+        let _ = self.ordinary_lan_url.set(url);
+    }
+
+    pub(crate) fn ordinary_lan_url(&self) -> Option<&str> {
+        self.ordinary_lan_url.get().map(String::as_str)
+    }
+
     pub fn set_plain_note(&self, note: Option<String>) {
         *self.plain_note.write().unwrap_or_else(|p| p.into_inner()) = note;
     }
@@ -1006,7 +1017,16 @@ impl Web {
     /// Mint a browser session token for `role`; returns (token, max-age).
     /// Every browser session carries the deadline its cookie has.
     pub fn mint_session(&self, role: Role, label: &str) -> Result<(Device, String, u64), String> {
-        self.mint_at_tier(role, label, self.owner_tier(), false, None)
+        self.mint_session_for(role, label, false)
+    }
+
+    fn mint_session_for(
+        &self,
+        role: Role,
+        label: &str,
+        lan_guest: bool,
+    ) -> Result<(Device, String, u64), String> {
+        self.mint_at_tier(role, label, self.owner_tier(), false, None, lan_guest)
     }
 
     fn mint_at_tier(
@@ -1016,6 +1036,7 @@ impl Web {
         tier: Tier,
         guest_entry: bool,
         admission_remaining: Option<Duration>,
+        lan_guest: bool,
     ) -> Result<(Device, String, u64), String> {
         let suffix = &Uuid::new_v4().simple().to_string()[..6];
         match role {
@@ -1077,6 +1098,8 @@ impl Web {
                     Utc::now() + chrono::Duration::seconds(GUEST_SESSION.as_secs() as i64);
                 let prefix = if role == Role::Party {
                     PARTY_GUEST_PREFIX
+                } else if lan_guest {
+                    crate::tokens::LAN_GUEST_PREFIX
                 } else {
                     GUEST_PREFIX
                 };
@@ -1256,9 +1279,48 @@ fn clear_cookie(name: &str, secure: bool) -> HeaderValue {
     set_cookie(name, "", secure, 0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listener {
+    /// The normal web surface (HTTPS and the loopback HTTP listener).
+    Standard,
+    /// The older plain-HTTP party listener: only party codes redeem.
+    PartyOnly,
+    /// The explicit `visibility.guestHttp` LAN guest-only listener: ordinary
+    /// reusable guest links and Party links share the plain cookie.
+    LanGuest,
+}
+
+impl Listener {
+    fn cleartext(self) -> bool {
+        !matches!(self, Listener::Standard)
+    }
+
+    fn party_only(self) -> bool {
+        matches!(self, Listener::PartyOnly)
+    }
+
+    fn lan_guest(self) -> bool {
+        matches!(self, Listener::LanGuest)
+    }
+}
+
+fn pair_allowed_roles(listener: Listener) -> Option<&'static [Role]> {
+    match listener {
+        Listener::Standard => None,
+        Listener::PartyOnly => Some(&[Role::Party]),
+        Listener::LanGuest => Some(&[Role::Guest, Role::Party]),
+    }
+}
+
+fn session_device(state: &WebState, headers: &HeaderMap) -> Option<Device> {
+    let device = state.remote.device(headers)?;
+    (!state.listener.cleartext() || device.is_party_guest() || device.is_lan_guest())
+        .then_some(device)
+}
+
 impl WebState {
     fn cookie_name(&self) -> &'static str {
-        if self.party_only {
+        if self.listener.cleartext() {
             PLAIN_COOKIE
         } else {
             COOKIE
@@ -1268,8 +1330,7 @@ impl WebState {
 
 #[derive(Clone)]
 struct WebState {
-    /// The plain-HTTP party listener: only party codes redeem, nothing else.
-    party_only: bool,
+    listener: Listener,
     web: Arc<Web>,
     remote: RemoteState,
     /// The two loopback discovery tokens, on the loopback listener only.
@@ -1347,13 +1408,20 @@ pub fn router(
     loopback: Option<Arc<Tokens>>,
     secure: bool,
 ) -> Router {
-    build_router(web, remote, loopback, secure, false)
+    build_router(web, remote, loopback, secure, Listener::Standard)
 }
 
 /// The routes for the plain-HTTP party listener: [`crate::plain_http`] limits
 /// what is reachable; here only party codes may be redeemed.
 pub(crate) fn party_router(web: Arc<Web>, remote: RemoteState) -> Router {
-    build_router(web, remote, None, false, true)
+    build_router(web, remote, None, false, Listener::PartyOnly)
+}
+
+/// The routes for an explicitly enabled `visibility.guestHttp` LAN guest-only
+/// listener: ordinary reusable guest links and Party links are accepted, while
+/// [`crate::plain_http::lan_guest_scope`] limits the surface to guests.
+pub fn lan_guest_router(web: Arc<Web>, remote: RemoteState) -> Router {
+    build_router(web, remote, None, false, Listener::LanGuest)
 }
 
 fn build_router(
@@ -1361,7 +1429,7 @@ fn build_router(
     remote: RemoteState,
     loopback: Option<Arc<Tokens>>,
     secure: bool,
-    party_only: bool,
+    listener: Listener,
 ) -> Router {
     let serves_ui = web.serves_ui();
     let mut router = Router::new()
@@ -1382,7 +1450,7 @@ fn build_router(
         router = router.fallback(static_files);
     }
     router.with_state(WebState {
-        party_only,
+        listener,
         web,
         remote,
         loopback,
@@ -1447,7 +1515,7 @@ pub async fn loopback_only(
 }
 
 async fn status(State(state): State<WebState>) -> Response {
-    let (guest_entry_open, guest_entry_requires_code) = if state.party_only {
+    let (guest_entry_open, guest_entry_requires_code) = if state.listener.party_only() {
         (false, false)
     } else {
         state.web.invites.guest_entry_status(Instant::now())
@@ -1469,9 +1537,7 @@ async fn status(State(state): State<WebState>) -> Response {
 
 async fn session(State(state): State<WebState>, headers: HeaderMap) -> Response {
     // Same origin rule as every cookie-authenticated request.
-    let Some(device) = state
-        .remote
-        .device(&headers)
+    let Some(device) = session_device(&state, &headers)
         .filter(|_| session_cookie(&headers).is_some() && same_origin(&headers))
     else {
         return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
@@ -1574,12 +1640,12 @@ async fn pair(
     let generation = party.generation();
     let now = Instant::now();
     // Each door has its own guessing budget (see [`Budget`]).
-    let budget = if state.party_only {
+    let budget = if state.listener.cleartext() {
         Budget::Plain
     } else {
         Budget::Web
     };
-    if body.guest_entry && state.party_only {
+    if body.guest_entry && state.listener.party_only() {
         return error_response(
             StatusCode::UNAUTHORIZED,
             "INVALID_CODE",
@@ -1592,7 +1658,7 @@ async fn pair(
             peer,
             code,
             now,
-            state.party_only.then_some(&[Role::Party][..]),
+            pair_allowed_roles(state.listener),
             body.guest_entry,
         ) {
             Ok(role) => role,
@@ -1618,13 +1684,15 @@ async fn pair(
                 );
             }
         }
-        None if body.tailnet && !state.party_only => match tailnet_owner(&state, peer).await {
-            Ok(_) => Role::Owner,
-            Err(refusal) => return refusal,
-        },
+        None if body.tailnet && state.listener == Listener::Standard => {
+            match tailnet_owner(&state, peer).await {
+                Ok(_) => Role::Owner,
+                Err(refusal) => return refusal,
+            }
+        }
         // "Ask guests for a code": the host's guest policy closes the code-free way in.
         None if body.guest
-            && !state.party_only
+            && !state.listener.party_only()
             && state.web.invites.guest_open(now)
             && !state
                 .web
@@ -1642,9 +1710,16 @@ async fn pair(
             )
         }
     };
+    if role == Role::Guest && state.listener.lan_guest() && !body.guest_entry {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "INVALID_CODE",
+            "Use the host's guest link",
+        );
+    }
     // The embedded app's session is for the loopback plain listener only: never the TLS door, the party door or a LAN peer.
     if role == Role::Embedded
-        && (state.secure || state.party_only || peer.is_some_and(|ip| !ip.is_loopback()))
+        && (state.secure || state.listener.cleartext() || peer.is_some_and(|ip| !ip.is_loopback()))
     {
         return error_response(
             StatusCode::FORBIDDEN,
@@ -1665,17 +1740,23 @@ async fn pair(
         }
     } else {
         let label = body.name.as_deref().unwrap_or("");
+        let lan_guest = state.listener.lan_guest();
         let session = if body.guest_entry {
             state
                 .web
                 .invites
                 .admit_guest(body.code.as_deref(), |remaining| {
-                    state
-                        .web
-                        .mint_at_tier(role, label, state.web.owner_tier(), true, remaining)
+                    state.web.mint_at_tier(
+                        role,
+                        label,
+                        state.web.owner_tier(),
+                        true,
+                        remaining,
+                        lan_guest,
+                    )
                 })
         } else {
-            state.web.mint_session(role, label)
+            state.web.mint_session_for(role, label, lan_guest)
         };
         match session {
             Ok(session) => (session, None),
@@ -1733,7 +1814,7 @@ async fn tailnet_owner(state: &WebState, peer: Option<IpAddr>) -> Result<String,
     tailnet_check(
         state.web.tailnet.get(),
         state.secure,
-        state.party_only,
+        state.listener.cleartext(),
         peer,
     )
     .await
@@ -1745,14 +1826,14 @@ async fn tailnet_owner(state: &WebState, peer: Option<IpAddr>) -> Result<String,
 async fn tailnet_check(
     identity: Option<&Arc<dyn crate::tailscale::TailnetIdentity>>,
     secure: bool,
-    party_only: bool,
+    cleartext_guest: bool,
     peer: Option<IpAddr>,
 ) -> Result<String, (StatusCode, String)> {
     let refuse = |message: &str| Err((StatusCode::FORBIDDEN, message.to_owned()));
     let Some(identity) = identity else {
         return refuse("pairing without a code is turned off on this server; use a pairing code");
     };
-    if !secure || party_only {
+    if !secure || cleartext_guest {
         return refuse("pairing without a code needs the HTTPS address");
     }
     let Some(ip) = peer.filter(|ip| crate::tailscale::is_tailnet_ip(*ip)) else {
@@ -1882,7 +1963,7 @@ async fn logout(State(state): State<WebState>, headers: HeaderMap) -> Response {
     // Only a cookie session logs out (a bearer token is not ours to revoke).
     let mut revoked = true;
     if !headers.contains_key(header::AUTHORIZATION) && session_cookie(&headers).is_some() {
-        if let Some(device) = state.remote.device(&headers) {
+        if let Some(device) = session_device(&state, &headers) {
             revoked = state.web.devices.revoke(&device.id).is_ok();
         }
     }
@@ -2028,7 +2109,7 @@ fn any_reader(state: &WebState, headers: &HeaderMap) -> bool {
             return false;
         }
     }
-    state.remote.device(headers).is_some()
+    session_device(state, headers).is_some()
 }
 
 fn now_unix() -> u64 {
@@ -2053,7 +2134,7 @@ fn reader_for_post(state: &WebState, headers: &HeaderMap) -> Result<(), Response
 // An artwork cache key carries no library or playlist identity. Explicitly scoped guests
 // use track-scoped artwork so possession of an unrelated cache key cannot widen their grant.
 fn check_unscoped_artwork(state: &WebState, headers: &HeaderMap) -> Result<(), Response> {
-    if state.remote.device(headers).is_some_and(|device| {
+    if session_device(state, headers).is_some_and(|device| {
         device.is_guest()
             && state
                 .web
@@ -2167,7 +2248,7 @@ async fn sign_stream(
     }
     // A loopback discovery token has no device: its links are bound to a
     // fixed marker; every other caller is its own device.
-    let device = state.remote.device(&headers);
+    let device = session_device(&state, &headers);
     // A party guest gets links for queued tracks only (any track while the
     // host shares the library); the stream endpoint checks the same rule.
     if device
@@ -2211,7 +2292,7 @@ async fn sign_stream(
         None => return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized"),
     };
     let now = now_unix();
-    let signer = state.web.signer();
+    let signer = state.remote.signer();
     let mut answer = json!({
         "url": signer.sign(&body.track_id, &device_id, false, now),
         "downloadUrl": signer.sign(&body.track_id, &device_id, true, now),
@@ -2278,9 +2359,7 @@ async fn artwork(
             }
             may_fetch_urls = match &state.loopback {
                 Some(tokens) if auth::authorized(&headers, &tokens.full, false) => true,
-                _ => state
-                    .remote
-                    .device(&headers)
+                _ => session_device(&state, &headers)
                     .is_some_and(|d| role_of(&d) == Role::Owner && d.tier >= Tier::Control),
             };
         }
@@ -2827,6 +2906,134 @@ mod tests {
         assert_eq!(
             web.primary_url().as_deref(),
             Some("https://192.168.1.3:8787")
+        );
+    }
+
+    #[test]
+    fn lan_guest_sessions_are_transport_bound_reusable_and_keep_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
+        let policy = crate::guest_access::GuestPermissions {
+            duration: crate::guest_access::GuestDuration::OneHour,
+            require_code: true,
+            ..Default::default()
+        };
+        devices.set_guest_policy(Some(policy.clone())).unwrap();
+        let web = Web::new(None, dir.path().to_owned(), devices.clone(), false);
+
+        // Ordinary guest links on the LAN guest listener mint reusable,
+        // transport-bound sessions that start with the host's guest policy.
+        let (first, token1, max_age) = web.mint_session_for(Role::Guest, "Ann", true).unwrap();
+        let (second, token2, _) = web.mint_session_for(Role::Guest, "Bo", true).unwrap();
+        assert_ne!(token1, token2);
+        assert_eq!(max_age, 3600);
+        for device in [&first, &second] {
+            assert!(device.is_lan_guest(), "{}", device.name);
+            assert!(device.is_guest() && !device.is_party_guest());
+            assert_eq!(role_of(device), Role::Guest);
+        }
+        let stored = devices
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|info| info.id == first.id)
+            .unwrap();
+        assert_eq!(stored.guest_permissions, Some(policy.clone()));
+
+        // A guest entry session is cut to the remaining admission deadline.
+        let (entry, _, entry_age) = web
+            .mint_at_tier(
+                Role::Guest,
+                "Entry",
+                Tier::Read,
+                true,
+                Some(Duration::from_secs(120)),
+                true,
+            )
+            .unwrap();
+        assert!(entry.is_lan_guest());
+        assert!((1..=120).contains(&entry_age));
+
+        // Sessions minted on another transport, Party sessions and paired
+        // devices are not ordinary LAN guest sessions.
+        let (_, https_token, _) = web.mint_session(Role::Guest, "Https").unwrap();
+        let (_, party_token, _) = web.mint_session_for(Role::Party, "", true).unwrap();
+        let (_, owner_token, _) = web.mint_session(Role::Owner, "Browser").unwrap();
+        assert!(devices.authenticate(&token1).is_none());
+        assert_eq!(
+            devices
+                .authenticate_lan_guest(&token1)
+                .map(|device| device.id),
+            Some(first.id.clone())
+        );
+        assert!(devices.authenticate_lan_guest(&https_token).is_none());
+        assert!(devices.authenticate_lan_guest(&owner_token).is_none());
+        assert!(devices
+            .authenticate_lan_guest(&party_token)
+            .unwrap()
+            .is_party_guest());
+        assert!(devices
+            .give_lasting_access(&first.id, "Lasting", true)
+            .is_err());
+
+        // Only the LAN guest listener redeems ordinary reusable guest codes
+        // and party codes; owner codes are neither redeemable nor consumed.
+        let invites = Invitations::default();
+        let now = Instant::now();
+        let (guest_code, _) = invites.issue_at(Role::Guest, Duration::from_secs(600), true, now);
+        for _ in 0..2 {
+            assert_eq!(
+                invites.redeem_budget(
+                    Budget::Plain,
+                    None,
+                    &guest_code,
+                    now,
+                    pair_allowed_roles(Listener::LanGuest),
+                ),
+                Ok(Role::Guest)
+            );
+        }
+        assert!(matches!(
+            invites.redeem_budget(
+                Budget::Plain,
+                None,
+                &guest_code,
+                now,
+                pair_allowed_roles(Listener::PartyOnly),
+            ),
+            Err(RedeemError::Invalid)
+        ));
+        let (party_code, _) = invites.issue_at(Role::Party, Duration::from_secs(600), true, now);
+        assert_eq!(
+            invites.redeem_budget(
+                Budget::Plain,
+                None,
+                &party_code,
+                now,
+                pair_allowed_roles(Listener::LanGuest),
+            ),
+            Ok(Role::Party)
+        );
+        let (owner_code, _) = invites.issue_at(Role::Owner, DEFAULT_PAIR_TTL, false, now);
+        assert!(matches!(
+            invites.redeem_budget(
+                Budget::Plain,
+                None,
+                &owner_code,
+                now,
+                pair_allowed_roles(Listener::LanGuest),
+            ),
+            Err(RedeemError::Invalid)
+        ));
+        assert_eq!(
+            invites.redeem_budget(
+                Budget::Owner,
+                None,
+                &owner_code,
+                now,
+                pair_allowed_roles(Listener::Standard),
+            ),
+            Ok(Role::Owner)
         );
     }
 

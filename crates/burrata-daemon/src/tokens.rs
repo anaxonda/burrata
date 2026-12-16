@@ -34,6 +34,8 @@ pub const EMBEDDED_PREFIX: &str = "embedded-app:";
 /// (`guest-party-<suffix>`); plain guest suffixes are hex, so no ordinary
 /// guest session can look like one.
 pub const PARTY_GUEST_PREFIX: &str = "guest-party-";
+/// An ordinary guest session minted over LAN HTTP, never a device credential.
+pub(crate) const LAN_GUEST_PREFIX: &str = "guest-lan-";
 pub const TOKENS_FILE: &str = "device-tokens.json";
 const PREFIX: &str = "brt_";
 /// Last-used times are persisted at most this often.
@@ -198,6 +200,10 @@ impl Device {
     /// configuration (see [`crate::remote::guest_allows`]).
     pub fn is_guest(&self) -> bool {
         guest_name(&self.name)
+    }
+
+    pub(crate) fn is_lan_guest(&self) -> bool {
+        self.name.starts_with(LAN_GUEST_PREFIX)
     }
 
     /// A guest that joined through a party link (may use the party tools).
@@ -568,6 +574,14 @@ impl TokenStore {
     /// at most every [`PERSIST_INTERVAL`]; [`TokenStore::flush`] writes it at
     /// shutdown).
     pub fn authenticate(&self, presented: &str) -> Option<Device> {
+        self.authenticate_on(presented, false)
+    }
+
+    pub(crate) fn authenticate_lan_guest(&self, presented: &str) -> Option<Device> {
+        self.authenticate_on(presented, true)
+    }
+
+    fn authenticate_on(&self, presented: &str, lan_guests: bool) -> Option<Device> {
         let rest = presented.strip_prefix(PREFIX)?;
         let (id, secret) = rest.split_once('_')?;
         let digest = hash_secret(secret);
@@ -582,6 +596,12 @@ impl TokenStore {
             return None;
         }
         if record.expires_at.is_some_and(|at| at <= Utc::now()) {
+            return None;
+        }
+        let lan_guest = record.name.starts_with(LAN_GUEST_PREFIX);
+        if (lan_guests && !lan_guest && !record.name.starts_with(PARTY_GUEST_PREFIX))
+            || (!lan_guests && lan_guest)
+        {
             return None;
         }
         record.last_used_at = Some(Utc::now());
@@ -749,6 +769,9 @@ impl TokenStore {
             .ok_or("No such guest")?;
         if !guest_name(&record.name) || record.name.starts_with(PARTY_GUEST_PREFIX) {
             return Err("only a guest session can be given lasting access".into());
+        }
+        if record.name.starts_with(LAN_GUEST_PREFIX) {
+            return Err("Pair this device over HTTPS to give it lasting access".into());
         }
         record.name = name.to_owned();
         record.tier = if control { Tier::Control } else { Tier::Read };

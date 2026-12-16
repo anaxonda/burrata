@@ -1,8 +1,8 @@
-//! The plain-HTTP party guest listener of "Share on network".
+//! The plain-HTTP guest listener of "Share on network".
 //!
-//! A party link must open on any guest's phone without installing a
-//! certificate, so the embedded server can run a second, separate listener
-//! that speaks plain HTTP. It exists for one purpose only and is fenced in:
+//! A guest link must open on any guest's phone without installing a
+//! certificate, so the server can run a second, separate listener that speaks
+//! plain HTTP. It is fenced in:
 //!
 //! - **LAN only**: it accepts connections from private, link-local and
 //!   unique-local addresses, never from public addresses, not the Tailscale
@@ -17,15 +17,19 @@
 //!   HTTPS listener's, so a cookie set by one is never read by the other;
 //! - **bounded**: a cap on open connections (overall and per peer) and a
 //!   header read timeout;
-//! - **party scope only**: it serves the web UI files and the party guest API
-//!   ([`scope`]). Pairing redeems party codes only; every other request
-//!   needs a party guest session. Bearer tokens, owner and paired-device
-//!   sessions, open-network guests, invitations, certificate setup, device
-//!   pairing and downloads are refused with `403 PLAIN_HTTP_SCOPE`.
+//! - **guest scope only**: it serves the web UI files and the guest API
+//!   ([`scope`] and [`lan_guest_scope`]). The older party-only listener
+//!   ([`scope`]) redeems party codes only and needs a party guest session;
+//!   the explicit `visibility.guestHttp` listener ([`lan_guest_scope`]) also
+//!   redeems ordinary reusable host guest links (including guest admission)
+//!   and accepts only guest sessions bound to this cleartext transport.
+//!   Bearer tokens, owner and paired-device sessions, HTTPS-minted ordinary
+//!   guest sessions, invitations, certificate setup, device pairing and
+//!   downloads are refused with `403 PLAIN_HTTP_SCOPE`.
 //!
 //! Owner and paired devices stay on the HTTPS listener. The host can switch
-//! this listener off; party links then use HTTPS.
-use crate::{remote_http::RemoteState, SHUTDOWN_GRACE};
+//! this listener off; guest and party links then use HTTPS.
+use crate::{remote_http::RemoteState, tokens::Device, SHUTDOWN_GRACE};
 use axum::{
     extract::Request,
     http::{header, Method, StatusCode},
@@ -92,7 +96,7 @@ fn refuse(status: StatusCode, code: &str, message: &str) -> Response {
 enum Access {
     /// Needs no session: the UI files and the status line.
     Open,
-    /// Needs a party guest session.
+    /// Needs a guest session allowed by this listener's scope.
     PartyGuest,
     /// Never over plain HTTP.
     Never,
@@ -102,8 +106,8 @@ fn classify(method: &Method, path: &str) -> Access {
     let get = *method == Method::GET || *method == Method::HEAD;
     match (get, path) {
         (true, "/v1/web/status") => Access::Open,
-        // Redeeming a party code is the way in; the handler accepts party
-        // codes only on this listener.
+        // Redeeming a host guest or party code is the way in; the handler
+        // limits which roles each listener may redeem.
         (false, "/v1/web/pair") if *method == Method::POST => Access::Open,
         (true, "/v1/web/session" | "/v1/tools" | "/v1/events" | "/v1/events/ws") => {
             Access::PartyGuest
@@ -149,9 +153,47 @@ fn own_cookie(headers: &mut axum::http::HeaderMap) {
     }
 }
 
+/// Which guest sessions a plain-HTTP listener accepts.
+#[derive(Clone, Copy)]
+enum GuestScope {
+    /// Older standalone/embedded party listeners: party guests only.
+    PartyOnly,
+    /// Explicit `visibility.guestHttp` listener: party guests and ordinary
+    /// guest sessions minted on this cleartext transport.
+    LanGuest,
+}
+
+impl GuestScope {
+    fn allows(self, device: &Device) -> bool {
+        match self {
+            GuestScope::PartyOnly => device.is_party_guest(),
+            GuestScope::LanGuest => device.is_party_guest() || device.is_lan_guest(),
+        }
+    }
+
+    fn refusal(self) -> &'static str {
+        match self {
+            GuestScope::PartyOnly => "only party guests can use plain HTTP; use the HTTPS address",
+            GuestScope::LanGuest => "only guests can use the LAN guest page; use the HTTPS address",
+        }
+    }
+}
+
 /// Fence `app` to the party guest scope (see the module docs). The caller
 /// layers the host check around the result.
 pub(crate) fn scope(app: Router, remote: RemoteState) -> Router {
+    scope_with(app, remote, GuestScope::PartyOnly)
+}
+
+/// Fence `app` to the LAN guest-only scope for an explicitly enabled
+/// `visibility.guestHttp` listener. Ordinary reusable guest links join through
+/// [`crate::web::lan_guest_router`] and are accepted only when their session
+/// was minted on this cleartext transport; Party sessions keep working.
+pub fn lan_guest_scope(app: Router, remote: RemoteState) -> Router {
+    scope_with(app, remote, GuestScope::LanGuest)
+}
+
+fn scope_with(app: Router, remote: RemoteState, scope: GuestScope) -> Router {
     app.layer(axum::middleware::from_fn(
         move |request: Request, next: Next| {
             let remote = remote.clone();
@@ -187,12 +229,12 @@ pub(crate) fn scope(app: Router, remote: RemoteState) -> Router {
                         )
                     }
                     Access::PartyGuest => match remote.device(headers) {
-                        Some(device) if device.is_party_guest() => {}
+                        Some(device) if scope.allows(&device) => {}
                         Some(_) => {
                             return refuse(
                                 StatusCode::FORBIDDEN,
                                 "PLAIN_HTTP_SCOPE",
-                                "only party guests can use plain HTTP; use the HTTPS address",
+                                scope.refusal(),
                             )
                         }
                         None => {
@@ -369,6 +411,71 @@ mod tests {
             (&get, "/v1/stream/abc/download"),
             (&post, "/"),
             (&Method::DELETE, "/v1/call"),
+        ] {
+            assert_eq!(classify(never.0, never.1), Access::Never, "{}", never.1);
+        }
+    }
+
+    #[test]
+    fn lan_guest_scope_accepts_only_cleartext_guest_sessions_and_party() {
+        let device = |name: &str| Device {
+            id: name.to_owned(),
+            name: name.to_owned(),
+            tier: crate::tokens::Tier::Read,
+            sync_allowed: false,
+            device_type: crate::device_access::DeviceType::Browser,
+            permissions: None,
+        };
+        let owner = device("Browser abcdef");
+        let paired = device("phone");
+        let https_guest = device("guest-abc123");
+        let lan_guest = device("guest-lan-abc123");
+        let party = device("guest-party-abc123");
+
+        for allowed in [&lan_guest, &party] {
+            assert!(GuestScope::LanGuest.allows(allowed), "{}", allowed.name);
+        }
+        for denied in [&owner, &paired, &https_guest] {
+            assert!(!GuestScope::LanGuest.allows(denied), "{}", denied.name);
+        }
+        // The older party-only listener stays party-only.
+        assert!(GuestScope::PartyOnly.allows(&party));
+        for denied in [&owner, &paired, &https_guest, &lan_guest] {
+            assert!(!GuestScope::PartyOnly.allows(denied), "{}", denied.name);
+        }
+    }
+
+    #[test]
+    fn the_guest_listener_surface_keeps_guest_links_and_excludes_downloads() {
+        let get = Method::GET;
+        let post = Method::POST;
+        assert_eq!(classify(&get, "/v1/web/status"), Access::Open);
+        assert_eq!(classify(&post, "/v1/web/pair"), Access::Open);
+        for guest in [
+            (&get, "/v1/web/session"),
+            (&post, "/v1/web/logout"),
+            (&get, "/v1/tools"),
+            (&get, "/v1/events"),
+            (&get, "/v1/events/ws"),
+            (&post, "/v1/call"),
+            (&post, "/v1/assets/artwork/sign"),
+            (&post, "/v1/stream/sign"),
+            (&get, "/v1/assets/artwork"),
+            (&get, "/v1/stream/track"),
+        ] {
+            assert_eq!(
+                classify(guest.0, guest.1),
+                Access::PartyGuest,
+                "{}",
+                guest.1
+            );
+        }
+        for never in [
+            (&get, "/v1/stream/track/download"),
+            (&post, "/v1/pair/device"),
+            (&post, "/v1/web/invitations"),
+            (&get, "/v1/web/setup"),
+            (&get, "/v1/web/ca.crt"),
         ] {
             assert_eq!(classify(never.0, never.1), Access::Never, "{}", never.1);
         }

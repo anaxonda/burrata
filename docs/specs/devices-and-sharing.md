@@ -46,11 +46,13 @@ After a device is added, "Add another device" shows a fresh code (codes stay sin
 - **Header.** Every Burrata shows "<name> · Visible on: Tailscale ☐ / Local network ☐" (`get_server_visibility`,
   `set_server_visibility`; owner devices only, refused while the server is locked to its machine). Each switch gets its own
   HTTPS listener on that address only; nothing else on the machine is opened. The Tailscale switch is hidden when the
-  machine has no tailnet address. Turning Local network on asks first. The Party guest page uses plain HTTP on the
-  local network and is controlled separately under the host's **Manage → Advanced** settings. A host can offer it to
-  LAN guests while managing the host over Tailscale. Guest browsers keep their sign-in per address, so the owner is told
-  to reserve the machine's address in the router. The choice is saved in `daemon.json` (`visibleOn`, `guestHttp`) and
-  applied by a supervised restart (a server not run by a service manager saves it and says to restart).
+  machine has no tailnet address. Turning Local network on asks first. The Party guest page uses plain HTTP on
+  the local network and is controlled separately under the host's **Manage → Advanced** settings. A headless server can
+  also opt in to ordinary LAN guests there. Their reusable link and QR use the server's LAN IP over unencrypted HTTP.
+  It requires no LAN name or certificate, and does not enable owner access on that listener. Ordinary LAN guests pair
+  over HTTPS as a new device if they need lasting access. Guest browsers keep their sign-in per address, so reserve
+  the machine's address in the router. The choice is saved in `daemon.json` (`visibleOn`, `guestHttp`) and applied by
+  a supervised restart (a server not run by a service manager saves it and says to restart).
 - **Same-account add, no code.** A device or server signed in to the same Tailscale account can be added with one click
   ("Found on Tailscale: junco · Add", `list_tailnet_servers`, `link_server` with `tailnet`). The server accepts a code-less
   pairing only when the request arrives over HTTPS from a tailnet address and `tailscale whois` says that address belongs

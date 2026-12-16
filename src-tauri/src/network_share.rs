@@ -309,6 +309,7 @@ impl NetworkShare {
                 };
                 let guest = visibility::GuestHttp {
                     enabled: config.plain_http,
+                    allow_ordinary_guests: false,
                     port: None,
                 };
                 let mut shown = visibility::render(Some(visible), Some(guest), &running, true);

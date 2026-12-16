@@ -27,6 +27,9 @@ pub struct VisibleOn {
 pub struct GuestHttp {
     #[serde(default)]
     pub enabled: bool,
+    // Existing LAN Party installations must not acquire ordinary Guest access.
+    #[serde(default)]
+    pub allow_ordinary_guests: bool,
     pub port: Option<u16>,
 }
 
@@ -77,7 +80,7 @@ pub fn resolve(
     if let Some(ip) = lan {
         https.push(SocketAddr::new(ip, port));
     }
-    // The Party-only listener is independent of owner HTTPS visibility.
+    // The guest-only listener is independent of owner HTTPS visibility.
     let guest = guest.filter(|g| g.enabled).and_then(|guest| {
         party_lan_ip(lan_ip).map(|ip| SocketAddr::new(ip, guest.port.unwrap_or(DEFAULT_GUEST_PORT)))
     });
@@ -109,6 +112,9 @@ fn save(data_dir: &Path, visible: VisibleOn, guest: GuestHttp) -> Result<(), Str
         json!({"tailscale": visible.tailscale, "localNetwork": visible.local_network}),
     );
     let mut guest_json = json!({"enabled": guest.enabled});
+    if guest.allow_ordinary_guests {
+        guest_json["allowOrdinaryGuests"] = json!(true);
+    }
     if let Some(port) = guest.port {
         guest_json["port"] = json!(port);
     }
@@ -128,6 +134,7 @@ fn save(data_dir: &Path, visible: VisibleOn, guest: GuestHttp) -> Result<(), Str
 pub struct Running {
     pub https: Vec<SocketAddr>,
     pub guest: Option<SocketAddr>,
+    pub ordinary_lan_guests: bool,
     pub tailscale_ip: Option<IpAddr>,
     pub lan_ip: Option<IpAddr>,
     pub port: u16,
@@ -135,12 +142,13 @@ pub struct Running {
 
 pub fn status(data_dir: &Path, running: &Running) -> Result<Value, String> {
     let file = crate::FileConfig::load(data_dir)?;
-    Ok(render(
-        file.visible_on,
-        file.guest_http,
-        running,
-        supervised(),
-    ))
+    let mut result = render(file.visible_on, file.guest_http, running, supervised());
+    result["guestHttp"]["allowOrdinaryGuests"] = json!(file
+        .guest_http
+        .is_some_and(|guest| guest.allow_ordinary_guests));
+    result["running"]["ordinaryLanGuests"] = json!(running.ordinary_lan_guests);
+    result["note"] = json!("Local guest traffic is not encrypted. Owner devices always use HTTPS.");
+    Ok(result)
 }
 
 /// The status answer for a saved choice (`None`: infer it from what runs). Every host renders
@@ -164,6 +172,7 @@ pub fn render(
     });
     let guest = guest.unwrap_or(GuestHttp {
         enabled: running.guest.is_some(),
+        allow_ordinary_guests: false,
         port: running.guest.map(|a| a.port()),
     });
     let now = |wanted: &dyn Fn(&SocketAddr) -> bool| running.https.iter().any(wanted);
@@ -214,6 +223,11 @@ pub fn plan(
         local_network: flag("localNetwork", &current["visibleOn"]["localNetwork"])?,
     };
     let guest_enabled = flag("guestHttp", &current["guestHttp"]["enabled"])?;
+    let ordinary = &current["guestHttp"]["allowOrdinaryGuests"];
+    if args.get("ordinaryLanGuests").is_some() && ordinary.is_null() {
+        return Err("ordinary LAN guests are not supported on this host".into());
+    }
+    let allow_ordinary_guests = flag("ordinaryLanGuests", ordinary)? && guest_enabled;
     let port = match args.get("guestPort") {
         None | Some(Value::Null) => current["guestHttp"]["port"].as_u64().map(|p| p as u16),
         Some(v) => Some(
@@ -234,6 +248,7 @@ pub fn plan(
     }
     let guest = GuestHttp {
         enabled: guest_enabled,
+        allow_ordinary_guests,
         port,
     };
     let wants = resolve(
@@ -282,7 +297,9 @@ pub fn set(
         );
     }
     save(data_dir, visible, guest)?;
-    let unchanged = wants.https == running.https && wants.guest == running.guest;
+    let unchanged = wants.https == running.https
+        && wants.guest == running.guest
+        && (wants.guest.is_some() && guest.allow_ordinary_guests) == running.ordinary_lan_guests;
     let restart = !unchanged && supervised();
     let mut result = status(data_dir, running)?;
     result["saved"] = json!(true);
@@ -320,6 +337,7 @@ mod tests {
             },
             Some(GuestHttp {
                 enabled: true,
+                allow_ordinary_guests: false,
                 port: None,
             }),
             8787,
@@ -341,6 +359,7 @@ mod tests {
             },
             Some(GuestHttp {
                 enabled: true,
+                allow_ordinary_guests: false,
                 port: Some(9000),
             }),
             8787,
@@ -361,6 +380,7 @@ mod tests {
         };
         let party = Some(GuestHttp {
             enabled: true,
+            allow_ordinary_guests: false,
             port: None,
         });
         for unavailable in [
@@ -378,6 +398,7 @@ mod tests {
             tailnet,
             Some(GuestHttp {
                 enabled: false,
+                allow_ordinary_guests: false,
                 port: Some(9000),
             }),
             8787,
@@ -439,6 +460,44 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("at least one available network"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), initial);
+    }
+
+    #[test]
+    fn ordinary_lan_guests_are_explicit_and_do_not_enable_owner_lan() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("daemon.json"),
+            r#"{"visibleOn":{"tailscale":true,"localNetwork":false},"guestHttp":{"enabled":true}}"#,
+        )
+        .unwrap();
+        let running = Running {
+            https: vec!["100.74.67.100:8787".parse().unwrap()],
+            guest: Some("192.168.20.225:8788".parse().unwrap()),
+            tailscale_ip: ip("100.74.67.100"),
+            lan_ip: ip("192.168.20.225"),
+            port: 8787,
+            ..Default::default()
+        };
+        let initial = status(dir.path(), &running).unwrap();
+        assert_eq!(initial["guestHttp"]["allowOrdinaryGuests"], false);
+        let (enabled, _) = set(
+            dir.path(),
+            &running,
+            &json!({"ordinaryLanGuests": true}),
+            Some(Tier::Manage),
+        )
+        .unwrap();
+        assert_eq!(enabled["willListenOn"], json!(["100.74.67.100:8787"]));
+        assert_eq!(enabled["guestHttp"]["allowOrdinaryGuests"], true);
+        assert_eq!(enabled["running"]["ordinaryLanGuests"], false);
+        let (disabled, _) = set(
+            dir.path(),
+            &running,
+            &json!({"guestHttp": false}),
+            Some(Tier::Manage),
+        )
+        .unwrap();
+        assert_eq!(disabled["guestHttp"]["allowOrdinaryGuests"], false);
     }
 
     #[test]

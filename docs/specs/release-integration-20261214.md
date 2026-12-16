@@ -53,7 +53,11 @@ changes local through review. Batch the approved integration for CI.
 * From Junco's owner web client over Tailscale, start guest access on Junco's
   local network. Verify a LAN guest can join without Tailscale and that the
   owner can still manage Junco over Tailscale. Keep network controls under
-  the host's folded Advanced settings.
+  the host's folded Advanced settings. Ordinary LAN guests use a separately
+  enabled guest-only HTTP link at the host's LAN IP. They do not need a LAN
+  hostname or certificate. Traffic is unencrypted; enable it only on a
+  trusted LAN. Do not enable owner access on that listener or change the
+  scope of existing LAN Party-only configurations.
 * Allow guest access to configured library connections such as Jellyfin and
   Subsonic independently of playlist visibility. Verify no playlists, selected
   playlists, and all playlists both with and without a shared library source.
