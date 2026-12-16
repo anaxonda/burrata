@@ -423,14 +423,13 @@ impl ArtistService {
         crate::test_support::assert_loopback(&url);
         let mut last_status = None;
         for attempt in 0..3 {
-            if rate_target == Some("musicbrainz") {
-                musicbrainz_rate_limit().await;
-            }
-            // Loopback fixtures must not queue behind other tests while Lidarr's
-            // 1.5 s request budget is running.
+            // Loopback fixtures must not spend their request budgets queued
+            // behind unrelated tests sharing the production provider limits.
             #[cfg(not(test))]
-            if rate_target == Some("discogs") {
-                discogs_rate_limit().await;
+            match rate_target {
+                Some("musicbrainz") => musicbrainz_rate_limit().await,
+                Some("discogs") => discogs_rate_limit().await,
+                _ => {}
             }
             let mut request = self.client.get(url.clone());
             if monochrome_error_label
