@@ -2765,9 +2765,10 @@ fn request_scoped_collaboration_caption(
 }
 
 #[derive(Debug, Clone)]
-struct RequestCorroboratedCaptionOrientation {
+struct TitleFirstCaption {
     title: String,
     artist: String,
+    corroborated: bool,
 }
 
 /// Pre-extraction plausibility of an already-inspectable candidate, lower is
@@ -2992,15 +2993,15 @@ fn caption_roster_artist(
     (caption_roster_keys(&names).as_ref() == Some(requested)).then(|| names.join(", "))
 }
 
-/// Orient a title-first provider caption only when the right-hand credit is
-/// the exact requested act, the source uploader independently corroborates
-/// that act, and the left-hand text matches the requested title. This is a
-/// request-scoped interpretation; it never rewrites provider metadata/cache.
-fn request_corroborated_caption_orientation(
+/// Interpret a provider caption for this request without rewriting provider
+/// metadata. An exact title/artist reading without corroboration is only a
+/// hint for Flexible matching; it cannot establish an artist credit.
+fn title_first_provider_caption(
     track: &Track,
     candidate: &Candidate,
     meta: &Value,
-) -> Option<RequestCorroboratedCaptionOrientation> {
+    allow_hint: bool,
+) -> Option<TitleFirstCaption> {
     if !matches!(candidate.provider.as_str(), "youtube" | "soundcloud")
         || meta["provider"]
             .as_str()
@@ -3063,7 +3064,7 @@ fn request_corroborated_caption_orientation(
             .all(|uploader| uploader_matches_request_artist(uploader, requested_artist));
     let requested_roster = caption_roster_keys(&requested_credit_parts(requested_artist, &[]));
     let roster_corroboration_possible = requested_roster.as_ref().is_some_and(|set| set.len() >= 2);
-    if !uploader_corroborates && !roster_corroboration_possible {
+    if !uploader_corroborates && !roster_corroboration_possible && !allow_hint {
         return None;
     }
 
@@ -3109,7 +3110,13 @@ fn request_corroborated_caption_orientation(
         };
         let left_title_matches = crate::recording_identity::title_search_fold(&title_key(left))
             == crate::recording_identity::title_search_fold(&requested_title_key);
-        if !(uploader_artist_matches || roster_artist.is_some()) || !left_title_matches {
+        let corroborated = uploader_artist_matches || roster_artist.is_some();
+        if !left_title_matches
+            || !(corroborated
+                || allow_hint
+                    && norm(left) == norm(&requested_title)
+                    && norm_artist(right) == norm_artist(requested_artist))
+        {
             continue;
         }
         // Refuse this alternate reading if the same boundary also supports
@@ -3122,10 +3129,14 @@ fn request_corroborated_caption_orientation(
         if left_artist_matches && right_title_matches {
             continue;
         }
-        matches.push(RequestCorroboratedCaptionOrientation {
+        matches.push(TitleFirstCaption {
             title: left.to_owned(),
             artist: roster_artist.unwrap_or_else(|| right.to_owned()),
+            corroborated,
         });
+    }
+    if allow_hint && matches.iter().any(|caption| caption.corroborated) {
+        matches.retain(|caption| caption.corroborated);
     }
     matches.dedup_by(|a, b| {
         title_key(&a.title) == title_key(&b.title)
@@ -3188,6 +3199,7 @@ fn explicit_original_cover(caption: &str, original: &str, performers: &[String])
 #[derive(Debug, Clone)]
 struct ComparisonFacts {
     dimensions: MatchDimensions,
+    uncorroborated_title_first_caption: bool,
     proof_strength: ProofStrength,
     artists_exact: Comparison,
     artists_flexible: Comparison,
@@ -3401,7 +3413,7 @@ fn prepare_observations(
     };
     let caption_orientation = filename_observations
         .is_none()
-        .then(|| request_corroborated_caption_orientation(track, candidate, meta))
+        .then(|| title_first_provider_caption(track, candidate, meta, false))
         .flatten();
     let known_label = track.label.as_deref().or(meta["label"].as_str());
     let parse_text = |raw: &str| {
@@ -3976,10 +3988,13 @@ fn build_comparison(
     } else {
         source_metadata
     };
-    let caption_orientation = filename_observations
+    let provider_caption = filename_observations
         .is_none()
-        .then(|| request_corroborated_caption_orientation(track, candidate, meta))
+        .then(|| title_first_provider_caption(track, candidate, meta, true))
         .flatten();
+    let caption_orientation = provider_caption
+        .as_ref()
+        .filter(|caption| caption.corroborated);
     let caption_title = filename_observations
         .as_ref()
         .map(|observations| observations.normalized_title.as_str())
@@ -5461,6 +5476,8 @@ fn build_comparison(
     );
     ComparisonFacts {
         dimensions,
+        uncorroborated_title_first_caption: provider_caption
+            .is_some_and(|caption| !caption.corroborated),
         topic_credit_superset_official,
         topic_credit_superset_credits_covered,
         generated_title_version_proof,
@@ -5621,6 +5638,15 @@ fn assess_prepared_inner(
         MatchLevel::Exact => facts.artists_exact,
         MatchLevel::Balanced => facts.dimensions.artists,
         MatchLevel::Flexible => facts.artists_flexible,
+    };
+    let caption_hint = level == MatchLevel::Flexible
+        && title == Comparison::Conflict
+        && artists == Comparison::Unknown
+        && facts.uncorroborated_title_first_caption;
+    let title = if caption_hint {
+        Comparison::Agree
+    } else {
+        title
     };
     // A runtime-only field does not specify an edition. Balanced and
     // Flexible can use the tightly corroborated source as a probable match.
@@ -6398,7 +6424,8 @@ fn assess_prepared_inner(
     {
         action = MatchAction::Enrich;
     }
-    let uncertainty = (facts.parsing_incomplete && !topic_credit_superset)
+    let uncertainty = caption_hint
+        || (facts.parsing_incomplete && !topic_credit_superset)
         || unresolved_annotation && !unresolved_gloss_identity
         || empty_title
         || empty_artist
@@ -6467,6 +6494,9 @@ fn assess_prepared_inner(
     let mut evidence = compare_prepared(input);
     evidence.dimensions.version = version;
     evidence.topic_credit_superset = topic_credit_superset;
+    if caption_hint {
+        evidence.dimensions.title = title;
+    }
     // Report the same-release performer superset that Flexible accepted.
     if level == MatchLevel::Flexible
         && facts.same_release
@@ -7239,6 +7269,50 @@ mod tests {
         );
         assert_ne!(live.action, MatchAction::Accept, "{live:?}");
     }
+    #[test]
+    fn flexible_title_first_caption_requires_independent_artist_evidence() {
+        let track = Track {
+            title: "Águas de Março".into(),
+            artist: "João Gilberto".into(),
+            duration_seconds: Some(323.657),
+            ..Track::default()
+        };
+        let caption = "ÁGUAS DE MARÇO - JOÃO GILBERTO";
+        let candidate = Candidate {
+            provider: "youtube".into(),
+            id: "youtube:obOXDLFJV_A".into(),
+            title: caption.into(),
+            uploader: Some("Augusto Nomberto".into()),
+            duration_seconds: Some(324.0),
+            source_metadata: Some(json!({
+                "sourceMetadataOrigin": "ytDlpFullInfo",
+                "resolvedProviderId": "obOXDLFJV_A",
+                "track": caption,
+                "catalogTitle": caption,
+                "artists": []
+            })),
+            ..Candidate::default()
+        };
+        for (stage, expected) in [
+            (MatchStage::Search, MatchAction::Inspect),
+            (MatchStage::Resolved, MatchAction::Enrich),
+        ] {
+            let result = assess(&track, &candidate, MatchLevel::Flexible, stage);
+            assert_eq!(result.dimensions.title, Comparison::Agree, "{result:?}");
+            assert_eq!(result.dimensions.artists, Comparison::Unknown, "{result:?}");
+            assert_eq!(result.action, expected, "{result:?}");
+        }
+        let mut wrong_artist = candidate;
+        wrong_artist.source_metadata.as_mut().unwrap()["artists"] = json!(["Antônio Carlos Jobim"]);
+        let result = assess(
+            &track,
+            &wrong_artist,
+            MatchLevel::Flexible,
+            MatchStage::Resolved,
+        );
+        assert_eq!(result.action, MatchAction::Reject, "{result:?}");
+    }
+
     #[test]
     fn uploader_corroborated_caption_orientation_is_request_scoped_and_keeps_identity_guards() {
         macro_rules! assert_assessment_action {
