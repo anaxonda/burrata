@@ -22,6 +22,21 @@ describe("GuestPlaylists", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  it("creates distinct persistent playlists without secure-context randomUUID", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    try {
+      const backend = new MemoryBackend();
+      const store = new GuestPlaylists(backend);
+      await store.create("Road trip");
+      await store.create("At home");
+      const reopened = await new GuestPlaylists(backend).list();
+      expect(reopened.map(({ name }) => name).sort()).toEqual(["At home", "Road trip"]);
+      expect(new Set(reopened.map(({ id }) => id)).size).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("exports as JSON", async () => {
     const store = make();
     const p = await store.create("X");

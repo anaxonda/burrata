@@ -4,6 +4,7 @@ import type { RadioTrackMetadata } from "../RadioView.svelte";
 import type { NativeCommand } from "./native-playback";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
 import type { NativePlaybackSnapshot, Track } from "./types";
+import { randomUuid } from "./uuid";
 
 /** A signed, short-lived pair of URLs for one track (see `POST /v1/stream/sign`). */
 export interface SignedStream {
@@ -53,7 +54,6 @@ const PLAYED_AFTER_SECONDS = 5;
 const SESSION_POSITION_INTERVAL_MS = 5_000;
 
 const clampVolume = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 1);
-const newId = () => crypto.randomUUID();
 
 /** Safari (and every iOS browser) cannot play Opus in WebM. */
 export function wantsAac(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
@@ -188,7 +188,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   async adopt(session: ClientSession, play: boolean): Promise<void> {
     const queue = Array.isArray(session.queue) ? session.queue : [];
     this.queue = queue;
-    this.entryIds = queue.map(newId);
+    this.entryIds = queue.map(randomUuid);
     this.userQueued.clear();
     this.index = queue.length ? Math.min(Math.max(0, session.index), queue.length - 1) : -1;
     this.repeat = session.repeat === "all" || session.repeat === "one" ? session.repeat : "off";
@@ -213,7 +213,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         const tracks = command.tracks ?? [];
         if (!tracks.length) return;
         this.queue = [...tracks];
-        this.entryIds = tracks.map(newId);
+        this.entryIds = tracks.map(randomUuid);
         this.userQueued.clear();
         this.contextName = command.contextName ?? null;
         this.queueRevision++;
@@ -290,7 +290,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
         return;
       case "restore": {
         this.queue = [...command.tracks];
-        this.entryIds = command.tracks.map(newId);
+        this.entryIds = command.tracks.map(randomUuid);
         this.userQueued.clear();
         this.queueRevision++;
         this.volume = clampVolume(command.volume);
@@ -446,7 +446,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
   private queueTracks(command: Extract<NativeCommand, { action: "queue" }>): void {
     const added = command.tracks ?? [];
     if (!added.length) return;
-    const ids = added.map(newId);
+    const ids = added.map(randomUuid);
     const userQueued = command.origin === "userQueued" || command.mode === "next";
     if (command.mode === "append") {
       this.queue.push(...added);

@@ -79,7 +79,10 @@ describe("installWebPlayer", () => {
     expect((http.calls[0].args.session as { queue: unknown[] }).queue).toHaveLength(1);
   });
 
-  it("keeps guest queue and plays in the browser and never calls the server for sessions", async () => {
+  it.each([false, true])("keeps guest playback local, without randomUUID: %s", async (plainHttp) => {
+    if (plainHttp) {
+      vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    }
     vi.stubGlobal("Audio", FakeAudio);
     vi.useFakeTimers();
     const storage = new MemoryStorage();

@@ -11,6 +11,7 @@
 import type { HttpTransport } from "./http-transport";
 import type { Candidate, DownloadJob, PlaylistContext, Track } from "./types";
 import { webDevice } from "./web-device.svelte";
+import { randomUuid } from "./uuid";
 
 export type DownloadDestination = "device" | "server";
 
@@ -173,7 +174,7 @@ export async function downloadAlbumOnServer(
     ...(options.name ? { name: options.name.slice(0, 200) } : {}),
     ...(options.outputProfile ? { outputProfile: options.outputProfile } : {}),
     ...(options.picks?.length ? { picks: options.picks } : {}),
-    operationId: crypto.randomUUID(),
+    operationId: randomUuid(),
   });
 }
 
@@ -182,7 +183,7 @@ export async function downloadPlaylistOnServer(playlistId: string, options: { ou
     playlistId,
     destination: "server",
     ...(options.outputProfile ? { outputProfile: options.outputProfile } : {}),
-    operationId: crypto.randomUUID(),
+    operationId: randomUuid(),
   });
 }
 

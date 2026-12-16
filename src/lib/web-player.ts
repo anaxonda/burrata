@@ -4,6 +4,7 @@ import type { HttpTransport } from "./http-transport";
 import type { ClientSession, SavedClientSession } from "./playback-backend";
 import { OutputController } from "./speaker-output";
 import type { Track } from "./types";
+import { randomUuid } from "./uuid";
 import { WebPlaybackBackend, wantsAac } from "./web-playback";
 
 const DEVICE_KEY = "burrata.web.deviceId";
@@ -14,7 +15,7 @@ const SAVE_DELAY_MS = 1500;
 export function browserDeviceId(storage: Pick<Storage, "getItem" | "setItem"> = localStorage): string {
   let id = storage.getItem(DEVICE_KEY);
   if (!id) {
-    id = crypto.randomUUID();
+    id = randomUuid();
     storage.setItem(DEVICE_KEY, id);
   }
   return id;
@@ -74,7 +75,7 @@ export async function installWebPlayer(
       // Keep the same ID through position saves, even for repeated tracks.
       const now = Date.now();
       if (!offer || offer.entryId !== entryId || now - offer.updated >= OFFER_TTL_MS) {
-        offer = { id: crypto.randomUUID(), entryId, updated: now };
+        offer = { id: randomUuid(), entryId, updated: now };
       }
       offer.updated = now;
       const snapshot = { ...session, offerId: offer.id, offerClosed: closing };

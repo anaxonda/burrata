@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import type { Collection } from "./lib/types";
+  import { randomUuid } from "./lib/uuid";
 
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
   type Options = {
@@ -127,7 +128,7 @@
       for (const [position, name] of names.entries()) {
         let folder = hierarchy.folders.find((item) => item.parentId === parentId && item.name.toLocaleLowerCase() === name.toLocaleLowerCase());
         if (!folder) {
-          folder = { id: crypto.randomUUID(), name, parentId, position };
+          folder = { id: randomUuid(), name, parentId, position };
           hierarchy.folders.push(folder);
         }
         parentId = folder.id;

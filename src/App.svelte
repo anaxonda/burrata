@@ -1,5 +1,6 @@
 <script lang="ts">
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
+  import { randomUuid } from "./lib/uuid";
   import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
   import PhoneListRow from "./PhoneListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
@@ -1481,7 +1482,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       // still needs independent proof from the complete album tracklist below.
       if (unique.length === 1 && page.complete === true && (membershipTrack || !page.nextCursor)) {
         if (membershipTrack) {
-          const readId = crypto.randomUUID();
+          const readId = randomUuid();
           activeAlbumRead = readId;
           let verified = false;
           try {
@@ -1584,7 +1585,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (!stillOnSourceRoute() || await showAlbumResult(cached)) return;
       let spotifyLookupError: string | null = null;
       if (track.provider === "spotify") {
-        const readId = crypto.randomUUID();
+        const readId = randomUuid();
         activeAlbumRead = readId;
         try {
           const exact = await call<{ status: string; albumId?: string; title?: string }>("resolve_track_album", { track, requestId: readId, spotifyOnly: true });
@@ -1628,7 +1629,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         }
       }
       if (!stillOnSourceRoute()) return;
-      const readId = crypto.randomUUID();
+      const readId = randomUuid();
       activeAlbumRead = readId;
       const resolved = await call<AlbumLookup>("resolve_track_album", { track, requestId: readId });
       if (!stillOnSourceRoute()) return;
@@ -1931,7 +1932,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function runPlayingTrackDetection(owner:PlayingTrackDetectionOwner) {
     if (playingTrackDetectionBusy || radioRecognizing || !trackDetectionOwnerIsCurrent(owner) || !trackDetectionCanCapture() || !playingTrackDetectionView?.enabled || playingTrackDetectionView.retentionLimitReached) return;
-    const captureId=crypto.randomUUID();
+    const captureId=randomUuid();
     const controller=new AbortController();
     playingTrackDetectionBusy=true;
     playingTrackDetectionCaptureId=captureId;
@@ -2061,7 +2062,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     radioRecognizing=true;radioIdentifyProgress=0;
     lastRadioAudioAttempt={stationId:station.id,generation:sourceGeneration,at:Date.now()};
     const controller=new AbortController();radioIdentifyAbort=controller;
-    const captureId=(crypto.randomUUID());
+    const captureId=randomUuid();
     if(captureId){nativeIdentifyCaptureId=captureId;radioIdentifyCaptureId=captureId;}
     try {
       let result:{nowPlaying:RadioTrackMetadata|null;note?:string};
@@ -2108,7 +2109,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     radioRecognizing = true;
     radioIdentifyProgress=0;
     const controller=new AbortController();radioIdentifyAbort=controller;
-    const captureId = (crypto.randomUUID());
+    const captureId = randomUuid();
     if (captureId) { nativeIdentifyCaptureId=captureId; radioIdentifyCaptureId=captureId; }
     try {
 
@@ -6234,7 +6235,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           // OpenUri does. Text search can return no hits (or an unrelated hit)
           // for a valid page URL and must not choose the recording for this link.
           track = {
-            id: `uri:${crypto.randomUUID()}`, provider: youtube ? "youtube" : "soundcloud",
+            id: `uri:${randomUuid()}`, provider: youtube ? "youtube" : "soundcloud",
             providerId: "", sourceUrl: uri.href, title: uri.href, artist: "",
             favorite: false, provenance: { sourceKind: "audioSearch", identity: "explicit source link; recording identity unverified" },
           };
@@ -8169,7 +8170,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const receipt: AlbumBatchReceipt = { status: "cancelled", requestedCount: items.length, completedCount: 0, queuedJobs: [], skipped: [], failed: [] };
     if (!choice) return receipt;
     try {
-      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: crypto.randomUUID(), sourceProvider: linkSource, ...(pick ? { pickCandidateId: pick.key } : {}) });
+      await linkCall("start", { tracks: items, kind, name: name.slice(0, 200), operationId: randomUuid(), sourceProvider: linkSource, ...(pick ? { pickCandidateId: pick.key } : {}) });
       receipt.status = "accepted";
       setNotice(`Downloading ${name} on ${downloadLink.profile.name}.`);
       void downloadLink.refresh();
@@ -8319,7 +8320,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           ])].filter(provider => provider !== "bandcamp" || bandcampDownloadsAvailable);
           if (providers.some((provider) => provider !== "slskd")) {
             batchStatus = `Finding audio ${i + 1}/${batch.length}: ${track.title}`;
-            const requestId = crypto.randomUUID();
+            const requestId = randomUuid();
             activeBatchReadId = requestId;
             try {
               await call("prepare_download_match_identity", { track, requestId });
@@ -8345,7 +8346,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 if (canSearchSoulseekAlbum) {
                   if (!soulseekAlbumSearchAttempted) {
                     soulseekAlbumSearchAttempted = true;
-                    const requestId = crypto.randomUUID();
+                    const requestId = randomUuid();
                     activeBatchReadId = requestId;
                     try {
                       const assignments = await call<Array<{trackId:string;candidate:Candidate}>>(
@@ -8369,7 +8370,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                 }
                 return call<Candidate[]>("find_candidates", { track, providerIds: [provider] });
               }
-              const requestId = crypto.randomUUID();
+              const requestId = randomUuid();
               activeBatchReadId = requestId;
               try {
                 return await call<Candidate[]>("find_download_candidates", {
@@ -8715,7 +8716,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function persistSidebar(layout:typeof sidebarLayout) {
     await run(async()=>{sidebarLayout=await call<typeof sidebarLayout>("save_sidebar_layout",{layout});});
   }
-  function createSection(name:string) {void persistSidebar({...sidebarLayout,sections:[...sidebarLayout.sections,{id:crypto.randomUUID(),name}]});}
+  function createSection(name:string) {void persistSidebar({...sidebarLayout,sections:[...sidebarLayout.sections,{id:randomUuid(),name}]});}
   function renameSection(id:string,name:string) {void persistSidebar({...sidebarLayout,sections:sidebarLayout.sections.map(section=>section.id===id?{...section,name}:section)});}
   function deleteSection(id:string) {void persistSidebar({...sidebarLayout,sections:sidebarLayout.sections.filter(section=>section.id!==id),assignments:Object.fromEntries(Object.entries(sidebarLayout.assignments).filter(([,section])=>section!==id))});}
   function movePlaylistToSection(playlistId:string,sectionId:string|null) {

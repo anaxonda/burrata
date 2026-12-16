@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Candidate, Track } from "./lib/types";
+  import { randomUuid } from "./lib/uuid";
   import { DOWNLOAD_SOURCES, linkCall, type DownloadSourceChoice } from "./lib/download-link.svelte";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
 
@@ -26,7 +27,7 @@
     const failures: string[] = [];
     await Promise.all(providers.map(async providerId => {
       try {
-        const { items } = await linkCall<{ items: Offered[] }>("candidates", { track, providerId, requestId: crypto.randomUUID() });
+        const { items } = await linkCall<{ items: Offered[] }>("candidates", { track, providerId, requestId: randomUuid() });
         if (mine === token) { found.push(...items); candidates = [...found]; }
       } catch (reason) { failures.push(typeof reason === "string" ? reason : "Could not search this source"); }
     }));

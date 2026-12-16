@@ -1,3 +1,5 @@
+import { randomUuid } from "./uuid";
+
 /**
  * A guest's own playlists, kept in this browser (IndexedDB). The server is not
  * involved unless the host allows "Save their playlists on your server".
@@ -63,7 +65,7 @@ export class GuestPlaylists {
   constructor(
     private readonly backend: PlaylistBackend,
     private readonly now: () => number = () => Date.now(),
-    private readonly newId: () => string = () => crypto.randomUUID(),
+    private readonly newId: () => string = randomUuid,
   ) {}
 
   async list(): Promise<GuestPlaylist[]> {
