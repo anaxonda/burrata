@@ -458,6 +458,54 @@ async fn pairing_needs_both_devices_the_right_code_and_an_owner_token() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn upgraded_library_link_replays_liked_songs_on_the_first_exchange() {
+    use burrata_store::storage::device_sync::{LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR};
+
+    let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
+    let liked = desktop.track("liked");
+    let playlist = desktop.store().create_collection("Favorites").unwrap().id;
+    desktop
+        .store()
+        .replace_playlist_entries(&playlist, &[liked.clone()])
+        .unwrap();
+    desktop.pair_to(&phone, Tier::Manage);
+    join(&desktop, &phone, json!(["library"])).await;
+    let peer_id = phone.store().sync_device_id().unwrap();
+    assert_eq!(phone.playlist_ids(&playlist), [liked.id.as_str()]);
+    assert!(
+        !phone
+            .store()
+            .get_track(&liked.id)
+            .unwrap()
+            .unwrap()
+            .favorite
+    );
+
+    desktop
+        .store()
+        .sync_select_favorites(&json!({"favoritesPlaylistId": playlist}))
+        .unwrap();
+    // A legacy receiver acknowledged newer library entries, not this choice.
+    let mut stale = desktop.store().sync_vv().unwrap();
+    stale.remove(LIKED_SONGS_CURSOR);
+    stale.remove(LIKED_SONGS_CLOCK);
+    desktop
+        .store()
+        .sync_peer_progress(&peer_id, Some(&stale), 0, None)
+        .unwrap();
+    let synced = desktop.sync().sync_now(Some(&phone.name)).await.unwrap();
+    assert_eq!(synced["peers"][0]["ok"], true);
+    assert!(
+        phone
+            .store()
+            .get_track(&liked.id)
+            .unwrap()
+            .unwrap()
+            .favorite
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn library_syncs_both_ways_and_concurrent_edits_converge() {
     let (desktop, phone) = (node("Desktop", false).await, node("Phone", false).await);
     desktop.pair_to(&phone, Tier::Manage);

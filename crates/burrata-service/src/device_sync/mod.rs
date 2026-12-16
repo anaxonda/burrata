@@ -15,8 +15,8 @@ use crate::{CommandError, ErrorCode};
 use burrata_remote::{Connection, RemoteClient};
 use burrata_store::storage::device_sync::{
     is_library_kind, library_replay_key, supports_playlist_sections, SyncPeer, ALL_CATEGORIES,
-    CATEGORY_CONNECTIONS, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR, LIBRARY_ENABLED,
-    LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR, PLAYLIST_SECTIONS_VV_PREFIX,
+    CATEGORY_CONNECTIONS, CATEGORY_LIBRARY, KIND_DEVICE, KIND_REMOVAL, KIND_SEALED, LIBRARY_CURSOR,
+    LIBRARY_ENABLED, LIKED_SONGS_CLOCK, LIKED_SONGS_CURSOR, PLAYLIST_SECTIONS_VV_PREFIX,
 };
 use burrata_store::storage::Store;
 use connections::{ConnItem, ConnectionsHost};
@@ -600,6 +600,11 @@ fn supports_library_cursor(vv: &BTreeMap<String, String>) -> bool {
     vv.get(LIBRARY_CURSOR).is_some_and(|value| value == "~1")
 }
 
+fn supports_liked_songs_cursor(vv: &BTreeMap<String, String>) -> bool {
+    vv.get(LIKED_SONGS_CURSOR)
+        .is_some_and(|value| value == "~1")
+}
+
 fn library_wire_vv(
     mut vv: BTreeMap<String, String>,
     peer_vv: &BTreeMap<String, String>,
@@ -611,11 +616,7 @@ fn library_wire_vv(
     if !supports_playlist_sections(peer_vv) {
         vv.retain(|key, _| !key.starts_with(PLAYLIST_SECTIONS_VV_PREFIX));
     }
-    if !allowed
-        || !peer_vv
-            .get(LIKED_SONGS_CURSOR)
-            .is_some_and(|value| value == "~1")
-    {
+    if !allowed || !supports_liked_songs_cursor(peer_vv) {
         vv.remove(LIKED_SONGS_CLOCK);
     }
     // Capability entries sort above operation clocks, so older peers' shared
@@ -2801,6 +2802,7 @@ impl DeviceSyncService {
             let was_library_allowed = peer_allows_library(&peer_vv);
             let supported_library_cursor = supports_library_cursor(&peer_vv);
             let supported_playlist_sections = supports_playlist_sections(&peer_vv);
+            let supported_liked_songs = supports_liked_songs_cursor(&peer_vv);
             peer_vv = serde_json::from_value(reply["vv"].clone()).unwrap_or_default();
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let (peer_id, vv) = (link.peer_id.clone(), peer_vv.clone());
@@ -2810,7 +2812,12 @@ impl DeviceSyncService {
                 && categories.iter().any(|c| c != CATEGORY_CONNECTIONS)
                 && (!was_library_allowed
                     || (!supported_library_cursor && supports_library_cursor(&vv))
-                    || (!supported_playlist_sections && supports_playlist_sections(&vv)));
+                    || (!supported_playlist_sections && supports_playlist_sections(&vv))
+                    || (!supported_liked_songs
+                        && supports_liked_songs_cursor(&vv)
+                        && categories
+                            .iter()
+                            .any(|category| category == CATEGORY_LIBRARY)));
             let events = self.events.get().cloned();
             let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                 #[cfg(all(target_os = "android", debug_assertions))]

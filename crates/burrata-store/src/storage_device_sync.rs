@@ -5838,7 +5838,9 @@ mod tests {
             ))
             .unwrap();
         let plan = stmt
-            .query_map(params!["", "", true, "", true], |r| r.get::<_, String>(3))
+            .query_map(params!["", "", true, "", true, ""], |r| {
+                r.get::<_, String>(3)
+            })
             .unwrap()
             .collect::<std::result::Result<Vec<_>, _>>()
             .unwrap()
