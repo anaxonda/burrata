@@ -67,9 +67,8 @@ variants and Snap/Flatpak browser packages are not qualified. See
 
 ### Firefox for Android (Burrata Android app)
 
-Firefox for Android has no native messaging, so the companion links straight to the
-Burrata app's loopback server on the same phone (`127.0.0.1:7438`). This path
-needs the app to answer the collection-import tools (see "Known limit" below).
+Firefox for Android has no native messaging. The companion links directly to
+Burrata’s loopback server on the same phone (`127.0.0.1:7438`) for public-page imports.
 
 1. Install Firefox (release, Beta or Nightly) from Google Play. Install the
    signed `firefox-extension-<version>.xpi` from the release assets: open the
@@ -78,8 +77,8 @@ needs the app to answer the collection-import tools (see "Known limit" below).
    Developers: `npx web-ext run --target=firefox-android --android-device <serial>
    --firefox-apk org.mozilla.firefox -s extension` (USB debugging on, and Firefox
    remote debugging enabled in its Settings).
-2. Open Burrata, go to Share on network, turn it on, and choose Add a device to
-   show a one-time numeric code (valid five minutes).
+2. In Burrata, open **Settings → Devices & Sharing → Add a device**.
+   Follow the visibility prompt if shown, then use the one-time numeric code.
 3. In Firefox open the menu, Add-ons, Burrata, or the extension entry in the
    main menu, then Connections, and in "Burrata app on this device" keep
    `127.0.0.1:7438`, type the code and tap Link this browser. Accept the
@@ -93,10 +92,6 @@ restart Burrata. The token is stored in the extension's private storage and can
 be revoked from the app's device list or with Unlink. Context menus,
 browser-assisted access, queued imports and the YouTube session handoff need the
 desktop browser host and are unavailable here.
-
-Known limit: the Android app's daemon has no collection-import host yet, so
-Import current page reports "Collection imports are unavailable on this host"
-until that adapter is shared with the daemon (see docs/api-improvements.md).
 
 ### Open Spotify links in Burrata
 
