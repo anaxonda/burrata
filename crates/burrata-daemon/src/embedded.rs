@@ -167,6 +167,17 @@ pub trait ShareControl: Send + Sync {
 // Advertise scoped guest permissions to the sharing editor on this host.
 const GUEST_LIBRARY_ACCESS_VERSION: u8 = 1;
 
+fn guest_resume_preference(arguments: &Value) -> Result<Option<bool>, String> {
+    arguments
+        .get("resumeAfterRestart")
+        .map(|value| {
+            value
+                .as_bool()
+                .ok_or_else(|| "resumeAfterRestart must be true or false".to_owned())
+        })
+        .transpose()
+}
+
 fn parse_guest_permissions(arguments: &Value) -> Result<Option<GuestPermissions>, String> {
     match arguments.get("permissions") {
         Some(Value::Null) => Ok(None),
@@ -198,17 +209,26 @@ pub fn offline_guest_defaults(
         return Ok(json!({
             "policy": devices.guest_policy(), "guests": [],
             "link": null, "qrSvg": null, "admission": null,
+            "resumeAfterRestart": devices.guest_resume_enabled(),
             "libraryAccessVersion": GUEST_LIBRARY_ACCESS_VERSION,
         }));
     }
     let permissions = parse_guest_permissions(arguments)?;
+    let resume = guest_resume_preference(arguments)?;
     if arguments.get("dryRun").and_then(Value::as_bool) == Some(true) {
         return Ok(json!({
             "dryRun": true,
-            "wouldSet": {"guestId": null, "permissions": permissions, "admission": null},
+            "wouldSet": {"guestId": null, "permissions": permissions, "admission": null, "resumeAfterRestart": resume},
         }));
     }
-    devices.set_guest_policy(permissions.clone())?;
+    let entry = devices
+        .saved_guest_entry()
+        .zip(permissions.as_ref())
+        .map(|(mut entry, policy)| {
+            entry.set_require_code(policy.require_code);
+            entry
+        });
+    devices.set_guest_sharing(permissions.clone(), resume, entry)?;
     Ok(json!({"policy": permissions}))
 }
 
@@ -276,6 +296,7 @@ fn guest_access_tool(
                 "qrSvg": qr,
                 "lanGuestLink": lan_link,
                 "lanGuestQrSvg": lan_qr,
+                "resumeAfterRestart": devices.guest_resume_enabled(),
                 "admission": entry.map(|(expires, code)| json!({
                     "expiresAt": expires,
                     "code": code.as_deref().map(web::display_code),
@@ -289,7 +310,8 @@ fn guest_access_tool(
                 .unwrap_or(false);
             let permissions = parse_guest_permissions(arguments)?;
             let admission = arguments.get("admission").and_then(Value::as_str);
-            if admission.is_some() && guest_id.is_some() {
+            let resume = guest_resume_preference(arguments)?;
+            if (admission.is_some() || resume.is_some()) && guest_id.is_some() {
                 return Err("Guest admission applies to the host".into());
             }
             if admission == Some("start") && permissions.is_none() {
@@ -297,7 +319,7 @@ fn guest_access_tool(
             }
             if dry_run {
                 return Ok(
-                    json!({"dryRun": true, "wouldSet": {"guestId": guest_id, "permissions": permissions, "admission": admission}}),
+                    json!({"dryRun": true, "wouldSet": {"guestId": guest_id, "permissions": permissions, "admission": admission, "resumeAfterRestart": resume}}),
                 );
             }
             match (guest_id, permissions) {
@@ -312,25 +334,16 @@ fn guest_access_tool(
                     Err("a guest's permissions cannot be cleared; remove the guest instead".into())
                 }
                 (None, permissions) => {
-                    let old = devices.guest_policy();
-                    devices.set_guest_policy(permissions.clone())?;
-                    match (admission, &permissions) {
-                        (Some("start"), Some(policy)) => web.invites.start_guest_entry(policy),
-                        (Some("stop"), _) => {
-                            web.invites.stop_guest_entry();
-                            web.invites.close_guest_access();
-                            web.invites.revoke_role(web::Role::Guest);
-                            devices.revoke_listening_guests()?;
-                        }
-                        (_, None) => web.invites.stop_guest_entry(),
-                        (_, Some(policy))
-                            if old
-                                .as_ref()
-                                .is_some_and(|old| old.require_code != policy.require_code) =>
-                        {
-                            web.invites.update_guest_entry_code(policy.require_code);
-                        }
-                        _ => {}
+                    web.invites.set_guest_sharing(
+                        devices,
+                        permissions.clone(),
+                        admission,
+                        resume,
+                    )?;
+                    if admission == Some("stop") {
+                        web.invites.close_guest_access();
+                        web.invites.revoke_role(web::Role::Guest);
+                        devices.revoke_listening_guests()?;
                     }
                     Ok(json!({"policy": permissions}))
                 }

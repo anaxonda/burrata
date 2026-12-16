@@ -639,6 +639,167 @@ async fn permanent_guest_entry_requires_its_own_code_and_closes_on_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn guest_admission_restart_preference_is_persisted_and_stop_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = host_services(&dir.path().join("src")).await;
+    let share_dir = dir.path().join("share");
+    std::fs::create_dir_all(&share_dir).unwrap();
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let owner = owner_token(&host, &net.http).await;
+    let permissions = json!({"requireCode": true, "duration": "oneHour"});
+
+    // The default is not to resume an active admission after reopening this profile.
+    let started = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({"permissions": permissions, "admission": "start"}),
+        )
+        .await;
+    result(&started);
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    assert_eq!(access["resumeAfterRestart"], false);
+    let default_code = access["admission"]["code"].as_str().unwrap().to_owned();
+    drop(net);
+    host.stop().await;
+
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    assert_eq!(access["resumeAfterRestart"], false);
+    assert!(
+        access["admission"].is_null(),
+        "default admission resumed: {access}"
+    );
+    let closed = net
+        .http
+        .post(net.url("/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"guest_entry": true, "code": default_code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(closed.status().as_u16(), 401);
+
+    // Opt in through the public tool API; reopening must retain both code and deadline.
+    let started = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({
+                "permissions": permissions,
+                "resumeAfterRestart": true,
+                "admission": "start"
+            }),
+        )
+        .await;
+    result(&started);
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    assert_eq!(access["resumeAfterRestart"], true);
+    let resume_code = access["admission"]["code"].as_str().unwrap().to_owned();
+    let deadline = access["admission"]["expiresAt"].as_u64().unwrap();
+    drop(net);
+    host.stop().await;
+
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    assert_eq!(access["resumeAfterRestart"], true);
+    assert_eq!(access["admission"]["code"], resume_code);
+    assert_eq!(access["admission"]["expiresAt"], deadline);
+    let admitted = net
+        .http
+        .post(net.url("/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"guest_entry": true, "code": resume_code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        admitted.status().as_u16(),
+        200,
+        "the same code remains valid"
+    );
+
+    // Explicit stop is durable and does not clear the enabled resume preference.
+    let stopped = net
+        .owner(
+            &owner,
+            "set_guest_access",
+            json!({
+                "permissions": permissions,
+                "admission": "stop"
+            }),
+        )
+        .await;
+    result(&stopped);
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    assert_eq!(access["resumeAfterRestart"], true);
+    assert!(access["admission"].is_null());
+    drop(net);
+    host.stop().await;
+
+    let mut managed = config(&share_dir);
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    let net = Net {
+        host: &host,
+        http: client(&share_dir),
+    };
+    let access = net.owner(&owner, "get_guest_access", json!({})).await;
+    let access = result(&access);
+    assert_eq!(access["resumeAfterRestart"], true);
+    assert!(
+        access["admission"].is_null(),
+        "explicit stop was undone: {access}"
+    );
+    let closed = net
+        .http
+        .post(net.url("/v1/web/pair"))
+        .header("x-burrata-request", "1")
+        .header("origin", base(&host))
+        .json(&json!({"guest_entry": true, "code": resume_code}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(closed.status().as_u16(), 401);
+    drop(net);
+    host.stop().await;
+    source.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn scoped_guest_playlist_authorizes_only_its_members_and_revokes_signed_links() {
     let dir = tempfile::tempdir().unwrap();
     let source = host_services(&dir.path().join("src")).await;

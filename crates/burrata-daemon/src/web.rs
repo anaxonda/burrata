@@ -22,7 +22,7 @@
 use crate::{
     http::Tokens,
     remote_http::RemoteState,
-    tokens::{Device, Tier, TokenStore},
+    tokens::{Device, SavedGuestEntry, Tier, TokenStore},
 };
 use axum::{
     body::Body,
@@ -229,12 +229,44 @@ struct InviteState {
     guest_entry: Option<GuestEntry>,
 }
 
+#[derive(Clone)]
 struct GuestEntry {
     expires: Option<Instant>,
-    code: Option<String>,
+    saved: SavedGuestEntry,
+}
+
+impl SavedGuestEntry {
+    pub(crate) fn set_require_code(&mut self, require_code: bool) {
+        if require_code != self.code.is_some() {
+            self.code = require_code.then(|| random_code(Role::Guest));
+        }
+    }
 }
 
 impl GuestEntry {
+    fn start(policy: &crate::guest_access::GuestPermissions) -> Self {
+        use crate::guest_access::GuestDuration;
+        let now = Instant::now();
+        let lifetime = (policy.duration != GuestDuration::UntilStopped)
+            .then(|| guest_lifetime(policy.duration).1);
+        Self {
+            expires: lifetime.map(|seconds| now + Duration::from_secs(seconds)),
+            saved: SavedGuestEntry {
+                expires_at: lifetime.map(|seconds| now_unix() + seconds),
+                code: policy.require_code.then(|| random_code(Role::Guest)),
+            },
+        }
+    }
+
+    fn restore(saved: SavedGuestEntry, now: Instant, unix: u64) -> Option<Self> {
+        let expires = match saved.expires_at {
+            Some(at) if at > unix => Some(now.checked_add(Duration::from_secs(at - unix))?),
+            Some(_) => return None,
+            None => None,
+        };
+        Some(Self { expires, saved })
+    }
+
     fn is_open(&self, now: Instant) -> bool {
         self.expires.is_none_or(|expires| expires > now)
     }
@@ -451,24 +483,33 @@ impl Invitations {
             .is_some_and(|until| until > now)
     }
 
-    pub(crate) fn start_guest_entry(&self, policy: &crate::guest_access::GuestPermissions) {
-        use crate::guest_access::GuestDuration;
-        let expires = (policy.duration != GuestDuration::UntilStopped)
-            .then(|| Instant::now() + Duration::from_secs(guest_lifetime(policy.duration).1));
-        self.lock().guest_entry = Some(GuestEntry {
-            expires,
-            code: policy.require_code.then(|| random_code(Role::Guest)),
-        });
-    }
-
-    pub(crate) fn update_guest_entry_code(&self, require_code: bool) {
-        if let Some(entry) = &mut self.lock().guest_entry {
-            entry.code = require_code.then(|| random_code(Role::Guest));
-        }
-    }
-
-    pub(crate) fn stop_guest_entry(&self) {
-        self.lock().guest_entry = None;
+    pub(crate) fn set_guest_sharing(
+        &self,
+        devices: &TokenStore,
+        policy: Option<crate::guest_access::GuestPermissions>,
+        admission: Option<&str>,
+        resume: Option<bool>,
+    ) -> Result<(), String> {
+        let mut state = self.lock();
+        let entry = match (admission, &policy) {
+            (Some("stop"), _) | (_, None) => None,
+            (Some("start"), Some(policy)) => Some(GuestEntry::start(policy)),
+            (_, Some(policy)) => state
+                .guest_entry
+                .clone()
+                .filter(|entry| entry.is_open(Instant::now()))
+                .map(|mut entry| {
+                    entry.saved.set_require_code(policy.require_code);
+                    entry
+                }),
+        };
+        devices.set_guest_sharing(
+            policy,
+            resume,
+            entry.as_ref().map(|entry| entry.saved.clone()),
+        )?;
+        state.guest_entry = entry;
+        Ok(())
     }
 
     fn guest_entry_status(&self, now: Instant) -> (bool, bool) {
@@ -477,7 +518,7 @@ impl Invitations {
             .guest_entry
             .as_ref()
             .filter(|entry| entry.is_open(now))
-            .map_or((false, false), |entry| (true, entry.code.is_some()))
+            .map_or((false, false), |entry| (true, entry.saved.code.is_some()))
     }
 
     pub(crate) fn guest_entry(&self, now: Instant) -> Option<(Option<u64>, Option<String>)> {
@@ -486,10 +527,7 @@ impl Invitations {
             .guest_entry
             .as_ref()
             .filter(|entry| entry.is_open(now))?;
-        let expires = entry
-            .expires
-            .map(|until| now_unix() + (until - now).as_secs());
-        Some((expires, entry.code.clone()))
+        Some((entry.saved.expires_at, entry.saved.code.clone()))
     }
 
     fn admit_guest<T>(
@@ -506,7 +544,7 @@ impl Invitations {
         let Some(entry) = entry else {
             return Err("Guest sharing is closed".into());
         };
-        match (entry.code.as_deref(), code) {
+        match (entry.saved.code.as_deref(), code) {
             (Some(expected), Some(code))
                 if auth::constant_time_eq(expected.as_bytes(), normalize_code(code).as_bytes()) => {
             }
@@ -723,6 +761,10 @@ impl Web {
             key.extend_from_slice(Uuid::new_v4().as_bytes());
             key
         });
+        let invites = Invitations::default();
+        if let Some(saved) = devices.saved_guest_entry() {
+            invites.lock().guest_entry = GuestEntry::restore(saved, Instant::now(), now_unix());
+        }
         Arc::new(Self {
             ui_dir,
             assets: OnceLock::new(),
@@ -732,7 +774,7 @@ impl Web {
                 devices.clone(),
             )),
             devices,
-            invites: Invitations::default(),
+            invites,
             remote_manage,
             urls: std::sync::RwLock::new(Vec::new()),
             fingerprint: OnceLock::new(),
@@ -2910,6 +2952,19 @@ mod tests {
     }
 
     #[test]
+    fn saved_guest_admission_cannot_outlive_its_original_deadline() {
+        let now = Instant::now();
+        let saved = SavedGuestEntry {
+            expires_at: Some(100),
+            code: None,
+        };
+        let entry = GuestEntry::restore(saved.clone(), now, 99).unwrap();
+        assert!(entry.is_open(now));
+        assert!(!entry.is_open(now + Duration::from_secs(1)));
+        assert!(GuestEntry::restore(saved, now, 100).is_none());
+    }
+
+    #[test]
     fn lan_guest_sessions_are_transport_bound_reusable_and_keep_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let devices = Arc::new(TokenStore::open(dir.path()).unwrap());
@@ -2918,7 +2973,9 @@ mod tests {
             require_code: true,
             ..Default::default()
         };
-        devices.set_guest_policy(Some(policy.clone())).unwrap();
+        devices
+            .set_guest_sharing(Some(policy.clone()), None, None)
+            .unwrap();
         let web = Web::new(None, dir.path().to_owned(), devices.clone(), false);
 
         // Ordinary guest links on the LAN guest listener mint reusable,

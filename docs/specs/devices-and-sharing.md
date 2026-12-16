@@ -24,6 +24,11 @@ Layout, top to bottom:
 5. **Advanced** (collapsed): port, plain-HTTP guest links, address, fingerprint, status, guest limits and share library
    (party), connection results, sync trash, and adding by address.
 
+**Guest permissions → Guest link → Keep guest access open after restart** is off by default.
+When enabled, an open guest link remains open on the host's already enabled guest networks
+after restart, with the same code and deadline. It does not turn on LAN access or open a closed
+link. **Stop guest access** closes admission across restarts, without changing this preference.
+
 ## `update_paired_device`
 
 Manage scope, dry-run capable, shared by the desktop, web and Android through the embedded server. `deviceId` plus `name`

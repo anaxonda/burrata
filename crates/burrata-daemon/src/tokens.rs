@@ -134,6 +134,28 @@ struct File_ {
     /// What new guest sessions start with. Absent: the older read-only guests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     guest_policy: Option<GuestPermissions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest_restart: Option<GuestRestart>,
+}
+
+/// Present only when the owner opts in. The entry may still be closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct GuestRestart {
+    entry: Option<SavedGuestEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct SavedGuestEntry {
+    pub(crate) expires_at: Option<u64>,
+    pub(crate) code: Option<String>,
+}
+
+impl std::fmt::Debug for SavedGuestEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedGuestEntry")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What `token list` shows (never the hash or the secret).
@@ -328,6 +350,7 @@ impl TokenStore {
                 version: 1,
                 tokens: Vec::new(),
                 guest_policy: None,
+                guest_restart: None,
             },
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         };
@@ -659,11 +682,43 @@ impl TokenStore {
         self.state.lock().ok()?.file.guest_policy.clone()
     }
 
-    pub fn set_guest_policy(&self, policy: Option<GuestPermissions>) -> Result<(), String> {
+    pub(crate) fn guest_resume_enabled(&self) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.file.guest_restart.is_some())
+    }
+
+    pub(crate) fn saved_guest_entry(&self) -> Option<SavedGuestEntry> {
+        self.state
+            .lock()
+            .ok()?
+            .file
+            .guest_restart
+            .as_ref()?
+            .entry
+            .clone()
+    }
+
+    pub(crate) fn set_guest_sharing(
+        &self,
+        policy: Option<GuestPermissions>,
+        resume: Option<bool>,
+        entry: Option<SavedGuestEntry>,
+    ) -> Result<(), String> {
         let mut state = self.lock()?;
-        state.file.version = 1;
-        state.file.guest_policy = policy;
-        self.persist(&mut state)
+        let enabled = resume.unwrap_or(state.file.guest_restart.is_some());
+        let entry = entry.filter(|_| policy.is_some());
+        let old = std::mem::replace(
+            &mut state.file.guest_restart,
+            enabled.then_some(GuestRestart { entry }),
+        );
+        let old_policy = std::mem::replace(&mut state.file.guest_policy, policy);
+        if let Err(error) = self.persist(&mut state) {
+            state.file.guest_restart = old;
+            state.file.guest_policy = old_policy;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// A live listening guest can carry explicit switches or the legacy policy.

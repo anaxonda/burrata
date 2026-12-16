@@ -12,13 +12,15 @@ let guestPermissions: unknown = null;
 let available = true;
 let lanGuestLink: string | null = null;
 let admission: { expiresAt: number | null; code: string | null } | null = null;
+let resumeAfterRestart: boolean | undefined;
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
-    if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", lanGuestLink, lanGuestQrSvg: lanGuestLink ? '<svg aria-label="Local guest QR"></svg>' : null, guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
+    if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, ...(resumeAfterRestart !== undefined ? { resumeAfterRestart } : {}), link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", lanGuestLink, lanGuestQrSvg: lanGuestLink ? '<svg aria-label="Local guest QR"></svg>' : null, guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
     if (command === "set_guest_access" && !args?.guestId) {
       policy = args?.permissions;
+      if (Object.prototype.hasOwnProperty.call(args, "resumeAfterRestart")) resumeAfterRestart = args?.resumeAfterRestart as boolean;
       if (args?.admission === "start") admission = { expiresAt: null, code: null };
       if (args?.admission === "stop") admission = null;
     }
@@ -29,7 +31,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; available = true; lanGuestLink = null; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -67,6 +69,7 @@ describe("GuestAccessSection", () => {
     await settle();
     expect(libraryGroup().textContent).toContain("Your library");
     expect(libraryGroup().textContent).not.toContain("Jellyfin");
+    expect(byId("guest-defaults")!.textContent).not.toContain("Keep guest access open after restart");
     const select = libraryGroup().querySelector("select")!;
     select.value = "all";
     select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -243,6 +246,72 @@ describe("GuestAccessSection", () => {
     await settle();
     expect(document.querySelector("dialog .danger")?.textContent).toBe("Stop guest access");
     expect(calls.filter(c => c.command === "set_guest_access")).toHaveLength(1);
+  });
+
+  it("drafts restart admission with guest-link policy, preserves it on stop, and keeps it out of guest edits", async () => {
+    admission = { expiresAt: null, code: null };
+    resumeAfterRestart = false;
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+
+    const restart = () => [...byId("guest-defaults")!.querySelectorAll("label")]
+      .find((label) => label.textContent?.includes("Keep guest access open after restart"))!.querySelector<HTMLInputElement>("input")!;
+    expect(restart().checked).toBe(false);
+    restart().click();
+    await settle();
+    expect(writes()).toEqual([]);
+    expect(admission).not.toBeNull();
+
+    [...document.querySelectorAll<HTMLButtonElement>("dialog footer button")]
+      .find((button) => button.textContent?.trim() === "Cancel")!.click();
+    await settle();
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(restart().checked).toBe(false);
+
+    restart().click();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]).toMatchObject({ resumeAfterRestart: true, permissions: { playback: "none" } });
+    expect(writes()[0]).not.toHaveProperty("admission");
+    expect(resumeAfterRestart).toBe(true);
+
+    byId("guest-start")!.click();
+    await settle();
+    expect(writes()).toHaveLength(1);
+    document.querySelector<HTMLButtonElement>('dialog button.danger')!.click();
+    await settle();
+    expect(admission).toBeNull();
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]).toHaveProperty("admission", "stop");
+    expect(writes()[1]).not.toHaveProperty("resumeAfterRestart");
+    expect(resumeAfterRestart).toBe(true);
+
+    [...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+      .find((button) => button.textContent?.trim() === "Allow guests")!.click();
+    await settle();
+    expect(writes()).toHaveLength(3);
+    expect(writes()[2]).toHaveProperty("admission", "start");
+    expect(writes()[2]).not.toHaveProperty("resumeAfterRestart");
+    expect(resumeAfterRestart).toBe(true);
+
+    [...document.querySelectorAll<HTMLButtonElement>('dialog button')]
+      .find((button) => button.textContent?.trim() === "Done")!.click();
+    await settle();
+    byId("guest-permissions")!.click();
+    await settle();
+    expect(restart().checked).toBe(true);
+    byId("guest-edit")!.click();
+    await settle();
+    const party = [...byId("guest-list")!.querySelectorAll("label")]
+      .find((label) => label.textContent?.includes("Can start a Party"))!.querySelector<HTMLInputElement>("input")!;
+    party.click();
+    await settle();
+    const guestWrite = writes().at(-1)!;
+    expect(guestWrite).toHaveProperty("guestId", "g1");
+    expect(guestWrite).not.toHaveProperty("resumeAfterRestart");
   });
 
   it("can edit offline defaults without starting sharing and cancel changes", async () => {

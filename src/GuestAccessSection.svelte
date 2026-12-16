@@ -41,6 +41,8 @@
   let lanQr = $state<string | null>(null);
   let copiedLan = $state(false);
   let admission = $state<{ expiresAt: number | null; code: string | null } | null>(null);
+  let resumeAfterRestart = $state<boolean | undefined>(undefined);
+  let resumeAfterRestartDraft = $state<boolean | undefined>(undefined);
   let copied = $state(false);
   let permissionsOpen = $state(false);
   const saved = $derived(policy ?? minimal());
@@ -70,6 +72,7 @@
     open = null;
     defaultsChanged = false;
     defaultsDraft = { ...saved };
+    resumeAfterRestartDraft = resumeAfterRestart;
   }
 
   let revision = 0;
@@ -81,12 +84,17 @@
         libraryAccessVersion?: number; policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
         lanGuestLink?: string | null; lanGuestQrSvg?: string | null;
         admission: { expiresAt: number | null; code: string | null } | null;
+        resumeAfterRestart?: boolean;
       }>("get_guest_access", {});
       if (request !== revision) return false;
       if (!reply || !("policy" in reply)) { loaded = false; return false; }
       sourceControls = typeof reply.libraryAccessVersion === "number" && reply.libraryAccessVersion >= 1;
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
-      if (!defaultsChanged) defaultsDraft = policy ? { ...minimal(), ...policy } : minimal();
+      resumeAfterRestart = typeof reply.resumeAfterRestart === "boolean" ? reply.resumeAfterRestart : undefined;
+      if (!defaultsChanged) {
+        defaultsDraft = policy ? { ...minimal(), ...policy } : minimal();
+        resumeAfterRestartDraft = resumeAfterRestart;
+      }
       guests = reply.guests ?? [];
       link = reply.link ?? null;
       qrSvg = reply.qrSvg ?? null;
@@ -169,7 +177,7 @@
     } catch { error = "Copy the guest link from the address shown."; }
   }
 
-  async function save(guestId: string | null, permissions: Perms, changeAdmission?: "start" | "stop"): Promise<boolean> {
+  async function save(guestId: string | null, permissions: Perms, changeAdmission?: "start" | "stop", hostResumeAfterRestart?: boolean): Promise<boolean> {
     if (saving) return false;
     saving = true;
     error = "";
@@ -180,6 +188,7 @@
       }
       await call("set_guest_access", guestId ? { guestId, permissions } : {
         permissions, ...(changeAdmission ? { admission: changeAdmission } : {}),
+        ...(hostResumeAfterRestart !== undefined ? { resumeAfterRestart: hostResumeAfterRestart } : {}),
       });
       await refresh();
       return true;
@@ -319,6 +328,12 @@
             defaultsDraft = change(defaultsDraft, { requireCode: e.currentTarget.checked });
             defaultsChanged = true;
           }} /></label>
+          {#if resumeAfterRestart !== undefined}
+            <label><span>Keep guest access open after restart</span><input type="checkbox" checked={resumeAfterRestartDraft ?? false} onchange={(e) => {
+              resumeAfterRestartDraft = e.currentTarget.checked;
+              defaultsChanged = true;
+            }} /></label>
+          {/if}
         </details>
       </fieldset>
       {@render editor(defaultsDraft, null, (next) => { defaultsDraft = next; defaultsChanged = true; })}
@@ -358,7 +373,7 @@
       {/if}
       <button type="button" class="secondary" onclick={closePermissions}>Cancel</button>
       <button type="button" class="primary" data-testid="guest-defaults-save" disabled={saving || busy || !defaultsChanged} onclick={async () => {
-        if (await save(null, { ...defaultsDraft, playback: "none" })) closePermissions();
+        if (await save(null, { ...defaultsDraft, playback: "none" }, undefined, resumeAfterRestartDraft)) closePermissions();
       }}>Save</button>
     {/if}
   {/snippet}
