@@ -1283,6 +1283,7 @@ pub struct EmbeddedHost {
     chain_task: JoinHandle<()>,
     /// Answers devices on the network that search for a typed owner code.
     _announce: Option<burrata_remote::discover::Responder>,
+    _sync_permissions: Option<Arc<dyn burrata_service::device_sync::TokenMinter>>,
     _lock: File,
 }
 
@@ -1619,6 +1620,12 @@ pub async fn start_embedded(
         config.lan_only,
     ));
     let announce = web.announce_pairing(bound.port());
+    let sync_permissions = service.ctx.device_sync.as_ref().map(|sync| {
+        let permissions: Arc<dyn burrata_service::device_sync::TokenMinter> =
+            Arc::new(crate::sync_peers::OwnerMinter(devices.clone()));
+        sync.set_embedded_permissions(&permissions);
+        permissions
+    });
     let inner = Arc::new(Inner {
         web,
         devices,
@@ -1651,6 +1658,7 @@ pub async fn start_embedded(
         extra_servers,
         chain_task,
         _announce: announce,
+        _sync_permissions: sync_permissions,
         _lock: lock,
     })
 }

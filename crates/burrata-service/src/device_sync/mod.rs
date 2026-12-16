@@ -327,6 +327,7 @@ pub struct DeviceSyncService {
     name: String,
     hub: bool,
     minter: std::sync::OnceLock<Arc<dyn TokenMinter>>,
+    embedded_permissions: Mutex<Option<std::sync::Weak<dyn TokenMinter>>>,
     events: std::sync::OnceLock<Arc<dyn burrata_core::event_sink::EventSink>>,
     key_lock: Mutex<()>,
     inner: Mutex<Inner>,
@@ -663,6 +664,7 @@ impl DeviceSyncService {
             name: name.into(),
             hub,
             minter: std::sync::OnceLock::new(),
+            embedded_permissions: Mutex::new(None),
             events: std::sync::OnceLock::new(),
             key_lock: Mutex::new(()),
             inner: Mutex::new(Inner::default()),
@@ -690,6 +692,15 @@ impl DeviceSyncService {
     /// Let this device vouch new members into the group (headless servers).
     pub fn set_token_minter(&self, minter: Arc<dyn TokenMinter>) {
         let _ = self.minter.set(minter);
+    }
+
+    /// Use the active embedded listener's token store for permission checks
+    /// without enabling hub admissions on the desktop.
+    pub fn set_embedded_permissions(&self, permissions: &Arc<dyn TokenMinter>) {
+        if let Ok(mut slot) = self.embedded_permissions.lock() {
+            *slot = Some(Arc::downgrade(permissions));
+            self.wake.notify_one();
+        }
     }
 
     /// Run only for a person at this device (its own UI, or an admin token
@@ -1971,6 +1982,9 @@ impl DeviceSyncService {
         // initiator marks the ones behind it `continue` so they reuse that collection (a peer that does not
         // say is starting a session).
         let first = !a["continue"].as_bool().unwrap_or(false);
+        // Membership and sealed sign-ins are written directly as sync records;
+        // a Connections-only link never needs a local library snapshot.
+        let collect = first && link.categories.iter().any(|c| c != CATEGORY_CONNECTIONS);
         let permissions = self.peer_permissions(&id)?;
         let categories = self.peer_library_categories(&link, &peer_vv, permissions.library)?;
         let peer = id.clone();
@@ -1979,7 +1993,7 @@ impl DeviceSyncService {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_apply");
             let outcome =
-                s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, first)?;
+                s.sync_apply_peer_with(&peer, permissions.connections, &ops, &categories, collect)?;
             if outcome.playlist_organization_changed {
                 Self::notify_playlist_organization(events.as_deref());
             }
@@ -2294,7 +2308,9 @@ impl DeviceSyncService {
             let gate = Arc::clone(&self.gate).lock_owned().await;
             let preview_categories = categories.clone();
             let (records, _gate) = on_store_gated(&self.store, gate, move |s| {
-                s.sync_collect()?;
+                if preview_categories.iter().any(|c| c != CATEGORY_CONNECTIONS) {
+                    s.sync_collect()?;
+                }
                 let (ops, _) =
                     s.sync_ops_for(&BTreeMap::new(), &preview_categories, usize::MAX / 2)?;
                 Ok::<_, String>(ops.len())
@@ -2727,7 +2743,13 @@ impl DeviceSyncService {
                 let (result, _gate) = on_store_gated(&self.store, gate, move |s| {
                     #[cfg(all(target_os = "android", debug_assertions))]
                     let _sync_io = android_sync_io::sample_initiator(first);
-                    s.sync_apply_peer_with(&peer, permissions.connections, &[], &receive, first)?;
+                    s.sync_apply_peer_with(
+                        &peer,
+                        permissions.connections,
+                        &[],
+                        &receive,
+                        first && library_negotiated,
+                    )?;
                     let (mut ops, more) = s.sync_ops_for(&pv, &send, BATCH)?;
                     // Refresh the responder's switch before uploading library. If a
                     // first batch contains library ops, defer the full batch so an
@@ -2970,9 +2992,14 @@ impl DeviceSyncService {
                 connections: true,
             };
         };
-        self.minter
-            .get()
-            .map(|m| m.sync_permissions(id))
+        if let Some(minter) = self.minter.get() {
+            return minter.sync_permissions(id);
+        }
+        self.embedded_permissions
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().and_then(std::sync::Weak::upgrade))
+            .map(|permissions| permissions.sync_permissions(id))
             .unwrap_or_default()
     }
 

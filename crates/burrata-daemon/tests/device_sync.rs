@@ -3485,6 +3485,113 @@ async fn connections_only_token_can_pair_and_exchange_without_unrelated_access()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn embedded_desktop_resends_only_while_the_phone_token_allows_connections() {
+    use burrata_daemon::{
+        device_access::DevicePermissions,
+        embedded::{start_embedded, EmbeddedConfig},
+        sync_peers::CredentialSecrets,
+    };
+
+    let (source, phone) = (
+        node("Source services", false).await,
+        node("Phone", false).await,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        burrata_engine::storage_open::open_store(&dir.path().join("desktop.sqlite")).unwrap(),
+    );
+    let keys = Arc::new(MemoryKeyring::default());
+    let mut ctx = source.daemon.service.ctx.clone();
+    let desktop = DeviceSyncService::new(
+        store.clone(),
+        Arc::new(StoredPeerDirectory::new(dir.path(), keys.clone())),
+        Arc::new(CredentialSecrets(keys)),
+        Arc::new(BuiltinConnections {
+            store: store.clone(),
+            manager: ctx.connections.clone(),
+            sign_ins: None,
+        }),
+        "Desktop",
+        false,
+    );
+    ctx.store = store.clone();
+    ctx.device_sync = Some(desktop.clone());
+    let mut config = EmbeddedConfig::new(dir.path().to_owned(), 0);
+    config.bind_ip = "127.0.0.1".parse().unwrap();
+    config.chain.disable_tailscale = true;
+    config.remote_manage = true;
+    let host = start_embedded(ctx.clone(), source.daemon.bus.clone(), config)
+        .await
+        .unwrap();
+    let (device, token) = host.devices().create("Phone", Tier::Manage).unwrap();
+    host.devices()
+        .set_permissions(
+            &device.id,
+            DevicePermissions {
+                sync_connections: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let peer = StoredPeerDirectory::new(phone.dir.path(), phone.keyring.clone())
+        .add(
+            "Desktop",
+            &format!("https://127.0.0.1:{}", host.addr().port()),
+            Some(host.fingerprint()),
+            &token,
+        )
+        .unwrap();
+    use burrata_store::storage::device_sync::KIND_NOTE;
+    store
+        .set_note("artist", "name:desktop", "Desktop", "private", None)
+        .unwrap();
+    let client = phone.sync();
+    client
+        .start(&peer, vec!["connections".into()], false)
+        .await
+        .unwrap();
+    desktop.accept(None, true, None).unwrap();
+    let status = desktop.status().unwrap();
+    let code = status["incoming"][0]["code"].as_str().unwrap();
+    client.confirm(&peer, code).await.unwrap();
+    let desktop_id = desktop.device_id().unwrap();
+    let exchange = async || {
+        let result = client.sync_now(Some(&desktop_id)).await.unwrap();
+        assert_eq!(result["peers"][0]["ok"], true);
+    };
+    exchange().await;
+    exchange().await;
+
+    source.keyring.set("slskd", "fixture-desktop-key").unwrap();
+    let resend = async || {
+        burrata_service::handlers::call(
+            &ctx,
+            "start_device_sync",
+            json!({"action":"sendConnections","peer":client.device_id().unwrap(),"providers":["slskd"]}),
+        )
+        .await
+        .unwrap()["sealedFor"]
+            .clone()
+    };
+    assert_eq!(resend().await, 1);
+    exchange().await;
+    assert_eq!(
+        phone.keyring.get("slskd").unwrap().as_deref(),
+        Some("fixture-desktop-key")
+    );
+    assert!(store.sync_records_of_kind(KIND_NOTE).unwrap().is_empty());
+    store.sync_collect().unwrap();
+    assert_eq!(store.sync_records_of_kind(KIND_NOTE).unwrap().len(), 1);
+
+    host.devices()
+        .set_permissions(&device.id, DevicePermissions::default())
+        .unwrap();
+    assert_eq!(resend().await, 0);
+    host.stop().await;
+    assert_eq!(resend().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn peer_library_switch_preserves_connections_and_resumes_both_directions() {
     let (desktop, phone, tablet) = (
         node("Desktop", false).await,
