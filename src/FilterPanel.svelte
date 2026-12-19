@@ -1,0 +1,172 @@
+<script lang="ts">
+  // The one Sort & filter panel for every list. Sections appear in a fixed order and only when the page's spec supports
+  // them. Every change applies at once; there is no Apply button and one Reset at the bottom.
+  import type { Snippet } from "svelte";
+  import {
+    LENGTH_PRESETS, SHOW_LABELS, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
+    type ExtraFilter, type ListFilterSpec, type ListFilterState,
+  } from "./lib/list-filters";
+  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls }: {
+    /** Page-specific controls drawn inside the Source section (e.g. the library server picker). */
+    sourceControls?: Snippet;
+    spec: ListFilterSpec; filter: ListFilterState;
+    /** Live result count shown at the bottom ("312 tracks"). */
+    count?: number; noun?: string; onchange?: (filter: ListFilterState) => void;
+  } = $props();
+  const uid = $props.id();
+  let savedDefault = $state(false);
+  function set(next: ListFilterState) { filter = next; savedDefault = false; onchange?.(next); }
+  const extrasIn = (section: ExtraFilter["section"]) => (spec.extras ?? []).filter(extra => extra.section === section);
+  const pristine = $derived(isDefault(spec, filter));
+  const sources = $derived(spec.sources ?? []);
+  function arrow(event: KeyboardEvent) {
+    // Arrow keys move through the sort radios.
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const radios = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="radio"]')];
+    const at = radios.indexOf(document.activeElement as HTMLElement);
+    const next = radios[(at + (event.key === "ArrowDown" ? 1 : -1) + radios.length) % radios.length];
+    if (next) { event.preventDefault(); next.focus(); next.click(); }
+  }
+</script>
+
+{#snippet extras(section: ExtraFilter["section"])}
+  {#each extrasIn(section) as extra (extra.id)}
+    <div class="fp-extra" role="group" aria-label={extra.label}>
+      <span class="fp-sub">{extra.label}</span>
+      {#if extra.choices.length > 8}
+        <select aria-label={extra.label} value={filter.extras[extra.id] ?? extra.none ?? ""} onchange={event => set({ ...filter, extras: { ...filter.extras, [extra.id]: event.currentTarget.value } })}>
+          {#each extra.choices as choice (choice.id)}<option value={choice.id}>{choice.label}</option>{/each}
+        </select>
+      {:else}
+        <div class="fp-chips">
+          {#each extra.choices as choice (choice.id)}
+            <button type="button" class="fp-chip" aria-pressed={(filter.extras[extra.id] ?? extra.none ?? "") === choice.id}
+              onclick={() => set({ ...filter, extras: { ...filter.extras, [extra.id]: choice.id } })}>{choice.label}</button>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/each}
+{/snippet}
+
+<div class="filter-panel" data-testid="filter-panel">
+  {#if spec.sorts?.length}
+    <section aria-labelledby={`${uid}-sort`}>
+      <h3 id={`${uid}-sort`}>Sort</h3>
+      <div class="fp-sort" role="radiogroup" aria-label="Sort by" tabindex="-1" onkeydown={arrow}>
+        {#each spec.sorts as option (option.id)}
+          <button type="button" role="radio" class="fp-sort-row" aria-checked={filter.sort === option.id} tabindex={filter.sort === option.id ? 0 : -1}
+            onclick={() => set(chooseSort(filter, option.id))}>
+            <span>{option.label ?? SORT_LABELS[option.id] ?? option.id}</span>{#if filter.sort === option.id}<span aria-hidden="true">✓</span>{/if}
+          </button>
+        {/each}
+      </div>
+      <button type="button" class="fp-dir" aria-label={filter.dir === "asc" ? "Ascending" : "Descending"} aria-pressed={filter.dir === "desc"}
+        onclick={() => set({ ...filter, dir: filter.dir === "asc" ? "desc" : "asc" })}>{filter.dir === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
+    </section>
+  {/if}
+
+  {#if spec.show?.length || extrasIn("show").length}
+    <section aria-labelledby={`${uid}-show`}>
+      <h3 id={`${uid}-show`}>Show</h3>
+      <div class="fp-chips">
+        {#each spec.show ?? [] as flag (flag)}
+          <button type="button" class="fp-chip" aria-pressed={filter.show.includes(flag)} onclick={() => set(toggleShow(filter, flag))}>{SHOW_LABELS[flag]}</button>
+        {/each}
+      </div>
+      {@render extras("show")}
+    </section>
+  {/if}
+
+  {#if sources.length || extrasIn("source").length || sourceControls}
+    <section aria-labelledby={`${uid}-source`}>
+      <h3 id={`${uid}-source`}>Source</h3>
+      <div class="fp-chips">
+        {#each sources as source (source.id)}
+          <button type="button" class="fp-chip" aria-pressed={filter.sources.includes(source.id)} onclick={() => set({ ...filter, sources: toggleIn(filter.sources, source.id) })}>{source.label}</button>
+        {/each}
+      </div>
+      {@render extras("source")}
+      {@render sourceControls?.()}
+    </section>
+  {/if}
+
+  {#if spec.types?.length || extrasIn("type").length}
+    <section aria-labelledby={`${uid}-type`}>
+      <h3 id={`${uid}-type`}>Type</h3>
+      <div class="fp-chips">
+        {#each spec.types ?? [] as type (type)}
+          <button type="button" class="fp-chip" aria-pressed={filter.types.includes(type)} onclick={() => set({ ...filter, types: toggleIn(filter.types, type) })}>{TYPE_LABELS[type]}</button>
+        {/each}
+      </div>
+      {@render extras("type")}
+    </section>
+  {/if}
+
+  {#if spec.length || extrasIn("length").length}
+    <section aria-labelledby={`${uid}-length`}>
+      <h3 id={`${uid}-length`}>Length</h3>
+      {#if spec.length}
+        <div class="fp-chips">
+          {#each LENGTH_PRESETS as preset (preset.id)}
+            <button type="button" class="fp-chip" aria-pressed={filter.length === preset.id} onclick={() => set({ ...filter, length: filter.length === preset.id ? "" : preset.id })}>{preset.label}</button>
+          {/each}
+        </div>
+      {/if}
+      {@render extras("length")}
+    </section>
+  {/if}
+
+  {#if spec.views && spec.views.length > 1}
+    <section aria-labelledby={`${uid}-view`}>
+      <h3 id={`${uid}-view`}>View</h3>
+      <div class="fp-chips" role="radiogroup" aria-label="View">
+        {#each spec.views as view (view)}
+          <button type="button" role="radio" class="fp-chip" aria-checked={filter.view === view} onclick={() => set({ ...filter, view })}>{VIEW_LABELS[view] ?? view}</button>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if spec.groups && spec.groups.length > 1}
+    <section aria-labelledby={`${uid}-group`}>
+      <h3 id={`${uid}-group`}>Group</h3>
+      <div class="fp-chips" role="radiogroup" aria-label="Group by">
+        {#each spec.groups as group (group)}
+          <button type="button" role="radio" class="fp-chip" aria-checked={filter.group === group} onclick={() => set({ ...filter, group })}>{GROUP_LABELS[group] ?? group}</button>
+        {/each}
+      </div>
+    </section>
+  {/if}
+
+  <footer class="fp-footer">
+    {#if count !== undefined}<span class="fp-count" role="status" aria-live="polite">{countLabel(count, noun)}</span>{/if}
+    <button type="button" class="fp-link" onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use as default for all lists"}</button>
+    <button type="button" class="fp-reset" disabled={pristine} onclick={() => set(defaultState(spec))}>Reset</button>
+  </footer>
+</div>
+
+<style>
+  .filter-panel { display: grid; gap: 14px; min-width: 0; }
+  section { display: grid; gap: 8px; min-width: 0; }
+  h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+  .fp-sub { color: var(--muted); font-size: 12px; }
+  .fp-sort { display: grid; }
+  .fp-sort-row { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; }
+  .fp-sort-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .fp-dir { justify-self: start; min-height: 36px; margin: 0; }
+  .fp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .fp-chip { min-height: 36px; margin: 0; padding: 0 12px; border-radius: 18px; }
+  .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .fp-extra { display: grid; gap: 6px; }
+  .fp-extra select { max-width: 100%; }
+  .fp-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .fp-count { flex: 1 1 100%; color: var(--muted); font-size: 13px; }
+  .fp-link { flex: 1 1 auto; margin: 0; min-height: 36px; border: 0; background: none; color: var(--accent); text-align: left; padding: 0; }
+  .fp-reset { margin: 0; min-height: 36px; }
+  @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+    .fp-chip, .fp-dir, .fp-reset, .fp-link { min-height: 44px; }
+    .fp-sort-row { min-height: 48px; }
+    .fp-extra select { min-height: 44px; font-size: 1rem; }
+  }
+</style>

@@ -5,6 +5,7 @@ import { mount, tick, unmount, createRawSnippet } from "../node_modules/svelte/s
 import ListHeader from "./ListHeader.svelte";
 import * as phoneLayout from "./lib/phone.svelte";
 import { TRACK_ACTIONS, PRIMARY_ACTIONS, OVERFLOW_ACTIONS } from "./lib/track-actions";
+import { defaultState, type ListFilterSpec } from "./lib/list-filters";
 import SelectionBar from "./SelectionBar.svelte";
 
 const options = createRawSnippet(() => ({ render: () => `<label>Sort<select aria-label="Sort tracks"><option>Title</option></select></label>` }));
@@ -114,5 +115,23 @@ describe("playlist search scroll origin", () => {
     expect(app).toContain("index * rowHeight + (playlistHeroVisible ? playlistIntroHeight + playlistSearchHeight : 0)");
     expect(app).toContain("if (top < table.scrollTop + stickyHeight) table.scrollTop = top - stickyHeight");
     expect(app).toContain('bind:offsetHeight={playlistSearchHeight}');
+  });
+
+  it("with a spec: draws the shared panel, badges non-default state, and the phone sheet has one close and no footer", async () => {
+    const spec: ListFilterSpec = { id: "hdr", sorts: [{ id: "recent" }, { id: "title" }], show: ["liked"] };
+    for (const phone of [true, false]) {
+      vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
+      const filter = { ...defaultState(spec), show: ["liked" as const] };
+      const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", spec, filter, resultCount: 5 } });
+      const button = document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!;
+      expect(button.classList.contains("active")).toBe(true);
+      expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe("1 active filter");
+      button.click(); await tick();
+      expect(document.querySelector('[data-testid="filter-panel"]')).not.toBeNull();
+      expect(document.querySelector(".fp-count")?.textContent).toBe("5 tracks");
+      expect([...document.querySelectorAll("button")].some(b => b.textContent === "Done" || b.textContent === "Cancel")).toBe(false);
+      if (phone) expect(document.querySelectorAll(".sheet-close")).toHaveLength(1);
+      void unmount(instance); document.body.innerHTML = ""; vi.restoreAllMocks();
+    }
   });
 });

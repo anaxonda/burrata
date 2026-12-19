@@ -4,12 +4,14 @@
   let queueToolsOpen = $state(false);
   import { dragToDismiss, touchGestures } from "./lib/touch-gestures";
   import HeartIcon from "./HeartIcon.svelte";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
+  import { downloadAvailabilityOf, loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
   import { searchFold } from "./lib/search-fold";
-  let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
+  const QUEUE_FILTERS: ListFilterSpec = { id: "queue", show: ["downloaded", "not-downloaded"] };
+  let queueFilterState = $state(loadState(QUEUE_FILTERS));
+  const downloadAvailability = $derived(downloadAvailabilityOf(queueFilterState));
   $effect(()=>{downloadAvailability;selectedRows=[];selectionAnchor=-1;});
   import { planQueueSelectionMove, queueRemovalIndexes } from "./lib/playback-queue";
   import { invertSelection } from "./lib/selection";
@@ -513,7 +515,6 @@
   {#if phone && queueToolsOpen}
     <dialog class="phone-actions" aria-label="Queue actions and filters" use:modalDialog={{ onCancel: () => queueToolsOpen = false, outside: true }}>
       <h2>Queue</h2>
-      <TrackDownloadFilter bind:value={downloadAvailability} />
       <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>
       {@render sortControls()}
       {@render identifyControl()}
@@ -529,8 +530,7 @@
       <button type="button" class="queue-undo-dismiss" aria-label="Dismiss notice" onclick={() => onDismissUndoNotice?.()}>×</button>
     </div>
   {/if}
-  {#snippet queueOptions()}<TrackDownloadFilter bind:value={downloadAvailability} />{/snippet}
-  <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" options={queueOptions} activeCount={Number(downloadAvailability !== "all")} onClear={() => downloadAvailability = "all"} />
+  <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" spec={QUEUE_FILTERS} bind:filter={queueFilterState} resultCount={visibleQueueRows.length} />
   <div class="queue-content">
     {#if queueTotal > tracks.length && onPageChange}
       <nav class="queue-page-controls" aria-label="Queue pages">

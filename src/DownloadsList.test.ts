@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { providerLabel } from "./lib/download-display";
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,8 +89,7 @@ describe("DownloadsList", () => {
   it("asks the host to filter by status", async () => {
     const target = render([job("a", "failed")]);
     await settle();
-    const select = target.querySelector<HTMLSelectElement>('select[aria-label="Filter by status"]')!;
-    select.value = "failed"; select.dispatchEvent(new Event("change", { bubbles: true }));
+    [...target.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Status"] button')].find(b => b.textContent === "Failed")!.click();
     await new Promise(resolve => setTimeout(resolve, 300)); await settle();
     expect(calls.filter(([tool]) => tool === "download_jobs").map(([, args]) => (args as { status?: string }).status)).toContain("failed");
   });
@@ -113,21 +113,20 @@ describe("DownloadsList", () => {
   it("sends every filter to the host so it applies to all downloads", async () => {
     const target = render([job("a", "completed")]);
     await settle();
-    const choose = async (label: string, value: string) => {
-      const select = target.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
-      select.value = value; select.dispatchEvent(new Event("change", { bubbles: true }));
+    const choose = async (group: string, label: string) => {
+      [...target.querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${group}"] button`)].find(b => b.textContent === label)!.click();
       await new Promise(resolve => setTimeout(resolve, 300)); await settle();
     };
-    await choose("Filter by source", "slskd");
-    await choose("Filter by artist", "Other");
-    await choose("Filter by album", "Album");
-    await choose("Filter by format", "flac");
-    await choose("Filter by date", "week");
+    await choose("Source", providerLabel("slskd"));
+    await choose("Artist", "Other");
+    await choose("Album", "Album");
+    await choose("Format", "flac");
+    await choose("Date", "Last 7 days");
     const last = calls.filter(([tool]) => tool === "download_jobs").slice(-1)[0]![1] as Record<string, unknown>;
     expect(last).toMatchObject({ source: "slskd", artist: "Other", album: "Album", format: "flac" });
     expect(typeof last.since).toBe("string");
     // The choices come from the host's facets, not from the loaded page.
-    expect([...target.querySelectorAll('select[aria-label="Filter by artist"] option')].map(o => o.textContent)).toEqual(["Any", "Band", "Other"]);
+    expect([...target.querySelectorAll('[role="group"][aria-label="Artist"] button')].map(o => o.textContent)).toEqual(["Any", "Band", "Other"]);
   });
 
   it("shows an album operation as one collapsible group with its tracks", async () => {

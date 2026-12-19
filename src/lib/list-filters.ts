@@ -1,0 +1,235 @@
+// One filter/sort model for every list. Pages declare a ListFilterSpec (which sections and options they support) and
+// hold a ListFilterState; src/FilterPanel.svelte draws it and ListHeader hosts it. Pure helpers here apply and describe.
+
+export type SortId = "recent" | "title" | "artist" | "album" | "duration" | "plays" | "release" | string;
+export type SortDir = "asc" | "desc";
+export type ShowFlag = "liked" | "downloaded" | "not-downloaded" | "offline" | "notes" | "bookmarks";
+export type TypeId = "tracks" | "albums" | "sets" | "live" | "remixes";
+export type LengthPreset = "" | "short" | "medium" | "long" | "set";
+
+export const SORT_LABELS: Record<string, string> = { recent: "Recently added", title: "Title", artist: "Artist", album: "Album", duration: "Duration", plays: "Plays", release: "Release date" };
+export const SHOW_LABELS: Record<ShowFlag, string> = { liked: "Liked", downloaded: "Downloaded", "not-downloaded": "Not downloaded", offline: "Available offline", notes: "With notes", bookmarks: "With bookmarks" };
+export const TYPE_LABELS: Record<TypeId, string> = { tracks: "Tracks", albums: "Albums", sets: "Sets/mixes", live: "Live", remixes: "Remixes" };
+export const LENGTH_PRESETS: { id: Exclude<LengthPreset, "">; label: string; min: number; max: number }[] = [
+  { id: "short", label: "Under 3 min", min: 0, max: 180 },
+  { id: "medium", label: "3–10 min", min: 180, max: 600 },
+  { id: "long", label: "10–20 min", min: 600, max: 1200 },
+  { id: "set", label: "Over 20 min", min: 1200, max: Infinity },
+];
+export const VIEW_LABELS: Record<string, string> = { list: "List", grid: "Grid", compact: "Compact" };
+export const GROUP_LABELS: Record<string, string> = { none: "None", track: "Track", album: "Album", artist: "Artist", source: "Source" };
+
+export interface SortOption { id: SortId; label?: string }
+export interface Choice { id: string; label: string }
+/** A page-specific option that has no home in the fixed sections; drawn inside `section` as single-choice chips (or a select when long). */
+export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; }
+
+export interface ListFilterSpec {
+  /** Persistence key: one per list. */
+  id: string;
+  sorts?: SortOption[];
+  defaultSort?: SortId;
+  defaultDir?: SortDir;
+  show?: ShowFlag[];
+  /** Sources present for this list; the panel hides the section when fewer than 1. */
+  sources?: Choice[];
+  types?: TypeId[];
+  length?: boolean;
+  views?: string[];
+  defaultView?: string;
+  groups?: string[];
+  defaultGroup?: string;
+  extras?: ExtraFilter[];
+}
+
+export interface ListFilterState {
+  sort: SortId;
+  dir: SortDir;
+  show: ShowFlag[];
+  sources: string[];
+  types: TypeId[];
+  length: LengthPreset;
+  view: string;
+  group: string;
+  extras: Record<string, string>;
+}
+
+export function sortLabel(spec: ListFilterSpec, id: SortId): string {
+  return spec.sorts?.find(sort => sort.id === id)?.label ?? SORT_LABELS[id] ?? id;
+}
+
+export function defaultState(spec: ListFilterSpec): ListFilterState {
+  return {
+    sort: spec.defaultSort ?? spec.sorts?.[0]?.id ?? "", dir: spec.defaultDir ?? "asc", show: [], sources: [], types: [], length: "",
+    view: spec.defaultView ?? spec.views?.[0] ?? "", group: spec.defaultGroup ?? (spec.groups ? "none" : ""),
+    extras: Object.fromEntries((spec.extras ?? []).map(extra => [extra.id, extra.none ?? ""])),
+  };
+}
+
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every(value => b.includes(value));
+
+/** True when `state` equals the spec's defaults. */
+export function isDefault(spec: ListFilterSpec, state: ListFilterState): boolean {
+  return activeCount(spec, state) === 0 && state.view === defaultState(spec).view;
+}
+
+export interface ActiveChip { id: string; label: string; clear: (state: ListFilterState) => ListFilterState }
+
+/** Non-default settings as removable chips ("Downloaded", "Spotify", "Sorted: Plays ↓"). Sort and view are included. */
+export function describe(spec: ListFilterSpec, state: ListFilterState): ActiveChip[] {
+  const base = defaultState(spec);
+  const chips: ActiveChip[] = [];
+  if (spec.sorts && (state.sort !== base.sort || state.dir !== base.dir)) {
+    chips.push({ id: "sort", label: `Sorted: ${sortLabel(spec, state.sort)} ${state.dir === "desc" ? "↓" : "↑"}`, clear: s => ({ ...s, sort: base.sort, dir: base.dir }) });
+  }
+  for (const flag of state.show) chips.push({ id: `show:${flag}`, label: SHOW_LABELS[flag], clear: s => ({ ...s, show: s.show.filter(value => value !== flag) }) });
+  for (const source of state.sources) chips.push({ id: `source:${source}`, label: spec.sources?.find(choice => choice.id === source)?.label ?? source, clear: s => ({ ...s, sources: s.sources.filter(value => value !== source) }) });
+  for (const type of state.types) chips.push({ id: `type:${type}`, label: TYPE_LABELS[type], clear: s => ({ ...s, types: s.types.filter(value => value !== type) }) });
+  if (state.length) chips.push({ id: "length", label: LENGTH_PRESETS.find(preset => preset.id === state.length)?.label ?? state.length, clear: s => ({ ...s, length: "" }) });
+  if (spec.groups && state.group !== base.group) chips.push({ id: "group", label: `Group: ${GROUP_LABELS[state.group] ?? state.group}`, clear: s => ({ ...s, group: base.group }) });
+  for (const extra of spec.extras ?? []) {
+    const value = state.extras[extra.id] ?? extra.none ?? "";
+    if (value !== (extra.none ?? "")) chips.push({ id: `extra:${extra.id}`, label: `${extra.label}: ${extra.choices.find(choice => choice.id === value)?.label ?? value}`, clear: s => ({ ...s, extras: { ...s.extras, [extra.id]: extra.none ?? "" } }) });
+  }
+  return chips;
+}
+
+/** Count for the filter button badge: every non-default setting except the view layout. */
+export function activeCount(spec: ListFilterSpec, state: ListFilterState): number {
+  return describe(spec, state).length;
+}
+
+export function toggleIn<T>(list: T[], value: T): T[] {
+  return list.includes(value) ? list.filter(item => item !== value) : [...list, value];
+}
+
+// "Downloaded" and "Not downloaded" contradict each other: turning one on turns the other off.
+export function toggleShow(state: ListFilterState, flag: ShowFlag): ListFilterState {
+  let show = toggleIn(state.show, flag);
+  if (show.includes(flag)) {
+    if (flag === "downloaded") show = show.filter(value => value !== "not-downloaded");
+    if (flag === "not-downloaded") show = show.filter(value => value !== "downloaded");
+  }
+  return { ...state, show };
+}
+
+/** Choosing the active sort flips direction; choosing another sort starts it ascending (text) or descending (recent, plays, release, duration). */
+export function chooseSort(state: ListFilterState, id: SortId): ListFilterState {
+  if (state.sort === id) return state;
+  return { ...state, sort: id, dir: ["recent", "plays", "release"].includes(id) ? "desc" : "asc" };
+}
+
+export function inLength(seconds: number | null | undefined, preset: LengthPreset): boolean {
+  if (!preset) return true;
+  const range = LENGTH_PRESETS.find(entry => entry.id === preset);
+  if (!range || seconds == null || !Number.isFinite(seconds)) return false;
+  return seconds >= range.min && seconds < range.max;
+}
+
+/** What apply() needs to know about a row; pages map their own rows with one small adapter. */
+export interface FilterAdapter<T> {
+  liked?: (row: T) => boolean;
+  downloaded?: (row: T) => boolean;
+  offline?: (row: T) => boolean;
+  notes?: (row: T) => boolean;
+  bookmarks?: (row: T) => boolean;
+  source?: (row: T) => string | undefined;
+  type?: (row: T) => TypeId | undefined;
+  seconds?: (row: T) => number | null | undefined;
+  /** Sort keys the page can compare; a missing key leaves the order unchanged. */
+  compare?: Partial<Record<string, (a: T, b: T) => number>>;
+  /** Evaluated for each ExtraFilter value that is not "none". */
+  extra?: Record<string, (row: T, value: string) => boolean>;
+}
+
+export function applyFilters<T>(rows: readonly T[], spec: ListFilterSpec, state: ListFilterState, adapter: FilterAdapter<T>): T[] {
+  const showTests: Record<ShowFlag, ((row: T) => boolean) | undefined> = {
+    liked: adapter.liked, downloaded: adapter.downloaded, "not-downloaded": adapter.downloaded && (row => !adapter.downloaded!(row)),
+    offline: adapter.offline, notes: adapter.notes, bookmarks: adapter.bookmarks,
+  };
+  let out = rows.filter(row => {
+    for (const flag of state.show) { const test = showTests[flag]; if (test && !test(row)) return false; }
+    if (state.sources.length && adapter.source && !state.sources.includes(adapter.source(row) ?? "")) return false;
+    if (state.types.length && adapter.type) { const type = adapter.type(row); if (!type || !state.types.includes(type)) return false; }
+    if (state.length && adapter.seconds && !inLength(adapter.seconds(row), state.length)) return false;
+    for (const extra of spec.extras ?? []) {
+      const value = state.extras[extra.id] ?? extra.none ?? "";
+      const test = adapter.extra?.[extra.id];
+      if (test && value !== (extra.none ?? "") && !test(row, value)) return false;
+    }
+    return true;
+  });
+  const compare = adapter.compare?.[state.sort];
+  if (compare) out = [...out].sort((a, b) => (state.dir === "desc" ? -1 : 1) * compare(a, b));
+  return out;
+}
+
+/** "312 tracks" / "1 track". */
+export function countLabel(count: number, noun = "track"): string {
+  return `${count.toLocaleString("en-US")} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+// ---- Persistence: per list, with an optional default for all lists (sort, direction, view, group only).
+const KEY = (id: string) => `burrata.list-filter.${id}`;
+const DEFAULT_KEY = "burrata.list-filter.default";
+function storage(): Storage | undefined { try { return globalThis.localStorage; } catch { return undefined; } }
+function read(key: string): Partial<ListFilterState> | null {
+  try { const raw = storage()?.getItem(key); return raw ? (JSON.parse(raw) as Partial<ListFilterState>) : null; } catch { return null; }
+}
+
+/** Clamp a stored value to what the spec supports, so an old or foreign entry cannot select a missing option. */
+export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> | null | undefined): ListFilterState {
+  const base = defaultState(spec);
+  if (!saved || typeof saved !== "object") return base;
+  const ids = new Set((spec.sorts ?? []).map(sort => sort.id));
+  const arr = <T extends string>(value: unknown, allowed: readonly T[] | undefined): T[] => Array.isArray(value) && allowed ? value.filter((item): item is T => allowed.includes(item as T)) : [];
+  const extras = { ...base.extras };
+  for (const extra of spec.extras ?? []) { const value = saved.extras?.[extra.id]; if (typeof value === "string" && extra.choices.some(choice => choice.id === value)) extras[extra.id] = value; }
+  return {
+    sort: typeof saved.sort === "string" && ids.has(saved.sort) ? saved.sort : base.sort,
+    dir: saved.dir === "asc" || saved.dir === "desc" ? saved.dir : base.dir,
+    show: arr(saved.show, spec.show), sources: Array.isArray(saved.sources) ? saved.sources.filter(value => typeof value === "string") : [],
+    types: arr(saved.types, spec.types), length: spec.length && LENGTH_PRESETS.some(preset => preset.id === saved.length) ? saved.length! : "",
+    view: typeof saved.view === "string" && spec.views?.includes(saved.view) ? saved.view : base.view,
+    group: typeof saved.group === "string" && spec.groups?.includes(saved.group) ? saved.group : base.group,
+    extras,
+  };
+}
+
+export function loadState(spec: ListFilterSpec): ListFilterState {
+  const own = read(KEY(spec.id));
+  if (own) return sanitize(spec, own);
+  const shared = read(DEFAULT_KEY);
+  if (!shared) return defaultState(spec);
+  // Only the presentation settings are shared; filters never leak between lists.
+  return sanitize(spec, { sort: shared.sort, dir: shared.dir, view: shared.view, group: shared.group });
+}
+
+export function saveState(spec: ListFilterSpec, state: ListFilterState) {
+  try { storage()?.setItem(KEY(spec.id), JSON.stringify(state)); } catch { /* Session only. */ }
+}
+
+export function saveAsDefaultForAll(state: ListFilterState) {
+  try { storage()?.setItem(DEFAULT_KEY, JSON.stringify({ sort: state.sort, dir: state.dir, view: state.view, group: state.group })); } catch { /* Session only. */ }
+}
+
+/** Active filters only (sort and group are presentation, not filters): drives the quiet status line in the list. */
+export function filterCount(spec: ListFilterSpec, state: ListFilterState): number {
+  return describe(spec, state).filter(chip => chip.id !== "sort" && chip.id !== "group").length;
+}
+
+// ---- Bridges for pages that still filter with the older variables (host args, mm:ss strings, "all|downloaded|not-downloaded").
+const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+/** The min/max duration strings (mm:ss, "" for open) that a length preset stands for. */
+export function lengthBounds(preset: LengthPreset): { min: string; max: string } {
+  const range = LENGTH_PRESETS.find(entry => entry.id === preset);
+  if (!range) return { min: "", max: "" };
+  return { min: range.min > 0 ? mmss(range.min) : "", max: Number.isFinite(range.max) ? mmss(range.max) : "" };
+}
+export function downloadAvailabilityOf(state: ListFilterState): "all" | "downloaded" | "not-downloaded" {
+  return state.show.includes("downloaded") ? "downloaded" : state.show.includes("not-downloaded") ? "not-downloaded" : "all";
+}
+/** The preset whose bounds equal these mm:ss strings, or "" (custom or open). */
+export function presetFor(min: string, max: string): LengthPreset {
+  return LENGTH_PRESETS.find(preset => { const bounds = lengthBounds(preset.id); return bounds.min === min.trim() && bounds.max === max.trim(); })?.id ?? "";
+}

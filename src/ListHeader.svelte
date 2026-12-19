@@ -6,14 +6,26 @@
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { claimHeaderDock, headerDock } from "./lib/header-dock.svelte";
-  let { value = $bindable(""), listName, options, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false }: {
+  import FilterPanel from "./FilterPanel.svelte";
+  import { activeCount as specActiveCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false }: {
     /** Wide layouts: show this bar in the app header's search slot (one top row) instead of in the page. */
     dock?: boolean;
+    /** The unified Sort & filter schema for this list. When set, the shared FilterPanel is drawn (and `options` is ignored). */
+    spec?: ListFilterSpec;
+    /** Current filter state for `spec` (bind it; the page applies it). Saved per list id as it changes. */
+    filter?: ListFilterState;
+    /** Live count shown at the bottom of the panel. */
+    resultCount?: number;
+    noun?: string;
+    onFilterChange?: (state: ListFilterState) => void;
     value?: string;
     /** Name of the list, used in "Search in <name>". */
     listName: string;
     /** Sort and filter controls (no text query). Omit when the list has none. */
     options?: Snippet;
+    /** With `spec`: page-specific controls shown inside the panel's Source section. */
+    sourceControls?: Snippet;
     trailing?: Snippet;
     /** Non-default sort/filter settings, shown as a badge on the icon button. */
     activeCount?: number;
@@ -24,6 +36,9 @@
     onClear?: () => void;
   } = $props();
   const phone = $derived(isPhone());
+  const hasOptions = $derived(Boolean(options || (spec && filter)));
+  const badge = $derived(activeCount + (spec && filter ? specActiveCount(spec, filter) : 0));
+  function filterChanged(next: ListFilterState) { if (spec) saveState(spec, next); onFilterChange?.(next); }
   let open = $state(false);
   let trigger = $state<HTMLButtonElement>();
   let popover = $state<HTMLDivElement>();
@@ -54,7 +69,7 @@
   // The docked bar renders in the app header, which can update before this page's own block is torn down: it reads
   // snapshots, refreshed only while this component is alive, never the page's props directly.
   let shownName = $state(""), shownAria = $state<string | undefined>(undefined), shownActive = $state(0);
-  $effect.pre(() => { shownName = listName; shownAria = ariaLabel; shownActive = activeCount; });
+  $effect.pre(() => { shownName = listName; shownAria = ariaLabel; shownActive = badge; });
   const label = $derived(`Search in ${shownName}`);
   const dockId = Symbol("list-header");
   $effect(() => {
@@ -70,14 +85,18 @@
   onpointerdown={event => { if (!phone && open && event.target instanceof Node && !popover?.contains(event.target) && !trigger?.contains(event.target)) open = false; }} />
 
 {#snippet filterControls()}
-  <div class="list-option-controls">{@render options?.()}</div>
+  {#if spec && filter}
+    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} bind:filter={filter} count={resultCount} {noun} onchange={filterChanged} /></div>
+  {:else}
+    <div class="list-option-controls">{@render options?.()}</div>
+  {/if}
 {/snippet}
 
 {#snippet bar()}
 <div class="list-header" class:docked role="search" data-testid="list-header">
   <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
-  {#if options}
+  {#if hasOptions}
     <span class="list-header-tools">
       <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label="Sort and filter" aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
@@ -87,10 +106,10 @@
         <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label="Sort and filter" hidden={!open}
           style:top={floating ? `${panelTop}px` : undefined} style:left={floating ? `${panelLeft}px` : undefined}>
           {@render filterControls()}
-          <div class="list-option-footer">
+          {#if !spec}<div class="list-option-footer">
             {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
             <button type="button" onclick={close}>Done</button>
-          </div>
+          </div>{/if}
         </div>
       {/if}
     </span>
@@ -99,7 +118,7 @@
 </div>
 {/snippet}
 {#if !docked}{@render bar()}{/if}
-{#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX {onClear}>{@render filterControls()}</PhoneSheet>{/if}
+{#if open && phone && hasOptions}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }

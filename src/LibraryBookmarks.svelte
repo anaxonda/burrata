@@ -1,5 +1,7 @@
 <script lang="ts">
-import { compareTrackText } from "./lib/track-sort";
+import ListStatusLine from "./ListStatusLine.svelte";
+  import { loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { compareTrackText } from "./lib/track-sort";
   import { onMount, type Snippet } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import ListHeader from "./ListHeader.svelte";
@@ -23,26 +25,13 @@ import { compareTrackText } from "./lib/track-sort";
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
   } = $props();
 
-  type BookmarkSort = "recent" | "title" | "position";
-  const preferenceKey = "burrata.libraryBookmarks.view";
-  function readPreferences(): { sort: BookmarkSort; grouped: boolean } {
-    try {
-      const saved = JSON.parse(globalThis.localStorage?.getItem(preferenceKey) ?? "null") as { sort?: unknown; grouped?: unknown } | null;
-      return {
-        sort: saved?.sort === "title" || saved?.sort === "position" ? saved.sort : "recent",
-        grouped: saved?.grouped !== false,
-      };
-    } catch { return { sort: "recent", grouped: true }; }
-  }
-  const initial = readPreferences();
+  let filterState: ListFilterState = $state(loadState({ id: "bookmarks", sorts: [{ id: "recent" }, { id: "title" }, { id: "position" }], defaultSort: "recent", defaultDir: "desc", groups: ["track", "none"], defaultGroup: "track" }));
   const pageSize = 500;
   let items = $state<TrackBookmark[]>([]);
   let total = $state(0);
   let loading = $state(false);
   let error = $state("");
-  let sort = $state<BookmarkSort>(initial.sort);
-  let grouped = $state(initial.grouped);
-  let source = $state("");
+  const grouped = $derived(filterState.group !== "none");
   let expanded = $state<string[]>([]);
   let menu = $state<{ bookmark: TrackBookmark; x: number; y: number } | null>(null);
   let editing = $state<TrackBookmark | null>(null);
@@ -50,22 +39,25 @@ import { compareTrackText } from "./lib/track-sort";
 
   const sourceLabel = (provider: string) => libraryOriginLabel(provider);
   const sources = $derived([...new Set(items.map(item => item.track?.provider).filter((value): value is string => Boolean(value)))].sort());
+  const filterSpec: ListFilterSpec = $derived({
+    id: "bookmarks", sorts: [{ id: "recent", label: "Most recent" }, { id: "title", label: "Track title" }, { id: "position", label: "Position" }], defaultSort: "recent", defaultDir: "desc",
+    sources: sources.map(provider => ({ id: provider, label: sourceLabel(provider) })), groups: ["track", "none"], defaultGroup: "track",
+  });
   const recency = (bookmark: TrackBookmark) => bookmark.updatedAt || bookmark.createdAt || "";
   const titleKey = (bookmark: TrackBookmark) => (bookmark.track?.title || "").toLocaleLowerCase();
   const visible = $derived.by(() => {
-    const rows = items.filter(item => matchesLibraryCopySource(item.track?.provider, entitySource) && (!source || item.track?.provider === source));
+    const rows = items.filter(item => matchesLibraryCopySource(item.track?.provider, entitySource) && (!filterState.sources.length || filterState.sources.includes(item.track?.provider ?? "")));
+    const sign = filterState.dir === "desc" ? -1 : 1;
+    // "Most recent" is newest first by default (direction desc); title and position read ascending by default.
     const compare = (left: TrackBookmark, right: TrackBookmark) =>
-      sort === "recent" ? recency(right).localeCompare(recency(left)) || left.positionSeconds - right.positionSeconds
-        : sort === "title" ? compareTrackText(titleKey(left), titleKey(right)) || left.positionSeconds - right.positionSeconds
-          : left.positionSeconds - right.positionSeconds || compareTrackText(titleKey(left), titleKey(right));
+      filterState.sort === "recent" ? -sign * recency(right).localeCompare(recency(left)) || left.positionSeconds - right.positionSeconds
+        : filterState.sort === "title" ? sign * compareTrackText(titleKey(left), titleKey(right)) || left.positionSeconds - right.positionSeconds
+          : sign * (left.positionSeconds - right.positionSeconds) || compareTrackText(titleKey(left), titleKey(right));
     return [...rows].sort(compare);
   });
   // Groups follow the chosen order of their first bookmark; bookmarks within a track stay in position order.
   const groups = $derived(groupBookmarksByTrack(visible));
 
-  function savePreferences() {
-    try { globalThis.localStorage?.setItem(preferenceKey, JSON.stringify({ sort, grouped })); } catch { /* Preferences are optional. */ }
-  }
   async function load(text: string, append = false) {
     const request = ++generation;
     loading = true;
@@ -139,34 +131,19 @@ import { compareTrackText } from "./lib/track-sort";
 {/if}
 
 <section class="library-bookmarks" aria-label="Bookmarks">
-  {#snippet bookmarkOptions()}
+  {#snippet entitySourcePicker()}
     {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
-    {#if sources.length > 1 || source}
-      <select aria-label="Added from" bind:value={source}>
-        <option value="">Added from: All</option>
-        {#each sources as provider (provider)}<option value={provider}>{sourceLabel(provider)}</option>{/each}
-      </select>
-    {/if}
-    <select aria-label="Sort bookmarks" bind:value={sort} onchange={savePreferences}>
-      <option value="recent">Most recent</option>
-      <option value="title">Track title</option>
-      <option value="position">Position</option>
-    </select>
-    <div class="section-switcher" role="group" aria-label="Bookmark layout">
-      <button type="button" aria-pressed={grouped} onclick={() => { grouped = true; savePreferences(); }}>By track</button>
-      <button type="button" aria-pressed={!grouped} onclick={() => { grouped = false; savePreferences(); }}>Flat list</button>
-    </div>
   {/snippet}
   <div class="controls">
-    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions} trailing={mobileListActions}
-      activeCount={Number(Boolean(onEntitySource && entitySource)) + Number(Boolean(source))}
-      onClear={() => { source = ""; onEntitySource?.(""); }} />
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" spec={filterSpec} bind:filter={filterState} sourceControls={onEntitySource ? entitySourcePicker : undefined} resultCount={visible.length} noun="bookmark" trailing={mobileListActions}
+      activeCount={Number(Boolean(onEntitySource && entitySource))} />
     <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
   </div>
+  <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={visible.length} total={items.length} noun="bookmark" />
   {#if error}<p role="alert">{error}</p><button onclick={() => void load(query)}>Retry</button>{/if}
   {#if loading && !items.length}<p role="status">Loading bookmarks…</p>{/if}
   {#if !loading && !error && !visible.length}
-    <p>{query.trim() || source || entitySource ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
+    <p>{query.trim() || filterState.sources.length || entitySource ? "No bookmarks match this filter." : "No bookmarks yet. Right-click the seek bar while a track plays to add one."}</p>
   {/if}
   {#if grouped}
     <ul class="bookmark-groups">

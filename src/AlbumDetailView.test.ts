@@ -91,7 +91,7 @@ describe("AlbumDetailView", () => {
     await settle();
     const rowTitles = () => [...target.querySelectorAll(".track-title, .title")].map(node => node.textContent?.trim());
     expect(target.textContent).toContain("A");
-    const box = target.querySelector<HTMLInputElement>('input[aria-label="Has note"]')!;
+    const box = [...target.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === "With notes")!;
     box.click();
     await vi.waitFor(() => expect(target.textContent).not.toContain("No tracks on this album have a note."));
     await vi.waitFor(() => expect(target.querySelector("h2.album-tracks-title")?.textContent).toContain("1"));

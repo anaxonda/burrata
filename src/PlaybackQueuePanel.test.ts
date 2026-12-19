@@ -168,11 +168,11 @@ describe("PlaybackQueuePanel", () => {
     const downloaded={...track,id:"downloaded",title:"Downloaded recording",localAvailability:"available"};
     const missing={...track,id:"missing",title:"Missing recording",localAvailability:"missing",localPath:"/missing.flac"};
     const rows=[track,downloaded,missing];const target=render({tracks:rows,currentIndex:0,onPlay});await tick();
-    const select=target.querySelector<HTMLSelectElement>('[aria-label="Downloaded status"]')!;
-    select.value="downloaded";select.dispatchEvent(new Event("change",{bubbles:true}));await tick();
+    const chip=(label:string)=>[...target.querySelectorAll<HTMLButtonElement>('.fp-chip')].find(b=>b.textContent===label)!;
+    chip("Downloaded").click();await tick();
     expect(target.querySelectorAll('.queue-list article')).toHaveLength(1);
     target.querySelector<HTMLButtonElement>('[aria-label="Play Downloaded recording"]')!.click();expect(onPlay).toHaveBeenCalledWith(1);
-    select.value="not-downloaded";select.dispatchEvent(new Event("change",{bubbles:true}));await tick();
+    chip("Not downloaded").click();await tick();
     expect(target.querySelector('[aria-label="Play Downloaded recording"]')).toBeNull();
     expect(target.querySelector('[aria-label="Play Missing recording"]')).not.toBeNull();
     expect(rows).toHaveLength(3);
@@ -717,7 +717,8 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   target.querySelector<HTMLButtonElement>(".queue-tools-toggle")!.click();
   await tick();
   const menu = target.querySelector("dialog")!;
-  expect(menu.querySelector(".download-filter")).toBeTruthy();
+  // The download filter lives in the shared Sort & filter panel, not in the queue tools menu.
+  expect(menu.querySelector(".download-filter")).toBeNull();
   expect(menu.querySelector<HTMLButtonElement>(".clear-queue.danger")?.disabled).toBe(false);
   [...menu.querySelectorAll("button")].find(b => b.textContent === "Select")!.click();
   await tick();

@@ -49,28 +49,28 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   // Grouped by track, most recent first; positions ascend within a track.
   expect([...document.querySelectorAll(".bookmark-group header strong")].map(node => node.textContent)).toEqual(["Zebra Song", "Alpha Video"]);
   expect([...document.querySelectorAll(".bookmark-row .bookmark-name")].map(node => node.textContent)).toEqual(["Start", "Solo", "Chorus"]);
-  const choose = async (label: string, value: string) => {
-    const select = document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
-    select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+  const click = async (selector: string, label: string) => {
+    [...document.querySelectorAll<HTMLButtonElement>(selector)].find(button => button.textContent === label)!.click(); await settle();
   };
-  [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Bookmark layout"] button')].find(button => button.textContent === "Flat list")!.click();
+  // Group: None is the flat list (the By track layout is the default).
+  [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Group by"] button')].find(button => button.textContent === "None")!.click();
   await settle();
   expect(document.querySelector(".bookmark-group")).toBeNull();
   const names = () => [...document.querySelectorAll(".bookmark-row .bookmark-name")].map(node => node.textContent);
   expect(names()).toEqual(["Solo", "Start", "Chorus"]);
   expect(document.querySelector(".bookmark-row .bookmark-track")?.textContent).toBe("Zebra Song — Solo");
-  await choose("Sort bookmarks", "position");
+  await click('[aria-label="Sort by"] [role="radio"]', "Position");
   expect(names()).toEqual(["Start", "Chorus", "Solo"]);
-  await choose("Sort bookmarks", "title");
+  await click('[aria-label="Sort by"] [role="radio"]', "Track title");
   expect(names()).toEqual(["Chorus", "Start", "Solo"]);
-  expect(JSON.parse(stored.get("burrata.libraryBookmarks.view")!)).toEqual({ sort: "title", grouped: false });
+  expect(JSON.parse(stored.get("burrata.list-filter.bookmarks")!)).toMatchObject({ sort: "title", group: "none" });
   // The note shows as a one-line excerpt with the full text on hover or expanded.
   const chorus = document.querySelector(".bookmark-item")!;
   expect(chorus.getAttribute("title")).toBe("Line one\nLine two");
   chorus.querySelector<HTMLButtonElement>(".note-toggle")!.click();
   await settle();
   expect(chorus.querySelector(".bookmark-note-full")?.textContent).toBe("Line one\nLine two");
-  await choose("Added from", "youtube");
+  await click(".fp-chip", "YouTube");
   expect(names()).toEqual(["Chorus"]);
   document.querySelector<HTMLButtonElement>(".bookmark-row")!.click();
   expect(onPlayBookmark).toHaveBeenCalledWith(items[0]);
@@ -85,7 +85,7 @@ it("uses human labels for origin providers such as import and lastfm in Added fr
   ];
   instance = mount(LibraryBookmarks, { target: document.body, props: { call: vi.fn(async () => ({ items, total: 2 })), onQuery: vi.fn(), onPlayBookmark: vi.fn() } });
   await settle();
-  const options = [...document.querySelectorAll<HTMLOptionElement>('[aria-label="Added from"] option')].map(opt => opt.textContent);
+  const options = [...document.querySelectorAll<HTMLButtonElement>(".fp-chip")].map(opt => opt.textContent);
   expect(options).toContain("Browser import");
   expect(options).toContain("Last.fm");
   expect(options).not.toContain("import");

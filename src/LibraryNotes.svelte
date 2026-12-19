@@ -4,6 +4,8 @@
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import ListHeader from "./ListHeader.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import { LEVEL_LABEL, NOTES_CHANGED_EVENT, listNotes, removeNote, type Note, type NoteKind } from "./lib/notes";
 
   let { query = "", onQuery, mobileListActions }: { query?: string; onQuery: (query: string) => void; mobileListActions?: Snippet } = $props();
@@ -18,11 +20,13 @@
     { value: "work", label: "Works" },
     { value: "work_recording", label: "Work recordings" },
   ];
+  const SPEC: ListFilterSpec = { id: "notes", extras: [{ id: "kind", label: "Note type", section: "type", none: "", choices: KIND_FILTERS.map(filter => ({ id: filter.value, label: filter.label })) }] };
+  let filterState = $state(loadState(SPEC));
+  const kind = $derived((filterState.extras.kind ?? "") as "" | NoteKind);
   const pageSize = 50;
   let items = $state<Note[]>([]);
   let total = $state(0);
   let nextCursor = $state<string | null>(null);
-  let kind = $state<"" | NoteKind>("");
   let loading = $state(false);
   let error = $state("");
   let confirmDelete = $state("");
@@ -64,13 +68,11 @@
 </script>
 
 <section class="library-notes" aria-label="Notes">
-  {#snippet noteOptions()}
-    <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
-  {/snippet}
   <div class="controls">
-    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} trailing={mobileListActions} activeCount={Number(Boolean(kind))} onClear={() => kind = ""} />
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" spec={SPEC} bind:filter={filterState} resultCount={total} noun="note" trailing={mobileListActions} />
     <small>{items.length} of {total} notes</small>
   </div>
+  <ListStatusLine spec={SPEC} bind:filter={filterState} shown={total} noun="note" />
   {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}
   {#if loading && !items.length}<p role="status">Loading notes…</p>{/if}
   {#if !loading && !error && !items.length}

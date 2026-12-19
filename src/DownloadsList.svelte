@@ -4,13 +4,15 @@
   // (the same tool the web and phone clients use), so what it shows is what the host recorded.
   import { onDestroy, untrack } from "svelte";
   import { call } from "./lib/api";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups } from "./lib/track-actions";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
   import { downloadSourceLabel, downloadTitle, providerLabel } from "./lib/download-display";
-  import { DATE_MS, NO_FILTERS, STATUS_FILTERS, activeFilterCount, canCancel, canRetry, importFailed, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
+  import { DATE_MS, STATUS_FILTERS, canCancel, canRetry, importFailed, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
   import type { DownloadJob } from "./lib/types";
 
   let { refreshKey = 0, canShowFile = false, onShowFile, onFindSource, onSavedSearches }: {
@@ -26,9 +28,10 @@
   const PAGE = 100;
   let items = $state.raw<DownloadJob[]>([]);
   let total = $state(0);
-  let status = $state<StatusFilter>("all");
-  let filters = $state({ ...NO_FILTERS });
-  let sort = $state<"newest" | "oldest" | "title" | "artist">("newest");
+  let query = $state("");
+  let filterState = $state(loadState({ id: "downloads", sorts: [{ id: "recent" }, { id: "title" }, { id: "artist" }], defaultSort: "recent", defaultDir: "desc" }));
+  const status = $derived((filterState.extras.status || "all") as StatusFilter);
+  const filters = $derived({ query, source: filterState.extras.source ?? "", artist: filterState.extras.artist ?? "", album: filterState.extras.album ?? "", format: filterState.extras.format ?? "", date: (filterState.extras.date || "any") as "any" | "day" | "week" | "month" });
   let selected = $state.raw(new Set<string>());
   let selecting = $state(false);
   let message = $state(""), failure = $state(""), loading = $state(false);
@@ -108,9 +111,9 @@
   });
   onDestroy(() => { clearTimeout(timer); clearTimeout(askTimer); });
 
-  const SORTS = { newest: (a: DownloadJob, b: DownloadJob) => b.createdAt.localeCompare(a.createdAt), oldest: (a: DownloadJob, b: DownloadJob) => a.createdAt.localeCompare(b.createdAt), title: (a: DownloadJob, b: DownloadJob) => downloadTitle(a).localeCompare(downloadTitle(b)), artist: (a: DownloadJob, b: DownloadJob) => a.track.artist.localeCompare(b.track.artist) };
+  const SORTS: Record<string, (a: DownloadJob, b: DownloadJob) => number> = { recent: (a, b) => a.createdAt.localeCompare(b.createdAt), title: (a, b) => downloadTitle(a).localeCompare(downloadTitle(b)), artist: (a, b) => a.track.artist.localeCompare(b.track.artist) };
   type Entry = { kind: "job"; job: DownloadJob } | { kind: "group"; id: string; op: Operation; jobs: DownloadJob[] };
-  const sorted = $derived([...items].sort(SORTS[sort]));
+  const sorted = $derived([...items].sort((a, b) => (filterState.dir === "desc" ? -1 : 1) * (SORTS[filterState.sort] ?? SORTS.recent)(a, b)));
   const rows = $derived(sorted);
   /** One entry per job, except an album or playlist operation, which is one group at its first job's place. */
   const entries = $derived.by(() => {
@@ -127,7 +130,18 @@
   });
   const artists = $derived(facets.artists), albums = $derived(facets.albums), formats = $derived(facets.formats);
   const chosen = $derived(rows.filter(job => selected.has(job.id)));
-  const badge = $derived(activeFilterCount(status, { ...filters, query: "" }));
+  const pick = (list: readonly string[], none: string) => [{ id: "", label: none }, ...list.map(value => ({ id: value, label: value }))];
+  const filterSpec: ListFilterSpec = $derived({
+    id: "downloads", sorts: [{ id: "recent", label: "Recently added" }, { id: "title" }, { id: "artist" }], defaultSort: "recent", defaultDir: "desc",
+    extras: [
+      { id: "status", label: "Status", section: "show", none: "all", choices: STATUS_FILTERS.map(option => ({ id: option.id, label: option.label })) },
+      { id: "date", label: "Date", section: "show", none: "any", choices: [{ id: "any", label: "Any time" }, { id: "day", label: "Last day" }, { id: "week", label: "Last 7 days" }, { id: "month", label: "Last 30 days" }] },
+      { id: "source", label: "Source", section: "source", none: "", choices: [{ id: "", label: "Any" }, ...facets.sources.map(value => ({ id: value, label: providerLabel(value) }))] },
+      { id: "format", label: "Format", section: "source", none: "", choices: pick(formats, "Any") },
+      { id: "artist", label: "Artist", section: "type", none: "", choices: pick(artists, "Any") },
+      { id: "album", label: "Album", section: "type", none: "", choices: pick(albums, "Any") },
+    ],
+  });
   const groupLabel = (op: Operation) => {
     const done = op.counts.completed ?? 0, total = op.counts.requested ?? 0, bad = (op.counts.jobFailed ?? 0) + (op.counts.failed ?? 0);
     return `${op.kind === "playlist" ? "Playlist" : "Album"} · ${done}/${total} tracks${bad ? ` · ${bad} failed` : ""}`;
@@ -184,20 +198,12 @@
 </script>
 
 <section class="downloads-list" aria-label="Downloads">
-  <ListHeader dock bind:value={filters.query} listName="Downloads" activeCount={badge}
-    onClear={() => { status = "all"; Object.assign(filters, { ...NO_FILTERS, query: filters.query }); }}>
-    {#snippet options()}
-      <label>Status<select aria-label="Filter by status" bind:value={status}>{#each STATUS_FILTERS as option (option.id)}<option value={option.id}>{option.label}</option>{/each}</select></label>
-      <label>Source<select aria-label="Filter by source" bind:value={filters.source}><option value="">Any</option>{#each facets.sources as value (value)}<option {value}>{providerLabel(value)}</option>{/each}</select></label>
-      <label>Artist<select aria-label="Filter by artist" bind:value={filters.artist}><option value="">Any</option>{#each artists as value (value)}<option>{value}</option>{/each}</select></label>
-      <label>Album<select aria-label="Filter by album" bind:value={filters.album}><option value="">Any</option>{#each albums as value (value)}<option>{value}</option>{/each}</select></label>
-      <label>Format<select aria-label="Filter by format" bind:value={filters.format}><option value="">Any</option>{#each formats as value (value)}<option>{value}</option>{/each}</select></label>
-      <label>Date<select aria-label="Filter by date" bind:value={filters.date}><option value="any">Any time</option><option value="day">Last day</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option></select></label>
-      <label>Sort<select aria-label="Sort downloads" bind:value={sort}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title</option><option value="artist">Artist</option></select></label>
-      {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
-      <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
-    {/snippet}
-  </ListHeader>
+  {#snippet downloadTools()}
+    {#if onSavedSearches}<button type="button" onclick={onSavedSearches}>Saved Soulseek searches…</button>{/if}
+    <button type="button" class="clean-unavailable" onclick={() => void cleanUnavailable()}>Remove deleted or unavailable</button>
+  {/snippet}
+  <ListHeader dock bind:value={query} listName="Downloads" spec={filterSpec} bind:filter={filterState} resultCount={rows.length} noun="download" sourceControls={downloadTools} />
+  <ListStatusLine spec={filterSpec} bind:filter={filterState} shown={rows.length} total={total > rows.length ? total : undefined} noun="download" />
 
   {#if failure}<p class="download-list-error" role="alert">{failure}</p>{/if}
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
