@@ -25,7 +25,7 @@
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { onOpenDisplay, ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, stationLogo = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** The artwork is a radio station logo (shown on a backdrop sized by its shape). */ stationLogo?: boolean;
@@ -33,6 +33,7 @@
     beat?: { pulse: BeatStrength; ring: BeatStrength; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number } | null;
     recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
+    /** Opens the Display menu (presets, background, cover, beat, layout); desktop corner button, phones use the ⋯ menu. */ onOpenDisplay?: (anchor: DOMRect) => void;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
     displayArtist?: string; titleMode?: PlaybackTitleMode; onTitleModeChange?: (mode: PlaybackTitleMode) => void;
@@ -152,8 +153,9 @@
 <svelte:document onvisibilitychange={() => pageHidden = document.visibilityState === "hidden"} />
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
 <section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics)} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
-  {#if onToggleImmersive || onShowFullArtworkChange}
+  {#if onToggleImmersive || onShowFullArtworkChange || onOpenDisplay}
     <div class="fullscreen-corner">
+      {#if onOpenDisplay}<button type="button" class="artwork-fit-button display-button" aria-haspopup="dialog" onclick={(event) => onOpenDisplay?.(event.currentTarget.getBoundingClientRect())}>Display</button>{/if}
       {#if onShowFullArtworkChange}<button type="button" class="artwork-fit-button" aria-pressed={showFullArtwork} onclick={() => onShowFullArtworkChange?.(!showFullArtwork)}>Show full artwork</button>{/if}
       {#if onToggleImmersive}
       <button type="button" class="true-fullscreen-button" aria-label={immersive ? "Exit true fullscreen" : "Enter true fullscreen"} aria-pressed={immersive} title={immersive ? "Exit true fullscreen (Escape)" : "Enter true fullscreen"} onclick={onToggleImmersive}>

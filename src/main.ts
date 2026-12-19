@@ -17,6 +17,7 @@ import "./desktop-layout.css";
 import "./player.css";
 import "./dropdown.css";
 import "./phone-layout.css";
+import "./np-layout.css";
 startupMark("main.start");
 // Chrome fires its install event early; hold it until the person opens Settings (browser mode only shows it).
 sharedInstallPrompt();

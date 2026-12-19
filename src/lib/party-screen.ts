@@ -1,4 +1,4 @@
-/** Pure helpers for the party screen (PartyKiosk): layout choice, synced lyric line, time text, wake lock. */
+/** Pure helpers for the party screen (PartyLayer, over Now Playing): layout choice, synced lyric line, time text, wake lock. */
 
 export type ScreenLayout = "wide" | "stacked" | "phone";
 

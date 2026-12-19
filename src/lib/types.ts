@@ -386,6 +386,8 @@ export interface Settings {
   downloadLayout?: DownloadLayout;
   pauseOnSourceOpen?: boolean;
   sourceOpenAtPosition?: boolean;
+  /** Saved Now Playing display presets, JSON text (see lib/np-display.ts); synced between linked devices. */
+  npDisplayPresets?: string;
   previewDelayMs: number;
   playbackStartupTimeoutSeconds?: 20 | 30 | 45;
   /** Finished downloads leave the Downloads list after this many days (0 = never). */

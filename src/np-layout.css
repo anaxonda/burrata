@@ -1,0 +1,58 @@
+/*
+ * Now Playing composition rule (beat grid view). ONE rule for desktop, narrow desktop, web and Android:
+ * cover + title block + grid/slim seek line + times are ONE group, centred vertically in the free height. No dead band above or
+ * below. The group height is cover + 2 gutters + chrome (title block, grid, slim line, times); the cover takes whatever is left.
+ * BeatGridSeek (the chrome) and the artwork stage both read these variables, so they cannot drift apart.
+ *
+ *   --npg-chrome  height of the chrome under the cover (title + [grid] + slim + times)
+ *   --npg-cover   cover edge; --npg-stage-h = cover + 2 gutters
+ *   --npg-y0      top of the group (below the phone chevron); --npg-chrome-top = where the chrome starts
+ * Revealed (the normal playback bar is back): the phone returns to its normal cover position so the bar fits below it.
+ */
+.app-shell.np-gridbar {
+  --npg-g: clamp(12px, 3vmin, 32px);
+  --npg-pt: 0px;
+  --npg-top: 0px;
+  --npg-chrome: 200px;
+  --npg-avail: calc(100dvh - var(--npg-pt) - env(safe-area-inset-bottom, 0px));
+  --npg-cover: max(64px, min(1000px, calc(100vw - 2 * var(--npg-g)), calc(var(--npg-avail) - var(--npg-top) - var(--npg-chrome) - 2 * var(--npg-g))));
+  --npg-stage-h: calc(var(--npg-cover) + 2 * var(--npg-g));
+  --npg-y0: calc(var(--npg-top) + max(0px, (var(--npg-avail) - var(--npg-top) - var(--npg-stage-h) - var(--npg-chrome)) / 2));
+  --npg-chrome-top: calc(var(--npg-pt) + var(--npg-y0) + var(--npg-stage-h));
+}
+/* The grid itself floats over the cover or the view (Across / Full width top+centre): the chrome is only title + slim line + times. */
+.app-shell.np-gridbar:not(.np-gflow) { --npg-chrome: 128px; }
+.app-shell.np-gridbar.phone { --npg-pt: env(safe-area-inset-top, 0px); --npg-top: 44px; --npg-chrome: 208px; }
+.app-shell.np-gridbar.phone:not(.np-gflow) { --npg-chrome: 144px; }
+/* Phone portrait keeps the normal cover size so the revealed playback bar still fits under it. */
+.app-shell.np-gridbar.phone { --npg-cover: max(64px, min(var(--np-art), calc(var(--npg-avail) - var(--npg-top) - var(--npg-chrome) - 2 * var(--npg-g)))); }
+.app-shell.np-gridbar.np-reveal.phone { --npg-y0: var(--npg-top); }
+/* Full width at the top: the grid takes the strip above the cover. */
+.app-shell.np-gridbar.np-gvtop { --npg-top: 88px; --npg-gtop: 36px; }
+.app-shell.np-gridbar.np-gvtop.phone { --npg-top: 116px; --npg-gtop: 82px; }
+
+/* Artwork and lyrics side by side: the whole group (cover, chrome, over-grids) lives in the left half; the title is the right column's. */
+.app-shell.np-gridbar.np-side { --npg-cover: max(64px, min(1000px, calc(50vw - 2 * var(--npg-g)), calc(var(--npg-avail) - var(--npg-top) - var(--npg-chrome) - 2 * var(--npg-g)))); --npg-chrome: 150px; }
+.app-shell.np-gridbar.np-side:not(.np-gflow) { --npg-chrome: 76px; }
+.app-shell.np-gridbar .now-playing-view { --stage-height: var(--npg-stage-h); --cover-height: var(--npg-cover); }
+/* The scrolling cards start below the first screen, never under the chrome. */
+.app-shell.np-gridbar .now-playing-view .content { margin-top: calc(100dvh - var(--npg-y0) - var(--npg-stage-h)); }
+.app-shell.np-gridbar .now-playing-view .artwork-stage { box-sizing: border-box; height: var(--npg-stage-h); margin-top: var(--npg-y0); padding: var(--npg-g); transition: margin-top .25s ease; }
+.app-shell.np-gridbar.phone .now-playing-view .artwork-stage { padding: var(--npg-g); }
+
+/* Phone landscape (short screens). Beat grid in a bar: cover left, the chrome in the right column, vertically centred
+   (rules in BeatGridSeek). Any other placement: no right column, so the cover is centred with the chrome under it. */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  .app-shell.np-gridbar.phone {
+    --npg-g: 8px; --npg-top: 0px; --npg-pt: 0px; --npg-chrome: 140px;
+    --npg-cover: max(64px, min(100vw - 2 * var(--npg-g), calc(var(--npg-avail) - var(--npg-chrome) - 2 * var(--npg-g))));
+  }
+  .app-shell.np-gridbar.phone.np-gflow { --npg-chrome: 200px; }
+  /* The collapse chevron moves to the top-left corner when there is no right column. */
+  .app-shell.np-gridbar.phone:not(.np-gbar):not(.np-reveal) .phone-np-handle { left: calc(4px + env(safe-area-inset-left, 0px)); }
+  .app-shell.np-gridbar.phone:not(.np-reveal):not(.np-gbar) .now-playing-view { width: 100%; }
+  /* Bar placement: the original left column layout, only the footer stays out of the way. */
+  .app-shell.np-gridbar.phone.np-gbar .now-playing-view .artwork-stage { margin-top: 0; height: 100%; padding: 8px 12px 8px calc(12px + env(safe-area-inset-left, 0px)); }
+  .app-shell.np-gridbar.phone.np-gbar { --npg-cover: var(--np-art); }
+  .app-shell.np-gridbar.phone.np-reveal .now-playing-view .artwork-stage { margin-top: 0; height: 100%; padding: 8px 12px 8px calc(12px + env(safe-area-inset-left, 0px)); }
+}

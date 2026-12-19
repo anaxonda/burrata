@@ -15,6 +15,8 @@ export interface CoverPalette {
   deep: string;
   /** Tiny smooth image of the cover (data URL): the pre-blurred backdrop of the frosted strip. */
   blurUrl: string | null;
+  /** Mean relative luminance of the cover (0 black .. 1 white): decides dark or light ink for lines drawn over the artwork. */
+  luma: number;
 }
 
 type RGB = [number, number, number];
@@ -90,7 +92,9 @@ export function paletteFromPixels(data: ArrayLike<number>): Omit<CoverPalette, "
   const count = Math.max(1, avg[3]);
   const [ah, as] = rgbToHsl([avg[0] / count, avg[1] / count, avg[2] / count]);
   const deep = hslToRgb([colourful ? ah : hue, Math.min(0.55, as), 0.1]);
-  return { accent: toHex(accent), accentLight: toHex(accentLight), tint: toHex(tint), tintLight: toHex(tintLight), deep: toHex(deep) };
+  let lumSum = 0, lumN = 0;
+  for (let i = 0; i + 3 < data.length; i += 4) { if (data[i + 3]! < 128) continue; lumSum += relativeLuminance([data[i]!, data[i + 1]!, data[i + 2]!]); lumN++; }
+  return { accent: toHex(accent), accentLight: toHex(accentLight), tint: toHex(tint), tintLight: toHex(tintLight), deep: toHex(deep), luma: lumN ? lumSum / lumN : 0.1 };
 }
 
 export const FALLBACK_PALETTE: CoverPalette = { ...paletteFromPixels([]), blurUrl: null };

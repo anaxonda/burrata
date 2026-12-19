@@ -648,3 +648,22 @@ it("opens inline lyrics without starting a fullscreen dialog", async () => {
   expect(target.textContent).toContain("Inline verse");
   expect(target.querySelector('[role="dialog"]')).toBeNull();
 });
+it("toggles the translation from the Now Playing menu (window event) and keeps the toolbar sticky",async()=>{
+  const translateLyrics=vi.fn(async()=>({sourceHash:"menu-source",targetLanguage:"en",lines:[{id:"a",text:"Translated from the menu"}],provider:"google"}));
+  const {target}=render({status:"synced",provider:"lrclib",sourceHash:"menu-source",lines:[{id:"a",timeSeconds:1,text:"Original"}]},0,{translationEnabled:true,translationCredentialPresent:true,translateLyrics,translationLanguage:"en"});
+  await settle();target.querySelector<HTMLButtonElement>(".lyrics-open")!.click();await settle();
+  const toggle=target.querySelector<HTMLButtonElement>('[aria-label="Show translation"]')!;
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");expect(translateLyrics).toHaveBeenCalledTimes(1);
+  expect(target.textContent).toContain("Translated from the menu");
+  window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  // The header that holds the toggle is the sticky toolbar (the rule lives in the component stylesheet).
+  expect(target.querySelector(".lyrics-heading .lyrics-translation-controls")).not.toBeNull();
+});
+it("ignores the menu toggle while no lyrics are loaded",async()=>{
+  const {target}=render({status:"notFound"} as CurrentTrackLyrics);
+  await settle();window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));await settle();
+  expect(target.querySelector('[aria-label="Show translation"]')).toBeNull();
+});

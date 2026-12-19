@@ -23,6 +23,7 @@
   const ICONS: Record<string, MenuIconName> = {
     shuffle: "shuffle", autoplayRadio: "radio", previous: "undo", repeat: "retry", waveform: "list-check", fullscreen: "window",
     heart: "heart", queue: "queue", lyrics: "note", info: "info", downloadHere: "download", previousBookmark: "bookmark", nextBookmark: "bookmark", addBookmark: "bookmark",
+    display: "invert", partyScreen: "device", translation: "swap",
   };
   const groups = $derived<ActionGroup[]>([{
     id: "play", title: label,

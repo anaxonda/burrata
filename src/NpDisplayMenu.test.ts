@@ -1,0 +1,76 @@
+// @vitest-environment jsdom
+// @ts-expect-error Svelte browser runtime.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, expect, it, vi } from "vitest";
+// @ts-expect-error Svelte browser runtime.
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import NpDisplayMenu from "./NpDisplayMenu.svelte";
+import { BUILTIN_PRESETS, DEFAULT_NP_DISPLAY, type NpPreset } from "./lib/np-display";
+
+let cleanup: (() => void) | undefined;
+afterEach(() => { cleanup?.(); document.body.innerHTML = ""; });
+function setup(over: Record<string, unknown> = {}) {
+  const h = { onChange: vi.fn(), onApplyPreset: vi.fn(), onSavePreset: vi.fn(), onRenamePreset: vi.fn(), onDeletePreset: vi.fn(), onMoreSettings: vi.fn(), onClose: vi.fn(), onParty: vi.fn() };
+  const mine: NpPreset = { id: "u1", name: "Night", config: { ...DEFAULT_NP_DISPLAY, background: "black" } };
+  const instance = mount(NpDisplayMenu, { target: document.body, props: { config: DEFAULT_NP_DISPLAY, presets: [...BUILTIN_PRESETS, mine], activeId: "builtin:clean", ...h, ...over } });
+  cleanup = () => unmount(instance);
+  return h;
+}
+const q = (sel: string) => document.querySelector<HTMLElement>(sel)!;
+const byText = (text: string, scope: ParentNode = document) => [...scope.querySelectorAll<HTMLElement>("button")].find(b => b.textContent?.trim() === text)!;
+const group = (label: string) => q(`[role="radiogroup"][aria-label="${label}"]`);
+
+it("shows the sections: presets, background, cover, beat, layout and a More settings link", async () => {
+  setup(); await tick();
+  for (const name of ["Presets", "Background", "Cover", "Beat", "Layout"]) expect(q(`section[aria-label="${name}"]`)).toBeTruthy();
+  expect(byText("More settings…")).toBeTruthy();
+  expect(byText("Clean").getAttribute("aria-pressed")).toBe("true");
+  expect(byText("Night").getAttribute("aria-pressed")).toBe("false");
+});
+
+it("applies changes live through onChange and reveals dependent rows", async () => {
+  const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record", grid: true, gridPlacement: "full" } }); await tick();
+  expect(group("Record label")).toBeTruthy();
+  expect(group("Grid position")).toBeTruthy();
+  byText("Black", group("Background")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ background: "black" });
+  byText("Lively", group("Movement")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ movement: "lively" });
+  byText("Cover", group("Record label")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ recordLabel: "cover" });
+  byText("Strong", group("Ring")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ ring: "strong" });
+  byText("Across artwork", group("Grid placement")).click(); expect(h.onChange).toHaveBeenLastCalledWith({ gridPlacement: "across" });
+  q('.dm-check input').click(); expect(h.onChange).toHaveBeenLastCalledWith({ sideBySide: true });
+});
+
+it("hides the grid and record rows when they do not apply, and side-by-side on narrow windows", async () => {
+  setup({ canSideBySide: false }); await tick();
+  expect(document.querySelector('[aria-label="Record label"]')).toBeNull();
+  expect(document.querySelector('[aria-label="Grid placement"]')).toBeNull();
+  expect(document.body.textContent).not.toContain("Lyrics side by side");
+  expect(document.body.textContent).toContain("Keep a slim seek line");
+});
+
+it("applies a preset, saves the current look under a name, and only saved presets can be renamed or deleted", async () => {
+  const h = setup(); await tick();
+  byText("Record").click(); expect(h.onApplyPreset).toHaveBeenCalledWith("builtin:record");
+  expect(byText("Delete")).toBeUndefined();
+  byText("Save current as preset…").click(); await tick();
+  const input = q('input[aria-label="Preset name"]') as HTMLInputElement;
+  input.value = "  Evening "; input.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+  byText("Save").click(); expect(h.onSavePreset).toHaveBeenCalledWith("Evening");
+});
+
+it("renames and deletes the active saved preset", async () => {
+  const h = setup({ activeId: "u1" }); await tick();
+  byText("Delete").click(); expect(h.onDeletePreset).toHaveBeenCalledWith("u1");
+  byText("Rename").click(); await tick();
+  const input = q('input[aria-label="New preset name"]') as HTMLInputElement;
+  expect(input.value).toBe("Night");
+  input.value = "Late"; input.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+  byText("Rename").click(); expect(h.onRenamePreset).toHaveBeenCalledWith("u1", "Late");
+});
+
+it("More settings and the optional party entry close the menu after acting", async () => {
+  const h = setup({ activeId: null, partyScreen: { label: "Party screen", onOpen: () => h.onParty() } }); await tick();
+  expect(document.body.textContent).toContain("Custom");
+  byText("More settings…").click(); expect(h.onMoreSettings).toHaveBeenCalled(); expect(h.onClose).toHaveBeenCalled();
+  byText("Party screen").click(); expect(h.onParty).toHaveBeenCalled();
+});

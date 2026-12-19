@@ -14251,11 +14251,11 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     window.dispatchEvent(new CustomEvent("burrata:open-kiosk"));
     await settle();
-    expect(document.querySelector('[data-testid="party-kiosk-view"]')).not.toBeNull();
-    document.querySelector('[data-testid="party-kiosk-view"]')!
+    expect(document.querySelector('[data-testid="party-layer"]')).not.toBeNull();
+    document.querySelector('[data-testid="party-layer"]')!
       .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await settle();
-    expect(document.querySelector('[data-testid="party-kiosk-view"]')).toBeNull();
+    expect(document.querySelector('[data-testid="party-layer"]')).toBeNull();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
   });
   it("shows a complete Playlists page: + in the header, no sidebar sheet button, a menu on every row", async () => {
