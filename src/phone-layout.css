@@ -1091,3 +1091,10 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .collection-actions .collection-shuffle { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
 .app-shell.phone .collection-actions .collection-play svg { width: 20px; height: 20px; }
 .app-shell.phone .collection-actions .collection-shuffle svg { width: 18px; height: 18px; }
+
+/* The List / Grid switch reuses the section-switcher look but must not become a scrolling, faded chip row on a phone (Grid ended up clipped and untappable). */
+.app-shell.phone .layout-toggle.section-switcher {
+  display: inline-flex; flex: none; flex-wrap: nowrap; overflow: visible; padding: 0; gap: 6px; scroll-snap-type: none;
+  -webkit-mask-image: none; mask-image: none;
+}
+.app-shell.phone .layout-toggle.section-switcher > button { flex: 1 1 auto; min-width: 44px; padding-inline: 14px; scroll-snap-align: none; }
