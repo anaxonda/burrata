@@ -5511,9 +5511,10 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         ),
         "theme" => matches!(value.as_str(), Some("dark" | "light" | "system")),
         // Display presets: one JSON text, small, parseable (the UI validates each preset when it reads them).
-        "npDisplayPresets" => value
-            .as_str()
-            .is_some_and(|text| text.len() <= 64 * 1024 && (text.is_empty() || serde_json::from_str::<serde_json::Value>(text).is_ok())),
+        "npDisplayPresets" => value.as_str().is_some_and(|text| {
+            text.len() <= 64 * 1024
+                && (text.is_empty() || serde_json::from_str::<serde_json::Value>(text).is_ok())
+        }),
         "previewDelayMs" => value.as_u64().is_some_and(|n| n <= 5000),
         "crossfadeSeconds" => value.as_u64().is_some_and(|n| (1..=12).contains(&n)),
         "playbackStartupTimeoutSeconds" => matches!(value.as_u64(), Some(20 | 30 | 45)),

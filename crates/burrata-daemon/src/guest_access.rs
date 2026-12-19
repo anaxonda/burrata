@@ -1121,21 +1121,46 @@ mod tests {
     fn search_online_opens_public_catalog_pages_but_nothing_private() {
         let mut p = GuestPermissions::default();
         for name in CATALOG_PAGE_TOOLS {
-            assert!(!ok(&p, name, json!({"release":{"provider":"musicbrainz","id":"r"}})), "{name} off");
+            assert!(
+                !ok(
+                    &p,
+                    name,
+                    json!({"release":{"provider":"musicbrainz","id":"r"}})
+                ),
+                "{name} off"
+            );
         }
         p.search_online = true;
         for name in CATALOG_PAGE_TOOLS {
-            assert!(ok(&p, name, json!({"release":{"provider":"musicbrainz","id":"r"}})), "{name} on");
+            assert!(
+                ok(
+                    &p,
+                    name,
+                    json!({"release":{"provider":"musicbrainz","id":"r"}})
+                ),
+                "{name} on"
+            );
             assert!(
                 !ok(&p, name, json!({"release":{"provider":"spotify","id":"r"}})),
                 "{name} spotify needs its own switch"
             );
         }
-        for name in ["get_lyrics", "get_notes", "list_playback_history", "get_track", "get_cached_track_album", "resolve_track_album"] {
+        for name in [
+            "get_lyrics",
+            "get_notes",
+            "list_playback_history",
+            "get_track",
+            "get_cached_track_album",
+            "resolve_track_album",
+        ] {
             assert!(!ok(&p, name, json!({})), "{name} stays private");
         }
         p.spotify = SpotifyAccess::Search;
-        assert!(ok(&p, "get_release_tracks", json!({"release":{"provider":"spotify","id":"r"}})));
+        assert!(ok(
+            &p,
+            "get_release_tracks",
+            json!({"release":{"provider":"spotify","id":"r"}})
+        ));
     }
 
     #[test]
