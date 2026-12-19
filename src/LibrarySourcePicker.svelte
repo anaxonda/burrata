@@ -2,8 +2,10 @@
   import MenuIcon from "./MenuIcon.svelte";
   import { libraryCopySourceSelection } from "./lib/library";
 
-  let { value, entity = false, servers, onchange }: {
+  let { value, entity = false, inline = false, servers, onchange }: {
     value: string;
+    /** Checkboxes drawn directly (inside the Sort & filter panel) instead of a dropdown. */
+    inline?: boolean;
     entity?: boolean;
     servers: { jellyfin: boolean; subsonic: boolean };
     onchange: (value: string) => void;
@@ -45,6 +47,13 @@
 <svelte:window onclick={event => {
   if (open && event.target instanceof Node && !host.contains(event.target)) open = false;
 }} onkeydown={onKeydown} />
+{#if inline}
+  <div class="library-source-inline" role="group" aria-label="Library sources">
+    {#each options as option (option.id)}
+      <label class="dropdown-option"><input type="checkbox" checked={selected.includes(option.id)} onchange={event => toggle(option.id, event.currentTarget.checked)} />{option.label}</label>
+    {/each}
+  </div>
+{:else}
 <div class="library-source-filter" bind:this={host} role="group" aria-label="Library sources">
   <span id={`${id}-caption`}>Sources</span>
   <button class="source-trigger dropdown-trigger" type="button" bind:this={trigger} aria-expanded={open} aria-controls={open ? id : undefined}
@@ -62,8 +71,12 @@
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
+  .library-source-inline { display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
+  .library-source-inline label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; min-height: 36px; font-size: 14px; }
+  .library-source-inline input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
   .library-source-filter {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);

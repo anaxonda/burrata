@@ -370,8 +370,8 @@ function searchSourceAction(picker: HTMLElement, label: string) {
 }
 async function selectSearchSources(sourceNames: string[]) {
   const mode = sourceNames.some(name => ["library", "my library"].includes(name.toLocaleLowerCase())) ? "library" : "online";
-  const modeButton = document.querySelector<HTMLButtonElement>(`[aria-label="${mode === "library" ? "My library" : "Online"}"]`);
-  if (modeButton?.getAttribute("aria-pressed") !== "true") modeButton?.click();
+  const modeButton = document.querySelector<HTMLButtonElement>(`[role="tab"][data-tab-id="${mode}"]`);
+  if (modeButton?.getAttribute("aria-selected") !== "true") modeButton?.click();
   await settle();
   if (mode === "online") {
     const picker = await openSearchSources();
@@ -1422,6 +1422,22 @@ const panelWith = (text: string) => [...document.querySelectorAll<HTMLElement>("
 const pickSortIn = (text: string, id: string) => panelWith(text)!.querySelector<HTMLElement>(`[data-sort="${id}"]`)!.click();
 const sortOf = (text: string) => panelWith(text)?.querySelector('[data-sort][aria-checked="true"]')?.getAttribute("data-sort");
 
+/** The unified Sort & filter panel: an extra-filter chip (for example Source > YouTube), a sort radio, a plain chip. */
+const panelExtra = (group: string, label: string) => [...document.querySelectorAll<HTMLButtonElement>(`.fp-extra[aria-label="${group}"] .fp-chip`)].find(chip => chip.textContent === label)!;
+const panelSort = (id: string) => document.querySelector<HTMLButtonElement>(`[aria-label="Sort by"] [data-sort="${id}"]`)!;
+const panelChip = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".filter-panel .fp-chip")].find(chip => chip.textContent === label)!;
+
+/** The old Tracks-page sort <select> as the unified panel's sort radios (`value` picks a sort; `option` reports disabled). */
+function sortControl() {
+  const radio = (id: string) => document.querySelector<HTMLButtonElement>(`[aria-label="Sort by"] [data-sort="${id}"]`);
+  return {
+    set value(id: string) { radio(id)!.click(); },
+    get value() { return document.querySelector<HTMLElement>('[aria-label="Sort by"] [aria-checked="true"]')?.dataset.sort ?? ""; },
+    dispatchEvent() { return true; },
+    querySelector(selector: string) { const node = radio(/value="(\w+)"/.exec(selector)![1]!); return node ? { get disabled() { return node.getAttribute("aria-disabled") === "true"; }, get textContent() { return node.textContent; } } : null; },
+  } as unknown as HTMLSelectElement;
+}
+
 describe("collapsible sidebar", () => {
   const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
   const content = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
@@ -2003,9 +2019,9 @@ describe("saved library navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     [...document.querySelectorAll<HTMLButtonElement>('.library-view-tabs button')].find(b => b.textContent === 'Artists')!.click(); await settle();
-    document.querySelector<HTMLButtonElement>('.entity-card')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click(); await settle();
     expect(document.querySelector('.entity-header h2')?.textContent).toBe('Library Artist');
-    expect(document.querySelector('.entity-card')?.textContent).toContain('1 of 10 tracks saved');
+    expect(document.querySelector('.entity-card')?.textContent).toContain('Library Artist');
     [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library artist sections"] button')].find(b => b.textContent === 'All tracks')!.click(); await settle();
     expect(document.querySelector('.library-browser .shared-track-list')?.textContent).toContain('Saved Recording');
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
@@ -3010,7 +3026,7 @@ describe("saved recording navigation", () => {
     const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
     filter.value = "recording";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     sort.value = "title";
     sort.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
@@ -3064,7 +3080,7 @@ describe("saved recording navigation", () => {
     await settle();
     const filter=document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
     filter.value="recording";filter.dispatchEvent(new Event("input",{bubbles:true}));
-    const sort=document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort=sortControl();
     sort.value="title";sort.dispatchEvent(new Event("change",{bubbles:true}));
     await settle();
     mocks.call.mockClear();
@@ -3098,7 +3114,7 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});
     unmountApp=()=>{void unmount(instance);};
     await settle();
-    const sort=document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort=sortControl();
     sort.value="title";sort.dispatchEvent(new Event("change",{bubbles:true}));
     await settle();
     mocks.call.mockClear();
@@ -3155,7 +3171,7 @@ describe("saved recording navigation", () => {
       return original(command, args);
     });
     await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     const bpm = sort.querySelector<HTMLOptionElement>('option[value="bpm"]')!;
     const plays = sort.querySelector<HTMLOptionElement>('option[value="plays"]')!;
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ offset: 0, limit: 200 }));
@@ -3252,7 +3268,7 @@ describe("saved recording navigation", () => {
     filter.value = "needle";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     sort.value = "bpm";
     sort.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
@@ -3304,7 +3320,7 @@ describe("saved recording navigation", () => {
     await settle();
     const filter=document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
     filter.value="needle";filter.dispatchEvent(new Event("input",{bubbles:true}));await settle();
-    const sort=document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort=sortControl();
     sort.value="bpm";sort.dispatchEvent(new Event("change",{bubbles:true}));await settle();
     expect(bpmRequests).toBe(1);
     eventHandlers.get("sort-availability-updated")?.({event:"sort-availability-updated",id:42,payload:{}});
@@ -3357,7 +3373,7 @@ describe("saved recording navigation", () => {
     filter.value = "needle";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     expect(sort.querySelector<HTMLOptionElement>('option[value="bpm"]')?.disabled).toBe(false);
     eventHandlers.get("sort-availability-updated")?.({ event: "sort-availability-updated", id: 1, payload: {} });
     await settle();
@@ -3413,7 +3429,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     expect(sort.querySelector<HTMLOptionElement>('option[value="bpm"]')?.disabled).toBe(false);
     eventHandlers.get("sort-availability-updated")?.({ event: "sort-availability-updated", id: 3, payload: {} });
     await settle();
@@ -3940,7 +3956,7 @@ describe("saved recording navigation", () => {
     expect(header.querySelector(".playlist-ambient")).not.toBeNull();
     expect(header.lastElementChild?.classList.contains("playlist-ambient")).toBe(true);
 
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     sort.value = "title";
     sort.dispatchEvent(new Event("change", { bubbles: true }));
     const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
@@ -4219,7 +4235,7 @@ describe("saved recording navigation", () => {
     await settle();
     collectionCard().click();
     await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     sort.value = "title";
     sort.dispatchEvent(new Event("change", { bubbles: true }));
     const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
@@ -4719,7 +4735,7 @@ describe("saved recording navigation", () => {
     expect(selectedSearchSource()).toBe("all");
     expect(document.querySelector("button.sources-toggle")?.textContent).toContain("All sources");
     document.querySelector<HTMLButtonElement>("button.sources-toggle")!.click(); await settle();
-    expect(document.querySelector('[aria-label="Online"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[role="tab"][data-tab-id="online"]')?.getAttribute("aria-selected")).toBe("true");
 
     const onlineQuery = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     onlineQuery.value = "Online test";
@@ -4732,7 +4748,7 @@ describe("saved recording navigation", () => {
     expect(onlineIds).toEqual(expect.arrayContaining(["musicbrainz", "discogs", "youtube", "soundcloud", "soulseek"]));
 
     await selectSearchSources(["My library"]);
-    expect(document.querySelector('[aria-label="My library"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[role="tab"][data-tab-id="library"]')?.getAttribute("aria-selected")).toBe("true");
     const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     query.value = "Saved Recording";
     query.dispatchEvent(new Event("input", { bubbles: true }));
@@ -4762,7 +4778,7 @@ describe("saved recording navigation", () => {
     const filter = document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
     filter.value = "preserve-this-library-query";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
+    const sort = sortControl();
     sort.value = "title";
     sort.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
@@ -4778,7 +4794,7 @@ describe("saved recording navigation", () => {
 
     expect(document.querySelector("main h1")?.textContent).toBe("Library");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("preserve-this-library-query");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')?.value).toBe("title");
+    expect(sortControl().value).toBe("title");
     expect(document.querySelector(".remote-playlist-detail")).toBeNull();
     expect(mocks.call.mock.calls.some(([command]) => ["play_tracks", "resolve_preview", "resolve_audio"].includes(String(command)))).toBe(false);
   });
@@ -4808,7 +4824,7 @@ describe("saved recording navigation", () => {
       await settle();
       expect(document.querySelector("main h1")?.textContent).toBe("Search");
       expect(selectedSearchSource()).toBe(source);
-      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-pressed")).toBe("true");
+      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-selected")).toBe("true");
     }
   });
 
@@ -5680,7 +5696,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Find Cross Provider Artist on MusicBrainz"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Cross Provider Artist");
     expect(selectedSearchSource()).toBe("musicbrainz");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-selected")).toBe("true");
     expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Cross Provider Artist", sourceIds: ["musicbrainz"], kinds: ["artist"] }));
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist")).toHaveLength(browseCallsBeforeSwitch);
     expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
@@ -5741,7 +5757,7 @@ describe("saved recording navigation", () => {
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".library-view-tabs button")].find(button => button.textContent === "Artists")!.click(); await settle();
-    document.querySelector<HTMLButtonElement>(".entity-card")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".entity-card .ec-title, .entity-card .phone-row-main")!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".entity-header button")].find(button => button.textContent === "Browse catalog")!.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Bob Dylan", sourceIds: ["musicbrainz"], kinds: ["artist"] }));
     expect(mocks.call).not.toHaveBeenCalledWith("get_artist_profile", { artist: { provider: "monochrome", id: "123456789" } });
@@ -5771,7 +5787,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".artist-provider-menu button")].find(button => button.textContent?.trim() === "Find on Spotify")!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Visible Artist");
     expect(selectedSearchSource()).toBe("spotify");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-selected")).toBe("true");
     expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Visible Artist", sourceIds: ["spotify"], kinds: ["artist"] }));
     expect(mocks.call.mock.calls.some(([command]) => command === "browse_remote_artist")).toBe(false);
     expect(mocks.call.mock.calls.some(([command]) => command === "playback_command" || command === "save_library_tracks" || command === "append_playlist_entries" || command === "add_remote_playlist_tracks")).toBe(false);
@@ -6027,14 +6043,12 @@ describe("saved recording navigation", () => {
     expect(filterMenu.hidden).toBe(true);
     filterButton.click();
     await settle();
-    const minimum = document.querySelector<HTMLInputElement>('[aria-label="Minimum duration"]')!;
-    minimum.value = "90";
-    minimum.dispatchEvent(new Event("input", { bubbles: true }));
+    panelChip("3–10 min").click();
     await settle();
     expect(document.getElementById(filterButton.getAttribute("aria-describedby") ?? "")?.textContent).toBe("1 active filter");
-    [...filterMenu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Clear filters")!.click();
+    [...filterMenu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Reset")!.click();
     await settle();
-    expect(minimum.value).toBe("");
+    expect(panelChip("3–10 min").getAttribute("aria-pressed")).toBe("false");
     expect(filterButton.hasAttribute("aria-describedby")).toBe(false);
     expect(filterMenu.querySelector(".track-count")).toBeNull();
   });
@@ -6063,9 +6077,8 @@ describe("saved recording navigation", () => {
     expect(rows.join(" ")).toContain("Long Song");
     expect(rows.join(" ")).not.toContain("Other Song");
 
-    const minimum = document.querySelector<HTMLInputElement>('[aria-label="Minimum duration"]')!;
-    minimum.value = "2:00";
-    minimum.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await settle();
+    panelChip("3–10 min").click();
     await settle();
     rows = [...document.querySelectorAll(".shared-track-list > li")].map(row => row.textContent ?? "");
     expect(rows).toHaveLength(1);
@@ -6138,21 +6151,19 @@ describe("saved recording navigation", () => {
       handler({ event: "automation-ui-navigation", id: 1, payload: { requestId, target } });
       await settle(); await settle();
     };
-    for (const [requestId, view, label] of [["charts-duration", "charts", "Minimum duration"]] as const) {
+    for (const [requestId, view] of [["charts-duration", "charts"]] as const) {
       await go(requestId, { kind: "view", view });
       const filters = document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
-      const minimum = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
-      const fields = minimum.closest<HTMLDivElement>(".list-header-popover")!;
+      const fields = document.querySelector<HTMLDivElement>(".list-header-popover")!;
       expect(filters.getAttribute("aria-expanded")).toBe("false");
       expect(fields.hidden).toBe(true);
       filters.click(); await settle();
       expect(fields.hidden).toBe(false);
-      minimum.value = "2:00";
-      minimum.dispatchEvent(new Event("input", { bubbles: true }));
+      panelChip("3–10 min").click();
       await settle();
       filters.click(); await settle();
       expect(fields.hidden).toBe(true);
-      expect(minimum.value).toBe("2:00");
+      expect(panelChip("3–10 min").getAttribute("aria-pressed")).toBe("true");
       expect(filters.classList.contains("active")).toBe(true);
       expect(filters.textContent?.trim()).toBe("");
       expect(document.getElementById(filters.getAttribute("aria-describedby")!)?.textContent).toBe("1 active filter");
@@ -6327,7 +6338,7 @@ describe("saved recording navigation", () => {
     await settle(); await settle();
     expect(document.querySelector("main h1")?.textContent).toBe("Search");
     expect(selectedSearchSource()).toBe("youtube");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-selected")).toBe("true");
     await go("back-to-spotify", {kind:"history",historyDirection:"back"});
     expect(document.querySelector("main h1")?.textContent).toBe("Search");
     expect(selectedSearchSource()).toBe("spotify");
@@ -6821,26 +6832,15 @@ describe("saved recording navigation", () => {
     const query = document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')!;
     query.value = "History recording";
     query.dispatchEvent(new Event("input", { bubbles: true }));
-    const source = document.querySelector<HTMLSelectElement>('[aria-label="History source"]')!;
-    source.value = "youtube";
-    source.dispatchEvent(new Event("change", { bubbles: true }));
-    const order = document.querySelector<HTMLSelectElement>('[aria-label="History sort order"]')!;
-    order.value = "oldest";
-    order.dispatchEvent(new Event("change", { bubbles: true }));
-    const trackSort = document.querySelector<HTMLSelectElement>('[aria-label="Sort playback history tracks"]')!;
-    trackSort.value = "title";
-    trackSort.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
-    const direction = document.querySelector<HTMLSelectElement>('[aria-label="Playback history sort direction"]')!;
-    direction.value = "desc";
-    direction.dispatchEvent(new Event("change", { bubbles: true }));
+    panelExtra("Source", "YouTube").click(); await settle();
+    panelExtra("Order", "Oldest first").click(); await settle();
+    panelSort("title").click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Descending"], [aria-label="Ascending"]')!.click(); await settle();
     const from = document.querySelector<HTMLInputElement>('[aria-label="History from date"]')!;
     from.value = "2026-01-01";
     from.dispatchEvent(new Event("input", { bubbles: true }));
-    const minimum = document.querySelector<HTMLInputElement>('[aria-label="History minimum duration"]')!;
-    minimum.value = "60";
-    minimum.dispatchEvent(new Event("input", { bubbles: true }));
-    document.querySelector<HTMLFormElement>(".history-filters")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    from.dispatchEvent(new Event("change", { bubbles: true }));
+    panelChip("Under 3 min").click();
     await settle();
     const earlier = [...document.querySelectorAll<HTMLButtonElement>(".history-page button")].find(button => button.textContent?.trim() === "Show earlier plays")!;
     earlier.click();
@@ -6860,15 +6860,14 @@ describe("saved recording navigation", () => {
     expect(document.querySelector(".artist-result")?.textContent).toContain("Visible Artist");
     (document.querySelector('[aria-label="Go back"]') as HTMLButtonElement).click();
     await settle();
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="History source"]')!.value).toBe("youtube");
+    expect(panelExtra("Source", "YouTube").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')!.value).toBe("History recording");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="History sort order"]')!.value).toBe("oldest");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort playback history tracks"]')!.value).toBe("title");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Playback history sort direction"]')!.value).toBe("desc");
+    expect(panelExtra("Order", "Oldest first").getAttribute("aria-pressed")).toBe("true");
+    expect(panelSort("title").getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector<HTMLInputElement>('[aria-label="History from date"]')!.value).toBe("2026-01-01");
-    expect(document.querySelector<HTMLInputElement>('[aria-label="History minimum duration"]')!.value).toBe("60");
+    expect(panelChip("Under 3 min").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector<HTMLElement>(".history-page")!.scrollTop).toBe(240 * 60);
-    expect(lastCallOf("search_playback_history")).toEqual(["search_playback_history", { options: expect.objectContaining({ query: "History recording", provider: "youtube", sort: "oldest", sortField: "title", direction: "desc", minDurationSeconds: 60, from: expect.stringContaining("2026-01-01"), offset: 200, limit: 200 }) }]);
+    expect(lastCallOf("search_playback_history")).toEqual(["search_playback_history", { options: expect.objectContaining({ query: "History recording", provider: "youtube", sort: "oldest", sortField: "title", direction: "desc", maxDurationSeconds: 180, from: expect.stringContaining("2026-01-01"), offset: 200, limit: 200 }) }]);
 
     (document.querySelector('[aria-label="Go forward"]') as HTMLButtonElement).click();
     await settle();
@@ -6927,13 +6926,11 @@ describe("saved recording navigation", () => {
     summary.click();
     await tick();
     expect(advanced.hidden).toBe(false);
-    const source = advanced.querySelector<HTMLSelectElement>('[aria-label="History source"]')!;
-    source.value = "youtube";
-    source.dispatchEvent(new Event("change", { bubbles: true }));
+    panelExtra("Source", "YouTube").click(); await settle();
     const from = advanced.querySelector<HTMLInputElement>('[aria-label="History from date"]')!;
     from.value = "2026-01-01";
     from.dispatchEvent(new Event("input", { bubbles: true }));
-    advanced.querySelector<HTMLButtonElement>(".history-apply-filters")!.click();
+    from.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     expect(mocks.call).toHaveBeenLastCalledWith("search_playback_history", {
       options: expect.objectContaining({ provider: "youtube", from: expect.stringContaining("2026-01-01") }),
@@ -7012,13 +7009,12 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-card")].find(button => button.textContent?.includes("History"))!.click();
     await settle();
 
-    const bpm = document.querySelector<HTMLSelectElement>('[aria-label="Sort playback history tracks"] option[value="bpm"]')!;
-    expect(bpm.disabled).toBe(false);
+    expect(panelSort("bpm").getAttribute("aria-disabled")).toBeNull();
     const earlier = [...document.querySelectorAll<HTMLButtonElement>(".history-page button")].find(button => button.textContent?.trim() === "Show earlier plays")!;
     earlier.click();
     await settle();
     expect(document.querySelector('[aria-label="Playback history tracks"]')?.textContent).toContain("Paged recording 200");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort playback history tracks"] option[value="bpm"]')!.disabled).toBe(false);
+    expect(panelSort("bpm").getAttribute("aria-disabled")).toBeNull();
   });
 
   it("opens full listening history for one station and clears that station when changing source", async () => {
@@ -7036,17 +7032,14 @@ describe("saved recording navigation", () => {
     await settle();
 
     expect(document.querySelector('[aria-label="Listening history"]')).not.toBeNull();
-    const station = document.querySelector<HTMLSelectElement>('[aria-label="History station"]')!;
-    expect(station.value).toBe("main");
+    expect(panelExtra("Station", "Main Mix").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector('[aria-label="Playback history tracks"]')?.textContent).toContain("Main Station Song");
     expect(document.querySelector('[aria-label="Playback history tracks"]')?.textContent).not.toContain("Other Station Song");
     expect(mocks.call).toHaveBeenCalledWith("search_playback_history", { options: expect.objectContaining({ provider: "radio", stationId: "main" }) });
 
-    const source = document.querySelector<HTMLSelectElement>('[aria-label="History source"]')!;
-    source.value = "non-radio";
-    source.dispatchEvent(new Event("change", { bubbles: true }));
+    panelExtra("Source", "Other playback").click();
     await settle();
-    expect(document.querySelector('[aria-label="History station"]')).toBeNull();
+    expect(document.querySelector('.fp-extra[aria-label="Station"]')).toBeNull();
     const historySearch = mocks.call.mock.calls.filter(([command]) => command === "search_playback_history").slice(-1)[0]!;
     expect((historySearch[1] as { options: Record<string, unknown> }).options).toMatchObject({ provider: "non-radio", stationId: null });
   });
@@ -7152,15 +7145,13 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    const localSelect = document.querySelector('[aria-label="Filter local recordings"]') as HTMLSelectElement;
     expect(document.querySelectorAll(".shared-track-list > li:not(.virtual-spacer)")).toHaveLength(3);
-    localSelect.value = "local";
-    localSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    panelChip("Downloaded").click();
     await settle();
     expect([...document.querySelectorAll(".shared-track-list > li")].map((row) => row.textContent).join(" ")).toContain("Local Recording");
     expect([...document.querySelectorAll(".shared-track-list > li")].map((row) => row.textContent).join(" ")).not.toContain("Not Downloaded");
-    localSelect.value = "not-local";
-    localSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    panelChip("Downloaded").click(); await settle();
+    panelChip("Not downloaded").click();
     await settle();
     expect(document.querySelectorAll(".shared-track-list > li:not(.virtual-spacer)")).toHaveLength(2);
   });
@@ -7699,7 +7690,7 @@ describe("saved recording navigation", () => {
       requestId: "library-artists", target: { kind: "view", view: "library", libraryTab: "artists" },
     } });
     await settle();
-    expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
+    expect(document.querySelector('.library-view-tabs [aria-selected="true"]')?.textContent).toBe("Artists");
     expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
@@ -7714,7 +7705,7 @@ describe("saved recording navigation", () => {
       requestId: "restore-library-artists", target: { kind: "history", historyDirection: "back" },
     } });
     await settle();
-    expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
+    expect(document.querySelector('.library-view-tabs [aria-selected="true"]')?.textContent).toBe("Artists");
     expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
@@ -7997,7 +7988,7 @@ describe("saved recording navigation", () => {
     await settle(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(`${albumTitle} Django Reinhardt`);
     expect(selectedSearchSource()).toBe("soulseek");
-    expect(document.querySelector<HTMLButtonElement>('.filters button.active')?.textContent).toBe("Albums");
+    expect(document.querySelector<HTMLButtonElement>('.filters [aria-selected="true"]')?.textContent).toBe("Albums");
     expect(mocks.call.mock.calls.some(([command]) => ["enqueue_download", "save_settings", "add_remote_playlist", "create_remote_playlist"].includes(String(command)))).toBe(false);
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_release_tracks")).toHaveLength(1);
   });
@@ -12385,7 +12376,7 @@ describe("native playback frontend", () => {
     const assertRestored=()=>{
       expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Navigation search");
       expect(selectedSearchSource()).toBe("musicbrainz");
-      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent?.trim()==="Tracks")?.getAttribute("aria-pressed")).toBe("true");
+      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent?.trim()==="Tracks")?.getAttribute("aria-selected")).toBe("true");
       expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')?.value).toBe("title");
       expect(document.querySelector('[aria-label="Toggle loaded track sort direction"]')?.textContent).toContain("Descending");
       expect(document.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')?.value).toBe("200");
@@ -13236,9 +13227,9 @@ it("opens Subsonic artist and album views, fetches their artwork, and saves the 
   await settle();
   document.querySelector<HTMLButtonElement>('.library-sidebar button[aria-label="Library"]')!.click();
   await settle();
-  document.querySelector<HTMLButtonElement>('.library-source-filter .source-trigger')!.click();
+  document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
   await settle();
-  [...document.querySelectorAll<HTMLLabelElement>('.source-menu label')]
+  [...document.querySelectorAll<HTMLLabelElement>('.library-source-inline label')]
     .find(label => label.textContent?.trim() === "Local library")!.querySelector('input')!.click();
   await waitFor(() => {
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ provider: "subsonic" }));
@@ -13272,11 +13263,11 @@ it("opens Subsonic artist and album views, fetches their artwork, and saves the 
 it("defaults unspecified release grouping on and saves when turned off", async () => {
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
-  const artists = () => [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')]
+  const artists = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')]
     .find(button => button.textContent === "Artists");
   await waitFor(() => expect(artists()).toBeDefined());
   artists()!.click();
-  await waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('[aria-label="Library views"] [aria-selected="true"]')?.textContent).toBe("Artists")); await settle();
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
@@ -13292,12 +13283,12 @@ it("defaults unspecified release grouping on and saves when turned off", async (
 it("hides the optional catalog filter until enabled in Library settings", async () => {
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
-  const artists = () => [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')]
+  const artists = () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')]
     .find(button => button.textContent === "Artists");
-  const catalogFilter = () => document.querySelector('select[aria-label="Filter artists by source"]');
+  const catalogFilter = () => document.querySelector('select[aria-label="Added from"]');
   await waitFor(() => expect(artists()).toBeDefined());
   artists()!.click();
-  await waitFor(() => expect(document.querySelector('select[aria-label="Sort saved albums and artists"]')).not.toBeNull());
+  await waitFor(() => expect(document.querySelector('[aria-label="Library views"] [aria-selected="true"]')?.textContent).toBe("Artists")); await settle();
   expect(catalogFilter()).toBeNull();
 
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
@@ -13338,27 +13329,27 @@ it("filters combined Library sources immediately and carries the selection betwe
   });
   const instance = mount(App, { target: document.body });
   unmountApp = () => { void unmount(instance); };
-  const trigger = () => document.querySelector<HTMLButtonElement>('.library-source-filter .source-trigger');
+  const trigger = () => document.querySelector<HTMLElement>('.library-source-inline');
+  const sources = () => [...document.querySelectorAll<HTMLInputElement>('.library-source-inline input:checked')].map(input => input.closest("label")?.textContent?.trim()).join(" + ");
+  await waitFor(() => expect(document.querySelector('button[aria-label="Sort and filter"]')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
   await waitFor(() => expect(trigger()).not.toBeNull());
-  trigger()!.click();
   await settle();
-  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>('.source-menu label')]
+  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>('.library-source-inline label')]
     .find(label => label.textContent?.trim() === name)?.querySelector("input");
   expect(choice("Local library")?.checked).toBe(true);
   expect(choice("Jellyfin")?.checked).toBe(true);
   expect(choice("Subsonic")?.checked).toBe(true);
   choice("Subsonic")!.click();
   await waitFor(() => {
-    expect(trigger()?.textContent).toContain("Local library + Jellyfin");
+    expect(sources()).toBe("Local library + Jellyfin");
     expect(mocks.call).toHaveBeenCalledWith("list_tracks_page", expect.objectContaining({ view: "library", provider: "saved,jellyfin" }));
     expect(document.querySelector('.track-list-viewport')?.textContent).toContain(jellyfinTrack.title);
   });
-  expect(trigger()?.getAttribute("aria-expanded")).toBe("true");
-  expect(document.querySelector('.source-menu button')).toBeNull();
-  const tabs = [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Library views"] button')];
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Library views"] button')];
   expect(tabs.map(button => button.textContent)).toEqual(["Tracks", "Artists", "Albums", "Composers", "Bookmarks", "Notes"]);
   tabs.find(button => button.textContent === "Artists")!.click();
-  await waitFor(() => expect(trigger()?.textContent).toContain("Local library + Jellyfin"));
+  await waitFor(() => expect(sources()).toContain("Local library + Jellyfin"));
   expect(mocks.call.mock.calls.some(([command]) => command === "set_jellyfin_preferences")).toBe(false);
 });
 
@@ -13393,14 +13384,13 @@ it.each([false, true])("filters Jellyfin rows when source availability changes (
   const filters = () => document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]');
   await waitFor(() => expect(filters()).not.toBeNull());
   filters()!.click();
-  await waitFor(() => expect(document.querySelector<HTMLButtonElement>(".source-trigger")).not.toBeNull());
-  document.querySelector<HTMLButtonElement>(".source-trigger")!.click();
-  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>(".source-menu label")]
+  await waitFor(() => expect(document.querySelector<HTMLElement>(".library-source-inline")).not.toBeNull());
+  const choice = (name: string) => [...document.querySelectorAll<HTMLLabelElement>(".library-source-inline label")]
     .find(label => label.textContent?.trim() === name)?.querySelector("input");
   await waitFor(() => expect(choice("Jellyfin")?.checked).toBe(true));
   choice("Local library")!.click();
   await waitFor(() => {
-    expect(document.querySelector(".source-trigger")?.textContent).toContain("Jellyfin");
+    expect(document.querySelector<HTMLInputElement>(".library-source-inline input:checked")?.closest("label")?.textContent).toContain("Jellyfin");
     expect(document.querySelector(".track-list-viewport")?.textContent).toContain(track.title);
     expect(document.querySelector(".track-list-viewport")?.textContent).not.toContain(savedTrack.title);
   });
@@ -13478,7 +13468,7 @@ describe("remote occurrence save wiring", () => {
     await searchDiscovery("My Analog Journal", ["YouTube"]);
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Channels")!.click(); await settle(); submitSearch(); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Open channel: MAJ"]')!.click(); await settle();
-    expect(document.querySelector('[aria-label="YouTube channel content"] [aria-pressed="true"]')?.textContent).toBe("Videos");
+    expect(document.querySelector('[aria-label="YouTube channel content"] [aria-selected="true"]')?.textContent).toBe("Videos");
     expect(document.querySelector(".remote-source-tabs")).toBeNull();
     expect(document.querySelector('[aria-label="Play Dub, Dancehall & Lovers Rock with Vanilla"]')).not.toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("browse_youtube_channel_videos", expect.objectContaining({ ownerId: "https://www.youtube.com/@MyAnalogJournal", limit: 25 }));
@@ -14314,7 +14304,7 @@ describe("narrow phone navigation", () => {
   it("opens Library home instead of restoring its saved playlist and preserves Search", async () => {
     await mountPhone();
     await openHome("Playlists");
-    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-open")].find(button => button.textContent?.includes("Liked Songs"))!.click();
+    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row > .phone-row-main")].find(button => button.textContent?.includes("Liked Songs"))!.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).toBeNull();
     const list = document.querySelector(".track-scroll")!;
@@ -14562,7 +14552,7 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("Playlists");
     const phoneGroup = document.querySelector('.phone-playlists-page [data-source="beatport"]')!;
-    const phoneTitles = [...phoneGroup.querySelectorAll(".phone-playlist-title")].map(row => row.textContent?.trim());
+    const phoneTitles = [...phoneGroup.querySelectorAll(".phone-row-title")].map(row => row.textContent?.trim());
     expect(phoneTitles).toEqual(["Zulu", "Alpha", "Beta"]);
     expect(phoneGroup.querySelector("summary small")?.textContent).toBe("3");
     expect((phoneGroup as HTMLDetailsElement).open).toBe(true);
@@ -14575,7 +14565,7 @@ describe("narrow phone navigation", () => {
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(more.open).toBe(true);
-    expect([...phoneGroup.querySelectorAll(".phone-playlist-title")].map(row => row.textContent?.trim())).toEqual(["Alpha"]);
+    expect([...phoneGroup.querySelectorAll(".phone-row-title")].map(row => row.textContent?.trim())).toEqual(["Alpha"]);
   });
 
   it("shows playlist artwork on the phone Playlists page like the desktop sidebar", async () => {
@@ -14611,7 +14601,7 @@ describe("narrow phone navigation", () => {
     const sheet = document.querySelector("dialog.phone-sheet")!;
     expect(sheet).not.toBeNull();
     expect(sheet.querySelector('input[type="search"]')).toBeNull();
-    expect(sheet.querySelector('select[aria-label="Sort tracks"]')).not.toBeNull();
+    expect(sheet.querySelector('[aria-label="Sort by"]')).not.toBeNull();
   });
 
   it("preserves desktop Tracks and Back to Search when the window narrows", async () => {

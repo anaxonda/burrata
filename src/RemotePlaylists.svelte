@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Tabs from "./Tabs.svelte";
   import { onDestroy, onMount, tick } from "svelte";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { providerAccountScope, providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
@@ -644,18 +645,13 @@
   {#if pinnedProfile}
     {@const channelUrl = provider === "youtube" ? safeYoutubeChannelUrl(profileUrl) : null}
     <header class="remote-profile-heading"><div><span>{provider === "youtube" ? "YouTube channel" : "Public playlists by"}</span><strong title={profileUrl}>{provider === "youtube" ? channelPage?.title || profileUrl : profileUrl}</strong></div>{#if channelUrl}<a class="remote-open-channel" href={channelUrl} target="_blank" rel="noreferrer">Open channel in YouTube ↗</a>{/if}<button disabled={loading || channelLoading || selectingAll || importing} onclick={() => channelTab === "videos" && provider === "youtube" ? void browseYoutubeChannelVideos(true) : void browse()}>{channelTab === "videos" && provider === "youtube" ? "Refresh videos" : "Refresh"}</button></header>
-  {:else}<nav class="remote-provider-tabs section-switcher" aria-label="Playlist provider">
-    <button class:active={provider === "spotify"} aria-pressed={provider === "spotify"} disabled={selectingAll || importing} onclick={() => { invalidateBrowseContext(); provider = "spotify"; playlistUrls = []; directUrl = ""; sourceMode = "mine"; void browse(); }}>Spotify</button>
-    <button class:active={provider === "youtube"} aria-pressed={provider === "youtube"} disabled={selectingAll || importing} onclick={() => { invalidateBrowseContext(); provider = "youtube"; playlistUrls = []; directUrl = ""; sourceMode = "mine"; void browse(); }}>YouTube</button>
-    <button class="remote-close" aria-label="Close remote playlist picker" onclick={onClose}>×</button>
-  </nav>{/if}
+  {:else}<div class="remote-provider-tabs"><Tabs label="Playlist provider" value={provider} items={[{ id: "spotify", label: "Spotify", disabled: selectingAll || importing }, { id: "youtube", label: "YouTube", disabled: selectingAll || importing }]}
+      onchange={id => { invalidateBrowseContext(); provider = id as "spotify" | "youtube"; playlistUrls = []; directUrl = ""; sourceMode = "mine"; void browse(); }} />
+    <button class="remote-close" aria-label="Close remote playlist picker" onclick={onClose}>×</button></div>{/if}
 
   <div class="remote-picker-grid">
     {#if provider === "youtube" && initialOwner.trim()}
-      <nav class="remote-channel-tabs section-switcher" role="group" aria-label="YouTube channel content">
-        <button type="button" aria-pressed={channelTab === "videos"} class:active={channelTab === "videos"} onclick={() => changeChannelTab("videos")}>Videos</button>
-        <button type="button" aria-pressed={channelTab === "playlists"} class:active={channelTab === "playlists"} onclick={() => changeChannelTab("playlists")}>Playlists</button>
-      </nav>
+      <Tabs class="remote-channel-tabs" label="YouTube channel content" value={channelTab} items={[{ id: "videos", label: "Videos" }, { id: "playlists", label: "Playlists" }]} onchange={id => changeChannelTab(id as "videos" | "playlists")} />
     {/if}
     {#if provider === "youtube" && initialOwner.trim() && channelTab === "videos"}
       <section class="remote-channel-videos" aria-label="YouTube channel videos">
@@ -674,12 +670,8 @@
       </section>
     {:else}
     <section class="remote-picker-main" aria-label="Browse remote playlists">
-      {#if !pinnedProfile}<div class="remote-source-tabs section-switcher" aria-label="Playlist source">
-        <button class:active={sourceMode === "mine"} aria-pressed={sourceMode === "mine"} disabled={selectingAll || importing} onclick={() => changeSourceMode("mine")}>Mine</button>
-        <button class:active={sourceMode === "profile"} aria-pressed={sourceMode === "profile"} disabled={selectingAll || importing} onclick={() => changeSourceMode("profile")}>Public profile / channel</button>
-        <button class:active={sourceMode === "search"} aria-pressed={sourceMode === "search"} disabled={selectingAll || importing} onclick={() => changeSourceMode("search")}>Search</button>
-        <button class:active={sourceMode === "url"} aria-pressed={sourceMode === "url"} disabled={selectingAll || importing} onclick={() => changeSourceMode("url")}>Playlist URL</button>
-      </div>{/if}
+      {#if !pinnedProfile}<Tabs class="remote-source-tabs" label="Playlist source" value={sourceMode} onchange={id => changeSourceMode(id as typeof sourceMode)}
+        items={[{ id: "mine", label: "Mine" }, { id: "profile", label: "Public profile / channel" }, { id: "search", label: "Search" }, { id: "url", label: "Playlist URL" }].map(item => ({ ...item, disabled: selectingAll || importing }))} />{/if}
       {#if pinnedProfile}
         <p class="remote-profile-scope">{provider === "youtube" ? "Public playlists from this YouTube channel" : "Public playlists from this Spotify profile"}</p>
       {:else if sourceMode === "profile"}
@@ -759,16 +751,16 @@
 <style>
   .remote-playlists { container-type:inline-size; min-width:0; min-height:0; height:100%; overflow:auto; align-content:start; display:grid; gap:6px; color:var(--text); }
   .remote-provider-tabs .remote-close { flex:none; margin-left:auto; padding:3px 9px; font-size:20px; line-height:1; }
-  .remote-provider-tabs { align-items:center; }
+  .remote-provider-tabs { display:flex; align-items:center; }
   .remote-profile-heading { min-width:0; display:flex; align-items:center; gap:10px; padding:5px 8px; border-bottom:1px solid var(--line); }
   .remote-profile-heading>div { min-width:0; display:grid; gap:2px; }
   .remote-profile-heading span,.remote-profile-scope { color:var(--muted); font-size:11px; }
   .remote-profile-heading strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
   .remote-profile-heading button { flex:none; margin-left:auto; padding:4px 8px; font-size:11px; }
   .remote-profile-scope { margin:0; }
-  .remote-channel-tabs { display:flex; gap:4px; padding:0 8px; border-bottom:1px solid var(--line); }
+  :global(.remote-channel-tabs) { display:flex; gap:4px; padding:0 8px; border-bottom:1px solid var(--line); }
   .remote-channel-videos { display:grid; gap:7px; min-width:0; padding:0 8px 8px; }
-  .remote-provider-tabs,.remote-source-tabs { display:flex; flex-wrap:wrap; gap:4px; padding:0; border:0; border-radius:0; }
+  .remote-provider-tabs { flex-wrap:wrap; gap:4px; }
   .remote-selection-actions { display:flex; flex-wrap:wrap; gap:6px; }
   .remote-selection-actions button { padding:5px 8px; font-size:10px; }
   .remote-picker-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; align-items:start; }

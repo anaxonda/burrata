@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Tabs from "./Tabs.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   /** The profile a tap on an artist family opens: explicitly saved first, then the one with the most saved tracks. */
   function bestArtistProfile<T extends { explicitlySaved?: boolean; trackCount?: number }>(profiles: T[]): T {
@@ -12,6 +13,7 @@
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
+  import EntityCard from "./EntityCard.svelte";
   import { tick, onMount, onDestroy, untrack, type Snippet } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
   import type { ArtworkLookup } from './lib/visible-artwork';
@@ -21,6 +23,9 @@
   import TrackList from './TrackList.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
+  import ListStatusLine from './ListStatusLine.svelte';
+  import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from './lib/list-filters';
+  import { restoreSavedOnce, trackListSpec } from './lib/list-filter-bridge';
   import ListHeader from './ListHeader.svelte';
   import ListCount from './ListCount.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
@@ -229,7 +234,6 @@
     if (target && scrollElement) scrollElement.scrollTop = target.offsetTop - scrollElement.offsetTop;
   }
   const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, edition.releaseDate?.slice(0, 4)].filter(Boolean).join(' · ') : edition.artist;
-  const artistSecondary = (entry: LibraryEntity) => `${countLabel(entry.albumCount, 'album')} · ${countLabel(entry.trackCount, 'track')}`;
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
     const provider = entry.provider;
     const id = entry.providerId;
@@ -298,7 +302,7 @@
     if (event instanceof KeyboardEvent && !close && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
 
     const target = event.currentTarget as HTMLElement;
-    const chooser = target instanceof HTMLDetailsElement ? target : target.querySelector<HTMLDetailsElement>(':scope > details');
+    const chooser = target instanceof HTMLDetailsElement ? target : target.querySelector<HTMLDetailsElement>('details');
     if (!chooser || (close && !chooser.open)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -443,6 +447,37 @@
     }
   }
   const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
+  // Sort & filter panel state. The page keeps its own variables (browserState); the panel reads and writes them here.
+  const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
+  const trackSpec: ListFilterSpec = { ...trackListSpec({ id: 'library-saved-tracks', sorts: TRACK_SORTS.map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), downloads: true, length: true, defaultSort: 'sourceOrder' }) };
+  const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks' };
+  const entitySpec: ListFilterSpec = $derived({
+    id: artistListView ? 'library-artists' : 'library-albums',
+    sorts: (artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
+    defaultSort: 'name', defaultDir: 'asc', views: ['grid', 'list'], defaultView: 'grid', gridCards: true,
+    extras: [
+      ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
+      ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
+    ],
+  });
+  const panelSpec = $derived(trackView ? trackSpec : entitySpec);
+  const AVAIL_TO_SHOW: Record<string, 'downloaded' | 'not-downloaded' | undefined> = { local: 'downloaded', 'not-local': 'not-downloaded' };
+  const panelView: ListFilterState = $derived(trackView
+    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], length: presetFor(browserState.minDuration, browserState.maxDuration) }
+    : { ...defaultState(entitySpec), sort: browserState.entitySort, dir: browserState.entityDescending ? 'desc' : 'asc', view: entityLayout,
+        extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : {}), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
+  function setPanelView(next: ListFilterState) {
+    if (trackView) {
+      const bounds = lengthBounds(next.length);
+      change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max });
+      return;
+    }
+    change({ entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
+    if (artistListView && next.extras.grouping && next.extras.grouping !== browserState.artistGrouping) setArtistGrouping(next.extras.grouping === 'credited' ? 'credited' : 'individual');
+    if (next.view && next.view !== entityLayout) setEntityLayout(next.view === 'list' ? 'list' : 'grid');
+  }
+  // Saved panel state is applied once per session (the page's own variables are the source of truth afterwards).
+  $effect(() => { const spec = panelSpec; untrack(() => restoreSavedOnce(spec, setPanelView)); });
   // Scroll, pagination progress, and transient actions do not change the query.
   const queryKey = $derived(JSON.stringify([
     browserState.tab, browserState.entity?.id, browserState.entity?.kind, browserState.section,
@@ -522,29 +557,23 @@
       {/snippet}
     </ArtistBanner>
   {/if}
-  {#snippet controlsBar()}<div class="controls">
-    {#if artistListView}
-      <select aria-label="Artist grouping" value={browserState.artistGrouping} onchange={event => setArtistGrouping(event.currentTarget.value === 'credited' ? 'credited' : 'individual')}>
-        <option value="individual">Individual artists</option>
-        <option value="credited">Credited combinations</option>
-      </select>
+  {#snippet entitySourceControls()}
+    {#if !trackView}
+      <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
+      {#if !artistListView}<label class="library-year-filter">Year<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="YYYY" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} /></label>{/if}
     {/if}
-    {#if trackView}<select aria-label="Sort saved tracks" value={browserState.sort} onchange={event => change({ sort: event.currentTarget.value })}><option value="sourceOrder">Disc / track order</option><option value="title">Title</option><option value="artist">Artist</option><option value="album">Album</option><option value="releaseDate">Release date</option><option value="duration">Duration</option></select><button aria-label="Toggle saved track sort direction" onclick={() => change({ descending: !browserState.descending })}>{browserState.descending ? 'Descending' : 'Ascending'}</button><select aria-label="Saved track availability" value={browserState.availability} onchange={event => change({ availability: event.currentTarget.value })}><option value="all">All recordings</option><option value="local">On this device</option><option value="not-local">Not on this device</option></select><input aria-label="Minimum saved track duration" placeholder="From mm:ss" value={browserState.minDuration} oninput={event => change({ minDuration: event.currentTarget.value })} /><input aria-label="Maximum saved track duration" placeholder="To mm:ss" value={browserState.maxDuration} oninput={event => change({ maxDuration: event.currentTarget.value })} />{:else}<LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />{#if showCatalogProviderFilter}<label class="library-source-filter">Added from<select aria-label={browserState.tab === 'artists' && !browserState.entity ? 'Filter artists by source' : 'Filter albums by source'} value={browserState.entityAddedFrom ?? ""} onchange={event => change({ entityAddedFrom: event.currentTarget.value })}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>{/if}{#if browserState.tab !== 'artists' || browserState.entity}<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="Year (YYYY)" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} />{/if}<select aria-label="Sort saved albums and artists" value={browserState.entitySort} onchange={event => change({ entitySort: event.currentTarget.value as LibraryBrowserState['entitySort'] })}><option value="name">Name</option><option value="artist">Artist</option><option value="year">Year</option><option value="source">Source</option><option value="tracks">Saved tracks</option></select><button aria-label="Toggle album and artist sort direction" onclick={() => change({ entityDescending: !browserState.entityDescending })}>{browserState.entityDescending ? 'Descending' : 'Ascending'}</button>{/if}
-    {#if phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
-  </div>{/snippet}
+  {/snippet}
   {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
   {#if !albumDetailView}
     <div class="library-filter-bar sticky-bar">
-      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} trailing={rowTrailing}
-      activeCount={trackView
-        ? Number(browserState.availability !== "all") + Number(parseDurationBound(browserState.minDuration) !== null || parseDurationBound(browserState.maxDuration) !== null)
-        : Number(Boolean(browserState.entitySource)) + Number(Boolean(showCatalogProviderFilter && browserState.entityAddedFrom)) + Number(Boolean(!artistListView && browserState.entityYear))}
-      onClear={() => trackView
-        ? change({ availability: "all", minDuration: "", maxDuration: "" })
-        : change({ entitySource: "", entityAddedFrom: "", entityYear: "" })} />
+      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
+        spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={entitySourceControls} trailing={rowTrailing}
+        resultCount={trackView ? total : entityGroups.length} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
+        activeCount={Number(!trackView && Boolean(browserState.entitySource)) + Number(!trackView && !artistListView && Boolean(browserState.entityYear))} />
     </div>
+    <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
     {#if browserState.entity?.kind === 'artist'}
-    <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
+    <Tabs label="Library artist sections" value={browserState.section} items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }]} onchange={section => change({ section: section as 'albums' | 'tracks' })} />
     {/if}
     {#if !loading || items.length || tracks.length}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
   {/if}
@@ -669,13 +698,13 @@
           {/snippet}
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}
-      <article class="entity-card artist-family" oncontextmenu={handleArtistProfileChooser}>
+      <div class="artist-family-host" oncontextmenu={handleArtistProfileChooser}>
         <!-- Tapping the card opens the best profile (explicitly saved first, then the one with most tracks); the other profiles stay in the chooser below. -->
-        <button type="button" class="family-open" aria-label={`Open ${entry.name}`} onclick={() => open(bestArtistProfile(group.entries))}>
-          <div class="card-art"><ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} /></div>
-          <strong>{entry.name}</strong>
-          <small>{countLabel(group.entries.length, 'profile')} · {countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}</small>
-        </button>
+        <EntityCard class="artist-family" layout={entityLayout} round title={entry.name} label={`Open ${entry.name}`}
+          meta={`${countLabel(group.entries.length, 'profile')} · ${countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}`}
+          onOpen={() => open(bestArtistProfile(group.entries))}>
+          {#snippet art()}<ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} />{/snippet}
+          {#snippet extra()}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard shortcuts delegate from the summary and source profile buttons.) -->
         <details onkeydown={handleArtistProfileChooser}>
           <summary aria-keyshortcuts="Shift+F10 ContextMenu">Choose a source profile</summary>
@@ -693,8 +722,17 @@
             {/each}
           </div>
         </details>
-      </article>
-    {:else}<button class="entity-card" onclick={() => open(entry)}><div class="card-art"><ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} /></div><strong>{entry.name}</strong>{#if phone && entityLayout === 'list'}<small>{artistSecondary(entry)}</small>{:else}<small>{countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · {countLabel(entry.albumCount, 'album')}</small>{/if}{#if entry.explicitlySaved}<small>Saved artist</small>{/if}<small>{artistSourceLabel(entry.provider)}</small></button>{/if}{/each}</div>{/if}
+          {/snippet}
+        </EntityCard>
+      </div>
+    {:else}
+      <EntityCard layout={entityLayout} round title={entry.name}
+        meta={`${countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · ${countLabel(entry.albumCount, 'album')}`}
+        detail={[entry.explicitlySaved ? 'Saved artist' : '', artistSourceLabel(entry.provider)].filter(Boolean).join(' · ')}
+        sourceBadge={entry.provider && entry.provider !== 'local' ? artistSourceLabel(entry.provider) : ''} onOpen={() => open(entry)}>
+        {#snippet art()}<ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} />{/snippet}
+      </EntityCard>
+    {/if}{/each}</div>{/if}
   {#if letterIndexOn && letterList.length > 1}<LetterScrubber letters={letterList} onJump={jumpToLetter} />{/if}
   {#if (trackView ? tracks.length : items.length) < total}<button disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
   {/if}
@@ -714,20 +752,18 @@
   .library-filter-bar :global(.layout-toggle button) { min-width: 44px; min-height: 44px; }
   .entity-grid.album-grid { grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); }
   .album-card-meta,.album-status { color:var(--muted); }
-  .family-open { all:unset; box-sizing:border-box; display:grid; gap:inherit; width:100%; cursor:pointer; }
-  .family-open>strong,.family-open>small { min-width:0; overflow-wrap:anywhere; }
-  .family-open:focus-visible { outline:2px solid var(--accent, currentColor); outline-offset:2px; }
   .album-status { margin:0; }
   .album-status[role="alert"] { color:var(--danger); }
   .album-edition-select { display:grid; gap:.2rem; min-width:0; }
   .album-edition-select select { max-width:100%; min-width:0; }
-  .library-browser{min-height:0;flex:1;overflow:auto;padding:0 var(--library-inline-inset) 1rem;display:flex;flex-direction:column;gap:1rem}.controls,nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.controls :global(.list-filter input){min-width:160px}.entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr));gap:1rem}.entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}.entity-grid .entity-card>strong,.entity-grid .entity-card>small{display:block;width:100%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.4}.entity-grid .card-art{flex:none}.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}.entity-grid .entity-card>details>summary{white-space:normal;overflow-wrap:anywhere}.artist-family{border:1px solid var(--border);border-radius:8px}.card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px}.entity-card small{color:var(--muted);overflow-wrap:anywhere}.family-versions{display:flex;flex-direction:column;gap:.4rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin-top:.5rem}.version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}.entity-list{display:flex;flex-direction:column;gap:.4rem}.entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}.entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1;flex:none}.entity-list .entity-card>strong{min-width:9rem;flex:1 1 12rem}.entity-list .entity-card>small{flex:0 1 auto}.entity-list .artist-family{flex-wrap:wrap}.entity-list .family-versions{flex:1 1 calc(100% - 4rem);width:calc(100% - 4rem);min-width:0;max-width:100%;box-sizing:border-box;margin:.2rem 0 0 4rem}.entity-list .version-choice{max-width:100%}
-  .entity-list .entity-card{box-sizing:border-box;flex-wrap:wrap}
-  .entity-list .entity-card>strong,.entity-list .entity-card>small{width:auto}
-  .entity-list .entity-card>strong{min-width:0;flex-basis:9rem;white-space:normal;overflow-wrap:anywhere}
-  .entity-list .entity-card>small{min-width:0;white-space:normal}
-  /* Grid cards: nothing leaves the card; titles clamp to 2 lines, artist and meta lines to 1. */
-  .entity-grid:not(.entity-list) .entity-card{overflow:hidden}
-  .entity-grid:not(.entity-list) .entity-card>strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-  .entity-grid:not(.entity-list) .entity-card>small,.entity-grid:not(.entity-list) .album-card-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .library-browser{min-height:0;flex:1;overflow:auto;padding:0 var(--library-inline-inset) 1rem;display:flex;flex-direction:column;gap:1rem}.controls,nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.controls :global(.list-filter input){min-width:160px}
+  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,155px),100%),1fr));gap:1rem}
+  .entity-list{display:flex;flex-direction:column;gap:.1rem}
+  .artist-family-host{min-width:0}
+  .artist-family-host :global(.ec-grid){overflow:hidden}
+  .entity-list .artist-family-host{display:grid}
+  .family-versions{display:flex;flex-direction:column;gap:.4rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin-top:.5rem}
+  .version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}
+  .artist-family-host :global(details){min-width:0;max-width:100%;box-sizing:border-box}
+  .artist-family-host :global(summary){white-space:normal;overflow-wrap:anywhere}
 </style>

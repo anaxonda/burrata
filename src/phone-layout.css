@@ -153,11 +153,10 @@
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card.quiet .album-title { display: block; white-space: normal; overflow: visible; }
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .card-art { aspect-ratio: 1; }
 /* Title and one secondary line, each ellipsised. */
-.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) :is(.album-title, .album-artist, .album-card-meta, .entity-card > strong, .entity-card > small) {
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) :is(.album-title, .album-artist, .album-card-meta) {
   display: block; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal;
 }
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .album-copy { gap: 2px; }
-.app-shell.phone .album-search .albums article { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px; min-width: 0; }
 
 /* ---- Track rows: two lines, 44px+ targets, swipe feedback --------------------------- */
 .app-shell.phone .track-list-viewport li[data-track-index] {
@@ -583,13 +582,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .mobile-list-forward { order: -1; }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: env(safe-area-inset-top, 0px); }
-.app-shell.phone .phone-playlist-row { display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--line); }
-.app-shell.phone .phone-playlist-open { flex: 1 1 0; min-width: 0; min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: start; border: 0; background: transparent; }
-.app-shell.phone .phone-playlist-open > span { min-width: 0; overflow-wrap: anywhere; }
-.app-shell.phone .phone-playlist-more { flex: none; min-width: 44px; min-height: 44px; border: 0; background: transparent; font-size: 18px; }
 .app-shell.phone .phone-source-group > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; color: var(--muted); text-transform: capitalize; }
 .app-shell.phone .phone-page-list > button:first-child { color: var(--accent); }
-.app-shell.phone .phone-page-list > .phone-playlist-row { padding-left: 0; }
 .app-shell.phone .phone-actions {
   position: fixed; inset: auto 0 0; margin: 0 auto; width: 100%; box-sizing: border-box;
   padding: 16px 20px calc(12px + env(safe-area-inset-bottom, 0px)); max-height: 85dvh;
@@ -808,7 +802,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions.phone-sheet .phone-sheet-title button { margin: 0; width: 44px; min-height: 44px; }
 .app-shell.phone .album-detail .phone-list-tools { padding-inline: 4px; }
 .app-shell.phone :is(.library-browser) .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
-.app-shell.phone .library-browser .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
+.app-shell.phone .library-browser .phone-list-count { flex: none; color: var(--muted); font-size: .9rem; }
 .app-shell.phone .library-browser .phone-list-tools button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; border: 0; }
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
@@ -823,21 +817,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; width: 100%; min-height: 60px; box-sizing: border-box;
   padding: 6px 4px 6px 0; border: 0; border-radius: 0; background: transparent; text-align: left; position: relative;
 }
-.app-shell.phone .library-browser .entity-list .entity-card::after { content: ""; position: absolute; left: 60px; right: 0; bottom: 0; height: 1px; background: color-mix(in srgb, var(--line, #454a50) 45%, transparent); }
 .app-shell.phone .library-browser .entity-list .compact-album-card { display: block; }
 .app-shell.phone .library-browser .entity-list .album-head { flex-wrap: nowrap; gap: 12px; }
 .app-shell.phone .library-browser .entity-list .card-art { flex: none; width: 48px; height: 48px; aspect-ratio: 1; border-radius: 6px; }
-.app-shell.phone .library-browser .entity-list .artist-family .card-art, .app-shell.phone .library-browser .entity-list button.entity-card .card-art { border-radius: 50%; }
 .app-shell.phone .library-browser .entity-list .album-copy { display: flex; flex-wrap: wrap; align-items: center; column-gap: 6px; row-gap: 0; flex: 1 1 0; min-width: 0; overflow: hidden; }
 .app-shell.phone .library-browser .entity-list .album-copy .album-title { flex: 0 0 100%; min-height: 0; padding: 0; }
 .app-shell.phone .library-browser .entity-list .album-copy > .album-artist { flex: 0 1 auto; min-width: 0; text-decoration: none; }
-.app-shell.phone .library-browser .entity-list :is(.album-title, .album-artist, .entity-card > strong, .entity-card > small) {
+.app-shell.phone .library-browser .entity-list :is(.album-title, .album-artist) {
   display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; font-size: 15px;
 }
-.app-shell.phone .library-browser .entity-list :is(.album-artist, .entity-card > small) { font-size: 13px; color: var(--muted); }
-.app-shell.phone .library-browser .entity-list button.entity-card > strong { flex: 0 1 auto; max-width: 100%; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
-.app-shell.phone .library-browser .entity-list button.entity-card > small { white-space: normal; overflow: visible; text-overflow: clip; flex: 0 1 auto; }
-.app-shell.phone .library-browser .entity-list button.entity-card > small:not(:nth-of-type(1)) { display: none; }
+.app-shell.phone .library-browser .entity-list .album-artist { font-size: 13px; color: var(--muted); }
 .app-shell.phone .library-browser .entity-list .album-card-meta, .app-shell.phone .library-browser .entity-list .album-note-badge { display: none; }
 .app-shell.phone .library-browser .entity-list .phone-own { flex: none; font-size: 12px; color: var(--accent); }
 .app-shell.phone .library-browser .entity-list .album-actions > button { display: none; }
@@ -905,11 +894,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-playlist-intro .playlist-scroll-header { padding: 14px 12px; gap: 12px; }
 .app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 96px; width: 96px; }
 .app-shell.phone .phone-playlist-intro .playlist-hero-name { font-size: 22px; }
-.app-shell.phone .phone-playlist-open { gap: 12px; justify-content: flex-start; }
-.app-shell.phone .phone-playlist-open > .phone-playlist-title { flex: 1 1 0; min-width: 0; }
-.app-shell.phone .phone-playlist-art { flex: none; width: 48px; height: 48px; border-radius: 6px; overflow: hidden; display: block; background: var(--raised); }
-.app-shell.phone .phone-playlist-open > .phone-playlist-title { white-space: normal; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.app-shell.phone .phone-playlist-open > small { flex: none; }
+.app-shell.phone .phone-playlist-art { display: block; width: 100%; height: 100%; }
 /* Track row subtitle: the artist keeps its width, the album gives way with an ellipsis, source and duration stay whole.
    Without this a long album overflowed into the source text. */
 .app-shell.phone .shared-track-list .track-subtitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

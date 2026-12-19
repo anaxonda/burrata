@@ -12,6 +12,11 @@ import { compareTrackText } from "./lib/track-sort";
   import ActionMenu from "./ActionMenu.svelte";
   import TrackMenu from "./TrackMenu.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
+  import EntityCard from "./EntityCard.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { restoreSavedOnce } from "./lib/list-filter-bridge";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import { NOTES_CHANGED_EVENT, notedTargetKeys } from "./lib/notes";
@@ -161,6 +166,22 @@ import { compareTrackText } from "./lib/track-sort";
   const visibleRecordings = $derived((work?.recordings ?? []).filter(recording =>
     classicalTextMatches(recordingFilter, ...recording.performers, recording.album, recording.year, ...recording.providers.map(sourceLabel))));
   const layout = $derived(browserState.artistLayout);
+  // Sort & filter panel: the page keeps its own variables; the panel reads and writes them here.
+  const addedFromExtra = $derived(showCatalogProviderFilter ? [{ id: "addedFrom", label: "Added from", section: "source" as const, none: "", choices: [{ id: "", label: "All origins" }, ...LIBRARY_ORIGIN_OPTIONS.map(option => ({ id: option.id, label: option.label }))] }] : []);
+  const composerSpec: ListFilterSpec = $derived({ id: "library-composers", sorts: [{ id: "name", label: "Name" }, { id: "works", label: "Works" }, { id: "recordings", label: "Recordings" }], defaultSort: "name", defaultDir: "asc",
+    show: ["downloaded", "not-downloaded"], views: ["grid", "list"], defaultView: "grid", gridCards: true, extras: addedFromExtra });
+  const workSpec: ListFilterSpec = $derived({ id: "library-works", sorts: [{ id: "catalogue", label: "Catalogue number" }, { id: "title", label: "Title" }, { id: "recordings", label: "Recordings" }], defaultSort: "catalogue", defaultDir: "asc",
+    show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+  const recordingSpec: ListFilterSpec = $derived({ id: "library-recordings", show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+  const panelShow: ListFilterState["show"] = $derived(availability === "local" ? ["downloaded"] : availability === "not-local" ? ["not-downloaded"] : []);
+  const composerView: ListFilterState = $derived({ ...defaultState(composerSpec), sort: listSort, dir: descending ? "desc" : "asc", show: panelShow, view: layout, extras: { addedFrom: origin } });
+  const workView: ListFilterState = $derived({ ...defaultState(workSpec), sort: pageSort, dir: descending ? "desc" : "asc", show: panelShow, extras: { addedFrom: origin } });
+  function setPanelView(next: ListFilterState) {
+    change({ classicalSort: next.sort, entityDescending: next.dir === "desc", availability: next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all",
+      ...(showCatalogProviderFilter && (next.extras.addedFrom ?? "") !== origin ? { entityAddedFrom: next.extras.addedFrom ?? "", classicalSource: undefined } : {}) });
+    if (next.view && next.view !== layout && composerKey === null) setLayout(next.view === "list" ? "list" : "grid");
+  }
+  $effect(() => { const spec = composerKey === null ? composerSpec : workSpec; untrack(() => restoreSavedOnce(spec, setPanelView)); });
 
   $effect(() => { workKey; composerKey; playbackError = ""; recordingFilter = ""; menu = null; });
 
@@ -277,22 +298,8 @@ import { compareTrackText } from "./lib/track-sort";
     oncontextmenu={event => showActions(event, action)}><MenuIcon name="more" /></button>
 {/snippet}
 
-{#snippet availabilityControls()}
-  <select aria-label="Classical recording availability" value={availability} onchange={event => change({ availability: event.currentTarget.value })}>
-    <option value="all">All recordings</option>
-    <option value="local">On this device</option>
-    <option value="not-local">Not on this device</option>
-  </select>
-  <LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
-  {#if showCatalogProviderFilter}
-    <label class="library-source-filter">Added from
-      <select aria-label="Added from" value={origin} onchange={event => change({ entityAddedFrom: event.currentTarget.value, classicalSource: undefined })}>
-        <option value="">All origins</option>
-        {#each LIBRARY_ORIGIN_OPTIONS as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
-      </select>
-    </label>
-  {/if}
-  <button aria-label="Toggle classical sort direction" onclick={() => change({ entityDescending: !descending })}>{descending ? "Descending" : "Ascending"}</button>
+{#snippet sourceControls()}
+  <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
 {/snippet}
 
 {#snippet membershipStatus()}
@@ -316,7 +323,7 @@ import { compareTrackText } from "./lib/track-sort";
     <p role="alert">Could not load composers.</p>
     <button type="button" onclick={() => void load()}>Retry</button>
   {:else if membershipUnavailable && (workKey || composerKey !== null)}
-    <div class="controls">{@render availabilityControls()}</div>
+    <div class="controls">{@render sourceControls()}</div>
     {@render membershipStatus()}
   {:else if workKey}
     {#if work}
@@ -335,7 +342,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" trailing={mobileListActions} />
+        <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" spec={recordingSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleRecordings.length} noun="recording" trailing={mobileListActions} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
@@ -389,15 +396,8 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        {#snippet workOptions()}
-          <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
-            <option value="catalogue">Catalogue number</option>
-            <option value="title">Title</option>
-            <option value="recordings">Recordings</option>
-          </select>
-          {@render availabilityControls()}
-        {/snippet}
-        <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" options={workOptions} trailing={mobileListActions} />
+        <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" spec={workSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleWorks.length} noun="work" trailing={mobileListActions} />
+        <ListStatusLine spec={workSpec} filter={workView} shown={visibleWorks.length} onReset={setPanelView} hideCount />
       </div>
       {#if forms.length > 1}
         <div class="section-switcher form-filter" role="group" aria-label="Filter by form">
@@ -425,17 +425,9 @@ import { compareTrackText } from "./lib/track-sort";
     {/if}
   {:else}
     <div class="controls">
-      {#snippet composerOptions()}
-        <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
-          <option value="name">Name</option>
-          <option value="works">Works</option>
-          <option value="recordings">Recordings</option>
-        </select>
-        {@render availabilityControls()}
-        {#if phone}<ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />{/if}
-      {/snippet}
       {#snippet composerTrailing()}{@render mobileListActions?.()}{#if !phone}<ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />{/if}{/snippet}
-      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" options={composerOptions} trailing={composerTrailing} />
+      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" spec={composerSpec} bind:filter={() => composerView, setPanelView} {sourceControls} resultCount={visibleComposers.length} noun="composer" trailing={composerTrailing} />
+      <ListStatusLine spec={composerSpec} filter={composerView} shown={visibleComposers.length} onReset={setPanelView} hideCount />
     </div>
     {#if loadFailed && !membershipUnavailable}<p role="alert">Could not load composers.</p>{/if}
     {#if playbackError}<p role="alert">{playbackError}</p>{/if}
@@ -444,19 +436,18 @@ import { compareTrackText } from "./lib/track-sort";
       {@render membershipStatus()}
     {:else if visibleComposers.length}
       <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
-      <div class="entity-grid" class:entity-list={layout === "list"}>
+      <div class="entity-grid" style:--grid-card-min={`${gridCardPrefs.minWidth}px`} class:entity-list={layout === "list"}>
         {#each visibleComposers as entry (entry.key)}
           {@const artwork = composerArtwork(entry)}
           {@const matchingWorks = classicalTextMatches(browserState.query, entry.name, ...entry.aliases)
             ? entry.works
             : entry.works.filter(item => classicalTextMatches(browserState.query, entry.name, item.title, item.catalogue))}
           {@const action = composerActions(entry, matchingWorks)}
-          <div class="classical-action-row"><button class="entity-card composer-card" onclick={() => openComposer(entry.key)}
-            oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>
-            <div class="card-art">{#if artwork}<ArtworkImage artworkLookup={artwork} />{:else}<span class="monogram" aria-hidden="true">{initials(entry.name)}</span>{/if}</div>
-            <strong>{entry.name || "Unknown composer"}</strong>
-            <small>{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}</small>
-          </button>{@render moreActions(action)}</div>
+          <EntityCard class="composer-card" {layout} round={false} title={entry.name || "Unknown composer"} icon={initials(entry.name)}
+            meta={`${count(entry.works.length, "work")} · ${count(entry.recordingCount, "recording")}`}
+            onOpen={() => openComposer(entry.key)} onmenu={point => { menu = { action, anchor: { x: point.rect ? point.rect.left : point.x, y: point.rect ? point.rect.bottom : point.y } }; }}>
+            {#snippet art()}{#if artwork}<ArtworkImage artworkLookup={artwork} />{:else}<span class="monogram" aria-hidden="true">{initials(entry.name)}</span>{/if}{/snippet}
+          </EntityCard>
         {/each}
       </div>
     {:else if browserState.query.trim() || availability !== "all" || origin || locations !== null}
@@ -518,19 +509,11 @@ import { compareTrackText } from "./lib/track-sort";
   .controls :global(.list-filter){flex:1 1 9rem;min-width:8rem;max-width:18rem}
   .controls select,.controls button{flex:none;white-space:nowrap}
   /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
-  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}
-  .entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}
-  .entity-card>strong,.entity-card>small{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.4}
-  .entity-card small{color:var(--muted)}
-  .card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px;flex:none}
+  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,155px),100%),1fr));gap:1rem}
   .entity-list{display:flex;flex-direction:column;gap:.4rem}
   /* Same row metrics as the Artists list in LibraryBrowser.svelte. */
-  .entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}
-  .entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1}
   .monogram{display:grid;place-items:center;width:100%;height:100%;background:color-mix(in srgb,var(--accent) 16%,var(--raised));color:var(--accent);font-weight:700;font-size:2rem;letter-spacing:.02em}
   .entity-list .monogram{font-size:.85rem}
-  .entity-list .entity-card>strong{flex:1 1 9rem}
-  .entity-list .entity-card>small{flex:0 1 auto}
   .composer-counts,.work-details{color:var(--muted)}
   .work-details{display:flex;flex-wrap:wrap;align-items:baseline;gap:.3rem .6rem}
   .composer-link{padding:0;border:0;background:transparent;color:var(--text);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}

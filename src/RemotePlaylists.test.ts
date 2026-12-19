@@ -51,7 +51,7 @@ describe("RemotePlaylists", () => {
     const onPlay = vi.fn();
     const target = render(call, { initialProvider: "youtube", initialOwner: `https://www.youtube.com/channel/${channelId}`, profileOnly: true, onPlay });
     await settle();
-    expect(target.querySelector('[aria-label="YouTube channel content"] [aria-pressed="true"]')?.textContent).toBe("Videos");
+    expect(target.querySelector('[aria-label="YouTube channel content"] [aria-selected="true"]')?.textContent).toBe("Videos");
     expect(call).toHaveBeenCalledWith("browse_youtube_channel_videos", expect.objectContaining({ ownerId: `https://www.youtube.com/channel/${channelId}`, limit: 25, requestId: expect.any(String) }));
     expect(target.querySelector('[aria-label="MAJ videos"]')).not.toBeNull();
     expect(target.textContent).toContain("Uploaded by MAJ · recording artist unverified");
@@ -120,7 +120,7 @@ describe("RemotePlaylists", () => {
     });
     const target = render(call, { initialProvider: "youtube", initialOwner: channelId });
     await settle();
-    expect(target.querySelector('[aria-label="YouTube channel content"] [aria-pressed="true"]')?.textContent).toBe("Videos");
+    expect(target.querySelector('[aria-label="YouTube channel content"] [aria-selected="true"]')?.textContent).toBe("Videos");
     expect(target.querySelector('[aria-label="YouTube channel"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Playlist source"]')).toBeNull();
     expect(target.querySelector(".artist-link")).toBeNull();
@@ -168,7 +168,7 @@ describe("RemotePlaylists", () => {
     expect(onOpenPlaylist).toHaveBeenCalledWith("youtube", "https://www.youtube.com/playlist?list=PL1");
     destroy?.(); destroy = undefined;
     const returned = render(call, { initialProvider: "youtube", initialOwner: channelId, profileOnly: true }); await settle();
-    expect(returned.querySelector('[aria-label="YouTube channel content"] [aria-pressed="true"]')?.textContent).toBe("Playlists");
+    expect(returned.querySelector('[aria-label="YouTube channel content"] [aria-selected="true"]')?.textContent).toBe("Playlists");
     expect(returned.querySelector('[aria-label="Browse Channel playlist"]')).not.toBeNull();
     expect(call.mock.calls.filter(([command]) => command === "list_remote_playlists")).toHaveLength(1);
   });
@@ -256,7 +256,7 @@ describe("RemotePlaylists", () => {
       throw new Error(`Unexpected ${command}`);
     });
     const target = render(call, { onClose }); await settle();
-    const row = target.querySelector('[aria-label="Playlist provider"]')!;
+    const row = target.querySelector('.remote-provider-tabs')!;
     expect(row.querySelectorAll("button")).toHaveLength(3);
     expect(target.querySelector(".remote-playlists-header")).toBeNull();
     const close = row.querySelector<HTMLButtonElement>('[aria-label="Close remote playlist picker"]')!;
@@ -265,7 +265,7 @@ describe("RemotePlaylists", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     [...row.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "YouTube")!.click(); await settle();
     expect(target.querySelector(".remote-playlists")?.getAttribute("aria-label")).toBe("YouTube playlists");
-    expect([...row.querySelectorAll("button")].find(button => button.textContent === "YouTube")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...row.querySelectorAll("button")].find(button => button.textContent === "YouTube")?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("uses provider-specific accessible region labels without a redundant Playlists heading", async () => {
@@ -646,7 +646,7 @@ describe("RemotePlaylists", () => {
       throw new Error(`Unexpected command ${command}`);
     });
     const target = render(call); await settle();
-    target.querySelector<HTMLButtonElement>('.remote-provider-tabs button[aria-pressed="false"]')!.click();
+    target.querySelector<HTMLButtonElement>('.remote-provider-tabs [role="tab"][aria-selected="false"]')!.click();
     await settle();
     const oldBrowseId = call.mock.calls.find(([command, args]) => command === "list_remote_playlists" && (args as Record<string, unknown>)?.provider === "spotify")?.[1]?.requestId;
     expect(call).toHaveBeenCalledWith("cancel_remote_read", { requestId: oldBrowseId });
@@ -1036,7 +1036,7 @@ describe("RemotePlaylists", () => {
     });
     const onBrowseOwner = vi.fn();
     const target = render(call, { onBrowseOwner }); await settle();
-    target.querySelector<HTMLButtonElement>('.remote-provider-tabs button[aria-pressed="false"]')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.remote-provider-tabs [role="tab"][aria-selected="false"]')!.click(); await settle();
     target.querySelector<HTMLButtonElement>('[aria-label="Open Example Channel profile in browser"]')!.click(); await settle();
     expect(call).toHaveBeenCalledWith("open_external_url", { url: "https://www.youtube.com/@example" });
     expect(onBrowseOwner).not.toHaveBeenCalled();

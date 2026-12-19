@@ -11,6 +11,7 @@
   import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
+  import ListRow, { type RowMenuPoint } from "./ListRow.svelte";
   import SelectionBar from "./SelectionBar.svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups } from "./lib/track-actions";
@@ -184,9 +185,9 @@
       removeRecord: removable(job) ? () => void each([job], "remove_download_job") : undefined,
     });
   }
-  function openMenu(job: DownloadJob, event: MouseEvent) {
-    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    menu = { job, rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } };
+  function openMenu(job: DownloadJob, point: RowMenuPoint) {
+    const r = point.rect;
+    menu = { job, rect: r ? { left: r.left, right: r.right, top: r.top, bottom: r.bottom } : { left: point.x, right: point.x, top: point.y, bottom: point.y } };
   }
 
   async function cleanUnavailable() {
@@ -231,20 +232,19 @@
 
   {#snippet row(job: DownloadJob)}
     {@const state = rowStatus(job)}
-    <li class="download-row" data-status={state.kind}>
-      {#if selecting}<input type="checkbox" aria-label={`Select ${downloadTitle(job)}`} checked={selected.has(job.id)} onchange={event => toggle(job.id, event.currentTarget.checked)} />{/if}
-      <div class="download-row-main">
-        <strong class="download-row-title">{downloadTitle(job)}</strong>
-        <span class="download-row-sub">{[job.track.artist || "Artist not identified", jobAlbum(job), downloadSourceLabel(job)].filter(Boolean).join(" · ")}</span>
+    {@const title = downloadTitle(job)}
+    <ListRow as="li" class="download-row" icon="↓" {title} subtitle={[job.track.artist || "Artist not identified", jobAlbum(job), downloadSourceLabel(job)].filter(Boolean).join(" · ")}
+      selected={selecting && selected.has(job.id)} onmenu={rowGroups(job).length ? point => openMenu(job, point) : undefined} menuLabel={`Actions for ${title}`}>
+      {#snippet leading()}{#if selecting}<input type="checkbox" class="download-row-check" aria-label={`Select ${title}`} checked={selected.has(job.id)} onchange={event => toggle(job.id, event.currentTarget.checked)} />{/if}{/snippet}
+      {#snippet below()}
         <span class="download-row-status" data-status={state.kind}>{state.label}{#if serverNote(job)}{" · " + serverNote(job)}{/if}</span>
-        {#if state.kind === "downloading"}<progress max="100" value={job.progress} aria-label={`${downloadTitle(job)} download progress`}></progress>{/if}
-      </div>
-      <div class="download-row-actions">
-        {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
-        {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
-        {#if rowGroups(job).length}<button type="button" class="download-row-more" aria-haspopup="dialog" aria-label={`Actions for ${downloadTitle(job)}`} title="More actions" onclick={event => openMenu(job, event)}><MenuIcon name="more" /></button>{/if}
-      </div>
-    </li>
+        {#if state.kind === "downloading"}<progress max="100" value={job.progress} aria-label={`${title} download progress`}></progress>{/if}
+        {#if canRetry(job) || canCancel(job) || importFailed(job)}<span class="download-row-actions">
+          {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
+          {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
+        </span>{/if}
+      {/snippet}
+    </ListRow>
   {/snippet}
   <ul class="download-rows" aria-label="Download rows">
     {#each entries as entry (entry.kind === "job" ? entry.job.id : `group:${entry.id}`)}
@@ -268,22 +268,22 @@
 </section>
 
 <style>
-  .downloads-list { width: 100%; box-sizing: border-box; display: grid; gap: 8px; padding: 8px 12px; align-content: start; }
+  .downloads-list { width: 100%; box-sizing: border-box; display: grid; gap: 8px; padding: 8px 12px; align-content: start; flex: none; }
+  /* `main` is overflow:hidden, so the page must own its scroll (it did not on Android, where nothing else scrolls it). */
+  :global(main:has(> .downloads-list)) { overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; }
   .download-list-bar { display: flex; align-items: center; gap: 8px; }
   :global(.download-list-count) { flex: 1; }
   .download-list-error { color: #d14; font-size: 12px; margin: 0; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
-  .download-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-bottom: 1px solid var(--line); min-width: 0; }
-  .download-row-main { display: grid; gap: 2px; flex: 1; min-width: 0; }
-  .download-row-title, .download-row-sub, .download-row-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .download-row-sub { color: var(--muted); font-size: 12px; }
   .download-row-status { font-size: 12px; font-weight: 600; }
-  [data-status="failed"] .download-row-status, .download-row-status[data-status="missing"] { color: #d14; }
+  .download-row-status[data-status="failed"], .download-row-status[data-status="missing"] { color: #d14; }
   .download-row-status[data-status="done"] { color: #2e9e5b; }
   progress { width: 100%; height: 5px; }
-  .download-row-actions { display: flex; gap: 6px; flex: none; align-items: center; }
-  .download-row-more { min-width: 34px; min-height: 34px; padding: 0 .4rem; font-size: 1.2rem; line-height: 1; }
+  .download-row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .download-row-actions button { min-height: 32px; padding-inline: .6rem; font-size: 12px; }
+  .download-row-status { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .download-row-check { flex: none; margin: 0 4px 0 0; }
   .download-group-head { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 0; padding: 8px 6px; border-bottom: 1px solid var(--line); }
   .download-group-name { display: grid; min-width: 0; }
   .download-group-rows { margin: 0; padding: 0 0 0 16px; list-style: none; }

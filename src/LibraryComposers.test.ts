@@ -64,7 +64,7 @@ async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = 
   const setSource = (entitySource: string) => set(state, { ...browserState, entitySource });
   return { target, call, onNavigate, onStateChange, onPlay, onOpenComposerArtist, setSource };
 }
-const cardNames = (target: HTMLElement) => [...target.querySelectorAll(".composer-card strong")].map(node => node.textContent);
+const cardNames = (target: HTMLElement) => [...target.querySelectorAll(".composer-card strong, .composer-card .phone-row-title")].map(node => node.textContent);
 
 it("lists one row per composer, merging spellings, with works and recordings counts and the shared list controls", async () => {
   const { target, call, onStateChange, onNavigate } = await render();
@@ -74,14 +74,14 @@ it("lists one row per composer, merging spellings, with works and recordings cou
   expect(bach.textContent).toContain("3 works · 4 recordings");
   // The composer chip row is gone; the controls match the Artists tab.
   expect(target.querySelector(".composer-chips")).toBeNull();
-  for (const label of ["Filter composers", "Sort composers", "Classical recording availability", "Toggle classical sort direction"]) {
+  for (const label of ["Filter composers", "Sort and filter", "Sort by", "Library sources"]) {
     expect(target.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
   }
   const input = target.querySelector<HTMLInputElement>('[aria-label="Filter composers"]')!;
   input.value = "Sonata";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ query: "Sonata" }));
-  (bach as HTMLButtonElement).click();
+  bach.querySelector<HTMLButtonElement>(".ec-title, .phone-row-main")!.click();
   expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ composerKey: "bach", workKey: null, query: "" }));
 });
 
@@ -362,4 +362,14 @@ it("opens the host's shared track menu from a movement row, including right-clic
   expect(onContext).toHaveBeenCalledTimes(1);
   row.querySelector<HTMLButtonElement>(".row-more")!.click();
   expect(onContext).toHaveBeenCalledTimes(2);
+});
+
+it("sorts, filters availability and sets card options through the unified panel", async () => {
+  const { target, onStateChange } = await render();
+  const radio = (label: string) => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Sort by"] [role="radio"]')].find(button => button.textContent?.startsWith(label))!;
+  radio("Recordings").click();
+  expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ classicalSort: "recordings" }));
+  [...target.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(button => button.textContent === "Downloaded")!.click();
+  expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ availability: "local" }));
+  expect([...target.querySelectorAll(".fp-chip")].some(button => button.textContent === "Detailed cards")).toBe(true);
 });

@@ -65,7 +65,7 @@ describe("RadioView", () => {
     expect(document.querySelector('.radio-track-card img[alt="Album artwork for Live Song"]')).toBeNull();
     expect(document.querySelector('[aria-label="No artwork available for Live Song"]')?.textContent).toBe("♫");
 
-    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card')[1]!.click();
+    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     await tick();
     expect(document.querySelector<HTMLImageElement>(".station-favicon")?.getAttribute("src")).toBe("https://images.example/valid");
     expect(document.querySelector('[aria-label="Mellow Mix station artwork"]')).toBeNull();
@@ -112,7 +112,7 @@ describe("RadioView", () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
     expect(mocks.call).toHaveBeenCalledWith("resolve_radio_station_artwork", { stationId: "main" });
-    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card')[1]!.click();
+    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     await tick();
     finish("data:image/png;base64,b2xkLXN0YXRpb24=");
     for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -165,13 +165,13 @@ describe("RadioView", () => {
     expect(document.querySelector('[aria-label^="Recently heard"] time')?.textContent).toContain("2026");
     expect(document.querySelector('[aria-label^="Recently heard"] time')?.getAttribute("title")).toContain("2026");
     expect(document.querySelector('[aria-label^="Recently heard"] .track-title')?.textContent).toContain("Earlier Song");
-    const minDuration = document.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
-    minDuration.value = "3:00"; minDuration.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    const chip = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".filter-panel .fp-chip")].find(button => button.textContent === label)!;
+    chip("3–10 min").click(); await tick();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     expect(document.querySelectorAll('[aria-label="Radio stations"] .station-card')).toHaveLength(4);
-    minDuration.value = "3:01"; minDuration.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    chip("Over 20 min").click(); await tick();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(0);
-    minDuration.value = ""; minDuration.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    chip("Over 20 min").click(); await tick();
     const historySearch = document.querySelector<HTMLInputElement>('[aria-label="Search station history"]')!;
     historySearch.value = "no match"; historySearch.dispatchEvent(new Event("input", { bubbles: true })); await tick();
     expect(document.querySelector(".history")?.textContent).toContain("No recent tracks match this filter.");
@@ -202,7 +202,7 @@ describe("RadioView", () => {
       id: `radio_song:${liveId}`, provider: "radio_song", artist: "Radio Artist", title: "Live Song",
       provenance: expect.objectContaining({ identity: "unverified station metadata", radioStationId: "main" }),
     }));
-    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card')[1]!.click();
+    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
     expect(onPlayStation).not.toHaveBeenCalled();
@@ -443,7 +443,7 @@ describe("RadioView", () => {
     expect(document.querySelector(".history")?.textContent).toContain("Saved song 50");
     expect(document.querySelector(".history-pagination")?.textContent).toContain("51–100 of 125 tracks");
     next().click(); await flush();
-    document.querySelectorAll<HTMLButtonElement>(".station-card")[1]!.click(); await flush();
+    document.querySelectorAll<HTMLButtonElement>(".station-card :is(.ec-title, .phone-row-main)")[1]!.click(); await flush();
     expect(document.querySelector(".history")?.textContent).toContain("Saved song 999");
     finishOld?.({items: [entry(100)], total: 125}); await flush();
     expect(document.querySelector(".history")?.textContent).toContain("Saved song 999");
@@ -492,8 +492,7 @@ describe("RadioView", () => {
     if (!hasCurrentAudio) expect(document.querySelector(".radio-now-playing .eyebrow")?.textContent).toContain("LAST IDENTIFIED");
     const query = document.querySelector<HTMLInputElement>('[aria-label="Search station history"]')!;
     query.value = "Cassius"; query.dispatchEvent(new Event("input", {bubbles: true}));
-    const order = document.querySelector<HTMLSelectElement>('[aria-label="Sort station history"]')!;
-    order.value = "oldest"; order.dispatchEvent(new Event("change", {bubbles: true}));
+    [...document.querySelectorAll<HTMLButtonElement>('.fp-extra[aria-label="Order"] .fp-chip')].find(button => button.textContent === "Oldest first")!.click();
     await flush();
     expect(document.querySelector(".radio-track-copy h2")?.textContent).toBe("Zoblazo");
     expect(mocks.call).toHaveBeenCalledWith("search_playback_history", {options: {provider: "radio", stationId: "main", sort: "newest", sortField: "sourceOrder", direction: "desc", limit: 1, offset: 0}});

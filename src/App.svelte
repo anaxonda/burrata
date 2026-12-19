@@ -1,10 +1,11 @@
 <script lang="ts">
   import EmptyState from "./EmptyState.svelte";
   import Notice from "./Notice.svelte";
+  import Tabs from "./Tabs.svelte";
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
   import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
-  import PhoneListRow from "./PhoneListRow.svelte";
+  import ListRow from "./ListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
@@ -334,6 +335,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaylistMenu from "./PlaylistMenu.svelte";
   import AccountPlaylistSidebar from "./AccountPlaylistSidebar.svelte";
   import { matchesListFilter } from "./lib/list-filter";
+  import { defaultState, downloadAvailabilityOf, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
   let phoneRadioFilter = $state("");
   import PlaylistMirrorSettings from "./PlaylistMirrorSettings.svelte";
   let radioActions=$state<{station:RadioStation;anchor:{x:number;y:number}}|null>(null);
@@ -436,10 +439,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import LyricsPanel from "./LyricsPanel.svelte";
   import { migrateNativePlayback } from "./lib/playback-engine-migration";
   import { createNativePositionBookmark, nativeBookmarkMatchesOccurrence, shouldPersistNativePositionBookmark, validNativePositionBookmark, type NativePositionBookmark, type NativePositionOwner } from "./lib/native-position-bookmark";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import { isTrackDownloaded } from "./lib/track-sort";
   let historyDownloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import type { AutomationSearchRequest, AutomationSearchReport } from "./lib/search-ui-automation";
   import { searchUiControlExpired } from "./lib/search-ui-control-revision";
   import AutotagSetup from "./AutotagSetup.svelte";
@@ -8738,9 +8739,60 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const historySortAvailability = $derived(historyHasMore
     ? allTrackSortFieldsAvailable()
     : trackSortAvailability(historyItems.map(item => item.track)));
+  // History uses the unified Sort & filter panel; it reads and writes the page's own variables here.
+  const HISTORY_SOURCES = [{ id: "", label: "All sources" }, { id: "radio", label: "Radio" }, { id: "non-radio", label: "Other playback" }, { id: "youtube", label: "YouTube" }, { id: "soundcloud", label: "SoundCloud" }, { id: "local", label: "Local files" }];
+  const historySpec: ListFilterSpec = $derived({
+    ...trackListSpec({ id: "history", sorts: trackSortChoices({ id: "sourceOrder", label: "Play order" }, historySortAvailability, (field, label) => trackSortOptionLabel(historySortAvailability, field as never, label)), downloads: true, length: true, defaultSort: "sourceOrder" }),
+    defaultDir: "desc",
+    extras: [
+      { id: "source", label: "Source", section: "source", none: "", choices: HISTORY_SOURCES },
+      ...(historyProvider === "radio" ? [{ id: "station", label: "Station", section: "source" as const, none: "", choices: [{ id: "", label: "All stations" }, ...radioStations.map(station => ({ id: station.id, label: station.name }))] }] : []),
+      { id: "order", label: "Order", section: "show", none: "newest", choices: [{ id: "newest", label: "Newest first" }, { id: "oldest", label: "Oldest first" }] },
+    ],
+  });
+  const historyView: ListFilterState = $derived({ ...defaultState(historySpec), sort: historySortField, dir: historySortDirection,
+    show: historyDownloadAvailability === "all" ? [] : [historyDownloadAvailability], length: presetFor(historyMinDuration, historyMaxDuration),
+    extras: { source: historyProvider, ...(historyProvider === "radio" ? { station: historyStationId } : {}), order: historyOrder } });
+  function setHistoryView(next: ListFilterState, reload = true) {
+    historySortField = next.sort as TrackSortField; historySortDirection = next.dir;
+    historyDownloadAvailability = downloadAvailabilityOf(next);
+    const bounds = lengthBounds(next.length); historyMinDuration = bounds.min; historyMaxDuration = bounds.max;
+    historyProvider = next.extras.source ?? ""; historyStationId = historyProvider === "radio" ? next.extras.station ?? "" : ""; historyOrder = next.extras.order ?? "newest";
+    if (reload) void loadHistory();
+  }
+  $effect(() => { if (view === "history") { const spec = untrack(() => historySpec); untrack(() => restoreSavedOnce(spec, state => setHistoryView(state, false))); } });
   const mainSortAvailability = $derived(["library", "favorites", "collections"].includes(view)
     ? localSortAvailabilityPending ? allTrackSortFieldsAvailable() : localSortAvailability ?? (localPageLoading || localPageTotal > tracks.length ? allTrackSortFieldsAvailable() : trackSortAvailability(tracks))
     : trackSortAvailability(tracks));
+  // The main track lists (Tracks, Liked Songs, playlists, collections) use the unified Sort & filter panel.
+  const mainSpec: ListFilterSpec = $derived({
+    ...trackListSpec({ id: `main-${view === "library" || view === "favorites" ? view : "playlist"}`, sorts: trackSortChoices({ id: "rank", label: "Original order" }, mainSortAvailability, (field, label) => trackSortOptionLabel(mainSortAvailability, field as never, label)),
+      downloads: true, length: true, notes: view === "library" || view === "collections", defaultSort: "rank" }),
+    extras: [
+      { id: "files", label: "Files", section: "show", none: "", choices: [{ id: "", label: "Any" }, { id: "missing", label: "Missing files" }] },
+      ...(view === "library" && settings.showLibraryCatalogFilter === true ? [{ id: "addedFrom", label: "Added from", section: "source" as const, none: "", choices: [{ id: "", label: "All origins" }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
+      ...(view === "library" ? [
+        { id: "classical", label: "Classical", section: "type" as const, none: "", choices: [{ id: "", label: "All tracks" }, { id: "only", label: "Classical works only" }] },
+        { id: "duplicates", label: "Duplicates", section: "type" as const, none: "show", choices: [{ id: "show", label: "Show all" }, { id: "hide", label: "Hide duplicates" }] },
+      ] : []),
+    ],
+  });
+  const mainView: ListFilterState = $derived({ ...defaultState(mainSpec), sort, dir: descending ? "desc" : "asc",
+    show: [...(localFilter === "local" ? ["downloaded" as const] : localFilter === "not-local" ? ["not-downloaded" as const] : []), ...(notedOnly ? ["notes" as const] : [])],
+    length: presetFor(durationMinimum, durationMaximum),
+    extras: { files: localFilter === "missing" ? "missing" : "", addedFrom: libraryAddedFrom, classical: classicalOnly ? "only" : "", duplicates: settings.hideLibraryDuplicates === true ? "hide" : "show" } });
+  function setMainView(next: ListFilterState) {
+    sort = next.sort; descending = next.dir === "desc";
+    localFilter = next.extras.files === "missing" ? "missing" : next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all";
+    notedOnly = next.show.includes("notes");
+    const bounds = lengthBounds(next.length); durationMinimum = bounds.min; durationMaximum = bounds.max;
+    if (view === "library") {
+      libraryAddedFrom = next.extras.addedFrom ?? ""; classicalOnly = next.extras.classical === "only";
+      const hide = next.extras.duplicates === "hide";
+      if (hide !== (settings.hideLibraryDuplicates === true)) void setHideLibraryDuplicates(hide);
+    }
+  }
+  $effect(() => { if (["library", "favorites", "collections"].includes(view)) { const spec = untrack(() => mainSpec); untrack(() => restoreSavedOnce(spec, setMainView)); } });
   type DownloadsPresence = { trackId: string; localAvailability: "available" | "missing"; assetId: string; localPath: string | null };
 
   function setVisibleDownloadPaths(paths: string[]) {
@@ -11578,36 +11630,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#key activeWorkspaceTab}
     {#snippet listSearch()}
-      {#snippet listOptions()}
-        <label>Sort by
-            <select class="track-sort" aria-label="Sort tracks" bind:value={sort} onchange={() => (descending = false)}>
-              <option value="rank">Original order</option><option value="title" disabled={!mainSortAvailability.title}>{trackSortOptionLabel(mainSortAvailability, "title", "Title")}</option><option value="artist" disabled={!mainSortAvailability.artist}>{trackSortOptionLabel(mainSortAvailability, "artist", "Artist")}</option><option value="album" disabled={!mainSortAvailability.album}>{trackSortOptionLabel(mainSortAvailability, "album", "Album")}</option><option value="dateAdded" disabled={!mainSortAvailability.dateAdded}>{trackSortOptionLabel(mainSortAvailability, "dateAdded", "Date added")}</option><option value="plays" disabled={!mainSortAvailability.plays}>{trackSortOptionLabel(mainSortAvailability, "plays", "Plays")}</option><option value="views" disabled={!mainSortAvailability.views}>{trackSortOptionLabel(mainSortAvailability, "views", "Views")}</option><option value="bpm" disabled={!mainSortAvailability.bpm}>{trackSortOptionLabel(mainSortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!mainSortAvailability.key}>{trackSortOptionLabel(mainSortAvailability, "key", "Key")}</option><option value="durationSeconds" disabled={!mainSortAvailability.duration}>{trackSortOptionLabel(mainSortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!mainSortAvailability.releaseDate}>{trackSortOptionLabel(mainSortAvailability, "releaseDate", "Release date")}</option>
-            </select>
-        </label>
-        <label>Direction
-          <select aria-label="Sort direction" value={descending ? "desc" : "asc"} onchange={event => descending = event.currentTarget.value === "desc"}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
-        </label>
-        <label class="local-filter">Availability
-          <select aria-label="Filter local recordings" bind:value={localFilter}>
-            <option value="all">All recordings</option><option value="local">On this device</option><option value="not-local">Not on this device</option><option value="missing">Missing files</option>
-          </select>
-        </label>
-        {#if view === "library"}
-          <LibrarySourcePicker value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />
-          {#if settings.showLibraryCatalogFilter === true}
-            <label class="library-source-filter">Added from<select aria-label="Added from" bind:value={libraryAddedFrom}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>
-          {/if}
-        {/if}
-        <TrackDurationFilter expanded showClear={false} bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum duration" maxLabel="Maximum duration" />
-        {#if view === "library" || view === "collections"}
-          <label class="notes-filter"><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /> Has note</label>
-        {/if}
-        {#if view === "library"}
-          <label class="classical-filter" title="Show recognised classical movements and works among the loaded tracks. Load more tracks to search further."><input type="checkbox" aria-label="Classical works only" bind:checked={classicalOnly} /> Classical works only</label>
-          <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)"><input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} /> Hide duplicates</label>
-        {/if}
+      {#snippet librarySourceControls()}
+        {#if view === "library"}<LibrarySourcePicker inline value={librarySource} servers={libraryServers} onchange={value => librarySource = value} />{/if}
       {/snippet}
-      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeMainFilterCount} options={listOptions} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
+      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} spec={mainSpec} bind:filter={() => mainView, setMainView} sourceControls={librarySourceControls} resultCount={tracks.length} noun="track" activeCount={Number(view === "library" && librarySource !== "all")} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
         localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
         if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
       }} />
@@ -11755,11 +11781,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </dialog>
     {/if}
     {#if view === "library" && !phone}
-      <nav class="library-view-tabs section-switcher" aria-label="Library views">
-        {#each LIBRARY_VIEW_SECTIONS as { id: tab, label }}
-          <button aria-pressed={libraryBrowser.tab === tab} onclick={() => switchLibraryTab(tab as LibraryBrowserState["tab"])}>{label}</button>
-        {/each}
-      </nav>
+      <Tabs class="library-view-tabs" label="Library views" value={libraryBrowser.tab} items={LIBRARY_VIEW_SECTIONS.map(({ id, label }) => ({ id, label }))} onchange={tab => switchLibraryTab(tab as LibraryBrowserState["tab"])} />
     {/if}
     {#if autotagReviewId && currentTagJob && currentTagAsset}<section class="autotag-page"><button onclick={()=>{autotagReviewId=null;autotagReviewAsset=null;}}>← Back</button><AutotagReview job={currentTagJob} asset={currentTagAsset} onReview={(assetId,providerId)=>call<AutotagJob>("review_autotag_candidate",{assetId,providerId})} onApply={async(assetId,fieldKeys)=>{await call("apply_autotag_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onApplyRecognition={async(assetId,fieldKeys)=>{await call("apply_recognition_review",{assetId,fieldKeys});autotagReviewAsset=await call<LocalAsset|null>("get_asset_by_id",{assetId});await loadAutotagState();}} onRepairSource={desktop()?recoverDownloadSourceTags:undefined} onRetry={async(assetId)=>{await call("retry_autotag",{assetId});await loadAutotagState();}} /></section>
     {:else if view === "library" && (guestLibraryPending || guestLibraryAccess)}
@@ -11784,12 +11806,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const favoritesName = namedCollections.find(item => item.id === playlistPreferences.favoritesPlaylistId)?.name ?? sidebarLayout.names?.favorites ?? "Liked Songs"}
       {@const sourceGroups = partitionPlaylistSourceGroups(phonePlaylistGroups.groups, signedInSidebarSources, sidebarAccountPlaylists)}
       {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
-        <div class="phone-playlist-row">
-          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}>
-            <span class="phone-playlist-art" aria-hidden="true"><PlaylistArtwork coverUrl={(namedCollections.find(item => item.id === id) as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>
-            <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
-          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}><MenuIcon name="more" /></button>
-        </div>
+        {@const collection = namedCollections.find(item => item.id === id)}
+        <ListRow class="phone-playlist-row" title={`${glyph}${title}`} meta={count !== null ? String(count) : ""} onclick={() => void openPlaylist(id)} menuLabel={`More actions for ${title}`}
+          onmenu={point => { playlistActions = { collection: collection ?? { id, name: title, trackCount: 0 }, anchor: { x: point.x, y: point.y } }; }}>
+          {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>{/snippet}
+        </ListRow>
       {/snippet}
       {#snippet playlistFolders(parentId: string | null)}
         {#each organizedPhonePlaylists.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
@@ -11858,10 +11879,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="icon-button mobile-list-navigation" aria-label="Add radio station" title="Add radio station" onclick={() => showAddRadio = true}>＋</button>
         </header>
         {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
-          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
+          <ListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} name={station.name} />{/snippet}
             {#snippet trailing()}<button type="button" class="phone-row-menu" aria-label={`More actions for ${station.name}`} aria-haspopup="menu" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); radioActions = { station, anchor: { x: rect.right, y: rect.bottom } }; }}><MenuIcon name="more" /></button>{/snippet}
-          </PhoneListRow>
+          </ListRow>
         {/each}
       </section>
     {:else if view === "artist"}
@@ -12210,25 +12231,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <form class="history-filters sticky-bar" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
           {#if phone}<h1 class="sr-only">History</h1>{@render mobileListBack()}{/if}
           {#snippet historyOptions()}
-          <label>Source<select aria-label="History source" bind:value={historyProvider} onchange={()=>{if(historyProvider!=="radio")historyStationId="";void loadHistory();}}><option value="">All sources</option><option value="radio">Radio</option><option value="non-radio">Other playback</option><option value="youtube">YouTube</option><option value="soundcloud">SoundCloud</option><option value="local">Local files</option></select></label>
-          {#if historyProvider === "radio"}<label>Station<select aria-label="History station" bind:value={historyStationId} onchange={()=>void loadHistory()}><option value="">All stations</option>{#each radioStations as station}<option value={station.id}>{station.name}</option>{/each}</select></label>{/if}
-          <label>From<input type="date" aria-label="History from date" bind:value={historyFrom}/></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo}/></label>
-          <TrackDownloadFilter bind:value={historyDownloadAvailability} onchange={()=>void loadHistory()} />
-          <label>Order<select aria-label="History sort order" bind:value={historyOrder} onchange={()=>void loadHistory()}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
-          <label>Sort tracks<select aria-label="Sort playback history tracks" bind:value={historySortField} onchange={()=>void loadHistory()}><option value="sourceOrder">Play order</option><option value="title" disabled={!historySortAvailability.title}>{trackSortOptionLabel(historySortAvailability, "title", "Title")}</option><option value="artist" disabled={!historySortAvailability.artist}>{trackSortOptionLabel(historySortAvailability, "artist", "Artist")}</option><option value="album" disabled={!historySortAvailability.album}>{trackSortOptionLabel(historySortAvailability, "album", "Album")}</option><option value="duration" disabled={!historySortAvailability.duration}>{trackSortOptionLabel(historySortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!historySortAvailability.releaseDate}>{trackSortOptionLabel(historySortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!historySortAvailability.dateAdded}>{trackSortOptionLabel(historySortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!historySortAvailability.bpm}>{trackSortOptionLabel(historySortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!historySortAvailability.key}>{trackSortOptionLabel(historySortAvailability, "key", "Key")}</option><option value="plays" disabled={!historySortAvailability.plays}>{trackSortOptionLabel(historySortAvailability, "plays", "Plays")}</option><option value="views" disabled={!historySortAvailability.views}>{trackSortOptionLabel(historySortAvailability, "views", "Views")}</option></select></label>
-          {#if historySortField!=="sourceOrder"}<label>Direction<select aria-label="Playback history sort direction" bind:value={historySortDirection} onchange={()=>void loadHistory()}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
-          <label>Minimum duration<input aria-label="History minimum duration" bind:value={historyMinDuration} placeholder="seconds or mm:ss"/></label><label>Maximum duration<input aria-label="History maximum duration" bind:value={historyMaxDuration} placeholder="seconds or mm:ss"/></label>
-              <button type="submit" class="history-apply-filters primary" disabled={historyBusy}>Apply filters</button>
+            <label>From<input type="date" aria-label="History from date" bind:value={historyFrom} onchange={() => void loadHistory()} /></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo} onchange={() => void loadHistory()} /></label>
           {/snippet}
-          <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" options={historyOptions} trailing={phone ? mobileListOptions : undefined}
-            activeCount={Number(Boolean(historyProvider)) + Number(Boolean(historyStationId)) + Number(Boolean(historyFrom || historyTo))
-              + Number(historyDownloadAvailability !== "all")
-              + Number(parseDurationBound(historyMinDuration) !== null || parseDurationBound(historyMaxDuration) !== null)}
-            onClear={() => {
-              historyProvider = ""; historyStationId = ""; historyFrom = ""; historyTo = "";
-              historyMinDuration = ""; historyMaxDuration = ""; historyDownloadAvailability = "all";
-              void loadHistory();
-            }} />
+          <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
+            resultCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
+            activeCount={Number(Boolean(historyFrom || historyTo))} />
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
         </form>
         <div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"

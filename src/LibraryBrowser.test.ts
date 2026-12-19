@@ -120,9 +120,9 @@ describe('saved library views', () => {
     expect(options.getAttribute('aria-expanded')).toBe('false');
     options.click();
     await settle();
-    const list = document.querySelector<HTMLButtonElement>('[aria-label="View albums as a list"]')!;
-    const grid = document.querySelector<HTMLButtonElement>('[aria-label="View albums as a grid"]')!;
-    expect(grid.getAttribute('aria-pressed')).toBe('true');
+    const radio = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(button => button.textContent === label)!;
+    const list = radio('List'), grid = radio('Grid');
+    expect(grid.getAttribute('aria-checked')).toBe('true');
 
     list.click();
     expect(onStateChange).toHaveBeenLastCalledWith(expect.objectContaining({ albumLayout: 'list' }));
@@ -164,11 +164,11 @@ describe('saved library views', () => {
     const artistCall = vi.fn(async () => ({ items: profiles, total: profiles.length }));
     const artistView = render({ showCatalogProviderFilter: true, browserState: { ...initialLibraryBrowserState(), tab: 'artists' }, call: artistCall }); await settle();
     const artistCard = artistView.target.querySelector<HTMLElement>('.artist-family')!;
-    expect(artistCard.querySelector(':scope > .family-open > strong')?.textContent).toBe(longName);
+    expect(artistCard.querySelector('.ec-title strong')?.textContent).toBe(longName);
     expect(artistCard.querySelectorAll('.version-choice')).toHaveLength(2);
     expect(artistCard.querySelector('details')?.hasAttribute('open')).toBe(false);
-    expect(artistView.target.querySelector<HTMLSelectElement>('[aria-label="Filter artists by source"]')?.innerHTML).toContain('value="beatport"');
-    expect(artistView.target.querySelector<HTMLSelectElement>('[aria-label="Filter artists by source"]')?.innerHTML).toContain('value="traxsource"');
+    expect(artistView.target.querySelector<HTMLSelectElement>('select[aria-label="Added from"]')?.innerHTML).toContain('value="beatport"');
+    expect(artistView.target.querySelector<HTMLSelectElement>('select[aria-label="Added from"]')?.innerHTML).toContain('value="traxsource"');
     artistCard.querySelector('summary')!.click();
     await settle();
     expect(artistCard.querySelector('details')?.hasAttribute('open')).toBe(true);
@@ -185,9 +185,6 @@ describe('saved library views', () => {
     expect(albumCard.querySelector('.album-artist')?.textContent).toBe(longName);
     expect(albumCard.textContent).toContain('1 saved track');
     expect(albumCard.textContent).not.toContain('1 of 1 track');
-    expect(libraryBrowserSource).toContain('.entity-grid .entity-card>strong,.entity-grid .entity-card>small');
-    expect(libraryBrowserSource).toContain('overflow-wrap:anywhere');
-    expect(libraryBrowserSource).toContain('.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}');
   });
 
   it('renders artist source profile disclosures in list layout', async () => {
@@ -200,12 +197,22 @@ describe('saved library views', () => {
     expect(target.querySelectorAll('.artist-family .version-choice')).toHaveLength(2);
   });
 
+  it.each(['grid', 'list'] as const)('a touch tap on an artist opens it in %s layout', async artistLayout => {
+    const call = vi.fn(async () => ({ items: [artist], total: 1 }));
+    const { target, props } = render({ call, browserState: { ...initialLibraryBrowserState(), tab: 'artists', artistLayout } }); await settle();
+    const button = target.querySelector<HTMLElement>('.entity-card .ec-title, .entity-card .phone-row-main')!;
+    for (const type of ['pointerdown', 'pointerup']) { const event = new Event(type, { bubbles: true, cancelable: true }); Object.assign(event, { pointerType: 'touch', pointerId: 3, clientX: 10, clientY: 10 }); button.dispatchEvent(event); }
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(props.onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ entity: expect.objectContaining({ id: artist.id }) }));
+  });
+
   it('tapping a grouped artist card opens the best profile directly (saved first, then most tracks)', async () => {
     const discogs = { ...artist, id: 'artist:ref:discogs:one', provider: 'discogs', providerId: 'one', trackCount: 9, explicitlySaved: false };
     const saved = { ...artist, id: 'artist:ref:spotify:saved', providerId: 'saved', explicitlySaved: true, trackCount: 1 };
     const call = vi.fn(async () => ({ items: [discogs, saved], total: 2 }));
     const { target, props } = render({ call }); await settle();
-    target.querySelector<HTMLButtonElement>('.artist-family .family-open')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.artist-family .ec-title')!.click(); await settle();
     expect(props.onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ entity: expect.objectContaining({ id: 'artist:ref:spotify:saved' }) }));
   });
 
@@ -255,7 +262,7 @@ describe('saved library views', () => {
       expect(chooser.open).toBe(false);
     }
     const soloClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    target.querySelector('button.entity-card')!.dispatchEvent(soloClick);
+    target.querySelector('.entity-card:not(.artist-family) .ec-title, .entity-card:not(.artist-family) .phone-row-main')!.dispatchEvent(soloClick);
     expect(soloClick.defaultPrevented).toBe(false);
     expect(props.onNavigate).not.toHaveBeenCalled();
 
@@ -268,7 +275,7 @@ describe('saved library views', () => {
   it('loads paginated saved artists and opens their library albums', async () => {
     const { target, props } = render(); await settle();
     expect(props.call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ kind: 'artist', artistId: null, artistGrouping: 'individual', offset: 0, limit: 200 }));
-    target.querySelector<HTMLButtonElement>('.entity-card')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click(); await settle();
     expect(props.onNavigate).toHaveBeenCalledWith(expect.objectContaining({ entity: artist, section: 'albums', tab: 'artists' }));
   });
 
@@ -290,10 +297,9 @@ describe('saved library views', () => {
     const model = fromStore(state);
     const { target } = render({ call, onNavigate, onStateChange: state.set, showCatalogProviderFilter: true }, model);
     await settle();
-    const grouping = target.querySelector<HTMLSelectElement>('[aria-label="Artist grouping"]')!;
-    expect(grouping.value).toBe('individual');
-    grouping.value = 'credited';
-    grouping.dispatchEvent(new Event('change', { bubbles: true }));
+    const grouping = () => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artists"] .fp-chip')];
+    expect(grouping().find(chip => chip.getAttribute('aria-pressed') === 'true')?.textContent).toBe('Individual artists');
+    grouping().find(chip => chip.textContent === 'Credited combinations')!.click();
     await settle();
 
     expect(call).toHaveBeenLastCalledWith('list_library_entities', expect.objectContaining({
@@ -303,14 +309,14 @@ describe('saved library views', () => {
     expect(model.current).toMatchObject({ artistLayout: 'list', loadedCount: 200, scroll: 0 });
     expect(initialLibraryBrowserState().artistGrouping).toBe('credited');
     expect(target.textContent).toContain('1 of 1 credited combinations');
-    target.querySelector<HTMLButtonElement>('.entity-card')!.click();
+    target.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click();
     await settle();
 
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ entity: combination, artistGrouping: 'credited' }));
     const lastArgs = call.mock.lastCall?.[1];
     expect(lastArgs).toMatchObject({ kind: 'album', artistId: combination.id });
     expect(lastArgs).not.toHaveProperty('artistGrouping');
-    expect(target.querySelector('[aria-label="Artist grouping"]')).toBeNull();
+    expect(target.querySelector('[aria-label="Artists"] .fp-chip')).toBeNull();
     expect(target.textContent).not.toContain('Browse catalog');
   });
 
@@ -337,7 +343,7 @@ describe('saved library views', () => {
     await settle();
     expect(target.textContent).toContain('1 of 1 artists');
     expect(model.current.scroll).toBe(0);
-    target.querySelector<HTMLButtonElement>('button.entity-card')!.click();
+    target.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click();
     await settle();
     finishOld({ items: [old], total: 2469 });
     await settle();
@@ -534,9 +540,9 @@ describe('saved library views', () => {
   it('sends explicit source, year, and sort filters to the album query', async () => {
     const call = vi.fn(async () => ({ items: [], total: 0 }));
     const { target } = render({ showCatalogProviderFilter: true, browserState: { ...initialLibraryBrowserState(), tab: 'albums', entitySource: '__saved__', entityAddedFrom: 'musicbrainz', entityYear: '1998', entitySort: 'year' }, call }); await settle();
-    expect(target.querySelector('[aria-label="Filter albums by source"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Added from"]')).not.toBeNull();
     expect(target.querySelector('[aria-label="Filter albums by year"]')).not.toBeNull();
-    expect(target.querySelector('[aria-label="Sort saved albums and artists"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Sort by"] [data-sort="year"][aria-checked="true"]')).not.toBeNull();
     expect(call).toHaveBeenLastCalledWith('list_library_entities', expect.objectContaining({ source: '__saved__', addedFrom: 'musicbrainz', year: '1998', sort: 'year', descending: false }));
   });
 
@@ -544,10 +550,8 @@ describe('saved library views', () => {
     const call = vi.fn(async () => ({ items: [], total: 0 }));
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'artists', entitySource: 'musicbrainz' }, call });
     await settle();
-    expect(target.querySelector('.source-trigger')?.textContent?.trim()).toBe('Local library');
-    target.querySelector<HTMLButtonElement>('.library-source-filter button')!.click(); await settle();
-    expect(target.querySelector('.source-menu')?.textContent).toContain('Local library');
-    expect(target.querySelectorAll('.source-menu input')).toHaveLength(1);
+    expect(target.querySelector('.library-source-inline')?.textContent?.trim()).toBe('Local library');
+    expect(target.querySelectorAll('.library-source-inline input')).toHaveLength(1);
     expect(call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ source: null }));
   });
 

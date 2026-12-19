@@ -16,6 +16,7 @@
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import ListRow from "./ListRow.svelte";
   import { matchesListFilter } from "./lib/list-filter";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, tick, untrack } from "svelte";
@@ -540,11 +541,7 @@
   <div class="phone-folder-scroll" aria-label="Music folders">
     <ListHeader bind:value={rootNameQuery} ariaLabel="Filter music folders" listName="music folders" />
     {#each visibleRoots as { root, label } (root.id)}
-      <button type="button" class="phone-folder-row" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }}>
-        <span class="phone-folder-icon" aria-hidden="true">📁</span>
-        <span class="phone-folder-name">{label}</span>
-        <span class="phone-folder-chevron" aria-hidden="true">›</span>
-      </button>
+      <ListRow class="phone-folder-row" icon="📁" title={label} meta="›" onclick={() => { rootsLevel = false; void selectLocation({ rootId: root.id, relativePath: "" }, true); }} />
     {/each}
     {#if !visibleRoots.length}<p class="directory-empty">No music folders match this search.</p>{/if}
   </div>
@@ -584,11 +581,7 @@
   <div class="phone-folder-scroll">
     {#if page?.directories.length}{@render subfolderSearch()}{/if}
     {#each visibleSubfolders as dir (dir.relativePath)}
-      <button type="button" class="phone-folder-row" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)}>
-        <span class="phone-folder-icon" aria-hidden="true">📁</span>
-        <span class="phone-folder-name">{dir.name}</span>
-        <span class="phone-folder-chevron" aria-hidden="true">›</span>
-      </button>
+      <ListRow class="phone-folder-row" icon="📁" title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
     {/each}
     {#if orderedRows.length}<div class="directory-list-scroll"><TrackList presentation="playlist" virtualizationThreshold={100000} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
     {#if !(page?.directories.length) && !displayedFiles.length}<p class="directory-empty">{query.trim() ? "No audio files match these filters." : "This folder is empty."}</p>{/if}
@@ -650,7 +643,7 @@
       {#if page.directories.length}<nav class="directory-subfolders" aria-label="Folders">
         {@render subfolderSearch()}
         {#each visibleSubfolders as dir (dir.relativePath)}
-          <button type="button" class="directory-subfolder-row" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)}><span aria-hidden="true">📁</span><span>{dir.name}</span><span aria-hidden="true">›</span></button>
+          <ListRow class="directory-subfolder-row" icon="📁" title={dir.name} meta="›" onclick={() => void selectLocation({ rootId: selectedRootId, relativePath: dir.relativePath }, true)} />
         {/each}
       </nav>{/if}
       {#if orderedRows.length}<div class="directory-list-scroll" class:virtualized={orderedRows.length > 40} style:flex="1 1 0" style:min-height="0" style:overflow-y={orderedRows.length > 40 ? "hidden" : "auto"}><TrackList presentation="playlist" virtualizationThreshold={40} tracks={indexedOccurrences.map(row => row.track)} {orderedRows} selectionContext={`directory:${selectedRootId}:${selectedRelativePath}`} selectionKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} selectionTracks={indexedOccurrences.map(row => row.track)} selectionTrackKeys={indexedOccurrences.map(row => occurrenceKey(row.file))} listLabel="Audio files" onPlay={playOccurrence} {onDownload} {onFavorite} {onQueue} {onNext} {onPlaylist} {onArtist} onAlbum={onTrackAlbum} {onInfo} {onContext} onAddSelectedToPlaylist={indexedOccurrences.length ? onAddSelectedToPlaylist : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} trackTitle={(track, index) => indexedOccurrences[index]?.file.name ?? track.title} meta={directoryFileDetail} /></div>{/if}
@@ -687,7 +680,6 @@
   .phone-folder-path [aria-current] { flex:none; font-weight:650; }
   .phone-folder-menu-wrap { position:relative; flex:none; }
   .phone-folder-scroll { flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
-  .phone-folder-row { display:flex; align-items:center; gap:12px; width:100%; min-height:52px; padding:0 12px; border:0; border-bottom:1px solid var(--border, rgba(255,255,255,.06)); background:transparent; color:inherit; text-align:left; border-radius:0; }
   .phone-folder-name { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .phone-folder-chevron { color:var(--muted); font-size:1.4rem; }
   .directory-browser.phone :global(.playlist-selection-actions:has(> .start-selection)) { display:none; }
@@ -713,9 +705,6 @@
   .directory-browser :global(.playlist-selection-actions button) { box-sizing:border-box; height:34px; min-height:34px; padding:6px 8px; font-size:12px; }
   .directory-load-more { display:flex; justify-content:center; padding:8px; }
   .directory-subfolders { display:flex; flex-direction:column; flex:0 0 auto; max-height:40%; overflow-y:auto; border-bottom:1px solid var(--line, rgba(255,255,255,.1)); }
-  .directory-subfolder-row { display:flex; align-items:center; gap:10px; width:100%; min-height:34px; padding:0 12px; border:0; background:transparent; color:inherit; text-align:left; cursor:pointer; }
-  .directory-subfolder-row span:nth-child(2) { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .directory-subfolder-row:hover { background:rgba(255,255,255,.06); }
   .directory-empty,.directory-empty-state,.directory-loading,.directory-error,.directory-scan-note { margin:4px 0; color:var(--muted); }
   .directory-empty-state { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:28px 12px; text-align:center; }
   .directory-add-path { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; max-width:100%; }

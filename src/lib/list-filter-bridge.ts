@@ -1,6 +1,6 @@
 // Adapters for pages whose sort/filter variables predate the unified panel: they keep their own variables and the panel
 // reads and writes them through these two functions (use with `bind:filter={() => fromLegacy(...), next => apply(toLegacy(next))}`).
-import { defaultState, downloadAvailabilityOf, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState, type SortDir } from "./list-filters";
+import { defaultState, downloadAvailabilityOf, hasSavedState, lengthBounds, loadState, presetFor, type ListFilterSpec, type ListFilterState, type SortDir } from "./list-filters";
 
 export interface LegacyFilterVars {
   sort: string; dir: SortDir; availability?: "all" | "downloaded" | "not-downloaded"; minDuration?: string; maxDuration?: string; noted?: boolean;
@@ -34,3 +34,19 @@ export const TRACK_SORT_FIELDS: [string, string][] = [["title", "Title"], ["arti
 export function trackSortChoices(first: { id: string; label: string }, availability: Record<string, boolean | undefined>, labelFor: (field: string, label: string) => string): TrackSortChoice[] {
   return [first, ...TRACK_SORT_FIELDS.map(([id, label]) => ({ id, label: labelFor(id, label), disabled: !availability[id] }))];
 }
+
+const restored = new Set<string>();
+/**
+ * Pages that keep their own sort/filter variables never call loadState, so a saved panel state was never applied after
+ * a restart. Call this when the page (or its spec) appears: once per list and session it applies the saved state through
+ * `apply`, which writes the page's own variables. Lists with no saved state are left alone.
+ */
+export function restoreSavedOnce(spec: ListFilterSpec, apply: (state: ListFilterState) => void): boolean {
+  if (restored.has(spec.id)) return false;
+  restored.add(spec.id);
+  if (!hasSavedState(spec)) return false;
+  apply(loadState(spec));
+  return true;
+}
+/** Test hook: forget which lists were restored. */
+export function resetRestoredForTests() { restored.clear(); }

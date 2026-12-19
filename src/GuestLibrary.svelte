@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Tabs from "./Tabs.svelte";
   import ListHeader from "./ListHeader.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import TrackList from "./TrackList.svelte";
@@ -198,11 +199,7 @@
         trailing={playlistBack} />
     </div>
     {#if sources.length > 1}
-      <nav aria-label="Shared library sources" class="section-switcher">
-        {#each sources as item (item)}
-          <button type="button" aria-pressed={source === item} onclick={() => choose(item)}>{sourceNames[item]}</button>
-        {/each}
-      </nav>
+      <Tabs label="Shared library sources" value={source} items={sources.map(item => ({ id: item, label: sourceNames[item] }))} onchange={id => choose(id as typeof source)} />
     {/if}
     {#if playlistIndex || !sources.includes("playlists")}{@render browserPlaylistsButton()}{/if}
     {#if playlistNotice}<p role="status">{playlistNotice}</p>{/if}
