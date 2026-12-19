@@ -399,6 +399,7 @@ h3 {
 .library-view-tabs > button { flex: none; white-space: nowrap; }
 
 .section-switcher > button[aria-pressed],
+.section-switcher > button[role="tab"],
 .settings-nav > button {
   background: transparent;
   border-color: transparent;
@@ -406,6 +407,7 @@ h3 {
 }
 
 .section-switcher > button[aria-pressed="true"],
+.section-switcher > button[aria-selected="true"],
 .section-switcher > button[aria-current="page"] {
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
@@ -2783,6 +2785,7 @@ input[type="checkbox"].setting-switch:focus-visible { outline:2px solid var(--ac
 
 @media (forced-colors: active) {
   .section-switcher > button[aria-pressed="true"],
+  .section-switcher > button[aria-selected="true"],
   .section-switcher > button[aria-current="page"] { border-bottom: 3px solid Highlight; }
 
   :focus-visible { outline-color: Highlight; }

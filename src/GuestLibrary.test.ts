@@ -39,7 +39,7 @@ it("shows only granted source and playlist views and requests the selected libra
     jellyfin: true,
     playlists: { mode: "selected", playlists: ["chosen"] },
   });
-  const sourceButtons = [...document.querySelectorAll<HTMLButtonElement>('nav[aria-label="Shared library sources"] button')];
+  const sourceButtons = [...document.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Shared library sources"] button')];
   expect(sourceButtons.map(button => button.textContent?.trim())).toEqual(["Playlists", "Jellyfin"]);
   expect(document.body.textContent).toContain("Shared mix");
   expect(document.body.textContent).not.toContain("Private mix");

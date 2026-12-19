@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Tabs from "./Tabs.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   /** The profile a tap on an artist family opens: explicitly saved first, then the one with the most saved tracks. */
   function bestArtistProfile<T extends { explicitlySaved?: boolean; trackCount?: number }>(profiles: T[]): T {
@@ -533,7 +534,7 @@
         : change({ entitySource: "", entityAddedFrom: "", entityYear: "" })} />
     </div>
     {#if browserState.entity?.kind === 'artist'}
-    <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
+    <Tabs label="Library artist sections" value={browserState.section} items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }]} onchange={section => change({ section: section as 'albums' | 'tracks' })} />
     {/if}
     {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
   {/if}

@@ -1400,7 +1400,7 @@ describe("SearchPanel", () => {
     target.querySelector<HTMLButtonElement>("#search-history-item-0")!.click(); await settle();
     expect(secondInput.value).toBe("Nipsey Hussle");
     expect(sourceChoice(target)).toBe("youtube");
-    expect([...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-selected")).toBe("true");
     expect(searchSource).toHaveBeenCalledTimes(1);
     secondInput.value = ""; secondInput.dispatchEvent(new Event("input", { bubbles: true })); await settle();
     expect(target.querySelector<HTMLButtonElement>(".clear-search-history")).not.toBeNull();
@@ -2932,8 +2932,8 @@ describe("SearchPanel", () => {
       { id: "soundcloud", name: "SoundCloud", kinds: ["track", "set"], enabled: false },
     ] });
     await settle();
-    expect(target.querySelector<HTMLButtonElement>('[aria-label="Online"]')?.getAttribute("aria-pressed")).toBe("true");
-    expect(target.querySelector<HTMLButtonElement>('[aria-label="My library"]')?.getAttribute("aria-pressed")).toBe("false");
+    expect(target.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="online"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(target.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="library"]')?.getAttribute("aria-selected")).toBe("false");
     expect(sourceChoice(target)).toBe("all");
     const picker = await openSources(target);
     expect([...picker.querySelectorAll<HTMLInputElement>("input[data-source-id]")].map(input => input.dataset.sourceId)).toEqual(["musicbrainz", "discogs"]);
@@ -2964,7 +2964,7 @@ describe("SearchPanel", () => {
       { id: "soulseek", name: "Soulseek", kinds: ["track"], enabled: false },
     ] });
     await settle();
-    expect(target.querySelector<HTMLButtonElement>('[aria-label="Online"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(target.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="online"]')?.getAttribute("aria-selected")).toBe("true");
     expect(sourceChoice(target)).toBe("all");
     const picker = await openSources(target);
     expect([...picker.querySelectorAll<HTMLInputElement>("input[data-source-id]")].map(input => input.dataset.sourceId))
@@ -2982,7 +2982,7 @@ describe("SearchPanel", () => {
     expect(target.textContent).toContain("Saved tracks, imports and downloads");
     expect([...target.querySelectorAll<HTMLButtonElement>(".filters button")].map(button => button.textContent?.trim()))
       .toEqual(["All", "Tracks"]);
-    expect(target.querySelector<HTMLButtonElement>('[aria-label="My library"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(target.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="library"]')?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("shows only online sources that support the active result type", async () => {
@@ -3047,7 +3047,7 @@ describe("SearchPanel", () => {
     await settle();
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "artist title", sourceIds: ["library"] }));
 
-    target.querySelector<HTMLButtonElement>('[aria-label="Online"]')!.click();
+    target.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="online"]')!.click();
     await settle();
     expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ query: "artist title", sourceIds: ["musicbrainz"] }));
     expect(searchSource).toHaveBeenCalledWith(expect.objectContaining({ query: "artist title", sourceIds: ["discogs"] }));
@@ -3064,9 +3064,9 @@ describe("SearchPanel", () => {
     [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Artists")!.click();
     await settle();
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ sourceIds: ["youtube"] }));
-    target.querySelector<HTMLButtonElement>('[aria-label="My library"]')!.click();
+    target.querySelector<HTMLButtonElement>('[role="tab"][data-tab-id="library"]')!.click();
     await settle();
-    expect(target.querySelector<HTMLButtonElement>('.filters button[aria-pressed="true"]')?.textContent).toBe("Tracks");
+    expect(target.querySelector<HTMLButtonElement>('.filters [aria-selected="true"]')?.textContent).toBe("Tracks");
     expect(searchSource).toHaveBeenLastCalledWith(expect.objectContaining({ query: "artist title", sourceIds: ["library"], kinds: ["track"] }));
   });
 
@@ -3081,7 +3081,7 @@ describe("SearchPanel", () => {
     await settle();
     await chooseSources(target, ["discogs"]);
     await settle();
-    const selected = target.querySelector<HTMLButtonElement>('.filters button[aria-pressed="true"]');
+    const selected = target.querySelector<HTMLButtonElement>('.filters [aria-selected="true"]');
     expect(selected?.textContent).toBe("Tracks");
     expect(selected?.disabled).toBe(true);
     expect(target.textContent).toContain("Discogs does not support tracks");
@@ -3089,7 +3089,7 @@ describe("SearchPanel", () => {
     [...target.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Albums")!.click();
     await settle();
     expect(target.querySelector("#unsupported-result-kinds")).toBeNull();
-    expect(target.querySelector<HTMLButtonElement>('.filters button[aria-pressed="true"]')?.textContent).toBe("Albums");
+    expect(target.querySelector<HTMLButtonElement>('.filters [aria-selected="true"]')?.textContent).toBe("Albums");
   });
 
   it("cancels a Soulseek job whose start response arrives after a newer query", async () => {

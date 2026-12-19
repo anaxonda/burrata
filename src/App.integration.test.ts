@@ -4719,7 +4719,7 @@ describe("saved recording navigation", () => {
     expect(selectedSearchSource()).toBe("all");
     expect(document.querySelector("button.sources-toggle")?.textContent).toContain("All sources");
     document.querySelector<HTMLButtonElement>("button.sources-toggle")!.click(); await settle();
-    expect(document.querySelector('[aria-label="Online"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[role="tab"][data-tab-id="online"]')?.getAttribute("aria-selected")).toBe("true");
 
     const onlineQuery = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     onlineQuery.value = "Online test";
@@ -4732,7 +4732,7 @@ describe("saved recording navigation", () => {
     expect(onlineIds).toEqual(expect.arrayContaining(["musicbrainz", "discogs", "youtube", "soundcloud", "soulseek"]));
 
     await selectSearchSources(["My library"]);
-    expect(document.querySelector('[aria-label="My library"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.querySelector('[role="tab"][data-tab-id="library"]')?.getAttribute("aria-selected")).toBe("true");
     const query = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
     query.value = "Saved Recording";
     query.dispatchEvent(new Event("input", { bubbles: true }));
@@ -4808,7 +4808,7 @@ describe("saved recording navigation", () => {
       await settle();
       expect(document.querySelector("main h1")?.textContent).toBe("Search");
       expect(selectedSearchSource()).toBe(source);
-      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-pressed")).toBe("true");
+      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-selected")).toBe("true");
     }
   });
 
@@ -5680,7 +5680,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Find Cross Provider Artist on MusicBrainz"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Cross Provider Artist");
     expect(selectedSearchSource()).toBe("musicbrainz");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-selected")).toBe("true");
     expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Cross Provider Artist", sourceIds: ["musicbrainz"], kinds: ["artist"] }));
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist")).toHaveLength(browseCallsBeforeSwitch);
     expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
@@ -5771,7 +5771,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".artist-provider-menu button")].find(button => button.textContent?.trim() === "Find on Spotify")!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Visible Artist");
     expect(selectedSearchSource()).toBe("spotify");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Artists")?.getAttribute("aria-selected")).toBe("true");
     expect(mocks.call).toHaveBeenCalledWith("search_source", expect.objectContaining({ query: "Visible Artist", sourceIds: ["spotify"], kinds: ["artist"] }));
     expect(mocks.call.mock.calls.some(([command]) => command === "browse_remote_artist")).toBe(false);
     expect(mocks.call.mock.calls.some(([command]) => command === "playback_command" || command === "save_library_tracks" || command === "append_playlist_entries" || command === "add_remote_playlist_tracks")).toBe(false);
@@ -6327,7 +6327,7 @@ describe("saved recording navigation", () => {
     await settle(); await settle();
     expect(document.querySelector("main h1")?.textContent).toBe("Search");
     expect(selectedSearchSource()).toBe("youtube");
-    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-pressed")).toBe("true");
+    expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Playlists")?.getAttribute("aria-selected")).toBe("true");
     await go("back-to-spotify", {kind:"history",historyDirection:"back"});
     expect(document.querySelector("main h1")?.textContent).toBe("Search");
     expect(selectedSearchSource()).toBe("spotify");
@@ -7698,7 +7698,7 @@ describe("saved recording navigation", () => {
       requestId: "library-artists", target: { kind: "view", view: "library", libraryTab: "artists" },
     } });
     await settle();
-    expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
+    expect(document.querySelector('.library-view-tabs [aria-selected="true"]')?.textContent).toBe("Artists");
     expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
@@ -7713,7 +7713,7 @@ describe("saved recording navigation", () => {
       requestId: "restore-library-artists", target: { kind: "history", historyDirection: "back" },
     } });
     await settle();
-    expect(document.querySelector('.library-view-tabs button[aria-pressed="true"]')?.textContent).toBe("Artists");
+    expect(document.querySelector('.library-view-tabs [aria-selected="true"]')?.textContent).toBe("Artists");
     expect(mocks.call).toHaveBeenCalledWith("list_library_entities", expect.objectContaining({ kind: "artist" }));
     expect(mocks.call.mock.calls.some(([command]) => command === "list_tracks_page")).toBe(false);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({
@@ -7996,7 +7996,7 @@ describe("saved recording navigation", () => {
     await settle(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe(`${albumTitle} Django Reinhardt`);
     expect(selectedSearchSource()).toBe("soulseek");
-    expect(document.querySelector<HTMLButtonElement>('.filters button.active')?.textContent).toBe("Albums");
+    expect(document.querySelector<HTMLButtonElement>('.filters [aria-selected="true"]')?.textContent).toBe("Albums");
     expect(mocks.call.mock.calls.some(([command]) => ["enqueue_download", "save_settings", "add_remote_playlist", "create_remote_playlist"].includes(String(command)))).toBe(false);
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_release_tracks")).toHaveLength(1);
   });
@@ -12379,7 +12379,7 @@ describe("native playback frontend", () => {
     const assertRestored=()=>{
       expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Navigation search");
       expect(selectedSearchSource()).toBe("musicbrainz");
-      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent?.trim()==="Tracks")?.getAttribute("aria-pressed")).toBe("true");
+      expect([...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button=>button.textContent?.trim()==="Tracks")?.getAttribute("aria-selected")).toBe("true");
       expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort loaded tracks"]')?.value).toBe("title");
       expect(document.querySelector('[aria-label="Toggle loaded track sort direction"]')?.textContent).toContain("Descending");
       expect(document.querySelector<HTMLInputElement>('[aria-label="Minimum loaded track duration"]')?.value).toBe("200");
@@ -13472,7 +13472,7 @@ describe("remote occurrence save wiring", () => {
     await searchDiscovery("My Analog Journal", ["YouTube"]);
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent?.trim() === "Channels")!.click(); await settle(); submitSearch(); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Open channel: MAJ"]')!.click(); await settle();
-    expect(document.querySelector('[aria-label="YouTube channel content"] [aria-pressed="true"]')?.textContent).toBe("Videos");
+    expect(document.querySelector('[aria-label="YouTube channel content"] [aria-selected="true"]')?.textContent).toBe("Videos");
     expect(document.querySelector(".remote-source-tabs")).toBeNull();
     expect(document.querySelector('[aria-label="Play Dub, Dancehall & Lovers Rock with Vanilla"]')).not.toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("browse_youtube_channel_videos", expect.objectContaining({ ownerId: "https://www.youtube.com/@MyAnalogJournal", limit: 25 }));

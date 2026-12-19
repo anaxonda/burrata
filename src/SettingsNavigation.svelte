@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Tabs from "./Tabs.svelte";
   import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
 
   let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, onchange }: {
@@ -61,17 +62,8 @@
   {/if}
 {/if}
 
-<nav class="settings-nav section-switcher" aria-label="Settings categories">
-  <label class="category-picker"><span class="sr-only">Settings category</span>
-    <select value={current} onchange={event => changeCategory(event.currentTarget.value as SettingsCategory)}>
-      {#each settingsCategories as category}<option value={category.id}>{category.label}{category.id === "advanced" && troubleshootingBadge ? " (update available)" : ""}</option>{/each}
-    </select>
-  </label>
-  {#each settingsCategories as category}
-    <button type="button" aria-current={current === category.id ? "page" : undefined}
-      onclick={() => changeCategory(category.id)}>{category.label}{#if category.id === "advanced" && troubleshootingBadge}<span class="nav-badge" role="img" aria-label="update available"></span>{/if}</button>
-  {/each}
-</nav>
+<Tabs class="settings-nav" label="Settings categories" value={current} onchange={id => changeCategory(id as SettingsCategory)}
+  items={settingsCategories.map(category => ({ id: category.id, label: category.label, badge: category.id === "advanced" && troubleshootingBadge ? "update available" : undefined }))} />
 
 <style>
   .settings-search { display: flex; align-items: end; gap: 8px; margin: 0 0 12px; max-width: 34rem; }
@@ -102,23 +94,16 @@
     border-color: transparent;
   }
   .settings-search-results small, .settings-search-empty { color: var(--muted); }
-  .settings-nav {
+  :global(.settings-nav) {
     border-bottom: 1px solid var(--line);
     padding-bottom: 12px;
     margin-bottom: 18px;
-  }
-  .nav-badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
-  .category-picker { display: none; }
-  @container settings-pane (max-width: 36rem) {
-    .settings-nav > button { display: none; }
-    .category-picker { display: grid; gap: 6px; margin: 0; width: 100%; font-size: 12px; }
-    .category-picker select { min-height: 40px; width: 100%; box-sizing: border-box; margin: 0; }
   }
   /* Short screens (phone landscape): keep the search and the category strip to two slim rows; the strip scrolls sideways instead of clipping. */
   @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .settings-search { margin-bottom: 6px; max-width: none; }
     .settings-search input, .clear-search { min-height: 34px; }
-    .settings-nav { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: thin; }
-    .settings-nav > button { flex: none; white-space: nowrap; min-height: 34px; }
+    :global(.settings-nav) { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: thin; }
+    :global(.settings-nav > button) { flex: none; white-space: nowrap; min-height: 34px; }
   }
 </style>

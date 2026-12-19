@@ -13,9 +13,10 @@ it("labels troubleshooting clearly while preserving the advanced category", () =
   const onchange = vi.fn();
   const instance = mount(SettingsNavigation, { target, props: { active: "advanced", onchange } });
   const button = [...target.querySelectorAll("button")].find(item => item.textContent === "Troubleshooting")!;
-  expect(button.getAttribute("aria-current")).toBe("page");
-  button.click();
-  expect(onchange).toHaveBeenCalledWith("advanced");
+  expect(button.getAttribute("aria-selected")).toBe("true");
+  expect(button.getAttribute("role")).toBe("tab");
+  [...target.querySelectorAll("button")].find(item => item.textContent === "General")!.click();
+  expect(onchange).toHaveBeenCalledWith("general");
   unmount(instance);
 });
 
@@ -23,9 +24,9 @@ it("shows Integrations as its own category", () => {
   const target = document.createElement("div");
   const onchange = vi.fn();
   const instance = mount(SettingsNavigation, { target, props: { active: "integrations", onchange } });
-  const buttons = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")];
+  const buttons = [...target.querySelectorAll<HTMLButtonElement>('.settings-nav > [role="tab"]')];
   expect(buttons.map(button => button.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Integrations", "Troubleshooting"]);
-  expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Integrations");
+  expect(target.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Integrations");
   buttons.find(button => button.textContent === "Connections")!.click();
   expect(onchange).toHaveBeenCalledWith("connections");
   unmount(instance);
@@ -45,10 +46,9 @@ it("finds settings that moved into Integrations and Advanced sections", async ()
 it("marks Troubleshooting when YouTube support needs attention", () => {
   const target = document.createElement("div");
   const instance = mount(SettingsNavigation, { target, props: { active: "general", troubleshootingBadge: true, onchange: vi.fn() } });
-  const button = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")].find(item => item.textContent === "Troubleshooting")!;
+  const button = [...target.querySelectorAll<HTMLButtonElement>('.settings-nav > [role="tab"]')].find(item => item.textContent === "Troubleshooting")!;
   expect(button.querySelector('[aria-label="update available"]')).not.toBeNull();
-  expect(target.querySelector("select")!.textContent).toContain("Troubleshooting (update available)");
-  expect([...target.querySelectorAll(".settings-nav > button")].filter(item => item.querySelector(".nav-badge"))).toHaveLength(1);
+  expect([...target.querySelectorAll('.settings-nav > [role="tab"]')].filter(item => item.querySelector(".tab-badge"))).toHaveLength(1);
   unmount(instance);
 });
 
