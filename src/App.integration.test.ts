@@ -6342,11 +6342,12 @@ describe("saved recording navigation", () => {
       requestId:"navigate-playback-settings",target:{kind:"view",view:"settings",settingsCategory:"playback"},
     }});await settle();await settle();
     expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent).toBe("Playback");
-    const timeout=document.getElementById("playback-startup-timeout") as HTMLSelectElement;
+    const timeout=document.getElementById("playback-startup-timeout") as HTMLButtonElement;
     expect(timeout.closest("label")?.textContent).toContain("Playback startup timeout");
     expect(timeout.closest<HTMLDetailsElement>("details#playback-advanced")?.open).toBe(false);
-    expect([...timeout.options].map(option=>option.textContent)).toEqual(["20 seconds","30 seconds","45 seconds"]);
-    expect(timeout.value).toBe("20");
+    expect(timeout.getAttribute("aria-label")).toBe("Playback startup timeout: 20 seconds");
+    timeout.click();await settle();
+    expect(["20 seconds","30 seconds","45 seconds"].every(label=>[...document.querySelectorAll("button")].some(button=>button!==timeout&&button.textContent?.trim().startsWith(label)))).toBe(true);
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete",expect.objectContaining({requestId:"navigate-playback-settings",destination:"settings",status:"complete"}));
   });
 
@@ -6485,7 +6486,7 @@ describe("saved recording navigation", () => {
       eventHandlers.get("automation-ui-navigation")!({event:"automation-ui-navigation",id:1,payload:{
         requestId:"focus-playback-timeout",target:{kind:"view",view:"settings",settingsCategory:"playback",settingsControl:"playbackStartupTimeout"},
       }});await settle();await settle();
-      const control=document.getElementById("playback-startup-timeout") as HTMLSelectElement;
+      const control=document.getElementById("playback-startup-timeout") as HTMLButtonElement;
       expect(scrollIntoView).toHaveBeenCalledWith({block:"center",inline:"nearest"});
       expect(control.closest("details")?.open).toBe(true);
       expect(document.activeElement).toBe(control);

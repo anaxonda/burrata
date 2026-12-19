@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   type Collection = { id: string; name: string; trackCount: number };
   type Preferences = { favoritesPlaylistId: string; shortcuts: (string | null)[]; shortcutBindings?: string[] };
@@ -75,13 +76,7 @@
 
 {#if part === "all" || part === "favorites"}
   <SettingRow id="playlist-settings-title" label="Favorites playlist" hint="Playlist the heart button saves to." info="Existing playlists keep their tracks when you switch.">
-    <select aria-label="Favorites playlist" value={preferences.favoritesPlaylistId} disabled={saving}
-      onchange={event => void setFavoritesPlaylist(event.currentTarget.value)}>
-      {#if !collections.some(collection => collection.id === preferences.favoritesPlaylistId)}
-        <option value={preferences.favoritesPlaylistId} disabled>Missing playlist · choose a new target</option>
-      {/if}
-      {#each collections as collection}<option value={collection.id}>{collection.name}</option>{/each}
-    </select>
+    <SettingChoice label="Favorites playlist" value={preferences.favoritesPlaylistId} disabled={saving} options={[...(collections.some(collection => collection.id === preferences.favoritesPlaylistId) ? [] : [{ value: preferences.favoritesPlaylistId, label: "Missing playlist · choose a new target" }]), ...collections.map(collection => ({ value: collection.id, label: collection.name }))]} onchange={value => void setFavoritesPlaylist(value)} />
   </SettingRow>
 {/if}
 {#if part === "all" || part === "shortcuts"}
@@ -94,11 +89,7 @@
       <div class="slot-card">
         <label>
           <span class="key">{slot + 1}</span>
-          <select aria-label={`Playlist shortcut ${slot + 1}`} value={preferences.shortcuts[slot] ?? ""}
-            disabled={saving} onchange={event => void assign(slot, event.currentTarget.value)}>
-            <option value="">Unassigned</option>
-            {#each collections as collection}<option value={collection.id}>{collection.name}</option>{/each}
-          </select>
+          <SettingChoice label={`Playlist shortcut ${slot + 1}`} value={preferences.shortcuts[slot] ?? ""} disabled={saving} options={[{ value: "", label: "Unassigned" }, ...collections.map(collection => ({ value: collection.id, label: collection.name }))]} onchange={value => void assign(slot, value)} />
         </label>
         <label class="binding">
           <span>Key</span>

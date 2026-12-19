@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import PlaybackDiagnosticsSettings from "./PlaybackDiagnosticsSettings.svelte";
+import { pickChoice } from "./test-choice";
 
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); });
@@ -34,8 +35,7 @@ describe("PlaybackDiagnosticsSettings", () => {
     const target = document.createElement("div"); document.body.append(target);
     const instance = mount(PlaybackDiagnosticsSettings, {target, props:{enabled:true,onEnabledChange:vi.fn(),call} as never});
     destroy = () => unmount(instance); await settle();
-    const browser = target.querySelector<HTMLSelectElement>("[aria-label='Same source in browser']")!;
-    browser.value = "fails"; browser.dispatchEvent(new Event("change", {bubbles:true})); await settle();
+    await pickChoice(target.querySelector<HTMLButtonElement>("[aria-label^='Same source in browser']")!, "Fails", settle);
     Array.from(target.querySelectorAll<HTMLButtonElement>("button")).find(button => button.textContent?.includes("Export report"))!.click(); await settle();
     expect(call).toHaveBeenCalledWith("export_playback_diagnostics", {testerObservations:{browserPlayback:"fails",alternateNetworkPlayback:"not_tested",vpn:"unknown"}});
   });

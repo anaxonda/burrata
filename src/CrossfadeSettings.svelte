@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   let { enabled = false, softNext = false, softTrackSelection = false, seconds = 5, onchange, onsoftnextchange, onsofttrackselectionchange }: {
     enabled?: boolean;
@@ -25,6 +26,6 @@
 {/if}
 {#if enabled || softNext || softTrackSelection}
   <SettingRow label="Fade length" indent>
-    <select aria-label="Crossfade duration" value={seconds} onchange={event => onchange(enabled, Number(event.currentTarget.value))}>{#each Array.from({length:12}, (_, i) => i + 1) as n}<option value={n}>{n} {n === 1 ? "second" : "seconds"}</option>{/each}</select>
+    <SettingChoice label="Crossfade duration" value={seconds} options={Array.from({length:12}, (_, i) => ({ value: i + 1, label: `${i + 1} ${i === 0 ? "second" : "seconds"}` }))} onchange={value => onchange(enabled, Number(value))} />
   </SettingRow>
 {/if}

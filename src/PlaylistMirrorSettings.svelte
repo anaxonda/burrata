@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
 import { compareTrackText } from "./lib/track-sort";
   import { modalDialog } from "./lib/modal-dialog";
   import { untrack } from "svelte";
@@ -100,11 +101,7 @@ import { compareTrackText } from "./lib/track-sort";
     <button type="button" aria-label="Close playlist file settings" onclick={onClose}>×</button>
   </header>
   <label>Playlist
-    <select aria-label="Playlist for local copy" bind:value={selectedCollectionId} disabled={loading || saving}>
-      {#each choices as collection (collection.id)}
-        <option value={collection.id}>{collection.name}</option>
-      {/each}
-    </select>
+    <SettingChoice label="Playlist for local copy" value={selectedCollectionId} disabled={loading || saving} options={choices.map(collection => ({ value: collection.id, label: collection.name }))} onchange={value => { selectedCollectionId = value; }} />
   </label>
   {#if loading}<p role="status">Loading playlist settings…</p>
   {:else if loaded && draft}

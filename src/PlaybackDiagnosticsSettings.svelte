@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import { onMount } from "svelte";
   import InfoPopover from "./InfoPopover.svelte";
@@ -87,9 +88,9 @@
     </div>
     <details><summary>Optional reproduction details</summary>
       <p>For the same failing source, record comparisons you have tried. These choices are included in the exported report.</p>
-      <label>Same source in browser<select aria-label="Same source in browser" bind:value={browserPlayback}><option value="not_tested">Not tested</option><option value="works">Plays</option><option value="fails">Fails</option></select></label>
-      <label>Same source on another network<select aria-label="Same source on another network" bind:value={alternateNetworkPlayback}><option value="not_tested">Not tested</option><option value="works">Plays</option><option value="fails">Fails</option></select></label>
-      <label>VPN during reproduction<select aria-label="VPN during reproduction" bind:value={vpn}><option value="unknown">Unknown</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option></select></label>
+      <div class="diagnostic-choice"><span>Same source in browser</span><SettingChoice label="Same source in browser" value={browserPlayback} options={[{value:"not_tested",label:"Not tested"},{value:"works",label:"Plays"},{value:"fails",label:"Fails"}]} onchange={value => { browserPlayback = value as typeof browserPlayback; }} /></div>
+      <div class="diagnostic-choice"><span>Same source on another network</span><SettingChoice label="Same source on another network" value={alternateNetworkPlayback} options={[{value:"not_tested",label:"Not tested"},{value:"works",label:"Plays"},{value:"fails",label:"Fails"}]} onchange={value => { alternateNetworkPlayback = value as typeof alternateNetworkPlayback; }} /></div>
+      <div class="diagnostic-choice"><span>VPN during reproduction</span><SettingChoice label="VPN during reproduction" value={vpn} options={[{value:"unknown",label:"Unknown"},{value:"enabled",label:"Enabled"},{value:"disabled",label:"Disabled"}]} onchange={value => { vpn = value as typeof vpn; }} /></div>
     </details>
   </details>
   {#if message}<p role="status" class="diagnostics-message">{message}</p>{/if}

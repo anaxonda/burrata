@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import PlaylistSettings from "./PlaylistSettings.svelte";
+import { pickChoice } from "./test-choice";
 
 const collections = [
   { id: "favorites", name: "Liked Songs", trackCount: 2 },
@@ -32,9 +33,9 @@ describe("PlaylistSettings", () => {
     const target = render(vi.fn(async () => ({})));
     await settle();
     expect(target.textContent).toContain("Favorites playlist");
-    expect(target.querySelectorAll('select[aria-label^="Playlist shortcut "]')).toHaveLength(0);
+    expect(target.querySelectorAll('button[aria-label^="Playlist shortcut "]')).toHaveLength(0);
     await openShortcuts(target);
-    expect(target.querySelectorAll('select[aria-label^="Playlist shortcut "]')).toHaveLength(9);
+    expect(target.querySelectorAll('button[aria-label^="Playlist shortcut "]')).toHaveLength(9);
     expect(target.querySelector<HTMLInputElement>('[aria-label="Shortcut key 1"]')?.value).toBe("Alt+1");
   });
 
@@ -43,9 +44,7 @@ describe("PlaylistSettings", () => {
       ? { favoritesPlaylistId: "set-a", shortcuts: ["set-a", null, null, null, null, null, null, null, null], shortcutBindings: ["Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9"] }
       : { favoritesPlaylistId: "favorites", shortcuts: ["set-a", null, null, null, null, null, null, null, null], shortcutBindings: ["Ctrl+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5", "Alt+6", "Alt+7", "Alt+8", "Alt+9"] });
     const target = render(call);
-    target.querySelector<HTMLSelectElement>('[aria-label="Favorites playlist"]')!.value = "set-a";
-    target.querySelector<HTMLSelectElement>('[aria-label="Favorites playlist"]')!.dispatchEvent(new Event("change", { bubbles: true }));
-    await settle();
+    await pickChoice(target.querySelector<HTMLButtonElement>('[aria-label^="Favorites playlist"]')!, "Warmup", settle);
     expect(call).toHaveBeenCalledWith("set_favorites_playlist", { collectionId: "set-a" });
     await openShortcuts(target);
     const key = target.querySelector<HTMLInputElement>('[aria-label="Shortcut key 1"]')!;

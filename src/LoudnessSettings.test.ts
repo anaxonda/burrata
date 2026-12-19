@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Svelte internal client runtime has no public declarations
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import LoudnessSettings from "./LoudnessSettings.svelte";
+import { pickChoice } from "./test-choice";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(async () => undefined) }));
 vi.mock("./lib/api", () => ({ call: mocks.call }));
@@ -32,10 +33,12 @@ describe("LoudnessSettings", () => {
     const settings = { mode: "off" as const, targetLufs: -18, ceilingDbtp: -1, maximumBoostDb: 6, albumTrackFallback: true, analyzeWhenIdle: false };
     const instance = mount(LoudnessSettings, { target, props: { settings, onSettingsSaved } as never });
     destroy = () => unmount(instance); await settle();
-    expect([...target.querySelectorAll("option")].map(option => option.textContent)).toEqual(["Off", "Each track", "Album"]);
     expect(target.textContent).toContain("without changing your audio files or player volume");
-    const select = target.querySelector<HTMLSelectElement>("select")!;
-    select.value = "album"; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    const control = target.querySelector<HTMLButtonElement>('[aria-label^="Loudness normalization mode"]')!;
+    control.click(); await settle();
+    expect(["Off", "Each track", "Album"].every(label => [...document.querySelectorAll("button")].some(button => button !== control && button.textContent?.trim().startsWith(label)))).toBe(true);
+    control.click(); await settle();
+    await pickChoice(control, "Album", settle);
     expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", { settings: { ...settings, mode: "album" } });
     expect(onSettingsSaved).toHaveBeenCalledWith({ ...settings, mode: "album" });
   });
@@ -78,7 +81,7 @@ describe("LoudnessSettings", () => {
     expect(idle.checked).toBe(false);
     expect(idleTarget.querySelector(".setting-row-label")?.textContent).toBe("Analyze loudness only while paused");
     expect(idleTarget.textContent).toContain("Whole-file analysis uses CPU and disk.");
-    expect(idleTarget.querySelector("select")).toBeNull();
+    expect(idleTarget.querySelector('[aria-label^="Loudness normalization mode"]')).toBeNull();
     idle.checked = true; idle.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(mocks.call).toHaveBeenCalledWith("set_loudness_settings", { settings: { ...settings, analyzeWhenIdle: true } });
     expect(onSettingsSaved).toHaveBeenCalledWith({ ...settings, analyzeWhenIdle: true });

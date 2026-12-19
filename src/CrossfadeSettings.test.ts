@@ -5,6 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 // @ts-expect-error Svelte internal runtime
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import CrossfadeSettings from "./CrossfadeSettings.svelte";
+import { pickChoice } from "./test-choice";
 
 describe("CrossfadeSettings", () => {
   it("defaults off and retains the five second duration when enabled", async () => {
@@ -20,9 +21,9 @@ describe("CrossfadeSettings", () => {
     const target = document.createElement("div"), onchange = vi.fn();
     document.body.append(target);
     const component = mount(CrossfadeSettings, {target, props:{enabled:true,seconds:7,onchange}}); await tick();
-    const select = target.querySelector<HTMLSelectElement>('select')!;
-    expect([...select.options].map(option => Number(option.value))).toEqual([1,2,3,4,5,6,7,8,9,10,11,12]);
-    expect(select.value).toBe("7"); select.value = "12"; select.dispatchEvent(new Event("change", {bubbles:true}));
+    const control = target.querySelector<HTMLButtonElement>('[aria-label^="Crossfade duration"]')!;
+    expect(control.getAttribute("aria-label")).toBe("Crossfade duration: 7 seconds");
+    await pickChoice(control, "12 seconds", tick);
     expect(onchange).toHaveBeenCalledWith(true,12); unmount(component); target.remove();
   });
   it("offers Soft Next independently of natural crossfade", async () => {
@@ -37,7 +38,7 @@ describe("CrossfadeSettings", () => {
     const [natural, softNext] = target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect(natural.checked).toBe(false);
     expect(softNext.checked).toBe(true);
-    expect(target.querySelector("select")?.value).toBe("5");
+    expect(target.querySelector('[aria-label^="Crossfade duration"]')?.getAttribute("aria-label")).toBe("Crossfade duration: 5 seconds");
     softNext.click();
     expect(onsoftnextchange).toHaveBeenCalledWith(false);
     unmount(component);
@@ -60,7 +61,7 @@ describe("CrossfadeSettings", () => {
     await tick();
     const [natural, softNext, trackSelection] = target.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
     expect([natural.checked, softNext.checked, trackSelection.checked]).toEqual([false, false, true]);
-    expect(target.querySelector("select")?.value).toBe("5");
+    expect(target.querySelector('[aria-label^="Crossfade duration"]')?.getAttribute("aria-label")).toBe("Crossfade duration: 5 seconds");
     trackSelection.click();
     expect(onsofttrackselectionchange).toHaveBeenCalledWith(false);
     unmount(component);

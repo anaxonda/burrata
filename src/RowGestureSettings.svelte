@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   /** Settings -> Rows (device-local): what swiping a list row does, and the optional split long-press. */
   import SettingsDisclosure from "./SettingsDisclosure.svelte";
   import SettingRow from "./SettingRow.svelte";
@@ -6,14 +7,10 @@
 </script>
 <SettingsDisclosure headingId="row-gestures-title" title="Rows">
   <SettingRow label="Swipe a row right">
-    <select value={rowGesturePrefs.swipeRight} onchange={event => rowGesturePrefs.set({ swipeRight: event.currentTarget.value as SwipeAction })}>
-      {#each SWIPE_ACTIONS as action (action.id)}<option value={action.id}>{action.label}</option>{/each}
-    </select>
+    <SettingChoice label="Swipe a row right" value={rowGesturePrefs.swipeRight} options={SWIPE_ACTIONS.map(action => ({ value: action.id, label: action.label }))} onchange={value => rowGesturePrefs.set({ swipeRight: value as SwipeAction })} />
   </SettingRow>
   <SettingRow label="Swipe a row left">
-    <select value={rowGesturePrefs.swipeLeft} onchange={event => rowGesturePrefs.set({ swipeLeft: event.currentTarget.value as SwipeAction })}>
-      {#each SWIPE_ACTIONS as action (action.id)}<option value={action.id}>{action.label}</option>{/each}
-    </select>
+    <SettingChoice label="Swipe a row left" value={rowGesturePrefs.swipeLeft} options={SWIPE_ACTIONS.map(action => ({ value: action.id, label: action.label }))} onchange={value => rowGesturePrefs.set({ swipeLeft: value as SwipeAction })} />
   </SettingRow>
   <SettingRow label="Split long-press" hint="Left part of a row selects it; the right third opens its menu.">
     <input type="checkbox" checked={rowGesturePrefs.splitLongPress} onchange={event => rowGesturePrefs.set({ splitLongPress: event.currentTarget.checked, splitHintSeen: false })} />

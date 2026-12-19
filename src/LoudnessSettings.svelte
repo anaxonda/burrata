@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import { loudnessMeasurementSourceLabel, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus, type LoudnessSettings as Settings, type NormalizationMode } from "./lib/loudness-normalization";
   import SettingRow from "./SettingRow.svelte";
   import { call } from "./lib/api";
@@ -64,11 +65,7 @@
   {#if saveError}<p class="loudness-error" role="alert">{saveError}</p>{/if}
 {:else}
   <SettingRow id="loudness-title" label="Even out volume" infoLabel="About loudness normalization" info="Adjusts playback levels without changing your audio files or player volume.">
-    <select aria-label="Loudness normalization mode" value={mode} onchange={event => changeMode(event.currentTarget.value)}>
-      <option value="off">Off</option>
-      <option value="track">Each track</option>
-      <option value="album">Album</option>
-    </select>
+    <SettingChoice label="Loudness normalization mode" value={mode} options={[{value:"off",label:"Off"},{value:"track",label:"Each track"},{value:"album",label:"Album"}]} onchange={changeMode} />
   </SettingRow>
   {#if saveError}<p class="loudness-error" role="alert">{saveError}</p>{/if}
   {#if mode !== "off"}<p class="loudness-status" role="status">{statusMessage()}</p>{/if}

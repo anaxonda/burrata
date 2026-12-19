@@ -4,12 +4,13 @@
   import ActionSheet from "./ActionSheet.svelte";
   import type { ActionGroup } from "./lib/track-actions";
 
-  let { id = undefined, label, value, options, onchange }: {
+  let { id = undefined, label, value, options, disabled = false, onchange }: {
     id?: string;
     /** Accessible name of the setting ("Theme"); the button reads "Theme: Dark". */
     label: string;
     value: string | number;
     options: readonly { value: string | number; label: string }[];
+    disabled?: boolean;
     onchange: (value: string) => void;
   } = $props();
   let open = $state(false);
@@ -27,7 +28,7 @@
     open = true;
   }
 </script>
-<button type="button" class="setting-choice" {id} bind:this={button} aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${current}`} onclick={show}>
+<button type="button" class="setting-choice" {id} bind:this={button} aria-haspopup="dialog" aria-expanded={open} {disabled} aria-label={`${label}: ${current}`} onclick={show}>
   <span>{current}</span><span class="setting-choice-caret" aria-hidden="true">▾</span>
 </button>
 {#if open}

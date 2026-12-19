@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingChoice from "./SettingChoice.svelte";
   import SettingRow from "./SettingRow.svelte";
   import { onMount } from "svelte";
   import { call } from "./lib/api";
@@ -56,10 +57,7 @@
 
 {#if offersDestinationChoice(availability)}
   <SettingRow label="Download to" hint="Where downloads from this app go by default. You can change it for each download." infoLabel="About download destinations" info="This device saves into this app's own music folder. The server downloads on the server and adds the music to its library (and to Lidarr and Jellyfin when those are set up).">
-    <select id="download-destination-setting" aria-label="Default download destination" value={destination} onchange={(event) => choose(event.currentTarget.value as DownloadDestination)}>
-      <option value="device">This device</option>
-      <option value="server">The server</option>
-    </select>
+    <SettingChoice id="download-destination-setting" label="Default download destination" value={destination} options={[{value:"device",label:"This device"},{value:"server",label:"The server"}]} onchange={value => choose(value as DownloadDestination)} />
   </SettingRow>
 {/if}
 <SettingRow label="Pick the source automatically" hint="Download the best matching source without asking." infoLabel="About automatic source picking" info="When on, Download chooses the best source that passes the recording match instead of opening the source picker. Turn it off to choose each source yourself.">
