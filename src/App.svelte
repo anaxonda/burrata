@@ -246,6 +246,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
   import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
+  import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
+  import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
@@ -11433,6 +11435,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // --- One history model for all layouts: every page change is one session-history entry carrying its address. ---
   const initialAddress = typeof location !== "undefined" ? location.hash : "";
   let pageHistoryInstalled = $state(false);
+  // Web "Full screen" page action: browser only (the desktop and Android apps have their own), never when installed as a web app.
+  let documentFullscreen = $state(false);
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => { documentFullscreen = Boolean(document.fullscreenElement); };
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  });
+  const webFullscreen = $derived.by(() => {
+    if (typeof document === "undefined") return fullscreenOffer({ browser: false, standalone: false, apiAvailable: false, ios: false });
+    const caps = capabilities();
+    return fullscreenOffer(readFullscreenEnvironment(caps.web === true && !caps.tauri && !inAndroidApp(), isStandalone(), isIosDevice(navigator.userAgent, navigator.maxTouchPoints)));
+  });
+  function runWebFullscreen() {
+    pinPage = null;
+    if (webFullscreen.kind === "hint") setNotice(webFullscreen.text);
+    else if (webFullscreen.kind === "api") void toggleDocumentFullscreen().catch(failure => setNotice(safePreviewError(failure)));
+  }
   const currentHash = $derived(encodeRouteHash({
     view: phone && phoneHome && view === "library" ? "home" : view,
     collectionId, artistRef: activeArtistRef, spotifyArtistId, spotifyAlbumId,
@@ -11722,7 +11742,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
         {#if view === "library" && !phone}
-          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
@@ -13118,6 +13138,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
     {@const listPage = view === "collections" || view === "favorites" || libraryPage}
     <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
+      {#if webFullscreen.kind !== "none"}
+        <div class="sheet-group"><button type="button" class="sheet-row" onclick={runWebFullscreen}><span aria-hidden="true">⤢</span><span>{documentFullscreen ? "Exit full screen" : "Full screen"}</span></button></div>
+      {/if}
       {#if chromePrefs.forward || chromePrefs.tabs}
         <div class="sheet-group">
           {#if chromePrefs.forward}<button type="button" class="sheet-row" use:navHistoryTrigger={(x, y) => { pinPage = null; openNavHistory("forward")(x, y); }} disabled={restoringRoute || !forwardRoutes.length} onclick={() => { pinPage = null; void stepRoute("forward"); }}><span aria-hidden="true">→</span><span>Forward</span></button>{/if}
