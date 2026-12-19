@@ -195,7 +195,7 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
-  import { ALBUM_LOOKUP_PENDING, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
+  import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
@@ -673,7 +673,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | "bookmarkAdded" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -1523,7 +1523,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type AlbumLookup = { status: "resolved" | "ambiguous" | "unavailable"; destination?: AlbumChoice; choices?: AlbumChoice[]; reason?: string; sourceAlbumUrl?: string | null };
   let albumNavigationChoices = $state<AlbumChoice[]>([]);
   let albumChoiceTrack = $state<Track | null>(null);
+  let albumLookupTimer: ReturnType<typeof setTimeout> | null = null;
+  let albumLookupRetry: (() => void) | null = null;
+  const clearAlbumLookupTimer = () => { if (albumLookupTimer) { clearTimeout(albumLookupTimer); albumLookupTimer = null; } };
   function cancelAlbumLookup() {
+    clearAlbumLookupTimer();
+    albumLookupRetry = null;
+    if (noticeState.owner === "albumTimeout") setNotice("");
     if (activeAlbumRead) void call("cancel_remote_read", { requestId: activeAlbumRead }).catch(() => {});
     activeAlbumRead = null;
     albumLookupTrackId = "";
@@ -1610,6 +1616,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const anchor = rowLink ? trigger.getBoundingClientRect() : null;
     albumLookupTrackId = track.id;
     if (!rowLink && target.kind !== "catalog") setNotice("Finding album…", "persistent", "albumLookup");
+    if (target.kind !== "catalog") {
+      // A lookup that never answers must not leave the spinner up: after the timeout it becomes a retryable error.
+      albumLookupTimer = setTimeout(() => {
+        albumLookupTimer = null;
+        if (request !== trackAlbumLookupRequest) return;
+        cancelAlbumLookup();
+        trackAlbumLookupRequest++;
+        albumLookupRetry = () => void openTrackAlbum(track, { allowExternal, preferLocal });
+        setNotice("Couldn't find the album", "persistent", "albumTimeout");
+      }, albumLookupTimeout.ms);
+    }
 
     async function showAlbumResult(result: AlbumLookup | null) {
       if (!result) return false;
@@ -1727,6 +1744,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);
     } finally {
       if (request === trackAlbumLookupRequest) {
+        clearAlbumLookupTimer();
         activeAlbumRead = null;
         albumLookupTrackId = "";
         if (noticeState.owner === "albumLookup") setNotice("");
@@ -11359,6 +11377,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
+          {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}

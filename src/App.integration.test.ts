@@ -2377,6 +2377,32 @@ describe("directory browser navigation and playback", () => {
     expect(document.querySelector(".player-track-artist")?.textContent).toBe(playing.artist);
   });
 
+  it("turns a stuck Finding album notice into a retryable error after the timeout", async () => {
+    const { albumLookupTimeout } = await import("./lib/album-navigation");
+    const previous = albumLookupTimeout.ms; albumLookupTimeout.ms = 60;
+    const track: Track = { ...savedTrack, id: "astro-track", provider: "youtube", title: "Pegasu", artist: "Donato Dozzy", album: "Astro", provenance: {} };
+    let lookups = 0;
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "search_source" && (args?.sourceIds as string[] | undefined)?.includes("library")) return { sourceId: "library", complete: true, results: [{ id: track.id, kind: "track", sourceId: "library", title: track.title, track }], nextCursor: null };
+      if (command === "get_cached_track_album") { lookups++; return new Promise(() => {}); }
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
+      document.querySelector<HTMLButtonElement>('nav [aria-label="Search"]')!.click();
+      await settle();
+      await searchDiscovery("Pegasu", ["My library"]);
+      const link = document.querySelector<HTMLButtonElement>('[aria-label="Open album Astro"]')!;
+      link.click();
+      await waitFor(() => expect(document.querySelector(".banner.notice")?.textContent).toContain("Couldn't find the album"));
+      expect(link.getAttribute("aria-busy")).not.toBe("true");
+      const before = lookups;
+      [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent?.trim() === "Retry")!.click();
+      await waitFor(() => expect(lookups).toBeGreaterThan(before));
+    } finally { albumLookupTimeout.ms = previous; mocks.call.mockImplementation(originalCall); }
+  });
+
   it("restores catalog artist discography controls through the App history binding",async()=>{
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>(".artist-link")!.click();await settle();

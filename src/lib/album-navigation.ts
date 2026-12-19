@@ -198,3 +198,6 @@ export function trackAlbumTarget(track: Track): TrackAlbumTarget | null {
   const direct = directCatalogAlbumTarget(track);
   return direct ? { kind: "catalog", ...direct } : searchTarget();
 }
+
+/** How long "Finding album…" may stay up before it becomes a retryable error (a holder so tests can shorten it). */
+export const albumLookupTimeout = { ms: 15_000 };
