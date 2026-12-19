@@ -1054,3 +1054,40 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone > main > header { min-height: 40px; max-height: 44px; }
   .app-shell.phone .settings > h2 { margin-block: 4px; font-size: 15px; }
 }
+
+/* ---- Short landscape Now Playing (cover state): browser toolbars leave ~400px, so nothing may rely on spare room. ----
+   Rows start under the collapse button and stack downward with height-scaled gaps (never space-evenly, which centres an
+   overflowing column and pushes the title up under the chevron). Title: up to 2 lines; artist and album: 1 line each. */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
+    align-content: start; row-gap: clamp(2px, 2.2dvh, 12px); box-sizing: border-box; height: 100dvh; overflow: hidden;
+    padding-top: calc(44px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+  }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing { align-items: flex-start; gap: 4px; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player > .now-playing > .player-track-copy { flex: 1 1 0; min-width: 0; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-track-title:not(.np-return *) { font-size: clamp(15px, 4.6dvh, 20px); line-height: 1.15; margin: 0; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .phone-recording-links { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: flex-start; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .phone-recording-links button {
+    -webkit-line-clamp: 1; line-clamp: 1; min-height: 24px; max-width: 100%; font-size: clamp(12px, 3.6dvh, 15px); line-height: 1.25; overflow-wrap: normal;
+  }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-scrubber { min-height: 36px; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-center { gap: 0; }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-transport { gap: clamp(0px, 1dvh, 6px); }
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player .player-heart { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+  /* The share marker is a small glyph beside the heart, not a ringed 44px circle. */
+  .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button {
+    grid-column: auto; flex: none; min-width: 32px; width: 32px; min-height: 32px; height: 32px; padding: 0; border: 0; border-radius: 0; background: transparent;
+  }
+  .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button > svg { width: 16px; height: 16px; }
+  .app-shell.phone.phone-np > footer.player > .now-playing > .share-indicator-button .share-indicator-text { display: none; }
+  /* Bottom row (Queue / Lyrics / Track info / device / More) keeps a margin above the bottom edge and gesture bar. */
+  .app-shell.phone.phone-np:not(.np-expanded):not(.seek-full) .phone-player-tabs { bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np:not(.np-expanded):not(.seek-full) > footer.player :is(.device-chip, .player-overflow) { bottom: calc(6px + env(safe-area-inset-bottom, 0px)); }
+}
+@media (orientation: landscape) and (max-height: 380px) {
+  .app-shell.phone.phone-np:not(.np-expanded) > footer.player { padding-top: calc(38px + env(safe-area-inset-top, 0px)); padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px)); }
+  .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle, .app-shell.phone.phone-np:not(.np-expanded) .phone-np-handle button { height: 36px; min-height: 36px; }
+  .app-shell.phone.phone-np:not(.np-expanded) .player-transport > button { width: 40px; min-width: 40px; min-height: 40px; height: 40px; }
+  .app-shell.phone.phone-np:not(.np-expanded) .player-transport .play-button { width: 52px; height: 52px; }
+}
