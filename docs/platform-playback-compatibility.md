@@ -6,7 +6,7 @@
 > WebView media-clock tests do not qualify current native device output, and the
 > Windows N browser-codec discussion does not establish a native decoder defect.
 > Current behavior and qualification limits are in [Native playback](native-playback.md)
-> and the [November playback audit](playback-audit-2026-11-03.md). The new audit
+> and the [November playback audit](archive/playback-audit-2026-11-03.md). The new audit
 > identifies default-route and silent-stall qualification gaps; the historical
 > statement below that no Windows-specific output defect was found is not a
 > current platform clearance. Physical macOS and Windows output remains unqualified.
