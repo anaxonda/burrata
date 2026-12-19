@@ -659,8 +659,8 @@ tbody tr:hover {
   background: color-mix(in srgb, var(--surface) 75%, var(--accent) 4%);
 }
 tbody tr.selected {
-  background: var(--raised);
-  box-shadow: inset 3px 0 var(--accent);
+  background: var(--row-selected-bg);
+  box-shadow: var(--row-selected-bar);
 }
 tbody tr.rejected {
   opacity: 0.5;
@@ -2601,7 +2601,9 @@ select optgroup {
 }
 
 /* Current recording remains visible while paused; selection is independent. */
-.track-table tr.current,table tbody tr.current{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+/* One row look on every layout: the playing row is a soft wash; a selected row is a stronger wash with a left accent bar. */
+:root { --row-current-bg: color-mix(in srgb, var(--accent) 12%, transparent); --row-selected-bg: color-mix(in srgb, var(--accent) 20%, transparent); --row-selected-bar: inset 3px 0 var(--accent); }
+.track-table tr.current,table tbody tr.current{background:var(--row-current-bg)}
 
 /* Keep the personal playlist table's compact play/status cues in step with TrackList. */
 @keyframes table-track-buffer-pulse { to { opacity: .45; transform: scale(.88); } }
