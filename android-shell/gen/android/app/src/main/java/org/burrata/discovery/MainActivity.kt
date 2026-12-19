@@ -88,6 +88,69 @@ class MainActivity : TauriActivity() {
   }
   private var pickingLibrary = false
 
+  // Backup files. Restore: the system document picker, then the chosen file is copied into app storage (the daemon
+  // reads plain paths, never content URIs) and its path goes to the page. Save: the newest backup in the app's private
+  // backup folder is copied to a document the person creates, so it survives an uninstall.
+  private val backupPickLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+  ) { result ->
+    val uri = result.data?.data
+    if (result.resultCode != RESULT_OK || uri == null) { deliverBackup("__burrataBackupPicked", org.json.JSONObject()); return@registerForActivityResult }
+    Thread {
+      val out = org.json.JSONObject()
+      try {
+        val dir = File(filesDir, "backup-import")
+        dir.mkdirs()
+        // One imported file at a time: a restore never needs the older copies.
+        dir.listFiles()?.forEach { it.delete() }
+        val target = File(dir, "import-${System.currentTimeMillis()}.burrata-backup")
+        val input = contentResolver.openInputStream(uri) ?: throw java.io.IOException("The file could not be opened")
+        input.use { source -> target.outputStream().use { sink -> source.copyTo(sink) } }
+        out.put("path", target.absolutePath)
+      } catch (e: Exception) {
+        out.put("error", "Could not read that file: ${e.message ?: "unknown error"}")
+      }
+      ui.post { deliverBackup("__burrataBackupPicked", out) }
+    }.start()
+  }
+
+  /** Backup archives in the daemon's private backup folder (`<files>/data/backups`), newest first. */
+  private fun privateBackups(): List<File> =
+    filesDir.walkTopDown().maxDepth(5)
+      .filter { it.isFile && it.name.endsWith(".burrata-backup") && it.parentFile?.name == "backups" }
+      .sortedByDescending { it.lastModified() }
+      .toList()
+
+  private var backupToSave: File? = null
+  private val backupSaveLauncher = registerForActivityResult(
+    androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+  ) { result ->
+    val uri = result.data?.data
+    val source = backupToSave
+    backupToSave = null
+    if (result.resultCode != RESULT_OK || uri == null || source == null) { deliverBackup("__burrataBackupSaved", org.json.JSONObject()); return@registerForActivityResult }
+    Thread {
+      val out = org.json.JSONObject()
+      try {
+        val sink = contentResolver.openOutputStream(uri, "w") ?: throw java.io.IOException("The destination could not be opened")
+        sink.use { destination -> source.inputStream().use { it.copyTo(destination) } }
+        var label = "the chosen file"
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+          if (it.moveToFirst()) label = it.getString(0) ?: label
+        }
+        out.put("label", label)
+      } catch (e: Exception) {
+        out.put("error", e.message ?: "The backup could not be saved")
+      }
+      ui.post { deliverBackup("__burrataBackupSaved", out) }
+    }.start()
+  }
+
+  private fun deliverBackup(callback: String, result: org.json.JSONObject) {
+    val quoted = org.json.JSONObject.quote(result.toString())
+    webView?.evaluateJavascript("(function(){if(typeof window.$callback==='function')window.$callback($quoted);})()", null)
+  }
+
   private fun deliverFolder(id: String) {
     val quoted = org.json.JSONObject.quote(id)
     webView?.evaluateJavascript("(function(){if(typeof window.__burrataFolderPicked==='function')window.__burrataFolderPicked($quoted);})()", null)
@@ -273,6 +336,44 @@ class MainActivity : TauriActivity() {
         try {
           treeLauncher.launch(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE))
         } catch (e: Exception) { pickingLibrary = false; deliverFolder("") }
+      }
+    }
+
+    /** Choose a `.burrata-backup` file to restore: the page gets the app-storage path of a copy (window.__burrataBackupPicked). */
+    @android.webkit.JavascriptInterface
+    fun pickBackupFile() {
+      if (remoteOrigin != null) return
+      ui.post {
+        try {
+          val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+          backupPickLauncher.launch(intent)
+        } catch (e: Exception) { deliverBackup("__burrataBackupPicked", org.json.JSONObject().put("error", "No file picker is available")) }
+      }
+    }
+
+    /** Save a copy of a backup (the newest when `fileName` is empty) to a document the person creates (window.__burrataBackupSaved). */
+    @android.webkit.JavascriptInterface
+    fun saveBackupFile(fileName: String) {
+      if (remoteOrigin != null) return
+      ui.post {
+        val source = privateBackups().firstOrNull { fileName.isEmpty() || it.name == fileName }
+        if (source == null) {
+          deliverBackup("__burrataBackupSaved", org.json.JSONObject().put("error", "There is no backup to save yet. Create one first."))
+          return@post
+        }
+        backupToSave = source
+        try {
+          val intent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("application/octet-stream")
+            .putExtra(android.content.Intent.EXTRA_TITLE, source.name)
+          backupSaveLauncher.launch(intent)
+        } catch (e: Exception) {
+          backupToSave = null
+          deliverBackup("__burrataBackupSaved", org.json.JSONObject().put("error", "No file picker is available"))
+        }
       }
     }
 

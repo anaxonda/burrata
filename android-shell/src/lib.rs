@@ -182,6 +182,22 @@ async fn start_daemon(
     // A later activity of this process (reopened after a swipe from recents) shows the UI without a new
     // event loop: it reads where the daemon listens from here.
     let _ = std::fs::write(files.join("daemon-addr"), addr.to_string());
+    // A restored backup is staged and applied by the next start: once the restore worker asks for a restart, relaunch the app.
+    let restart = daemon.restart.clone();
+    tokio::spawn(async move {
+        restart.wait().await;
+        log("a restored backup is staged: restarting the app to apply it");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        #[cfg(target_os = "android")]
+        if let Err(e) = storage::call_class(
+            "org.burrata.discovery.AppRestart",
+            "restart",
+            "(Landroid/content/Context;)Ljava/lang/String;",
+            &[],
+        ) {
+            log(&format!("restart failed: {e}"));
+        }
+    });
     // Keep the daemon alive for the life of the process.
     std::mem::forget(daemon);
     Ok(Running { addr, web })

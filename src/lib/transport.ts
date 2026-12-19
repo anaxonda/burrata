@@ -38,6 +38,8 @@ export interface TransportCapabilities {
   web?: boolean;
   /** The browser session is a guest: server writes are refused and personal data stays in this browser. */
   guest?: boolean;
+  /** The app's own embedded session (the Android shell's WebView on its own daemon): local-only tools may run. */
+  embedded?: boolean;
   /** The Settings page can pair with a Burrata server (the desktop app, local or remote mode). */
   remoteServer?: boolean;
   /** Audio plays in this browser (HTMLAudioElement), not on the daemon or a native engine. */

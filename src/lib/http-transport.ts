@@ -1,5 +1,6 @@
 import { WEB_EMPTY_RESULTS, supportsOnWeb, toolFor } from "./http-commands";
 import { SHARED_ONLY_TOOLS } from "./shared-tools";
+import { pickAndroidBackupFile } from "./android-backup";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { NativeCommand } from "./native-playback";
 import type { PlaybackBackend } from "./playback-backend";
@@ -40,6 +41,11 @@ export interface HttpTransportOptions {
   /** Delay before re-opening a closed event stream. */
   reconnectDelayMs?: number;
   guest?: boolean;
+  /**
+   * This page is the app's own embedded owner session (the Android shell's WebView, talking to its own daemon on loopback).
+   * It may run the local-only tools (restore, reset); a network browser never can. The daemon enforces the same rule.
+   */
+  embedded?: boolean;
   /** Called when the server's version needs an update (error) or merely differs (warning). Once per distinct message. */
   onVersion?: (check: { level: "warning" | "error"; message: string }) => void;
   /** Opens a web link (default: `window.open` with noopener). */
@@ -47,6 +53,17 @@ export interface HttpTransportOptions {
   /** Saves generated text as a browser download (default: a temporary link). */
   download?: (fileName: string, text: string) => void;
 }
+
+/**
+ * Desktop UI commands the app's own embedded session runs through the tools of the same flow (the picker is the
+ * Android document picker, the confirmation is the app's own). A network browser never gets them.
+ */
+export const EMBEDDED_ONLY_COMMANDS: ReadonlySet<string> = new Set([
+  "inspect_backup",
+  "restore_backup",
+  "reset_application_settings",
+  "choose_backup_restore_root",
+]);
 
 /** A Tauri `Option` and an absent JSON property mean the same: drop top-level nulls. */
 export function withoutNulls(args: Record<string, unknown>): Record<string, unknown> {
@@ -68,6 +85,7 @@ export class HttpTransport implements Transport {
   private readonly fetchImpl: typeof fetch;
   private readonly sourceImpl: typeof EventSource | undefined;
   private guest: boolean;
+  private embedded: boolean;
   private hostPlaybackEngine?: boolean;
   private readonly subscribers = new Map<string, Set<TransportHandler<unknown>>>();
   private source: EventSource | null = null;
@@ -82,6 +100,11 @@ export class HttpTransport implements Transport {
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.sourceImpl = options.EventSource ?? (typeof EventSource === "undefined" ? undefined : EventSource);
     this.guest = options.guest ?? false;
+    this.embedded = options.embedded ?? false;
+  }
+
+  setEmbedded(embedded: boolean): void {
+    this.embedded = embedded;
   }
 
   setGuest(guest: boolean): void {
@@ -160,12 +183,13 @@ export class HttpTransport implements Transport {
       uiBridge: false,
       web: true,
       guest: this.guest,
+      embedded: this.embedded,
       hostPlaybackEngine: this.hostPlaybackEngine,
     };
   }
 
   supports(command: string): boolean {
-    return supportsOnWeb(command);
+    return supportsOnWeb(command) || (this.embedded && EMBEDDED_ONLY_COMMANDS.has(command));
   }
 
   async call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -175,6 +199,10 @@ export class HttpTransport implements Transport {
       if (!/^https?:\/\//i.test(url)) throw new WebCallError("Only http and https links can be opened.", "INVALID_ARGUMENT");
       (this.options.openWindow ?? ((target: string) => window.open(target, "_blank", "noopener,noreferrer")))(url);
       return undefined as T;
+    }
+    if (this.embedded) {
+      const own = await this.callAsEmbeddedOwner(command, args);
+      if (own.handled) return own.value as T;
     }
     const local = await this.callInBrowser(command, args);
     if (local.handled) return local.value as T;
@@ -214,6 +242,41 @@ export class HttpTransport implements Transport {
     }
     const result = await this.invoke<unknown>(mapping.tool, withoutNulls(mapping.args ? mapping.args(args) : args));
     return (mapping.result ? mapping.result(result) : result) as T;
+  }
+
+  /** The tool's own two-step: a dry run returns a one-time token the real call must echo. */
+  private async twoStep<T>(tool: string, args: Record<string, unknown>): Promise<T> {
+    const plan = await this.invoke<{ planned?: { confirmationToken?: string } }>(tool, { ...args, dryRun: true });
+    const confirmationToken = plan?.planned?.confirmationToken;
+    if (!confirmationToken) throw new WebCallError(`${tool} did not offer a confirmation`, "FAILED");
+    return this.invoke<T>(tool, { ...args, confirmationToken });
+  }
+
+  /**
+   * The local-only commands of the desktop app, for the app's own embedded session only. The daemon checks the caller
+   * is the embedded owner on its loopback listener; this is only the page's side of the same flow.
+   */
+  private async callAsEmbeddedOwner(command: string, args: Record<string, unknown>): Promise<{ handled: boolean; value?: unknown }> {
+    switch (command) {
+      case "inspect_backup": {
+        // The desktop opens a native dialog; here the document picker copies the file into app storage first.
+        const path = await pickAndroidBackupFile();
+        if (!path) return { handled: true, value: null };
+        return { handled: true, value: await this.invoke("inspect_backup", { path }) };
+      }
+      case "restore_backup": {
+        const { options, previewId } = args as { options?: Record<string, unknown>; previewId?: unknown };
+        const restore = { previewId, ...(options ?? {}) };
+        return { handled: true, value: await this.twoStep("restore_backup", restore) };
+      }
+      case "reset_application_settings":
+        return { handled: true, value: await this.twoStep("reset_application_settings", {}) };
+      case "choose_backup_restore_root":
+        // Copying media back needs a destination folder the app can write; the app restores its database and settings only.
+        return { handled: true, value: null };
+      default:
+        return { handled: false };
+    }
   }
 
   /**
@@ -456,6 +519,8 @@ export interface WebSession {
   /** Joined through a party link (item 73c): the party view replaces the full app. */
   party?: boolean;
   displayName?: string | null;
+  /** The app's own embedded session (see `HttpTransportOptions.embedded`). */
+  embedded?: boolean;
 }
 
 export interface WebStatus {

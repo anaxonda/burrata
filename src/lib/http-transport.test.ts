@@ -428,3 +428,70 @@ describe("two-step deletion for a remote owner session", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("local-only commands: the embedded owner session versus a network browser", () => {
+  const bodies = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls.map((call) => JSON.parse(call[1].body));
+
+  it("a network browser refuses restore, reset and the backup picker, and reports them unsupported", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock });
+    for (const command of ["inspect_backup", "restore_backup", "reset_application_settings", "choose_backup_restore_root"]) {
+      expect(http.supports(command), command).toBe(false);
+      await expect(http.call(command, {})).rejects.toMatchObject({ code: "UNSUPPORTED_ON_WEB" });
+    }
+    expect(http.capabilities().embedded).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("the embedded session picks a file with the document picker and inspects the copy by path", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ previewId: "p1", components: [] })));
+    const host = globalThis as unknown as { BurrataAndroid?: unknown; __burrataBackupPicked?: (r: string) => void };
+    host.BurrataAndroid = { pickBackupFile: () => host.__burrataBackupPicked?.(JSON.stringify({ path: "/files/backup-import/a.burrata-backup" })) };
+    try {
+      const http = new HttpTransport({ fetch: fetchMock, embedded: true });
+      expect(http.supports("inspect_backup")).toBe(true);
+      expect(http.capabilities().embedded).toBe(true);
+      expect(await http.call("inspect_backup")).toEqual({ previewId: "p1", components: [] });
+      expect(bodies(fetchMock)).toEqual([{ name: "inspect_backup", arguments: { path: "/files/backup-import/a.burrata-backup" } }]);
+    } finally {
+      delete host.BurrataAndroid;
+    }
+  });
+
+  it("a cancelled picker inspects nothing", async () => {
+    const fetchMock = vi.fn();
+    const host = globalThis as unknown as { BurrataAndroid?: unknown; __burrataBackupPicked?: (r: string) => void };
+    host.BurrataAndroid = { pickBackupFile: () => host.__burrataBackupPicked?.("{}") };
+    try {
+      const http = new HttpTransport({ fetch: fetchMock, embedded: true });
+      expect(await http.call("inspect_backup")).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      delete host.BurrataAndroid;
+    }
+  });
+
+  it("restore runs the tool's own two steps with the selection flattened", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(reply(envelope({ dryRun: true, planned: { confirmationToken: "tok" } })))
+      .mockResolvedValueOnce(reply(envelope({ jobId: "j1", restartRequired: true })));
+    const http = new HttpTransport({ fetch: fetchMock, embedded: true });
+    http.setVisibleTools(["restore_backup"]);
+    const options = { mode: "merge", componentIds: ["library"], pathMappings: [] };
+    expect(await http.call("restore_backup", { previewId: "p1", options })).toEqual({ jobId: "j1", restartRequired: true });
+    expect(bodies(fetchMock)).toEqual([
+      { name: "restore_backup", arguments: { previewId: "p1", ...options, dryRun: true } },
+      { name: "restore_backup", arguments: { previewId: "p1", ...options, confirmationToken: "tok" } },
+    ]);
+  });
+
+  it("stops when the server does not offer a confirmation, and refuses a tool the session may not call", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(envelope({ dryRun: true, planned: {} })));
+    const http = new HttpTransport({ fetch: fetchMock, embedded: true });
+    await expect(http.call("reset_application_settings")).rejects.toMatchObject({ code: "FAILED" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    http.setVisibleTools(["get_settings"]);
+    await expect(http.call("restore_backup", { previewId: "p", options: {} })).rejects.toMatchObject({ code: "NOT_ALLOWED_FOR_THIS_DEVICE" });
+  });
+});

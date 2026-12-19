@@ -109,10 +109,13 @@ function blockedOf(peer: SyncPeerRow | null, name: string): DeviceRow["blocked"]
   return { reason: peer.blockedReason, fix: peer.blockedFix ?? null, waiting: waitingLine(name, peer.lastAttemptAt ?? peer.lastSyncAt) };
 }
 
-/** Merge paired devices and sync links by local pairing ID; guests are never listed. */
+/** The app's own WebView session on its embedded daemon (`embedded-app:<id>`): this app itself, not a paired device. */
+export const isOwnAppSession = (client: Pick<ShareClient, "name">): boolean => client.name.startsWith("embedded-app:");
+
+/** Merge paired devices and sync links by local pairing ID; guests and the app's own session are never listed. */
 export function buildDeviceRows(clients: ShareClient[], sync: DeviceSyncStatus | null): DeviceRow[] {
   const peers = sync?.peers ?? [];
-  const paired = clients.filter((c) => !c.guest);
+  const paired = clients.filter((c) => !c.guest && !isOwnAppSession(c));
   // Only older hosts omit the ID. A name must be unique on both sides to be useful.
   function legacyMatch(client: ShareClient) {
     const name = norm(client.name);
