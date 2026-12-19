@@ -14,7 +14,7 @@ experimental-opus = ["dep:symphonia-experiment", "dep:symphonia-opus-adapter"]
 
 [dependencies]
 burrata-core.workspace = true
-burrata-keyfinder-sys.workspace = true
+burrata-tempo.workspace = true
 burrata-providers.workspace = true
 burrata-store.workspace = true
 axum = { version = "0.8", default-features = false }

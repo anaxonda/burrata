@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 burrata-core.workspace = true
 burrata-store.workspace = true
+burrata-tempo.workspace = true
 async-trait = "0.1"
 base64 = "0.22"
 chrono.workspace = true

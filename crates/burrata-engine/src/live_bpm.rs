@@ -15,6 +15,15 @@ pub struct LiveBpmEstimate {
     pub confidence: f64,
     pub related_tempo_alternative_bpm: Option<f64>,
     pub window_seconds: f64,
+    /// Milliseconds between the most recent detected beat and the END of the
+    /// analysed window (the last audible sample handed to the output device).
+    /// Add the device output latency to place it on the audible clock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_beat_ago_ms: Option<f64>,
+    /// 0..1: how strongly the onsets concentrate at one phase of the beat
+    /// period. Low for speech, silence-like or tempo-changing material.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub beat_phase_confidence: Option<f64>,
 }
 
 /// Estimate tempo from interleaved float PCM. Samples must be from the
@@ -47,11 +56,14 @@ pub fn estimate_interleaved_pcm(
     let envelope = multiband_onsets(pcm, sample_rate, channel_count, frame_size);
     let frame_seconds = frame_size as f64 / f64::from(sample_rate);
     let (bpm, confidence, related_tempo_alternative_bpm) = stable_tempo(&envelope, frame_seconds)?;
+    let phase = burrata_tempo::phase::fold_beat_phase(&envelope, frame_seconds, bpm);
     Some(LiveBpmEstimate {
         bpm,
         confidence,
         related_tempo_alternative_bpm,
         window_seconds: input_duration.min(LIVE_BPM_WINDOW_SECONDS as f64),
+        last_beat_ago_ms: phase.map(|p| p.0),
+        beat_phase_confidence: phase.map(|p| p.1),
     })
 }
 
@@ -566,6 +578,26 @@ mod tests {
             "old detector incorrectly reads modulation as tempo"
         );
         assert!(estimate_interleaved_pcm(&samples, 12000, 1).is_none());
+    }
+
+    #[test]
+    fn live_estimate_reports_the_last_beat_relative_to_the_window_end() {
+        // 120 BPM clicks every 500 ms; the window ends 130 ms after the last click.
+        let rate = 12_000usize;
+        let seconds = 10.13;
+        let mut samples = vec![0f32; (rate as f64 * seconds) as usize];
+        let mut t = 0.0;
+        while t + 0.02 < seconds {
+            let start = (t * rate as f64) as usize;
+            for n in 0..60 {
+                samples[start + n] = if n % 2 == 0 { 0.9 } else { -0.9 };
+            }
+            t += 0.5;
+        }
+        let estimate = estimate_interleaved_pcm(&samples, rate as u32, 1).unwrap();
+        let ago = estimate.last_beat_ago_ms.unwrap();
+        assert!((ago - 130.0).abs() < 40.0, "{ago}");
+        assert!(estimate.beat_phase_confidence.unwrap() > 0.5);
     }
 
     #[test]

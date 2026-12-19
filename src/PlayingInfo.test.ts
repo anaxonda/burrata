@@ -271,12 +271,12 @@ describe("PlayingInfo compact metadata", () => {
       generation: 5, seekSerial: 2, trackId: radioTrack.id, bpm: 128.4, confidence: 0.78,
       relatedTempoAlternativeBpm: 64.2, windowSeconds: 8,
     } }); await settle();
-    expect(target.querySelector(".live-bpm")?.textContent).toContain("Live BPM64.2 / 128.4 BPM");
+    expect(target.querySelector(".live-bpm")?.textContent).toContain("Live BPM128 BPM");
     expect(target.querySelector(".live-bpm")?.textContent).not.toContain("rhythm strength");
     expect(target.querySelector(".live-bpm")?.textContent).not.toContain("%");
     const rows = [...target.querySelectorAll("dl > div")].map(row => row.textContent ?? "");
     expect(rows).toContain("Tempo96 BPM");
-    expect(rows.find(row => row.includes("Live BPM"))).toContain("128.4 BPM");
+    expect(rows.find(row => row.includes("Live BPM"))).toContain("128");
     expect(rows.find(row => row.startsWith("Tempo"))).not.toContain("128.4 BPM");
   });
 

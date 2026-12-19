@@ -1,0 +1,21 @@
+[package]
+name = "burrata-tempo"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Pure-Rust tempo, beat-grid and key estimation. No heavy dependencies so it
+# builds for desktop, server and Android alike and stays unit-testable alone.
+[dependencies]
+
+[features]
+# Evaluation harness only (examples/bpmkey_eval.rs); never shipped.
+eval = ["dep:burrata-keyfinder-sys"]
+
+[dependencies.burrata-keyfinder-sys]
+workspace = true
+optional = true
+
+[dev-dependencies]
+serde_json = "1"

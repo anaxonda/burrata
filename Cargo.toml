@@ -1,5 +1,5 @@
 [workspace]
-members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli", "crates/burrata-store", "crates/burrata-providers", "crates/burrata-engine", "crates/burrata-service", "crates/burrata-daemon", "crates/burrata-remote", "crates/burrata-keyfinder-sys", "crates/burrata-provider-session"]
+members = ["src-tauri", "crates/burrata-core", "crates/burrata-cli", "crates/burrata-store", "crates/burrata-providers", "crates/burrata-engine", "crates/burrata-service", "crates/burrata-daemon", "crates/burrata-remote", "crates/burrata-keyfinder-sys", "crates/burrata-provider-session", "crates/burrata-tempo"]
 default-members = ["src-tauri"]
 resolver = "2"
 exclude = [
@@ -20,6 +20,7 @@ burrata-service = { path = "crates/burrata-service" }
 burrata-remote = { path = "crates/burrata-remote" }
 burrata-provider-session = { path = "crates/burrata-provider-session" }
 burrata-keyfinder-sys = { path = "crates/burrata-keyfinder-sys" }
+burrata-tempo = { path = "crates/burrata-tempo" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }

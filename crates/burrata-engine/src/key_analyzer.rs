@@ -1,6 +1,7 @@
-//! App-side LibKeyFinder binding. The providers crate defines `KeyAnalyzer`
-//! and never links the native library; every caller that can reach key
-//! analysis receives this implementation explicitly.
+//! App-side key detector binding. The providers crate defines `KeyAnalyzer`;
+//! every caller that can reach key analysis receives this implementation
+//! explicitly. Since the 2026-12-18 BPM/key rework this is the pure-Rust
+//! tuning-corrected chroma detector in `burrata-tempo` (no native library).
 
 use burrata_providers::media::KeyAnalyzer;
 use std::sync::Arc;
@@ -9,7 +10,18 @@ pub struct NativeKeyAnalyzer;
 
 impl KeyAnalyzer for NativeKeyAnalyzer {
     fn analyze(&self, samples: &[f32], sample_rate: u32) -> (i32, f64, f64) {
-        burrata_keyfinder_sys::analyze(samples, sample_rate)
+        if sample_rate != burrata_providers::media::KEY_SAMPLE_RATE {
+            return (-1, 0.0, 0.0);
+        }
+        match burrata_tempo::key::estimate_key(samples) {
+            // Enum compatible with the previous detector: 0 = A major, 1 = A minor, 2 = Bb major ...
+            Some(key) => (
+                ((i32::from(key.tonic) + 12 - 9) % 12) * 2 + i32::from(key.minor),
+                key.fit,
+                key.margin,
+            ),
+            None => (24, 0.0, 0.0),
+        }
     }
 }
 
@@ -17,7 +29,7 @@ pub fn native() -> Arc<dyn KeyAnalyzer> {
     Arc::new(NativeKeyAnalyzer)
 }
 
-/// These need the real LibKeyFinder library, which providers tests cannot link.
+/// These need the real detector, which providers tests do not link.
 #[cfg(test)]
 mod tests {
     use super::*;
