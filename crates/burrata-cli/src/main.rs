@@ -5793,6 +5793,23 @@ mod tests {
     }
 
     #[test]
+    fn playback_diagnostics_reads_are_allowed_under_read_only() {
+        for name in [
+            "get_playback_diagnostics_status",
+            "get_playback_diagnostics_report",
+            "inspect_native_output",
+        ] {
+            assert!(
+                !is_mutating(&action_of(&["--read-only", "call", name])),
+                "{name}"
+            );
+        }
+        for name in ["clear_playback_diagnostics", "set_playback_diagnostics_enabled"] {
+            assert!(is_mutating(&action_of(&["--read-only", "call", name])), "{name}");
+        }
+    }
+
+    #[test]
     fn read_only_refuses_mutations() {
         for a in [
             action_of(&["play"]),

@@ -6229,11 +6229,10 @@ async fn extract_preview_audio_with_prepared_alternate_untimed(
         "--no-playlist".into(),
         "--skip-download".into(),
         "--format".into(),
-        format_selector_override
-            .unwrap_or_else(|| {
-                preview_audio_format_selector(alternate_format, candidate.provider == "youtube")
-            })
-            .into(),
+        match format_selector_override {
+            Some(selector) => selector.to_owned(),
+            None => preview_audio_format_selector(alternate_format, candidate.provider == "youtube"),
+        },
         "--".into(),
         candidate.url.clone(),
     ]);
