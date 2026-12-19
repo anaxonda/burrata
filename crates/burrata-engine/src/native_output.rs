@@ -2038,8 +2038,7 @@ fn open_device_sink(
                 if should_reconnect_for_stream_error(&error) {
                     *device_error
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                        Some(error.to_string());
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
                     device_lost.store(true, Ordering::Relaxed);
                 }
             })

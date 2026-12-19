@@ -954,7 +954,16 @@ pub async fn call_response(
     // The device's own browser session (cookie) or an admin token minted on the
     // device is a person at that device; a bearer manage token is a remote client.
     let local = bearer(headers).is_none() || device.tier >= Tier::Admin;
-    let outcome = gated_call(&state, &device, &call, dry_run, key, local, loopback && !state.lan_guests).await;
+    let outcome = gated_call(
+        &state,
+        &device,
+        &call,
+        dry_run,
+        key,
+        local,
+        loopback && !state.lan_guests,
+    )
+    .await;
     let (code, durable) = match &outcome {
         Ok(value) if value["requiresConfirmation"] == json!(true) => ("CONFIRMATION_ISSUED", true),
         Ok(_) => (

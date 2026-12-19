@@ -71,13 +71,8 @@ impl JobFilters {
         }
         if let Some(query) = self.query.as_deref().map(str::to_lowercase) {
             let title = crate::download_ops::job_title(job);
-            let hay = [
-                &title,
-                &job.track.artist,
-                album,
-                &job.candidate.provider,
-            ]
-            .map(|text| text.to_lowercase());
+            let hay = [&title, &job.track.artist, album, &job.candidate.provider]
+                .map(|text| text.to_lowercase());
             if !hay.iter().any(|text| text.contains(&query)) {
                 return false;
             }
@@ -355,7 +350,9 @@ pub(super) fn call<'a>(
                 }
                 let mut jobs = all;
                 jobs.retain(|job| {
-                    requested_by.as_deref().is_none_or(|wanted| requester(job) == wanted)
+                    requested_by
+                        .as_deref()
+                        .is_none_or(|wanted| requester(job) == wanted)
                         && status.as_deref().is_none_or(|s| matches_status(job, s))
                 });
                 let total = jobs.len();

@@ -66,10 +66,16 @@ pub struct DecodeCapabilities {
 impl DecodeCapabilities {
     /// Native engines (desktop, Android, headless server) decode through the
     /// bundled FFmpeg, which handles Opus/WebM and Vorbis.
-    pub const NATIVE: Self = Self { opus: true, vorbis: true };
+    pub const NATIVE: Self = Self {
+        opus: true,
+        vorbis: true,
+    };
     /// A browser/WebView `<audio>` element that cannot play Opus (older iOS
     /// Safari): fall back to AAC.
-    pub const AAC_ONLY: Self = Self { opus: false, vorbis: false };
+    pub const AAC_ONLY: Self = Self {
+        opus: false,
+        vorbis: false,
+    };
 
     pub fn can_decode(self, family: CodecFamily) -> bool {
         match family {
@@ -136,7 +142,11 @@ pub fn select_best(formats: &[AudioFormat], caps: DecodeCapabilities) -> Option<
 /// family for the one retry after a source-access/decode failure. yt-dlp's own
 /// default sort already orders codecs lossless > opus > vorbis > aac > mp3, so
 /// the Opus-capable selector simply does not restrict the container.
-pub fn ytdlp_audio_selector(caps: DecodeCapabilities, alternate: bool, allow_muxed: bool) -> String {
+pub fn ytdlp_audio_selector(
+    caps: DecodeCapabilities,
+    alternate: bool,
+    allow_muxed: bool,
+) -> String {
     const HTTP: &str = "[protocol^=http][protocol!*=dash]";
     let any = format!("bestaudio{HTTP}");
     let aac = format!("bestaudio[ext=m4a]{HTTP}");
@@ -168,15 +178,25 @@ mod tests {
     use super::*;
 
     fn f(id: &str, codec: &str, kbps: f64) -> AudioFormat {
-        AudioFormat { format_id: id.into(), codec: codec.into(), bitrate_kbps: Some(kbps) }
+        AudioFormat {
+            format_id: id.into(),
+            codec: codec.into(),
+            bitrate_kbps: Some(kbps),
+        }
     }
 
     fn youtube() -> Vec<AudioFormat> {
-        vec![f("139", "mp4a.40.5", 48.0), f("140", "mp4a.40.2", 129.5), f("251", "opus", 134.0)]
+        vec![
+            f("139", "mp4a.40.5", 48.0),
+            f("140", "mp4a.40.2", 129.5),
+            f("251", "opus", 134.0),
+        ]
     }
 
     fn pick(formats: &[AudioFormat], caps: DecodeCapabilities) -> String {
-        formats[select_best(formats, caps).unwrap().0].format_id.clone()
+        formats[select_best(formats, caps).unwrap().0]
+            .format_id
+            .clone()
     }
 
     #[test]
@@ -214,7 +234,11 @@ mod tests {
     #[test]
     fn unknown_bitrate_loses_to_known_and_empty_list_is_none() {
         let formats = vec![
-            AudioFormat { format_id: "a".into(), codec: "opus".into(), bitrate_kbps: None },
+            AudioFormat {
+                format_id: "a".into(),
+                codec: "opus".into(),
+                bitrate_kbps: None,
+            },
             f("b", "mp4a.40.2", 96.0),
         ];
         assert_eq!(pick(&formats, DecodeCapabilities::NATIVE), "b");
@@ -237,9 +261,15 @@ mod tests {
         // AAC-only never falls back to an Opus/Vorbis stream, alternate or not.
         for alt in [false, true] {
             let s = ytdlp_audio_selector(a, alt, true);
-            assert!(!s.split('/').any(|p| p == "bestaudio" || p.starts_with("bestaudio[ext=webm]")), "{s}");
+            assert!(
+                !s.split('/')
+                    .any(|p| p == "bestaudio" || p.starts_with("bestaudio[ext=webm]")),
+                "{s}"
+            );
             assert!(s.contains("acodec!*=opus"));
-            assert!(s.ends_with("worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]"));
+            assert!(s.ends_with(
+                "worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]"
+            ));
         }
         assert!(!ytdlp_audio_selector(n, false, false).contains("worst"));
     }

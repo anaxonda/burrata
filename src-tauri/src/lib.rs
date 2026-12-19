@@ -9488,7 +9488,12 @@ async fn get_album_loudness(
     state: State<'_, AppState>,
     tracks: Vec<serde_json::Value>,
 ) -> Result<serde_json::Value> {
-    shared_tool(&state, "get_album_loudness", serde_json::json!({"tracks": tracks})).await
+    shared_tool(
+        &state,
+        "get_album_loudness",
+        serde_json::json!({"tracks": tracks}),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -9496,7 +9501,12 @@ async fn measure_album_loudness(
     state: State<'_, AppState>,
     tracks: Vec<serde_json::Value>,
 ) -> Result<serde_json::Value> {
-    shared_tool(&state, "measure_album_loudness", serde_json::json!({"tracks": tracks})).await
+    shared_tool(
+        &state,
+        "measure_album_loudness",
+        serde_json::json!({"tracks": tracks}),
+    )
+    .await
 }
 
 #[tauri::command]

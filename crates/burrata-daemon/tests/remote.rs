@@ -762,10 +762,16 @@ async fn embedded_owner_runs_local_only_tools_on_loopback_only() {
             }
         }
     };
-    for name in ["restore_backup", "reset_application_settings", "clear_playback_history"] {
+    for name in [
+        "restore_backup",
+        "reset_application_settings",
+        "clear_playback_history",
+    ] {
         // Network door: refused for the embedded session too.
         assert_eq!(
-            net.call(&embedded, name, json!({"dryRun":true})).await.unwrap_err(),
+            net.call(&embedded, name, json!({"dryRun":true}))
+                .await
+                .unwrap_err(),
             "REMOTE_FORBIDDEN",
             "{name} over the network"
         );
@@ -779,9 +785,13 @@ async fn embedded_owner_runs_local_only_tools_on_loopback_only() {
         );
     }
     // The embedded session on loopback reaches the tool's own two-step.
-    let planned = local_call(embedded.clone(), "reset_application_settings", json!({"dryRun":true}))
-        .await
-        .unwrap();
+    let planned = local_call(
+        embedded.clone(),
+        "reset_application_settings",
+        json!({"dryRun":true}),
+    )
+    .await
+    .unwrap();
     assert!(planned["planned"]["confirmationToken"].is_string());
     assert_eq!(
         local_call(embedded.clone(), "reset_application_settings", json!({}))

@@ -1277,8 +1277,14 @@ mod tests {
         for name in EMBEDDED_LOCAL_TOOLS {
             assert!(is_catastrophic(name), "{name}");
             assert!(embedded_local_allows(&embedded, true, name), "{name}");
-            assert!(!embedded_local_allows(&embedded, false, name), "{name} off loopback");
-            assert!(!embedded_local_allows(&paired, true, name), "{name} for a paired device");
+            assert!(
+                !embedded_local_allows(&embedded, false, name),
+                "{name} off loopback"
+            );
+            assert!(
+                !embedded_local_allows(&paired, true, name),
+                "{name} for a paired device"
+            );
         }
         let mut read_only = embedded.clone();
         read_only.tier = Tier::Read;

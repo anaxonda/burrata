@@ -2490,7 +2490,9 @@ impl Store {
             bound.push(value);
         }
         let rows = statement
-            .query_map(rusqlite::params_from_iter(bound), |row| row.get::<_, String>(0))
+            .query_map(rusqlite::params_from_iter(bound), |row| {
+                row.get::<_, String>(0)
+            })
             .map_err(err)?;
         rows.map(|row| decode(row.map_err(err)?)).collect()
     }
@@ -2975,11 +2977,7 @@ impl Store {
             .filter(|value| !value.is_null()))
     }
 
-    pub fn set_verified_source_record(
-        &self,
-        key: &str,
-        payload: &serde_json::Value,
-    ) -> Result<()> {
+    pub fn set_verified_source_record(&self, key: &str, payload: &serde_json::Value) -> Result<()> {
         if key.trim().is_empty() || key.len() > 512 {
             return Err("A bounded recording identity is required".into());
         }
@@ -23004,35 +23002,74 @@ mod tests {
             .unwrap()
         };
         // Queued long ago but finished just now: the age counts from completion.
-        store.save_job(&make("late-finish", "downloading", "2020-01-01T00:00:00Z")).unwrap();
-        store.save_job(&make("late-finish", "completed", "2020-01-01T00:00:00Z")).unwrap();
+        store
+            .save_job(&make("late-finish", "downloading", "2020-01-01T00:00:00Z"))
+            .unwrap();
+        store
+            .save_job(&make("late-finish", "completed", "2020-01-01T00:00:00Z"))
+            .unwrap();
         // A record from before completion times were kept: its creation time stands in.
-        store.save_job(&make("legacy-old", "completed", "2020-01-01T00:00:00Z")).unwrap();
+        store
+            .save_job(&make("legacy-old", "completed", "2020-01-01T00:00:00Z"))
+            .unwrap();
         store
             .lock_connection()
             .unwrap()
-            .execute("DELETE FROM download_finished WHERE job_id='legacy-old'", [])
+            .execute(
+                "DELETE FROM download_finished WHERE job_id='legacy-old'",
+                [],
+            )
             .unwrap();
-        for state in ["failed", "cancelled", "interrupted", "queued", "downloading"] {
-            store.save_job(&make(state, state, "2020-01-01T00:00:00Z")).unwrap();
+        for state in [
+            "failed",
+            "cancelled",
+            "interrupted",
+            "queued",
+            "downloading",
+        ] {
+            store
+                .save_job(&make(state, state, "2020-01-01T00:00:00Z"))
+                .unwrap();
         }
         // Never: nothing goes.
         assert_eq!(store.clear_finished_download_records(0).unwrap(), 0);
         assert_eq!(store.list_jobs().unwrap().len(), 7);
         // Seven days from now only the legacy completed entry is old enough.
         let soon = chrono::Utc::now() + chrono::Duration::days(1);
-        assert_eq!(store.clear_finished_download_records_at(7, soon).unwrap(), 1);
-        let mut ids = store.list_jobs().unwrap().into_iter().map(|job| job.id).collect::<Vec<_>>();
+        assert_eq!(
+            store.clear_finished_download_records_at(7, soon).unwrap(),
+            1
+        );
+        let mut ids = store
+            .list_jobs()
+            .unwrap()
+            .into_iter()
+            .map(|job| job.id)
+            .collect::<Vec<_>>();
         ids.sort();
         assert_eq!(
             ids,
-            ["cancelled", "downloading", "failed", "interrupted", "late-finish", "queued"]
+            [
+                "cancelled",
+                "downloading",
+                "failed",
+                "interrupted",
+                "late-finish",
+                "queued"
+            ]
         );
         // A month on, the freshly finished one goes too; failures and queued work stay.
         let later = chrono::Utc::now() + chrono::Duration::days(31);
-        assert_eq!(store.clear_finished_download_records_at(30, later).unwrap(), 1);
+        assert_eq!(
+            store.clear_finished_download_records_at(30, later).unwrap(),
+            1
+        );
         assert_eq!(store.list_jobs().unwrap().len(), 5);
-        assert!(store.list_jobs().unwrap().iter().all(|job| job.state != "completed"));
+        assert!(store
+            .list_jobs()
+            .unwrap()
+            .iter()
+            .all(|job| job.state != "completed"));
     }
 
     #[test]

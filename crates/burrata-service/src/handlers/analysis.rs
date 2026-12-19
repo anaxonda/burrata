@@ -428,7 +428,12 @@ pub(super) fn call<'a>(
                 let local_tools = tool_paths(ctx).ok();
                 let job = jobs
                     .album
-                    .start(ctx.store.clone(), ctx.acquisition.clone(), tracks, local_tools)
+                    .start(
+                        ctx.store.clone(),
+                        ctx.acquisition.clone(),
+                        tracks,
+                        local_tools,
+                    )
                     .map_err(failed)?;
                 encode(&job)
             }

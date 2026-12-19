@@ -107,8 +107,23 @@ pub fn status() -> Value {
 }
 
 const NETWORK_NAME_HINTS: &[&str] = &[
-    "raop", "airplay", "snapcast", "snapclient", "sonos", "chromecast", "dlna", "upnp", "roc_",
-    "rtp_", "rtp-", "tunnel", "squeezelite", "null_sink", "null-sink", "sink_null", "loopback",
+    "raop",
+    "airplay",
+    "snapcast",
+    "snapclient",
+    "sonos",
+    "chromecast",
+    "dlna",
+    "upnp",
+    "roc_",
+    "rtp_",
+    "rtp-",
+    "tunnel",
+    "squeezelite",
+    "null_sink",
+    "null-sink",
+    "sink_null",
+    "loopback",
 ];
 
 /// Classify one PulseAudio/PipeWire sink from its name and properties.
@@ -206,9 +221,15 @@ mod tests {
     fn automatic_enlarges_only_network_sinks() {
         use OutputBufferMode::*;
         assert_eq!(buffer_frames(Automatic, SinkKind::Local), None);
-        assert_eq!(buffer_frames(Automatic, SinkKind::Network), Some(LARGE_BUFFER_FRAMES));
+        assert_eq!(
+            buffer_frames(Automatic, SinkKind::Network),
+            Some(LARGE_BUFFER_FRAMES)
+        );
         assert_eq!(buffer_frames(Low, SinkKind::Network), None);
-        assert_eq!(buffer_frames(Large, SinkKind::Local), Some(LARGE_BUFFER_FRAMES));
+        assert_eq!(
+            buffer_frames(Large, SinkKind::Local),
+            Some(LARGE_BUFFER_FRAMES)
+        );
     }
 
     #[test]
@@ -222,7 +243,10 @@ mod tests {
     #[test]
     fn classifies_airplay_null_and_virtual_sinks_as_network() {
         assert_eq!(
-            classify_sink("airplay_paired_449194eb", &props(json!({"device.api": "alsa"}))),
+            classify_sink(
+                "airplay_paired_449194eb",
+                &props(json!({"device.api": "alsa"}))
+            ),
             SinkKind::Network
         );
         assert_eq!(
@@ -230,7 +254,10 @@ mod tests {
             SinkKind::Network
         );
         assert_eq!(
-            classify_sink("x", &props(json!({"factory.name": "support.null-audio-sink"}))),
+            classify_sink(
+                "x",
+                &props(json!({"factory.name": "support.null-audio-sink"}))
+            ),
             SinkKind::Network
         );
         assert_eq!(
@@ -265,8 +292,14 @@ mod tests {
             {"name": "airplay_living", "properties": {"device.api": "alsa"}}
         ])
         .to_string();
-        assert_eq!(classify_default_sink(&sinks, "airplay_living\n"), SinkKind::Network);
-        assert_eq!(classify_default_sink(&sinks, "alsa_output.analog"), SinkKind::Local);
+        assert_eq!(
+            classify_default_sink(&sinks, "airplay_living\n"),
+            SinkKind::Network
+        );
+        assert_eq!(
+            classify_default_sink(&sinks, "alsa_output.analog"),
+            SinkKind::Local
+        );
         assert_eq!(classify_default_sink(&sinks, "missing"), SinkKind::Local);
         assert_eq!(classify_default_sink("not json", "x"), SinkKind::Local);
     }

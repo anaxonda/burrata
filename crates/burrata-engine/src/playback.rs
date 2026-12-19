@@ -3686,7 +3686,8 @@ impl PlaybackService {
         let mut status = lookup.status(settings);
         if settings.mode != crate::loudness::NormalizationMode::Off {
             if let Some((members, expected)) = self.album_members_for(track) {
-                let summary = crate::album_loudness::summarize(&self.inner.store, &members, expected);
+                let summary =
+                    crate::album_loudness::summarize(&self.inner.store, &members, expected);
                 // Every track measured: the album gain replaces the per-track one.
                 if let Some(mut album) = crate::album_loudness::album_status(
                     settings,

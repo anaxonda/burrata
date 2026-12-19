@@ -65,7 +65,8 @@ pub fn spawn_finished_cleanup(store: &Arc<burrata_store::storage::Store>) {
             std::thread::sleep(Duration::from_secs(20));
             while let Some(live) = store.upgrade() {
                 if let Ok(settings) = live.settings() {
-                    let _ = live.clear_finished_download_records(settings.download_clear_finished_days);
+                    let _ =
+                        live.clear_finished_download_records(settings.download_clear_finished_days);
                 }
                 drop(live);
                 std::thread::sleep(Duration::from_secs(24 * 60 * 60));
@@ -2277,7 +2278,10 @@ pub async fn enqueue_job(
     track.provenance[PROVENANCE_HOST] = json!(host_name());
     // What was asked for, so the list can name the job even when the track
     // later loses its title (a bare source, a renamed file).
-    for (key, value) in [("requestedTitle", &track.title), ("requestedArtist", &track.artist)] {
+    for (key, value) in [
+        ("requestedTitle", &track.title),
+        ("requestedArtist", &track.artist),
+    ] {
         if !value.trim().is_empty() && track.provenance.get(key).is_none() {
             track.provenance[key] = json!(value.trim());
         }
@@ -2397,7 +2401,10 @@ pub fn job_title(job: &DownloadJob) -> String {
             .unwrap_or_default()
     };
     [
-        job.output_path.as_deref().map(file_name).unwrap_or_default(),
+        job.output_path
+            .as_deref()
+            .map(file_name)
+            .unwrap_or_default(),
         file_name(&job.candidate.title),
         file_name(&job.candidate.url),
     ]
@@ -2486,7 +2493,10 @@ mod job_json_tests {
             named(&|j| j.track.provenance = json!({"requestedArtist": "A", "requestedTitle": "T"})),
             "A \u{2013} T"
         );
-        assert_eq!(named(&|j| j.output_path = Some("/music/x/01 Track.flac".into())), "01 Track.flac");
+        assert_eq!(
+            named(&|j| j.output_path = Some("/music/x/01 Track.flac".into())),
+            "01 Track.flac"
+        );
         assert_eq!(
             named(&|j| j.candidate.url = "https://x.test/files/clip.mp3?token=1".into()),
             "clip.mp3"
@@ -2498,7 +2508,9 @@ mod job_json_tests {
             json!({"downloadDestination": "server", "requestedBy": "Laptop"}),
         ));
         assert_eq!(asked["requestedBy"], "Laptop");
-        assert!(job_json(job("queued", None, json!({}))).get("requestedBy").is_none());
+        assert!(job_json(job("queued", None, json!({})))
+            .get("requestedBy")
+            .is_none());
     }
 
     #[test]

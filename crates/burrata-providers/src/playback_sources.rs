@@ -3065,7 +3065,13 @@ pub async fn resolve_inner(
                 && user_chosen_candidate(store, track).is_none()
             {
                 if let Some(source) = crate::library_copy::resolve_preferred_copy(
-                    store, acquisition, track, &settings, cancel.clone(), trace, deadline,
+                    store,
+                    acquisition,
+                    track,
+                    &settings,
+                    cancel.clone(),
+                    trace,
+                    deadline,
                 )
                 .await
                 {
@@ -3093,8 +3099,16 @@ pub async fn resolve_inner(
             let cancel = cancel.clone();
             async move {
                 resolve_inner_core(
-                    store, acquisition, track, selected, cancel, trace, &failed, deadline,
-                    attempt_limit, bypass_local,
+                    store,
+                    acquisition,
+                    track,
+                    selected,
+                    cancel,
+                    trace,
+                    &failed,
+                    deadline,
+                    attempt_limit,
+                    bypass_local,
                 )
                 .await
             }

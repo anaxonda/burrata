@@ -6231,7 +6231,9 @@ async fn extract_preview_audio_with_prepared_alternate_untimed(
         "--format".into(),
         match format_selector_override {
             Some(selector) => selector.to_owned(),
-            None => preview_audio_format_selector(alternate_format, candidate.provider == "youtube"),
+            None => {
+                preview_audio_format_selector(alternate_format, candidate.provider == "youtube")
+            }
         },
         "--".into(),
         candidate.url.clone(),

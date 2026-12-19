@@ -75,7 +75,8 @@ pub struct AlbumTrackContext {
 
 impl AlbumTrackContext {
     pub fn into_track(self, store: &Store) -> Result<Track, String> {
-        let bounded = |value: &str, max: usize| value.len() <= max && !value.chars().any(char::is_control);
+        let bounded =
+            |value: &str, max: usize| value.len() <= max && !value.chars().any(char::is_control);
         let optional = |value: Option<String>, max: usize| -> Result<Option<String>, String> {
             match value {
                 Some(value) if bounded(&value, max) => Ok(Some(value)),
@@ -113,9 +114,9 @@ impl AlbumTrackContext {
             version: optional(self.version, 256)?,
             album: optional(self.album, 512)?,
             album_artist: optional(self.album_artist, 512)?,
-            duration_seconds: self
-                .duration_seconds
-                .filter(|value| value.is_finite() && *value > 0.0 && *value <= MAX_TRACK_SECONDS * 4.0),
+            duration_seconds: self.duration_seconds.filter(|value| {
+                value.is_finite() && *value > 0.0 && *value <= MAX_TRACK_SECONDS * 4.0
+            }),
             isrc: optional(self.isrc, 32)?,
             track_number: self.track_number,
             track_total: self.track_total,
@@ -229,9 +230,11 @@ pub fn member_measurements(
         .map(|(member, _)| member.track_id.clone())
         .collect::<Vec<_>>();
     let mut streams: HashMap<String, stream_loudness::StreamLoudnessRecord> = HashMap::new();
-    if let Ok(rows) =
-        store.find_analysis_cache_records_by_field(stream_loudness::NAMESPACE, "recordingId", &stream_ids)
-    {
+    if let Ok(rows) = store.find_analysis_cache_records_by_field(
+        stream_loudness::NAMESPACE,
+        "recordingId",
+        &stream_ids,
+    ) {
         for row in rows {
             // Newest first: the first valid record per recording wins.
             if let Ok(record) = serde_json::from_value::<stream_loudness::StreamLoudnessRecord>(row)
@@ -248,15 +251,17 @@ pub fn member_measurements(
         .map(|(member, asset_id)| match asset_id.as_deref() {
             Some(asset_id) => local_measurement(store, member, asset_id),
             None if member.local_path.is_some() => None,
-            None => streams.get(&member.track_id).map(|record| MemberMeasurement {
-                track_id: member.track_id.clone(),
-                source: MemberSource::Stream,
-                integrated_lufs: record.integrated_lufs,
-                true_peak_dbtp: Some(record.true_peak_dbtp),
-                weight_seconds: positive(member.duration_seconds)
-                    .or_else(|| positive(Some(record.duration_seconds)))
-                    .unwrap_or(1.0),
-            }),
+            None => streams
+                .get(&member.track_id)
+                .map(|record| MemberMeasurement {
+                    track_id: member.track_id.clone(),
+                    source: MemberSource::Stream,
+                    integrated_lufs: record.integrated_lufs,
+                    true_peak_dbtp: Some(record.true_peak_dbtp),
+                    weight_seconds: positive(member.duration_seconds)
+                        .or_else(|| positive(Some(record.duration_seconds)))
+                        .unwrap_or(1.0),
+                }),
         })
         .collect()
 }
@@ -391,8 +396,11 @@ pub fn album_status(
         integrated_lufs: lufs,
         true_peak_dbtp: None,
     })
-    .decide_gain_with_output_peak_bound(summary.album_true_peak_dbtp, policy, NormalizationMode::Album)
-    {
+    .decide_gain_with_output_peak_bound(
+        summary.album_true_peak_dbtp,
+        policy,
+        NormalizationMode::Album,
+    ) {
         GainDecision::ApplyDb(gain) => Some(LoudnessStatus {
             mode: NormalizationMode::Album,
             status: LoudnessStatusKind::Applied,
@@ -451,7 +459,10 @@ impl AlbumLoudnessJobs {
         tracks: &[Track],
     ) -> Result<(AlbumLoudnessSummary, Vec<String>), String> {
         validate_tracks(tracks)?;
-        let members = tracks.iter().map(AlbumMemberRef::from_track).collect::<Vec<_>>();
+        let members = tracks
+            .iter()
+            .map(AlbumMemberRef::from_track)
+            .collect::<Vec<_>>();
         let summary = summarize(store, &members, 0);
         let missing = summary.missing_track_ids.clone();
         Ok((summary, missing))
@@ -483,10 +494,14 @@ impl AlbumLoudnessJobs {
             summary: None,
         };
         {
-            let mut jobs = self.jobs.lock().map_err(|_| "Album loudness jobs are unavailable")?;
-            if jobs.values().any(|entry| {
-                matches!(entry.snapshot.state.as_str(), "queued" | "running")
-            }) {
+            let mut jobs = self
+                .jobs
+                .lock()
+                .map_err(|_| "Album loudness jobs are unavailable")?;
+            if jobs
+                .values()
+                .any(|entry| matches!(entry.snapshot.state.as_str(), "queued" | "running"))
+            {
                 return Err("Finish or cancel the album measurement already running".into());
             }
             if jobs.len() >= MAX_RETAINED_JOBS {
@@ -514,7 +529,10 @@ impl AlbumLoudnessJobs {
         let manager = self.clone();
         burrata_core::rt::spawn(async move {
             manager.set_state(&job_id, "running");
-            let members = tracks.iter().map(AlbumMemberRef::from_track).collect::<Vec<_>>();
+            let members = tracks
+                .iter()
+                .map(AlbumMemberRef::from_track)
+                .collect::<Vec<_>>();
             for (index, track) in tracks.iter().enumerate() {
                 if *cancel_rx.borrow() {
                     break;
@@ -524,9 +542,15 @@ impl AlbumLoudnessJobs {
                 let outcome = if before.first().is_some_and(Option::is_some) {
                     Ok("already-measured")
                 } else {
-                    measure_track(&store, &acquisition, track, local_tools.as_ref(), cancel_rx.clone())
-                        .await
-                        .map(|_| "measured")
+                    measure_track(
+                        &store,
+                        &acquisition,
+                        track,
+                        local_tools.as_ref(),
+                        cancel_rx.clone(),
+                    )
+                    .await
+                    .map(|_| "measured")
                 };
                 match outcome {
                     Ok(status) => manager.set_item(&job_id, index, status, None),
@@ -540,7 +564,11 @@ impl AlbumLoudnessJobs {
                 remember(&store, &members, &summary);
                 manager.set_summary(&job_id, summary);
             }
-            let state = if *cancel_rx.borrow() { "cancelled" } else { "completed" };
+            let state = if *cancel_rx.borrow() {
+                "cancelled"
+            } else {
+                "completed"
+            };
             manager.set_state(&job_id, state);
         });
         Ok(snapshot)
@@ -672,7 +700,9 @@ pub async fn measure_stream_track(
     let duration = resolved
         .duration
         .filter(|value| value.is_finite() && *value > 0.0)
-        .or(track.duration_seconds.filter(|value| value.is_finite() && *value > 0.0))
+        .or(track
+            .duration_seconds
+            .filter(|value| value.is_finite() && *value > 0.0))
         .ok_or("The track length is unknown")?;
     if !(8.0..=MAX_TRACK_SECONDS).contains(&duration) {
         return Err("Track length is outside the 8 second to 15 minute limit".into());
@@ -891,7 +921,11 @@ fn album_key(track: &Track) -> Option<(String, String)> {
 }
 
 fn normalize(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 #[cfg(test)]
@@ -929,7 +963,11 @@ mod tests {
     #[test]
     fn partial_album_is_never_complete_and_reports_progress() {
         let members = vec![member("a"), member("b"), member("c")];
-        let measurements = vec![measurement("a", -12.0, -1.0), None, measurement("c", -14.0, -2.0)];
+        let measurements = vec![
+            measurement("a", -12.0, -1.0),
+            None,
+            measurement("c", -14.0, -2.0),
+        ];
         let summary = summarize_measurements(&members, &measurements, 0);
         assert_eq!((summary.measured, summary.total), (2, 3));
         assert!(!summary.complete);
@@ -957,9 +995,16 @@ mod tests {
         };
         let status = album_status(&settings, &summary, Some("k".into())).unwrap();
         assert_eq!(status.status, LoudnessStatusKind::Applied);
-        assert_eq!(status.measurement_source, Some(MeasurementProvenance::AlbumDerived));
+        assert_eq!(
+            status.measurement_source,
+            Some(MeasurementProvenance::AlbumDerived)
+        );
         // Wanted about +3.4 dB; the -0.5 dBTP peak and -1 dBTP ceiling leave -0.5 dB.
-        assert!((status.applied_gain_db - -0.5).abs() < 1e-9, "{}", status.applied_gain_db);
+        assert!(
+            (status.applied_gain_db - -0.5).abs() < 1e-9,
+            "{}",
+            status.applied_gain_db
+        );
         // Track mode and incomplete albums never use the derived value.
         let track_mode = LoudnessSettings {
             mode: NormalizationMode::Track,
@@ -986,7 +1031,13 @@ mod tests {
             t("1", "Album One", "Band", 3),
         ];
         let (members, expected) = queue_album_members(&queue, &queue[0]).unwrap();
-        assert_eq!(members.iter().map(|m| m.track_id.as_str()).collect::<Vec<_>>(), vec!["1", "2"]);
+        assert_eq!(
+            members
+                .iter()
+                .map(|m| m.track_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
         assert_eq!(expected, 3);
         assert!(queue_album_members(&queue, &Track::default()).is_none());
     }
@@ -1001,7 +1052,11 @@ mod tests {
         )
     }
 
-    fn stream_record(recording: &str, lufs: f64, peak: f64) -> stream_loudness::StreamLoudnessRecord {
+    fn stream_record(
+        recording: &str,
+        lufs: f64,
+        peak: f64,
+    ) -> stream_loudness::StreamLoudnessRecord {
         stream_loudness::StreamLoudnessRecord {
             schema_version: stream_loudness::SCHEMA_VERSION,
             analyzer_version: stream_loudness::ANALYZER_VERSION.to_owned(),
@@ -1027,7 +1082,10 @@ mod tests {
         stream_loudness::save_record(&store, &stream_record("rec-a", -12.0, -1.0)).unwrap();
         stream_loudness::save_record(&store, &stream_record("rec-c", -16.0, -3.0)).unwrap();
         let partial = summarize(&store, &members, 0);
-        assert_eq!((partial.measured, partial.total, partial.complete), (2, 3, false));
+        assert_eq!(
+            (partial.measured, partial.total, partial.complete),
+            (2, 3, false)
+        );
         assert_eq!(partial.missing_track_ids, vec!["rec-b"]);
         let settings = LoudnessSettings {
             mode: NormalizationMode::Album,
@@ -1044,13 +1102,22 @@ mod tests {
         assert_eq!(done.album_true_peak_dbtp, Some(-1.0));
         let status = album_status(&settings, &done, Some("album".into())).unwrap();
         assert_eq!(status.status, LoudnessStatusKind::Applied);
-        assert_eq!(status.album.map(|a| (a.measured, a.total, a.complete)), Some((3, 3, true)));
+        assert_eq!(
+            status.album.map(|a| (a.measured, a.total, a.complete)),
+            Some((3, 3, true))
+        );
         // Remembered, regenerable, and never user data.
         remember(&store, &members, &done);
-        let mut ids = members.iter().map(|m| m.track_id.as_str()).collect::<Vec<_>>();
+        let mut ids = members
+            .iter()
+            .map(|m| m.track_id.as_str())
+            .collect::<Vec<_>>();
         ids.sort_unstable();
         let key = format!("{:x}", Sha256::digest(ids.join("\n").as_bytes()));
-        assert!(store.read_analysis_cache_record(DERIVED_NAMESPACE, &key).unwrap().is_some());
+        assert!(store
+            .read_analysis_cache_record(DERIVED_NAMESPACE, &key)
+            .unwrap()
+            .is_some());
         // A track the queue lacks keeps the album incomplete even if every listed track is measured.
         let short = summarize(&store, &members[..2], 3);
         assert_eq!((short.measured, short.total, short.complete), (2, 3, false));

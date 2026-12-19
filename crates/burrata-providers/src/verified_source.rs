@@ -43,11 +43,12 @@ pub fn qualifies(source: &ResolvedSource) -> bool {
         return false;
     }
     use crate::recording_match::{MatchAction, MatchAssessment, MatchRelationship};
-    serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone())
-        .is_ok_and(|assessment| {
+    serde_json::from_value::<MatchAssessment>(metadata["matching"]["assessment"].clone()).is_ok_and(
+        |assessment| {
             assessment.relationship == MatchRelationship::Exact
                 && assessment.action == MatchAction::Accept
-        })
+        },
+    )
 }
 
 fn lean_candidate(candidate: &Candidate) -> Candidate {
@@ -334,7 +335,9 @@ mod tests {
         let searches = AtomicUsize::new(0);
         let seen: std::sync::Mutex<Vec<Option<String>>> = Default::default();
         let run = |selected: Option<Candidate>, _failed: Vec<FailedPlaybackCandidate>| {
-            seen.lock().unwrap().push(selected.as_ref().map(|c| c.id.clone()));
+            seen.lock()
+                .unwrap()
+                .push(selected.as_ref().map(|c| c.id.clone()));
             let found = selected.clone();
             let searches = &searches;
             async move {
@@ -351,9 +354,16 @@ mod tests {
         call().await.unwrap();
         assert_eq!(searches.load(Ordering::SeqCst), 1);
         let replay = call().await.unwrap();
-        assert_eq!(searches.load(Ordering::SeqCst), 1, "replay must skip search");
+        assert_eq!(
+            searches.load(Ordering::SeqCst),
+            1,
+            "replay must skip search"
+        );
         assert_eq!(replay.candidate.unwrap().id, "youtube:AAAAAAAAAAA");
-        assert_eq!(seen.lock().unwrap()[1].as_deref(), Some("youtube:AAAAAAAAAAA"));
+        assert_eq!(
+            seen.lock().unwrap()[1].as_deref(),
+            Some("youtube:AAAAAAAAAAA")
+        );
     }
 
     #[tokio::test]
@@ -365,7 +375,10 @@ mod tests {
         let excluded: std::sync::Mutex<Vec<String>> = Default::default();
         let run = |selected: Option<Candidate>, failed: Vec<FailedPlaybackCandidate>| {
             calls.fetch_add(1, Ordering::SeqCst);
-            excluded.lock().unwrap().extend(failed.iter().map(|f| f.id.clone()));
+            excluded
+                .lock()
+                .unwrap()
+                .extend(failed.iter().map(|f| f.id.clone()));
             async move {
                 match selected {
                     Some(_) => Err("Video unavailable (HTTP 403)".to_owned()),
@@ -379,12 +392,18 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(result.candidate.as_ref().unwrap().id, "youtube:BBBBBBBBBBB");
         assert_eq!(excluded.lock().unwrap().as_slice(), ["youtube:AAAAAAAAAAA"]);
-        let record = store.verified_source_record(&identity_key(&track)).unwrap().unwrap();
+        let record = store
+            .verified_source_record(&identity_key(&track))
+            .unwrap()
+            .unwrap();
         assert_eq!(record["current"]["itemId"], "youtube:BBBBBBBBBBB");
         assert_eq!(record["history"][0]["itemId"], "youtube:AAAAAAAAAAA");
         assert_eq!(record["history"][0]["stale"], true);
         // A dead source is never retried: the stale one is not a replay candidate.
-        assert_eq!(replay_candidate(&store, &track).unwrap().id, "youtube:BBBBBBBBBBB");
+        assert_eq!(
+            replay_candidate(&store, &track).unwrap().id,
+            "youtube:BBBBBBBBBBB"
+        );
     }
 
     #[tokio::test]
@@ -395,9 +414,11 @@ mod tests {
         let run = |_: Option<Candidate>, _: Vec<FailedPlaybackCandidate>| async {
             Err::<ResolvedSource, _>("Cancelled".to_owned())
         };
-        assert!(resolve_with_saved(&store, &track, true, None, None, &[], || true, &run)
-            .await
-            .is_err());
+        assert!(
+            resolve_with_saved(&store, &track, true, None, None, &[], || true, &run)
+                .await
+                .is_err()
+        );
         assert!(replay_candidate(&store, &track).is_some());
     }
 
@@ -418,14 +439,27 @@ mod tests {
             }
         };
         let result = resolve_with_saved(
-            &store, &track, true, Some(chosen), None, &[], || false, &run,
+            &store,
+            &track,
+            true,
+            Some(chosen),
+            None,
+            &[],
+            || false,
+            &run,
         )
         .await
         .unwrap();
         let notice = &result.candidate.unwrap().source_metadata.unwrap()["sourceNotice"];
         assert_eq!(notice["kind"], "userChosenUnavailable");
-        assert_eq!(notice["message"], "Your chosen source is unavailable, playing YouTube");
-        assert!(store.user_chosen_playback_source(&track.id).unwrap().is_none());
+        assert_eq!(
+            notice["message"],
+            "Your chosen source is unavailable, playing YouTube"
+        );
+        assert!(store
+            .user_chosen_playback_source(&track.id)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -442,9 +476,17 @@ mod tests {
         let (_dir, store) = store();
         let track = track();
         for index in 0..8 {
-            save(&store, &track, &candidate(&format!("{index:0>11}"), accepted()), false);
+            save(
+                &store,
+                &track,
+                &candidate(&format!("{index:0>11}"), accepted()),
+                false,
+            );
         }
-        let record = store.verified_source_record(&identity_key(&track)).unwrap().unwrap();
+        let record = store
+            .verified_source_record(&identity_key(&track))
+            .unwrap()
+            .unwrap();
         assert_eq!(record["history"].as_array().unwrap().len(), MAX_HISTORY);
     }
 }

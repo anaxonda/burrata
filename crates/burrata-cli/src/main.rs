@@ -5804,8 +5804,14 @@ mod tests {
                 "{name}"
             );
         }
-        for name in ["clear_playback_diagnostics", "set_playback_diagnostics_enabled"] {
-            assert!(is_mutating(&action_of(&["--read-only", "call", name])), "{name}");
+        for name in [
+            "clear_playback_diagnostics",
+            "set_playback_diagnostics_enabled",
+        ] {
+            assert!(
+                is_mutating(&action_of(&["--read-only", "call", name])),
+                "{name}"
+            );
         }
     }
 

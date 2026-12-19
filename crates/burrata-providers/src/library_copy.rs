@@ -16,7 +16,12 @@ use tokio::sync::watch;
 
 /// Catalog and video rows whose audio is otherwise found online.
 const STREAM_PROVIDERS: &[&str] = &[
-    "spotify", "deezer", "musicbrainz", "lastfm", "catalog", "youtube",
+    "spotify",
+    "deezer",
+    "musicbrainz",
+    "lastfm",
+    "catalog",
+    "youtube",
 ];
 const COPY_BUDGET: Duration = Duration::from_secs(5);
 
@@ -136,15 +141,22 @@ pub async fn resolve_preferred_copy(
     deadline: PlaybackDeadline,
 ) -> Option<ResolvedSource> {
     let quality = CopyQuality::parse(&settings.library_copy_quality);
-    let copies = crate::playback_sources::run_store_on_blocking_worker(|| find_copies(store, track));
+    let copies =
+        crate::playback_sources::run_store_on_blocking_worker(|| find_copies(store, track));
     for copy in copies {
         if *cancel.borrow() || deadline.remaining() < Duration::from_secs(2) {
             return None;
         }
         // Original streams and videos are never known to be lossless up front.
         // A copy whose format is known (local file) is judged before resolving.
-        if copy.codec.is_some() && !quality.allows(copy.codec.as_deref().map(codec_is_lossless), false) {
-            trace.event("library_copy_skipped", copy.kind, json!({"reason":"quality"}));
+        if copy.codec.is_some()
+            && !quality.allows(copy.codec.as_deref().map(codec_is_lossless), false)
+        {
+            trace.event(
+                "library_copy_skipped",
+                copy.kind,
+                json!({"reason":"quality"}),
+            );
             continue;
         }
         let limited = PlaybackDeadline::at(deadline.cap(COPY_BUDGET));
@@ -162,7 +174,11 @@ pub async fn resolve_preferred_copy(
         ))
         .await;
         let Ok(mut source) = resolved else {
-            trace.event("library_copy_skipped", copy.kind, json!({"reason":"unavailable"}));
+            trace.event(
+                "library_copy_skipped",
+                copy.kind,
+                json!({"reason":"unavailable"}),
+            );
             continue;
         };
         // A media-server "fallback" that searched online is not the owner's copy.

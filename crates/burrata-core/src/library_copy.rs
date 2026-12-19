@@ -90,8 +90,11 @@ fn recording_mbid(track: &Track) -> Option<String> {
         track.provenance["recordingId"].as_str()
     }?;
     let id = id.trim().to_ascii_lowercase();
-    (id.len() == 36 && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-'))
-        .then_some(id)
+    (id.len() == 36
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-'))
+    .then_some(id)
 }
 
 /// Does `copy` hold the same recording as `request`? `None` means no.
@@ -173,14 +176,21 @@ mod tests {
     fn exact_title_artist_and_runtime_match() {
         let request = track("spotify:1", "Mary", "Big Thief", 261.0);
         let copy = track("jellyfin:1", "Mary", "Big Thief", 262.0);
-        assert_eq!(copy_evidence(&request, &copy), Some(CopyEvidence::ExactPolicy));
+        assert_eq!(
+            copy_evidence(&request, &copy),
+            Some(CopyEvidence::ExactPolicy)
+        );
     }
 
     #[test]
     fn runtime_must_be_within_two_seconds() {
         let request = track("spotify:1", "Mary", "Big Thief", 261.0);
-        assert!(copy_evidence(&request, &track("jellyfin:1", "Mary", "Big Thief", 264.5)).is_none());
-        assert!(copy_evidence(&request, &track("jellyfin:1", "Mary", "Big Thief", 200.0)).is_none());
+        assert!(
+            copy_evidence(&request, &track("jellyfin:1", "Mary", "Big Thief", 264.5)).is_none()
+        );
+        assert!(
+            copy_evidence(&request, &track("jellyfin:1", "Mary", "Big Thief", 200.0)).is_none()
+        );
     }
 
     #[test]
@@ -204,7 +214,11 @@ mod tests {
     #[test]
     fn another_artist_never_matches() {
         let request = track("spotify:1", "Mary", "Big Thief", 261.0);
-        assert!(copy_evidence(&request, &track("jellyfin:1", "Mary", "Someone Else", 261.0)).is_none());
+        assert!(copy_evidence(
+            &request,
+            &track("jellyfin:1", "Mary", "Someone Else", 261.0)
+        )
+        .is_none());
     }
 
     #[test]
