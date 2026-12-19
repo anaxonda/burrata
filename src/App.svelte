@@ -246,6 +246,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
   import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
+  import { takeBootAddress } from "./lib/boot-address";
   import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
   import { fetchStatus } from "./lib/http-transport";
   import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
@@ -11435,7 +11436,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { if (phone && canPageBack && (!pageHistoryInstalled || backRoutes.length === 0)) armPageBack(); });
 
   // --- One history model for all layouts: every page change is one session-history entry carrying its address. ---
-  const initialAddress = typeof location !== "undefined" ? location.hash : "";
+  const initialAddress = takeBootAddress();
   let pageHistoryInstalled = $state(false);
   // Web "Full screen" page action: browser only (the desktop and Android apps have their own), never when installed as a web app.
   // Web client: say so when the server cannot be reached, retry with backoff, clear on reconnect.

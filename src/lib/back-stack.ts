@@ -73,7 +73,9 @@ function stepBackSilently() {
   history.back();
 }
 
+let swallow = 0;
 function onPopState(event: PopStateEvent) {
+  if (swallow > 0) { swallow -= 1; return; }
   const landed = stateIndex(event.state);
   if (suppress > 0) {
     suppress -= 1; current = landed;
@@ -223,7 +225,8 @@ if (typeof window !== "undefined") (window as unknown as { __burrataBack?: () =>
 
 /** The app is going away (or restarting): forget its handlers and entries so a new instance starts clean. */
 export function uninstallPageHistory() {
-  if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
+  // Traversals this instance started may still be on their way: let the listener swallow exactly those.
+  swallow = suppress;
   stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
   ph = null; sid = ""; believedPage = 0;
 }
@@ -231,6 +234,7 @@ export function uninstallPageHistory() {
 /** Test hook. */
 export function resetBackStackForTests() {
   if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
+  swallow = 0;
   lastPageStepAt = -Infinity; lastPageStepSource = "history"; stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
   ph = null; sid = ""; believedPage = 0;
 }
