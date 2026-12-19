@@ -919,4 +919,5 @@
   .duration,.duration-slot{flex:0 0 3.4em;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
   .duration-slot{color:var(--muted);font-size:11px;opacity:.6}
   .row-actions .favorite{overflow:visible;min-width:32px;width:32px;padding:0}
+  .row-actions{flex:0 0 auto}.row-actions .favorite{flex:0 0 32px}.shared-track-list li{padding-inline-end:max(4px,env(safe-area-inset-right,0px))}
 </style>

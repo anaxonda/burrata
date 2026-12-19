@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { isPhone } from "./lib/phone.svelte";
+  const phone = $derived(isPhone());
 import { compareTrackText } from "./lib/track-sort";
   import { onMount, untrack, type ComponentProps, type Snippet } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
@@ -331,7 +333,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <ListHeader bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" trailing={mobileListActions} />
+        <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" trailing={mobileListActions} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
@@ -385,13 +387,15 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" trailing={mobileListActions} />
-        <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
-          <option value="catalogue">Catalogue number</option>
-          <option value="title">Title</option>
-          <option value="recordings">Recordings</option>
-        </select>
-        {@render availabilityControls()}
+        {#snippet workOptions()}
+          <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
+            <option value="catalogue">Catalogue number</option>
+            <option value="title">Title</option>
+            <option value="recordings">Recordings</option>
+          </select>
+          {@render availabilityControls()}
+        {/snippet}
+        <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" options={workOptions} trailing={mobileListActions} />
       </div>
       {#if forms.length > 1}
         <div class="section-switcher form-filter" role="group" aria-label="Filter by form">
@@ -419,14 +423,17 @@ import { compareTrackText } from "./lib/track-sort";
     {/if}
   {:else}
     <div class="controls">
-      <ListHeader bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" trailing={mobileListActions} />
-      <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
-        <option value="name">Name</option>
-        <option value="works">Works</option>
-        <option value="recordings">Recordings</option>
-      </select>
-      {@render availabilityControls()}
-      <ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />
+      {#snippet composerOptions()}
+        <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
+          <option value="name">Name</option>
+          <option value="works">Works</option>
+          <option value="recordings">Recordings</option>
+        </select>
+        {@render availabilityControls()}
+        {#if phone}<ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />{/if}
+      {/snippet}
+      {#snippet composerTrailing()}{@render mobileListActions?.()}{#if !phone}<ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />{/if}{/snippet}
+      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" options={composerOptions} trailing={composerTrailing} />
     </div>
     {#if loadFailed && !membershipUnavailable}<p role="alert">Could not load composers.</p>{/if}
     {#if playbackError}<p role="alert">{playbackError}</p>{/if}

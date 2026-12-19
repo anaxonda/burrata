@@ -3764,11 +3764,26 @@ const PURE_READ_TOOLS: &[&str] = &[
     "identify_radio_station",
 ];
 
+/// Read-scoped tools whose only cache writes are metadata/evidence caches (no library rows),
+/// so `--read-only` follows the registry scope and allows them.
+const READ_ONLY_CACHE_OK: &[&str] = &[
+    "catalog_artist_corroborate",
+    "catalog_artist_crosswalk",
+    "get_artist_profile",
+];
+
 /// Tools that change app state; refused client-side under `--read-only`.
 fn is_mutating(action: &Action) -> bool {
     match action {
-        Action::Query(q) => q.mutating || CACHING_TOOLS.contains(&q.call.tool.as_str()),
-        Action::Call(c) => !PURE_READ_TOOLS.contains(&c.tool.as_str()),
+        Action::Query(q) => {
+            q.mutating
+                || (CACHING_TOOLS.contains(&q.call.tool.as_str())
+                    && !READ_ONLY_CACHE_OK.contains(&q.call.tool.as_str()))
+        }
+        Action::Call(c) => {
+            !PURE_READ_TOOLS.contains(&c.tool.as_str())
+                && !READ_ONLY_CACHE_OK.contains(&c.tool.as_str())
+        }
         // release tracks and artist profile/recordings write tracks into the library cache
         Action::Release(_) => true,
         Action::Artist(a) => matches!(a.section, Section::Overview | Section::Tracks),
@@ -5747,7 +5762,8 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|effect| effect == "CacheWrite");
-            let allowed = tool["scope"] == "read" && !caches;
+            let allowed =
+                tool["scope"] == "read" && (!caches || READ_ONLY_CACHE_OK.contains(&name));
             assert_eq!(
                 CACHING_TOOLS.contains(&name),
                 tool["scope"] == "read" && caches,
@@ -5763,6 +5779,16 @@ mod tests {
             assert!(tools.iter().any(|tool| tool["name"] == *name));
         }
         assert!(is_mutating(&action_of(&["call", "unknown_tool"])));
+        for name in [
+            "get_artist_profile",
+            "preview_artist_links",
+            "catalog_artist_crosswalk",
+        ] {
+            assert!(
+                !is_mutating(&action_of(&["--read-only", "call", name])),
+                "{name}"
+            );
+        }
     }
 
     #[test]

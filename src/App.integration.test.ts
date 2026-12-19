@@ -3855,15 +3855,12 @@ describe("saved recording navigation", () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     collectionCard().click();await settle();
     expect(document.querySelector("header.playlist-header .playlist-hero-name")?.textContent).toContain("Saved Collection");
-    const search = document.querySelector<HTMLInputElement>('.track-scroll .playlist-scroll-search input[aria-label="Filter tracks"]');
+    // One top row: the search field is docked in the page header beside Back / Forward / New tab.
+    const search = document.querySelector<HTMLInputElement>('main > header .header-search-slot input[aria-label="Filter tracks"]');
     expect(search?.placeholder).toBe("Search in Saved Collection");
     expect(document.querySelectorAll('input[aria-label="Filter tracks"]')).toHaveLength(1);
     expect(document.querySelector(".track-scroll .playlist-scroll-intro")).not.toBeNull();
-    expect(document.querySelector('main > header input[aria-label="Filter tracks"]')).toBeNull();
-    const intro = document.querySelector(".track-scroll .playlist-scroll-intro")!;
-    const searchRow = document.querySelector(".track-scroll .playlist-scroll-search")!;
-    expect(intro.nextElementSibling).toBe(searchRow);
-    expect(searchRow.classList.contains("sticky-toolbar")).toBe(true);
+    expect(document.querySelector(".track-scroll .playlist-scroll-search input")).toBeNull();
     expect(document.querySelector(".track-area .table-tools.selection-only")).not.toBeNull();
     expect(document.querySelector("header.playlist-header .playlist-hero-cover img")).not.toBeNull();
     expect(document.querySelector("header.playlist-header .playlist-ambient")).not.toBeNull();
@@ -6890,10 +6887,11 @@ describe("saved recording navigation", () => {
 
     const form = document.querySelector<HTMLFormElement>(".history-filters")!;
     expect(form.parentElement?.firstElementChild).toBe(form);
-    expect(form.nextElementSibling?.querySelector("button")?.textContent).toBe("Export history");
     expect(form.textContent).not.toContain("Clear history");
     const advanced = form.querySelector<HTMLDivElement>(".list-header-popover")!;
     expect(advanced.hidden).toBe(true);
+    expect(advanced.querySelector(".history-export-option")?.textContent).toBe("Export history…");
+    expect(form.parentElement?.querySelector(".history-export-action")).toBeNull();
     expect(form.querySelector('[aria-label="Search playback history"]')).not.toBeNull();
     const summary = form.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
     summary.click();
@@ -12309,13 +12307,13 @@ describe("native playback frontend", () => {
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Album route search");
     expect(document.querySelector(".source-results")?.textContent).toContain("Other Album");expect(document.querySelector<HTMLElement>(".search-content")?.scrollTop).toBe(420);expect(searchReads()).toBe(before);
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();await settle();
-    const filter=document.querySelector<HTMLInputElement>('.release-view [aria-label="Filter tracks"]')!;filter.value="retained";filter.dispatchEvent(new Event("input",{bubbles:true}));
-    const sort=document.querySelector<HTMLSelectElement>('.release-view [aria-label="Sort tracks"]')!;sort.value="title";sort.dispatchEvent(new Event("change",{bubbles:true}));
+    const filter=document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;filter.value="retained";filter.dispatchEvent(new Event("input",{bubbles:true}));
+    const sort=document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;sort.value="title";sort.dispatchEvent(new Event("change",{bubbles:true}));
     document.querySelector<HTMLElement>(".release-view")!.scrollTop=180;await settle();
     const loaded=releaseReads();
     document.querySelector<HTMLButtonElement>(".release-view .artists button")!.click();await settle();expect(document.querySelector(".artist-page")).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();
-    expect(document.querySelector<HTMLInputElement>('.release-view [aria-label="Filter tracks"]')?.value).toBe("retained");expect(document.querySelector<HTMLSelectElement>('.release-view [aria-label="Sort tracks"]')?.value).toBe("title");expect(document.querySelector<HTMLElement>(".release-view")?.scrollTop).toBe(180);expect(releaseReads()).toBe(loaded);
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("retained");expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')?.value).toBe("title");expect(document.querySelector<HTMLElement>(".release-view")?.scrollTop).toBe(180);expect(releaseReads()).toBe(loaded);
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();await settle();expect(document.querySelector(".artist-page")).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();expect(document.querySelector(".release-view h1")?.textContent).toBe("History Album");expect(releaseReads()).toBe(loaded);expect(searchReads()).toBe(before);
     providerNavigationSnapshots.clear();
@@ -13655,7 +13653,7 @@ it("opens saved Soulseek searches from Downloads and reviews a saved query in So
   expect(document.querySelector("dialog.wishlist[open]")).toBeNull();
   const navigation=eventHandlers.get("automation-ui-navigation")!;
   navigation({event:"automation-ui-navigation",id:1,payload:{requestId:"wishlist-downloads",target:{kind:"view",view:"downloads"}}});await settle();await settle();
-  [...document.querySelectorAll<HTMLButtonElement>(".downloads-list button")].find(button=>button.textContent?.trim()==="Saved Soulseek searches…")!.click();await settle();
+  [...document.querySelectorAll<HTMLButtonElement>(".downloads-list button, .header-search-slot button")].find(button=>button.textContent?.trim()==="Saved Soulseek searches…")!.click();await settle();
   const panel=document.querySelector<HTMLDialogElement>("dialog.wishlist[open]")!;expect(panel).not.toBeNull();
   const query=panel.querySelector<HTMLInputElement>('[aria-label="Soulseek wishlist query"]')!;query.value="Synthetic wishlist track";query.dispatchEvent(new Event("input",{bubbles:true}));await settle();
   [...panel.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.includes("Save search"))!.click();await settle();
@@ -14208,7 +14206,7 @@ describe("narrow phone navigation", () => {
   it("lists the Library sections as a home list, opens one, and Back, Library re-tap and the remembered section behave", async () => {
     await mountPhone();
     expect(document.querySelector('[aria-label="Library section"]')).toBeNull();
-    expect([...document.querySelectorAll(".phone-library-home .phone-home-name")].map(n => n.textContent)).toEqual(["Playlists", "Artists", "Albums", "Composers", "Tracks", "Radio stations", "Downloaded", "Notes", "Bookmarks", "History", "Folders"]);
+    expect([...document.querySelectorAll(".phone-library-home .phone-home-name")].map(n => n.textContent)).toEqual(["Playlists", "Tracks", "Artists", "Albums", "Composers", "Radio", "History", "Downloads", "Folders", "Bookmarks", "Notes"]);
     expect(document.querySelector("main > header h1")?.textContent).toBe("Library");
     expect(document.querySelector('[aria-label="Library settings"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="Page options"]')).toBeNull();
@@ -14563,8 +14561,8 @@ describe("narrow phone navigation", () => {
     });
     try {
       await mountPhone();
-      expect(homeRow("Downloaded").textContent).toContain("1 running · 1 failed");
-      await openHome("Downloaded");
+      expect(homeRow("Downloads").textContent).toContain("1 running · 1 failed");
+      await openHome("Downloads");
       expect(document.querySelectorAll(".download-rows .download-row")).toHaveLength(2);
       expect(document.querySelector(".download-rows")).not.toBeNull();
       expect(calls.filter(call => call.name === "retry_download")).toEqual([]);
@@ -14582,7 +14580,7 @@ describe("narrow phone navigation", () => {
     mocks.http = http;
     try {
       await mountPhone();
-      for (const row of ["Tracks", "Radio stations", "Playlists"]) {
+      for (const row of ["Tracks", "Radio", "Playlists"]) {
         await openHome(row);
         document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
         await settle();
@@ -14595,19 +14593,19 @@ describe("narrow phone navigation", () => {
   });
 
   it("remembers Library choices and opens a chosen tab from the tab bar", async () => {
-    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "radio", label: "Radio stations" }, defaultTabsForTest[2]]));
+    localStorage.setItem("burrata.phone.tabs", JSON.stringify([...defaultTabsForTest.slice(0, 2), { id: "radio", label: "Radio" }, defaultTabsForTest[2]]));
     await mountPhone();
     expect(homeRow("Playlists").classList.contains("last-opened")).toBe(true);
-    await openHome("Radio stations");
+    await openHome("Radio");
     expect(localStorage.getItem("burrata.phone.library")).toBe("radio");
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     await openHome("Tracks");
-    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Radio stations"]')!.click();
+    document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Radio"]')!.click();
     await settle();
     expect(document.querySelector("main > header")).toBeNull();
-    expect(document.querySelector(".phone-list-filter-with-actions h1")?.textContent).toBe("Radio stations");
+    expect(document.querySelector(".phone-list-filter-with-actions h1")?.textContent).toBe("Radio");
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Library"]')!.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
@@ -14626,7 +14624,7 @@ describe("narrow phone navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Edit the tab bar"]')!.click();
     await settle();
-    tabBox("Radio stations").click();
+    tabBox("Radio").click();
     await settle();
     expect(document.querySelectorAll(".phone-tab")).toHaveLength(3);
   });
@@ -14771,14 +14769,14 @@ describe("narrow phone navigation", () => {
       createdAt: "2026-10-01T12:00:00Z", outputProfile: "source", formatId: null,
     }));
     await mountPhone();
-    expect(homeRow("Downloaded").textContent).toContain("1 running");
+    expect(homeRow("Downloads").textContent).toContain("1 running");
     const notice = document.querySelector<HTMLElement>(".failed-notice")!;
     expect(notice.textContent).toContain("1 download failed");
     // Dismissing marks the failure as seen: the notice never returns, the Downloaded badge stays.
     notice.querySelector<HTMLButtonElement>(".failed-notice-close")!.click();
     await settle();
     expect(document.querySelector(".failed-notice")).toBeNull();
-    expect(homeRow("Downloaded").textContent).toContain("1 failed");
+    expect(homeRow("Downloads").textContent).toContain("1 failed");
     expect(localStorage.getItem("burrata.failedDownloadsSeen.v1")).toContain("failed");
     expect(mocks.call).not.toHaveBeenCalledWith("retry_download", expect.anything());
   });

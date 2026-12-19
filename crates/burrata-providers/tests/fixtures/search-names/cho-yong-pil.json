@@ -1,0 +1,44 @@
+{
+ "id": "f1fa5a60-33f7-42fb-8c59-de7a0765e6d0",
+ "name": "조용필",
+ "sort-name": "Cho, Yong-pil",
+ "type": "Person",
+ "country": "KR",
+ "aliases": [
+  {
+   "name": "CHO Yong Pil",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Cho Yong Pil",
+   "locale": "en",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "チョー・ヨンピル",
+   "locale": "ja",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "赵容弼",
+   "locale": "zh_Hans",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "趙容弼",
+   "locale": "zh_Hant",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  }
+ ]
+}

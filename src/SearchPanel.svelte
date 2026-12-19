@@ -2326,7 +2326,7 @@
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   {#if trackControlsApplicable}
     {#if !phone}<div class="results-text-filter sticky-toolbar">
-      <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
+      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
     </div>{/if}
     <div class="track-toolbar">
     <fieldset class="track-controls">
@@ -2362,7 +2362,7 @@
   {#if submitted && (phone || !trackControlsApplicable)}
     {#if phone}<h2 class="phone-results-heading">Results</h2>{/if}
     <div class="results-text-filter sticky-toolbar" class:phone-results-filter={phone}>
-      <ListHeader bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
+      <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
     </div>
   {/if}
   <div class="source-results" aria-live="polite">

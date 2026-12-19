@@ -71,7 +71,7 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} bind:innerHeight={viewportHeight} onpointerdown={(event) => { if (dialog?.open && !dialog.contains(event.target as Node)) onClose(); }} />
-<dialog bind:this={dialog} bind:clientWidth={menuWidth} bind:clientHeight={menuHeight} class={`action-menu ${className}`} class:context-menu={anchored} class:dropdown-menu={anchored} {role} aria-label={label} aria-modal="true" style:left={anchored ? `${position.left}px` : undefined} style:top={anchored ? `${position.top}px` : undefined} style:--menu-player-height={`${Math.max(0, playerHeight)}px`} onclose={onClose} oncancel={(event) => { event.preventDefault(); onClose(); }} onclick={(event) => { if (event.target === dialog) onClose(); }} onkeydown={handleKeydown}>
+<dialog bind:this={dialog} bind:clientWidth={menuWidth} bind:clientHeight={menuHeight} class={`action-menu ${className}`} class:context-menu={anchored} class:dropdown-menu={anchored} {role} aria-label={label} aria-modal="true" style:left={anchored ? `${position.left}px` : undefined} style:top={anchored ? `${position.top}px` : undefined} style:max-height={anchored ? `${position.maxHeight}px` : undefined} style:--menu-player-height={`${Math.max(0, playerHeight)}px`} onclose={onClose} oncancel={(event) => { event.preventDefault(); onClose(); }} onclick={(event) => { if (event.target === dialog) onClose(); }} onkeydown={handleKeydown}>
   {#if title}<header><div class="action-menu-heading"><strong>{title}</strong>{#if subtitle}<small>{subtitle}</small>{/if}{#if badge}{@render badge()}{/if}</div><button class="action-menu-close" aria-label={closeLabel} onclick={onClose}>×</button></header>{/if}
   {@render children()}
 </dialog>
@@ -117,5 +117,5 @@
     :global(.action-menu>button.menu-section),:global(.action-menu .source-row.menu-section) { margin-top:4px; }
     :global(.action-menu .source-row .source-link) { min-height:31px;gap:10px;padding:4px 8px; }
   }
-  @media (max-width:699px) { .action-menu-close { flex:0 0 44px; width:44px; height:44px; min-width:44px; } :global(.action-menu>button),:global(.action-menu .source-row) { min-height:44px; } }
+  @media (max-width: PHONE_MAX_WIDTH) { .action-menu-close { flex:0 0 44px; width:44px; height:44px; min-width:44px; } :global(.action-menu>button),:global(.action-menu .source-row) { min-height:44px; } }
 </style>

@@ -1,6 +1,6 @@
 # Native Spotify auth request duplication
 
-Historical baseline: the request counts below precede the promoted native memory-only token coordinator. That coordinator is present in main and the running `472b58f8` executable; see [the later implementation checkpoint](../../meld-session-investigation.md#isolated-implementation-follow-up-2026-10-16). These baseline counts are retained for comparison and must not be presented as current token-refresh behavior. Public-registry reuse and live refresh/resource qualification remain separate checks.
+Historical baseline: the request counts below precede the promoted native memory-only token coordinator. That coordinator is present in main and the running `472b58f8` executable; see [the later implementation checkpoint](../../archive/meld-session-investigation.md#isolated-implementation-follow-up-2026-10-16). These baseline counts are retained for comparison and must not be presented as current token-refresh behavior. Public-registry reuse and live refresh/resource qualification remain separate checks.
 
 The existing mocked two-page artist-release cursor fixture was instrumented in a temporary test copy. Its assertions passed. Two provider jobs made two requests each to the public TOTP registry, server-time, public query-hash registry and token endpoint, plus two profile queries and two artist-release page queries. This is a request-count result, not live latency, CPU or account qualification. The adjacent JSON contains no credentials or request bodies.
 

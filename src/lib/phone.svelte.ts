@@ -1,9 +1,9 @@
 import { MediaQuery } from "svelte/reactivity";
 
-/** The single breakpoint at which the shared UI switches to the phone layout. Keep in sync with phone-layout.css. */
-export const PHONE_MAX_WIDTH = 699;
-/** Phones in landscape are wider than the breakpoint but short: touch devices up to 500px tall keep the phone layout. */
-export const PHONE_SHORT_MAX_HEIGHT = 500;
+import { PHONE_MAX_WIDTH, PHONE_SHORT_MAX_HEIGHT } from "./breakpoints";
+// The single breakpoint at which the shared UI switches to the phone layout. CSS uses the same values through the
+// tokens in lib/breakpoints.ts.
+export { PHONE_MAX_WIDTH, PHONE_SHORT_MAX_HEIGHT };
 export const PHONE_QUERY = `(max-width: ${PHONE_MAX_WIDTH}px), (pointer: coarse) and (max-height: ${PHONE_SHORT_MAX_HEIGHT}px)`;
 
 let query: MediaQuery | undefined;
@@ -15,8 +15,8 @@ export function isPhone(): boolean {
   return query.current;
 }
 
-/** Phone landscape: a short, wide screen. Keep in sync with the landscape media blocks in phone-layout.css. */
-export const PHONE_LANDSCAPE_MAX_HEIGHT = 500;
+/** Phone landscape: a short, wide screen (CSS: PHONE_SHORT_MAX_HEIGHT in orientation: landscape blocks). */
+export const PHONE_LANDSCAPE_MAX_HEIGHT = PHONE_SHORT_MAX_HEIGHT;
 export const PHONE_LANDSCAPE_QUERY = `(orientation: landscape) and (max-height: ${PHONE_LANDSCAPE_MAX_HEIGHT}px)`;
 export type PhoneLayoutMode = "portrait" | "landscape";
 

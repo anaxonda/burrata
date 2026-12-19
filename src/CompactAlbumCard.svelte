@@ -94,5 +94,5 @@
   .release-more { display:grid; place-items:center; box-sizing:border-box; min-width:34px; min-height:34px; padding-inline:.35rem; border:1px solid var(--border,var(--line)); border-radius:6px; background:var(--surface); cursor:pointer; }
   .release-more:focus-visible,.album-title:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .expanded-tracks { min-width:0; }
-  @media (max-width:699px) { .release-more { min-width:44px; min-height:44px; } }
+  @media (max-width: PHONE_MAX_WIDTH) { .release-more { min-width:44px; min-height:44px; } }
 </style>

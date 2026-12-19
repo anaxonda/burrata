@@ -362,7 +362,7 @@
       {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter expanded showClear={false} {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
   {/snippet}
   <div class="album-filter-bar">
-    <ListHeader bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions} trailing={mobileListActions}
+    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions} trailing={mobileListActions}
     activeCount={Number(notedOnly) + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null) + Number(availabilityOptions.length > 0 && Boolean(availabilityValue && availabilityValue !== "all"))}
     onClear={() => { notedOnly = false; onDurationChange?.("", ""); if (availabilityOptions.length) onAvailabilityChange?.("all"); }} />
   </div>

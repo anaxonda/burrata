@@ -2346,14 +2346,15 @@ import { compareTrackText } from "./lib/track-sort";
             <TrackDurationFilter expanded showClear={false} bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum artist top track duration" maxLabel="Maximum artist top track duration" /><TrackDownloadFilter bind:value={topDownloadAvailability} />
           {/snippet}
           <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Artist top tracks controls">
-            <ListHeader bind:value={topTrackQuery} ariaLabel="Filter artist top tracks" trailing={mobileListActions} listName="top tracks" options={topOptions}
+            <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter artist top tracks" trailing={mobileListActions} listName="top tracks" options={topOptions}
       activeCount={Number(topDownloadAvailability !== "all") + Number(parseDurationBound(topTrackMinDuration) !== null || parseDurationBound(topTrackMaxDuration) !== null)}
       onClear={() => { topDownloadAvailability = "all"; topTrackMinDuration = ""; topTrackMaxDuration = ""; }} />
           </div>
         {/if}
         <section class="top-tracks" aria-label="Artist top tracks">
-        <h2>Top tracks</h2>
-        {#if topOptions.length > 1}<label>Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
+        <h2 class="sr-only">Top tracks</h2>
+        <div class="top-tracks-meta">
+        {#if topOptions.length > 1}<label class="top-tracks-source">Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
           {#each topOptions as provider}<option value={provider}>{providerLabel(provider)}</option>{/each}
         </select></label>{/if}
         {#if failedDefaultTopRef && defaultTopProvider}
@@ -2364,8 +2365,9 @@ import { compareTrackText } from "./lib/track-sort";
             void loadTopPage(retryRef);
           }}>Retry {providerLabel(defaultTopProvider)}</button>
         {/if}
+        {#if topTracks.length}<small class="loaded-track-count">{visibleTopTracks.length} of {topTracks.length} loaded tracks</small>{/if}
+        </div>
         {#if topTracks.length}
-          <p class="loaded-track-count">{visibleTopTracks.length} of {topTracks.length} loaded tracks</p>
           {#if visibleTopTracks.length}<TrackList showPlayCounts {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
         {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
           {#if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
@@ -2449,7 +2451,7 @@ import { compareTrackText } from "./lib/track-sort";
         </details>
         {/if}
       {/snippet}
-      <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Discography filters"><ListHeader bind:value={releaseQuery} ariaLabel="Search discography" trailing={mobileListActions} listName="releases and loaded tracks" options={releaseOptions} /></div>
+      <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Discography filters"><ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" trailing={mobileListActions} listName="releases and loaded tracks" options={releaseOptions} /></div>
       {@const releaseNoun = releaseFilter === "Albums" ? "album" : "release"}
       {@const hasGroupIndex = combinedReleaseItems.some(isReleaseGroup)}
       {@const loadedEditionCount = releaseGroups.reduce((count, group) => count + group.editions.filter(edition => !isReleaseGroup(edition)).length, 0)}
@@ -2607,7 +2609,7 @@ import { compareTrackText } from "./lib/track-sort";
     {:else if section === "tracks"}
       {#snippet loadedOptions()}<select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter expanded showClear={false} bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>{/snippet}
       <div class="artist-list-controls sticky-toolbar">
-        <ListHeader bind:value={trackQuery} ariaLabel="Filter loaded tracks" trailing={mobileListActions} listName="loaded tracks" options={loadedOptions}
+        <ListHeader dock bind:value={trackQuery} ariaLabel="Filter loaded tracks" trailing={mobileListActions} listName="loaded tracks" options={loadedOptions}
       activeCount={Number(trackAvailability !== "all") + Number(parseDurationBound(trackMinDuration) !== null || parseDurationBound(trackMaxDuration) !== null) + Number(notedOnly)}
       onClear={() => { trackAvailability = "all"; trackMinDuration = ""; trackMaxDuration = ""; notedOnly = false; }} />
       </div>
@@ -2624,7 +2626,7 @@ import { compareTrackText } from "./lib/track-sort";
       {#if tracks?.warnings.length}<p class="muted">Some recordings are unavailable.</p>{/if}
     {:else if section === "collaborations"}
       <div class="artist-list-controls sticky-toolbar">
-        <ListHeader bind:value={collaborationQuery} ariaLabel="Filter artist collaborations" listName="collaborations" trailing={mobileListActions} />
+        <ListHeader dock bind:value={collaborationQuery} ariaLabel="Filter artist collaborations" listName="collaborations" trailing={mobileListActions} />
       </div>
       {#if relationshipChips.length}<ul class="rel-status" aria-label="Relationship sources">{#each relationshipChips as chip (chip.provider)}<li class:warn={!chip.ok}>{#if chip.url}<a href={chip.url} target="_blank" rel="noreferrer">{chip.label}</a>{:else}{chip.label}{/if}</li>{/each}</ul>{/if}
       {#each visibleRelationshipGroups as group (group.key)}
@@ -2670,7 +2672,7 @@ import { compareTrackText } from "./lib/track-sort";
           <TrackDurationFilter expanded showClear={false} bind:minDuration={localArtistMinDuration} bind:maxDuration={localArtistMaxDuration} minLabel="Minimum local artist duration" maxLabel="Maximum local artist duration" onchange={resetLocalArtistQuery} />
         {/snippet}
         <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Artist tracks in your library controls">
-          <ListHeader bind:value={() => localArtistQuery, value => { localArtistQuery = value; resetLocalArtistQuery(); }} ariaLabel="Filter local artist recordings" trailing={mobileListActions} listName="local recordings" options={localOptions}
+          <ListHeader dock bind:value={() => localArtistQuery, value => { localArtistQuery = value; resetLocalArtistQuery(); }} ariaLabel="Filter local artist recordings" trailing={mobileListActions} listName="local recordings" options={localOptions}
       activeCount={Number(localArtistAvailability !== "all") + Number(parseDurationBound(localArtistMinDuration) !== null || parseDurationBound(localArtistMaxDuration) !== null) + Number(localArtistSource !== "all")}
       onClear={() => { localArtistAvailability = "all"; localArtistMinDuration = ""; localArtistMaxDuration = ""; localArtistSource = "all"; resetLocalArtistQuery(); }} />
         </div>
@@ -2707,6 +2709,10 @@ import { compareTrackText } from "./lib/track-sort";
 </section>
 
 <style>
+  .top-tracks-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 2px 0 6px; font-size: 12px; }
+  .top-tracks-source { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+  .top-tracks-source select { width: auto; max-width: 12rem; min-height: 28px; }
+  .top-tracks-meta .loaded-track-count { color: var(--muted); margin-left: auto; }
   .album-provider-icons { display:inline-flex; align-items:center; gap:.35rem; margin-inline-end:.4rem; }
   .linked-provider-icons { display:flex; flex-wrap:nowrap; gap:.35rem; }
   .linked-provider-icons a { display:grid; place-items:center; width:1.65rem; height:1.65rem; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; }
