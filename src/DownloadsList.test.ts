@@ -140,7 +140,7 @@ describe("DownloadsList", () => {
     expect(head.getAttribute("aria-expanded")).toBe("false");
     head.click(); await settle();
     expect(head.getAttribute("aria-expanded")).toBe("true");
-    expect([...target.querySelectorAll(".download-group .download-row-title")].map(t => t.textContent)).toEqual(["Track x", "Track y"]);
+    expect([...target.querySelectorAll(".download-group .phone-row-title")].map(t => t.textContent)).toEqual(["Track x", "Track y"]);
     expect(calls).toContainEqual(["download_jobs", { operationId: "op1", limit: 100 }]);
     head.click(); await settle();
     expect(target.querySelector(".download-group .download-row")).toBeNull();
@@ -162,8 +162,8 @@ describe("DownloadsList", () => {
   it("opens the download action menu from a row's more button and removes the record after its confirm step", async () => {
     const target = render([job("a", "failed", { error: "No source" })]);
     await settle();
-    expect(target.querySelector(".download-row-more")).not.toBeNull();
-    target.querySelector<HTMLButtonElement>(".download-row-more")!.click();
+    expect(target.querySelector(".phone-row-menu")).not.toBeNull();
+    target.querySelector<HTMLButtonElement>(".phone-row-menu")!.click();
     await settle();
     const remove = document.body.querySelector<HTMLButtonElement>('.download-menu [data-action="removeRecord"]')!;
     expect(remove).not.toBeNull();

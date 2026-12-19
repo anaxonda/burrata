@@ -11,7 +11,7 @@
   import type {RadioStation} from "./RadioView.svelte";
   import ProviderLogo from "./ProviderLogo.svelte";
   import StationArtwork from "./StationArtwork.svelte";
-  import PhoneListRow from "./PhoneListRow.svelte";
+  import ListRow from "./ListRow.svelte";
   import { groupPlaylistsBySource, normalizePlaylistProvider, organizePlaylists, partitionPlaylistSourceGroups, playlistSourceLabel, type PlaylistOrganization } from "./lib/playlist-groups";
   import { isPhone } from "./lib/phone.svelte";
   import { playlistSecondary, radioSecondary } from "./lib/phone-list";
@@ -456,10 +456,10 @@
       <div class="source-playlists">
         {#each radioStations.filter(station => matchesPlaylist(station.name, station.country, "Radio")) as station (station.id)}
           {#if phoneRows}
-          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={(view==="radio" && activeRadioStationId===station.id) || playingRadioStationId===station.id}
+          <ListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={(view==="radio" && activeRadioStationId===station.id) || playingRadioStationId===station.id}
             onclick={()=>{onRadioStation(station);closeDrawer();}} oncontextmenu={(event)=>{if(onRadioContext){event.preventDefault();onRadioContext(station,event);closeDrawer();}}}>
             {#snippet art()}<StationArtwork src={stationArtworkSource(station)} onImageError={() => onStationArtworkError(station)} alt="" fallbackLabel={`${station.name} station artwork`} imageClass="radio-station-icon" placeholderClass="radio-station-placeholder" symbol="◉" />{/snippet}
-          </PhoneListRow>
+          </ListRow>
           {:else}
           <button class="playlist-card" class:active={(view==="radio" && activeRadioStationId===station.id) || playingRadioStationId===station.id} class:playing={playingRadioStationId===station.id} aria-current={playingRadioStationId===station.id ? "true" : undefined} onclick={()=>{onRadioStation(station);closeDrawer();}} oncontextmenu={(event)=>{if(onRadioContext){event.preventDefault();onRadioContext(station,event);closeDrawer();}}} title={station.name}>
             <span class="playlist-glyph radio-glyph" aria-hidden="true"><StationArtwork src={stationArtworkSource(station)} onImageError={() => onStationArtworkError(station)} alt="" fallbackLabel={`${station.name} station artwork`} imageClass="radio-station-icon" placeholderClass="radio-station-placeholder" symbol="◉" /></span><span class="playlist-copy"><strong>{station.name}</strong><small>{playingRadioStationId===station.id ? (radioPaused ? "Paused · " : "Playing · ") : ""}{station.country || "Live radio"}</small></span>
@@ -488,10 +488,10 @@
         {#if matchesPlaylist(playlistNames[downloadsId], collections.find(item=>item.id===downloadsId)?.name, "Downloads")}<button class="playlist-card" class:active={activeCollectionId===downloadsId || view === "downloads"} onclick={()=>{onPlaylist(downloadsId);closeDrawer();}} oncontextmenu={(event)=>{event.preventDefault();onPlaylistContext?.(downloadsId,event);}}><span class="playlist-glyph" aria-hidden="true">↓</span><span class="playlist-copy"><strong>{playlistNames[downloadsId]??collections.find(item=>item.id===downloadsId)?.name??"Downloads"}</strong><small>{collections.find(item=>item.id===downloadsId)?.trackCount??0} tracks</small></span>{#if activeJobs>0}<span class="jobs-count" aria-label={`${activeJobs} active download jobs`}>{activeJobs}</span>{/if}</button>{/if}
         {#each filteredPersonalCollections as collection (collection.id)}
           {#if phoneRows}
-          <PhoneListRow title={collection.name} subtitle={playlistSecondary(collection.trackCount, collection.durationSeconds)} device={collection.device ?? ""} offline={collection.offline ? "Available offline" : ""} active={activeCollectionId === collection.id}
+          <ListRow title={collection.name} subtitle={playlistSecondary(collection.trackCount, collection.durationSeconds)} device={collection.device ?? ""} offline={collection.offline ? "Available offline" : ""} active={activeCollectionId === collection.id}
             onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
             {#snippet art()}<PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥":"▤"} />{/snippet}
-          </PhoneListRow>
+          </ListRow>
           {:else}
           <button draggable="true" ondragstart={(event)=>dragPlaylist(event,collection.id)} class="playlist-card collection-card" class:active={activeCollectionId === collection.id} onclick={() => { onPlaylist(collection.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(collection.id, event); closeDrawer(); } }}>
             <span class="playlist-glyph collection-glyph" class:liked={collection.id===favoritesPlaylistId} aria-hidden="true"><PlaylistArtwork coverUrl={collection.artworkUrl} urls={playlistArtwork[collection.id] ?? []} fallback={collection.id===favoritesPlaylistId?"♥":"▤"} /></span>

@@ -14,7 +14,7 @@
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
   import StationArtwork from "./StationArtwork.svelte";
-  import PhoneListRow from "./PhoneListRow.svelte";
+  import ListRow from "./ListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { directStationLogo } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
@@ -631,9 +631,9 @@
   {#if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" /><nav class="stations" aria-label="Radio stations">
     {#each stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)) as station (station.id)}
       {#if isPhone()}
-      <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
+      <ListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
         {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl || station.favicon} name={station.name} />{/snippet}
-      </PhoneListRow>
+      </ListRow>
       {:else}
       <button class="station-card" class:active={selectedStationId === station.id} aria-pressed={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
         <span class="station-mark" aria-hidden="true">♫</span><span class="station-copy"><strong>{station.name}</strong><small>{[station.country, station.codec, (station.bitrateKbps ?? station.bitrate) ? `${station.bitrateKbps ?? station.bitrate} kbps` : ""].filter(Boolean).join(" · ") || (playingStationId === station.id ? "Playing" : "Live stream")}</small></span><span class="play-icon" aria-hidden="true">{playingStationId === station.id ? "♫" : playOnStationClick ? "▶" : "›"}</span>

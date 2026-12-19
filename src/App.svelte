@@ -3,7 +3,7 @@
   import { directStationLogo, radioCover, resolveStationLogo } from "./lib/radio-station-art";
   import { randomUuid } from "./lib/uuid";
   import { librarySignature, readLibraryFirstPage, writeLibraryFirstPage } from "./lib/library-first-page-cache";
-  import PhoneListRow from "./PhoneListRow.svelte";
+  import ListRow from "./ListRow.svelte";
   import StationLogo from "./StationLogo.svelte";
   import { radioSecondary } from "./lib/phone-list";
   let { startupWarning = "", startupBackupReads }: {
@@ -11779,10 +11779,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="icon-button mobile-list-navigation" aria-label="Add radio station" title="Add radio station" onclick={() => showAddRadio = true}>＋</button>
         </header>
         {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
-          <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
+          <ListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} name={station.name} />{/snippet}
             {#snippet trailing()}<button type="button" class="phone-row-menu" aria-label={`More actions for ${station.name}`} aria-haspopup="menu" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); radioActions = { station, anchor: { x: rect.right, y: rect.bottom } }; }}>⋯</button>{/snippet}
-          </PhoneListRow>
+          </ListRow>
         {/each}
       </section>
     {:else if view === "artist"}

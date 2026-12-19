@@ -15,7 +15,13 @@ export const downloadStateLabel = (state: string) => states[state] || state;
 export const providerLabel = (provider: string) => sources[provider] || provider;
 export const downloadSourceLabel = (job: DownloadJob) => providerLabel(job.candidate.provider);
 export const downloadPeer = (job: DownloadJob) => job.candidate.source?.username || job.candidate.uploader;
-export const downloadTitle = (job: DownloadJob) => job.track.title || job.candidate.title.split(/[\\/]/).pop() || "Untitled recording";
+/** A row is never blank: the track title, else what the request or the source called it, else the file name or URL tail. */
+export const downloadTitle = (job: DownloadJob) => {
+  const named = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const provenance = (job.track?.provenance ?? {}) as Record<string, unknown>;
+  const tail = (value: unknown) => named(value).replace(/[?#].*$/, "").split(/[\\/]/).filter(Boolean).pop() ?? "";
+  return named(job.track?.title) || named(provenance.requestedTitle) || named(job.candidate?.title).split(/[\\/]/).pop()?.trim() || tail(job.outputPath) || tail(job.candidate?.url) || "Untitled recording";
+};
 export function downloadTransferDetail(job: DownloadJob): string {
   const info = job.soulseek;
   if (!info) return "";

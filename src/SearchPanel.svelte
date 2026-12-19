@@ -21,7 +21,7 @@
   import { isPlaceholderChapterTitle, validChapterRange } from "./lib/chapters";
   import { call as apiCall, desktop } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
-  import PhoneListRow from "./PhoneListRow.svelte";
+  import ListRow from "./ListRow.svelte";
   import { UPLOADED_FILTERS, trackUploadDate, uploadedRequestValue, type UploadedFilter } from "./lib/youtube-upload";
   import { groupPhoneResults, orderResults, searchDates } from "./lib/search-results";
   import { filterTracks, normalizeTrackText, parseDurationBound, type SortDirection, type TrackSortField } from "./lib/track-sort";
@@ -2450,12 +2450,12 @@
               <div class="result-main">
                 {#if mergedMode && artistGrouping.leads.has(identity(row))}<p class="possible-artist-label">Possibly the same artist</p>{/if}
                 {#if phoneRowKind}{@const release = row.kind === "album" ? rowAlbum(row) : null}
-                  <PhoneListRow title={row.title} round={row.kind === "artist"} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
+                  <ListRow title={row.title} round={row.kind === "artist"} offline={release ? albumOwnership.label(release.sourceUrl) ?? "" : ""} device={(row as { device?: string | null }).device ?? ""}
                     subtitle={[release?.credits.length ? release.credits.map(credit => credit.name).join(", ") : row.subtitle, providerName, dateLabel].filter(Boolean).join(" · ")}
                     label={nonTrackAction(row) ? `${nonTrackAction(row)}: ${row.title}` : row.title} onclick={() => openNonTrackResult(row)} oncontextmenu={event => { if (hasSourceMenu(row)) openAlbumSourceMenu(row, event as MouseEvent & { currentTarget: HTMLElement }); }}>
                     {#snippet art()}{#if artwork.length}<ArtworkImage urls={artwork} />{:else}{row.kind === "artist" ? "♪" : "▤"}{/if}{/snippet}
                     {#snippet trailing()}{#if hasSourceMenu(row)}<button type="button" class="phone-row-menu" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>⋯</button>{/if}{/snippet}
-                  </PhoneListRow>
+                  </ListRow>
                 {:else if !track}<div class="result-title">{#if artwork.length}<span class="search-result-art" class:portrait={["artist", "profile", "channel"].includes(row.kind)} aria-hidden="true"><ArtworkImage urls={artwork} /></span>{/if}<span class="kind-badge">{row.kind === "video" || row.kind === "set" ? "Video / set" : row.kind}</span>{#if nonTrackAction(row)}<button class="open-result" aria-label={`${nonTrackAction(row)}: ${row.title}`} title={row.title} aria-keyshortcuts={hasSourceMenu(row) ? "Shift+F10" : undefined} onkeydown={(event) => {
                   if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) openAlbumSourceMenu(row, event);
                 }} onclick={() => openNonTrackResult(row)}><strong>{row.title}</strong><span>{nonTrackAction(row)} →</span></button>{:else}<strong class="result-row-title" title={row.title}>{row.title}</strong>{/if}{#if hasSourceMenu(row)}<button type="button" aria-label={`More actions for ${row.title}`} onclick={(event) => openAlbumSourceMenu(row, event)}>…</button>{/if}</div>{/if}
