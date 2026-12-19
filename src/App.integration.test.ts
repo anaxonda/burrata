@@ -13774,7 +13774,7 @@ it("shows newly resolved artwork in the open fullscreen player", async () => {
   await settle();
 
   const fullscreen = document.querySelector(".now-playing-view")!;
-  expect(fullscreen.querySelector(".hero-art img:not(.generated-cover)")).toBeNull();
+  expect(fullscreen.querySelector(".hero-art img:not([src^=\"data:image/svg\"])")).toBeNull();
 
   const artworkUrl = "https://i.ytimg.com/vi/0123456789A/hqdefault.jpg";
   const ready = makeNativeSnapshot({
@@ -13812,7 +13812,7 @@ it.each(["agree", "conflict"] as const)("uses the catalog cover for a same-artis
   await settle();
   document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click();
   await settle();
-  const artwork = document.querySelector(".now-playing-view .hero-art img:not(.generated-cover)");
+  const artwork = document.querySelector(".now-playing-view .hero-art img:not([src^=\"data:image/svg\"])");
   const artist = document.querySelector(".player-track-artist");
   if (artists === "agree") {
     expect(artwork).not.toBeNull();

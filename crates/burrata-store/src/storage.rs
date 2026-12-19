@@ -13649,14 +13649,15 @@ mod tests {
         (directory, store)
     }
 
-    /// Timings of the Albums and Artists views on the same 20k-track library, first
+    /// Timings of the Albums and Artists views on a 5k-track library (BURRATA_BENCH_ROWS=20000 for the
+    /// full-size run; seeding 20k rows takes minutes in debug builds), first
     /// after the entities were invalidated (a rebuild) and then served clean.
     #[test]
     fn library_entity_pages_on_a_large_library_report_their_time() {
         let rows = std::env::var("BURRATA_BENCH_ROWS")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(20_000);
+            .unwrap_or(5_000);
         let (_directory, store) = seed_realistic_library(rows);
         for kind in ["album", "artist"] {
             for round in ["rebuild", "clean"] {
