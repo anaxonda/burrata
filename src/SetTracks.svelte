@@ -11,7 +11,11 @@
   import { SET_TRACKS, formatSetTime, isSetLike, setEntryTrack, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import type { Track } from "./lib/types";
 
-  let { track, context, short = false }: { track: Track; context?: SetTracksContext; short?: boolean } = $props();
+  let { track, context, short = false, onPlay }: {
+    track: Track; context?: SetTracksContext; short?: boolean;
+    /** The host list's own play path (the queue plays the exact occurrence); defaults to the app's play-set-from-time. */
+    onPlay?: (entry: SetEntry) => void;
+  } = $props();
   const ambient = getContext<SetTracksContext | undefined>(SET_TRACKS);
   const set = $derived(context ?? ambient);
   const entries = $derived(set?.entries(track) ?? []);
@@ -47,7 +51,7 @@
         <ul class="set-tracks-list">
           {#each entries as entry (entry.key)}
             <li class="set-entry">
-              <button type="button" class="set-entry-play sheet-row" aria-label={`Play ${entry.title}${entry.artist ? ` by ${entry.artist}` : ""} from ${formatSetTime(entry.seconds)}`} onclick={() => { set?.play(track, entry); close(); }}>
+              <button type="button" class="set-entry-play sheet-row" aria-label={`Play ${entry.title}${entry.artist ? ` by ${entry.artist}` : ""} from ${formatSetTime(entry.seconds)}`} onclick={() => { if (onPlay) onPlay(entry); else set?.play(track, entry); close(); }}>
                 <time>{formatSetTime(entry.seconds)}</time><span class="set-entry-text"><strong>{entry.title}</strong>{#if entry.artist}<small>{entry.artist}</small>{/if}</span>
               </button>
               <button type="button" class="set-entry-more" aria-haspopup="dialog" aria-label={`Actions for ${entry.title}`} title="Track actions" onclick={(event) => { const r = (event.currentTarget as HTMLElement).getBoundingClientRect(); rowMenu = { entry, anchor: { x: r.right, y: r.bottom } }; }}>⋯</button>

@@ -286,3 +286,11 @@ Set the download daemon's music directory to the existing music library before e
 - Artist credits on a track carry provider ids only for some sources; a provider-neutral `resolve_track_artists {trackId}` returning ordered credits (name, role, unified artist ref, image) would let "Go to artist" list every credited artist without per-provider lookups.
 - [CLI] `--read-only` refused read-scoped `get_artist_profile`, `catalog_artist_crosswalk`, `catalog_artist_corroborate` because they carry CacheWrite; now allowed via `READ_ONLY_CACHE_OK` (metadata-only caches). `artist <id>` overview stays refused. `preview_artist_links` was already pure-read (found by claude w2, 2026-12-18).
 - [artists] Navigation anchor profile reads (`get_artist_profile_read_only`) skipped decoration (Wikipedia bio, Wikimedia portrait) and now have a 25 s bound; cold Cho Yong Pil profile took ~5.7 s live, so the old 10 s bound was marginal under load. Shared artist-name list lives in `crates/burrata-providers/src/search_names.rs`.
+
+## Menus, sets and search restore (W5, 2026-12-18)
+
+- No UI-reachable command removes a single playlist entry by position: `remove_playlist_entries` is a shared tool but has no Tauri command, so the row menu's "Remove from playlist" is the existing "Remove all occurrences of this recording" (`remove_from_collection`). A `remove_playlist_entry {collectionId, position}` command would make the per-occurrence entry accurate.
+- "Remove from history" stays out of the row menu (no `remove_playback_history_entry`; see W4 above).
+- "Tracks in this set" needs one `get_saved_track_detections` call per long row; a batch form `get_saved_track_detections_batch {tracks[]}` returning counts only (no observations) would let the badge appear without per-row calls. The UI limits this to rows of 20 minutes or longer, concurrency 2, cached.
+- Chapters for a library or search row are only known when the audio candidate was inspected; a cheap `get_track_chapters {trackId}` read (cached chapters only, no network) would let the badge appear on rows whose chapters were never fetched.
+- `get_managed_provider_session_status` returns the last-seen account and revision even when the session is stopped; search restore now relies on that (a stopped session with the same account is "unchanged").

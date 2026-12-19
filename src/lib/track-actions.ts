@@ -127,6 +127,7 @@ const ARTIST: readonly ActionDef[] = [
   d("queue", "Add to queue", "queue", "queue"),
   d("save", "Save artist", "heart", "library"),
   d("open", "Open artist", "user", "goto"),
+  d("merged", "Show merged artist", "user", "goto"),
   d("details", "Artist information", "info", "info"),
   d("source", "Open on source", "external", "info"),
   d("download", "Download discography…", "download", "download"),
@@ -190,11 +191,11 @@ const DOWNLOAD: readonly ActionDef[] = [
 export const ACTION_TABLE: Readonly<Record<ItemType, readonly ActionDef[]>> = { track: TRACK, album: ALBUM, artist: ARTIST, playlist: PLAYLIST, station: STATION, file: FILE, download: DOWNLOAD };
 
 /** A handler is a function, or an object with per-call wording, state and reason. Absent = not offered. */
-export type ActionHandlerSpec = { run?: () => void | Promise<void>; label?: string; icon?: MenuIconName; disabled?: boolean; reason?: string; confirm?: string; filled?: boolean; busy?: boolean; /** The handler closes the menu itself (or keeps it open on failure). */ keepOpen?: boolean; /** Extra class on the rendered entry (stable automation hooks). */ className?: string; ariaLabel?: string };
+export type ActionHandlerSpec = { run?: () => void | Promise<void>; label?: string; icon?: MenuIconName; disabled?: boolean; reason?: string; confirm?: string; filled?: boolean; busy?: boolean; /** Toggle state: rendered as aria-pressed. */ pressed?: boolean; /** The handler closes the menu itself (or keeps it open on failure). */ keepOpen?: boolean; /** Extra class on the rendered entry (stable automation hooks). */ className?: string; ariaLabel?: string };
 export type ActionHandler = ActionHandlerSpec | (() => void | Promise<void>);
 export type ActionHandlers = Record<string, ActionHandler | undefined>;
 
-export type ActionEntry = { id: string; label: string; icon: MenuIconName; destructive: boolean; primary: boolean; disabled: boolean; reason?: string; confirm?: string; filled?: boolean; keepOpen?: boolean; className?: string; ariaLabel?: string; /** Small round picture (artist rows). */ image?: string; /** Secondary text (role, followers). */ detail?: string; run: () => void | Promise<void> };
+export type ActionEntry = { id: string; label: string; icon: MenuIconName; destructive: boolean; primary: boolean; disabled: boolean; reason?: string; confirm?: string; filled?: boolean; pressed?: boolean; keepOpen?: boolean; className?: string; ariaLabel?: string; /** Small round picture (artist rows). */ image?: string; /** Secondary text (role, followers). */ detail?: string; run: () => void | Promise<void> };
 export type ActionGroup = { id: ActionGroupId; title: string; entries: ActionEntry[] };
 
 /**
@@ -212,7 +213,7 @@ export function buildActionGroups(type: ItemType, handlers: ActionHandlers, opti
     const spec: ActionHandlerSpec | undefined = typeof raw === "function" ? { run: raw } : raw;
     let entry: ActionEntry | undefined;
     if (spec && (spec.run || spec.disabled)) {
-      entry = { id: def.id, label: spec.label ?? def.label, icon: spec.icon ?? def.icon, destructive: Boolean(def.destructive), primary: Boolean(def.primary), disabled: Boolean(spec.disabled || !spec.run), reason: spec.reason, confirm: spec.confirm ?? def.confirm, filled: spec.filled, keepOpen: spec.keepOpen, className: spec.className, ariaLabel: spec.ariaLabel, run: spec.run ?? (() => {}) };
+      entry = { id: def.id, label: spec.label ?? def.label, icon: spec.icon ?? def.icon, destructive: Boolean(def.destructive), primary: Boolean(def.primary), disabled: Boolean(spec.disabled || !spec.run), reason: spec.reason, confirm: spec.confirm ?? def.confirm, filled: spec.filled, pressed: spec.pressed, keepOpen: spec.keepOpen, className: spec.className, ariaLabel: spec.ariaLabel, run: spec.run ?? (() => {}) };
     } else if (def.showDisabled && !options.hideDisabled) {
       entry = { id: def.id, label: def.label, icon: def.icon, destructive: false, primary: false, disabled: true, reason: spec?.reason ?? def.showDisabled, run: () => {} };
     }

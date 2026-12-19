@@ -58,7 +58,7 @@ describe("SpotifyArtist pagination", () => {
     expect(banner.querySelector("a")).toBeNull();
     banner.querySelector<HTMLButtonElement>('[aria-label="More actions for Fixture Artist"]')!.click();
     await settle();
-    expect(banner.querySelector("dialog a")?.textContent).toContain("Open in Spotify");
+    expect(banner.querySelector("dialog button.source-link")?.textContent).toContain("Open in Spotify");
   });
 
   it("offers a return to the merged artist from the source menu", async () => {

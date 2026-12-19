@@ -566,7 +566,7 @@
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
               {/snippet}
             </QueueRow>
-            <SetTracks {track} short />
+            <SetTracks {track} short onPlay={entry => entry.chapter && onPlayChapter ? onPlayChapter(track, entry.chapter, index) : entry.observation && onSeekDetection ? onSeekDetection(track, entry.observation, index) : undefined} />
             <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions">⋯</summary>{#if activeMenuKey === `queue:${index}`}<TrackMenu {track} menuClass="track-menu queue-more-menu" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} onClose={closeOpenMenu}
               onPlay={() => onPlay(index)} onPlaylist={onAddToPlaylist ? () => onAddToPlaylist?.(track, index) : undefined} onDetails={onInfoTrack ? () => onInfoTrack?.(track) : undefined}
               onRemoveFromQueue={index === currentIndex ? undefined : () => onRemove(index)}

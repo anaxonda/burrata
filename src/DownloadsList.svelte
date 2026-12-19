@@ -6,6 +6,9 @@
   import { call } from "./lib/api";
   import ListHeader from "./ListHeader.svelte";
   import SelectionBar from "./SelectionBar.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups } from "./lib/track-actions";
+  import type { MenuAnchorRect } from "./lib/menu-geometry";
   import { downloadSourceLabel, downloadTitle, providerLabel } from "./lib/download-display";
   import { DATE_MS, NO_FILTERS, STATUS_FILTERS, activeFilterCount, canCancel, canRetry, importFailed, jobAlbum, removable, rowStatus, serverNote, type StatusFilter } from "./lib/download-list";
   import type { DownloadJob } from "./lib/types";
@@ -153,6 +156,21 @@
   }
   const retryable = $derived(chosen.filter(canRetry)), cancellable = $derived(chosen.filter(canCancel));
 
+  // The row's ⋯ menu: the download action table (find a source, show the file, remove the record).
+  let menu = $state<{ job: DownloadJob; rect: MenuAnchorRect } | null>(null);
+  function rowGroups(job: DownloadJob) {
+    const state = rowStatus(job);
+    return buildActionGroups("download", {
+      findSource: (job.fileMissing || state.kind === "failed") && onFindSource ? () => onFindSource(job) : undefined,
+      reveal: canShowFile && state.kind === "done" && onShowFile ? () => onShowFile(job.id) : undefined,
+      removeRecord: removable(job) ? () => void each([job], "remove_download_job") : undefined,
+    });
+  }
+  function openMenu(job: DownloadJob, event: MouseEvent) {
+    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    menu = { job, rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } };
+  }
+
   async function cleanUnavailable() {
     await act(async () => {
       const plan = await call<{ planned?: { removed?: number }; removed?: number }>("remove_unavailable_downloads", { dryRun: true });
@@ -214,8 +232,7 @@
       <div class="download-row-actions">
         {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
         {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
-        {#if (job.fileMissing || state.kind === "failed") && onFindSource}<button type="button" onclick={() => onFindSource(job)}>Find source</button>{/if}
-        {#if canShowFile && state.kind === "done" && onShowFile}<button type="button" onclick={() => onShowFile(job.id)}>Show file</button>{/if}
+        {#if rowGroups(job).length}<button type="button" class="download-row-more" aria-haspopup="dialog" aria-label={`Actions for ${downloadTitle(job)}`} title="More actions" onclick={event => openMenu(job, event)}>⋯</button>{/if}
       </div>
     </li>
   {/snippet}
@@ -237,6 +254,7 @@
   </ul>
   {#if !rows.length && !loading}<div class="empty"><span>↓</span><h2>{status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"}</h2><p>Choose a recording, compare its sources, then start a download.</p></div>{/if}
   {#if total > items.length}<button type="button" class="download-list-more" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
+  {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>
 
 <style>
@@ -254,7 +272,8 @@
   [data-status="failed"] .download-row-status, .download-row-status[data-status="missing"] { color: #d14; }
   .download-row-status[data-status="done"] { color: #2e9e5b; }
   progress { width: 100%; height: 5px; }
-  .download-row-actions { display: flex; gap: 6px; flex: none; }
+  .download-row-actions { display: flex; gap: 6px; flex: none; align-items: center; }
+  .download-row-more { min-width: 34px; min-height: 34px; padding: 0 .4rem; font-size: 1.2rem; line-height: 1; }
   .download-group-head { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; background: none; border: 0; padding: 8px 6px; border-bottom: 1px solid var(--line); }
   .download-group-name { display: grid; min-width: 0; }
   .download-group-rows { margin: 0; padding: 0 0 0 16px; list-style: none; }

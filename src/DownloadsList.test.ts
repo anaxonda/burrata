@@ -159,4 +159,17 @@ describe("DownloadsList", () => {
     await settle();
     expect(calls).toContainEqual(["retry_download", { jobId: "a" }]);
   });
+
+  it("opens the download action menu from a row's more button and removes the record after its confirm step", async () => {
+    const target = render([job("a", "failed", { error: "No source" })]);
+    await settle();
+    expect(target.querySelector(".download-row-more")).not.toBeNull();
+    target.querySelector<HTMLButtonElement>(".download-row-more")!.click();
+    await settle();
+    const remove = document.body.querySelector<HTMLButtonElement>('.download-menu [data-action="removeRecord"]')!;
+    expect(remove).not.toBeNull();
+    remove.click();
+    await settle();
+    expect(calls).toContainEqual(["remove_download_job", { jobId: "a" }]);
+  });
 });

@@ -83,6 +83,7 @@ exports[`buildActionGroups > snapshot of the full artist menu 1`] = `
   {
     "entries": [
       "Open artist [user]",
+      "Show merged artist [user]",
     ],
     "group": "goto",
   },

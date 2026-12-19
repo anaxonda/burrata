@@ -1,10 +1,16 @@
 <script lang="ts">
-  import ActionMenu from "./ActionMenu.svelte";
-  import MenuIcon from "./MenuIcon.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups } from "./lib/track-actions";
+  import { call } from "./lib/api";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
 
   let { title, url, sourceLabel, onShowMergedArtist }: { title: string; url: string; sourceLabel: string; onShowMergedArtist?: () => void | Promise<void> } = $props();
   let anchor = $state<MenuAnchorRect | null>(null);
+  // The artist action table: "Show merged artist" and "Open on source" (wording supplied by the caller).
+  const groups = $derived(buildActionGroups("artist", {
+    merged: onShowMergedArtist ? () => void onShowMergedArtist?.() : undefined,
+    source: { label: sourceLabel, run: () => void call("open_external_url", { url }).catch(() => {}), className: "source-link" },
+  }));
 </script>
 
 <button class="source-actions-trigger" type="button" aria-label={`More actions for ${title}`}
@@ -13,14 +19,7 @@
     anchor = event.currentTarget.getBoundingClientRect();
   }}>⋯</button>
 {#if anchor}
-  <ActionMenu label={`Actions for ${title}`} anchorRect={anchor} onClose={() => anchor = null}>
-    {#if onShowMergedArtist}<button type="button" onclick={() => { anchor = null; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
-    <div class="source-row">
-      <a class="source-link" href={url} target="_blank" rel="noreferrer" onclick={() => anchor = null}>
-        <MenuIcon name="external" /><span>{sourceLabel}</span>
-      </a>
-    </div>
-  </ActionMenu>
+  <ActionSheet label={`Actions for ${title}`} title={title} closeLabel="Close actions" anchorRect={anchor} {groups} onClose={() => anchor = null} />
 {/if}
 
 <style>

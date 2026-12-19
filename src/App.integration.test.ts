@@ -4314,7 +4314,7 @@ describe("saved recording navigation", () => {
         if (tier === "wide") { expect(trigger).toBeNull(); return; }
         expect(trigger).not.toBeNull();
         trigger!.click(); await settle();
-        const menu = [...footer.querySelectorAll<HTMLElement>(".player-overflow-item")].map(item => item.dataset.control);
+        const menu = [...footer.querySelectorAll<HTMLElement>(".player-overflow-item")].map(item => item.dataset.action);
         expect(menu).toContain("shuffle");
         expect(menu).toContain("repeat");
         expect(menu).toContain("lyrics");
@@ -11261,8 +11261,12 @@ describe("native playback frontend", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Show playback queue and chapters"]')!.click();
     await settle();
-    const timestamp = document.querySelector<HTMLButtonElement>('[aria-label="Seek to ~1:18 in Timestamp Set"]');
-    expect(timestamp).not.toBeNull();
+    const badge = document.querySelector<HTMLButtonElement>('.queue-list .set-tracks-badge');
+    expect(badge).not.toBeNull();
+    badge!.click();
+    await settle();
+    const timestamp = document.querySelector<HTMLButtonElement>('.set-entry-play');
+    expect(timestamp?.textContent).toContain("1:18");
     timestamp!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: expect.objectContaining({
@@ -14749,7 +14753,7 @@ describe("narrow phone navigation", () => {
     await waitFor(() => expect(document.querySelector(".bookmark-marker")).not.toBeNull());
     document.querySelector<HTMLButtonElement>('[aria-label="More playback controls"]')!.click();
     await settle();
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(entry => entry.textContent?.includes("Add bookmark"))!;
+    const item = document.querySelector<HTMLElement>('[data-action="addBookmark"]')!;
     expect(item).toBeTruthy();
     item.click();
     await settle();

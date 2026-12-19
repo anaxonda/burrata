@@ -54,7 +54,7 @@
       {#each groups as group (group.id)}
         <div class="sheet-group" role="group" aria-label={group.title}>
           {#each group.entries as entry (entry.id)}
-            <button type="button" class={["sheet-row", entry.className]} class:danger={entry.destructive} data-action={entry.id} disabled={entry.disabled} title={entry.reason} aria-label={entry.disabled && entry.reason ? `${entry.label}. ${entry.reason}` : entry.ariaLabel} onclick={() => activate(entry)}>{@render entryContent(entry)}</button>
+            <button type="button" class={["sheet-row", entry.className]} class:danger={entry.destructive} data-action={entry.id} aria-pressed={entry.pressed} disabled={entry.disabled} title={entry.reason} aria-label={entry.disabled && entry.reason ? `${entry.label}. ${entry.reason}` : entry.ariaLabel} onclick={() => activate(entry)}>{@render entryContent(entry)}</button>
             {#if entry.disabled && entry.reason}<p class="sheet-note">{entry.reason}</p>{/if}
           {/each}
         </div>
@@ -71,7 +71,7 @@
     {:else}
       {#each groups as group, groupIndex (group.id)}
         {#each group.entries as entry, entryIndex (entry.id)}
-          <button type="button" class={entry.className} class:menu-section={groupIndex > 0 && entryIndex === 0} class:primary-action={entry.primary} class:destructive={entry.destructive} data-action={entry.id} disabled={entry.disabled} title={entry.reason} aria-label={entry.disabled && entry.reason ? `${entry.label}. ${entry.reason}` : entry.ariaLabel} onclick={() => activate(entry)}>{@render entryContent(entry)}</button>
+          <button type="button" class={entry.className} class:menu-section={groupIndex > 0 && entryIndex === 0} class:primary-action={entry.primary} class:destructive={entry.destructive} data-action={entry.id} aria-pressed={entry.pressed} disabled={entry.disabled} title={entry.reason} aria-label={entry.disabled && entry.reason ? `${entry.label}. ${entry.reason}` : entry.ariaLabel} onclick={() => activate(entry)}>{@render entryContent(entry)}</button>
         {/each}
       {/each}
       {@render extra?.()}
