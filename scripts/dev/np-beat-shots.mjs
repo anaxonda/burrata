@@ -2,7 +2,7 @@
 // Beat views (Pulse / Beat ring / Grid strip) screenshots over a stub playing track with BPM, beat grid, key, cover and waveform.
 //   node scripts/dev/np-beat-shots.mjs --url http://127.0.0.1:14203 --out DIR [--look a|b|c] [--cover warm|cool|bright] [--placement artwork|screen]
 //        [--sizes 1640x900,1140x500,390x844] [--themes dark,light] [--effects pulse,ring,grid] [--strength strong] [--beat 82] [--record 1]
-//        [--display 1] [--party 1] [--place bar|across|full] [--vertical top|centre|bottom] [--eval JS]
+//        [--bg ambient|black] [--lyrics 1] [--display 1] [--party 1] [--place bar|across|full] [--vertical top|centre|bottom] [--eval JS]
 //        [--measure 15]   (main-thread busy % over N seconds with the effects running live, no freeze)
 // The beat is frozen (globalThis.__burrataBeatFreeze) so every shot shows the same moment: beat N plus 40 ms.
 import fs from "node:fs";
@@ -42,13 +42,14 @@ const playing = `(() => {
   const bins = Array.from({ length: 4096 }, (_, i) => { const t = i * 337 / 4096, sec = t < 24 ? 0.35 : t < 60 ? 0.6 : t < 90 ? 0.95 : t < 110 ? 0.5 : 0.9; const beat = ((t - 0.48) / (60 / ${BPM})) % 1, kick = Math.exp(-Math.max(0, beat) * 5); const a = Math.min(1, sec * (0.38 + 0.62 * kick) * (0.85 + 0.15 * Math.sin(t * 7.3))); return { min: -a * 0.96, max: a }; });
   window.__TAURI__.core.invoke = async (cmd, a) => (["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(cmd)) ? null
     : cmd === "list_track_bookmarks" ? [48, 131, 214, 268].map((t, i) => ({ id: "b" + i, recordingId: null, sourceKey: "k", track, positionSeconds: t, name: "Mark " + (i + 1), note: "", createdAt: "2026-01-01T00:00:00Z" }))
+    : cmd === "get_current_track_lyrics" ? { status: "synced", provider: "lrclib", sourceHash: "shots", lines: ["Glass harbour at the end of the night", "Lanterns on the water, slow and white", "We were drifting where the tide runs thin", "Every window holds a different light", "Hold the line, the morning's coming in", "Carry me across the quiet bay", "Salt and neon on the tired skin", "Let the engines hum the dark away", "Glass harbour, glass harbour", "Take me home the long way"].map((text, i) => ({ id: "l" + i, timeSeconds: i * 8 + 4, text })) }
     : cmd === "get_party" ? ${PARTY ? `{ active: true, connected: 7, partyName: "Lena's party", settings: {}, skip: { mode: "vote", votes: 1, needed: 3 }, queue: [1, 2, 3, 4].map(i => ({ entryId: "q" + i, track: { id: "q" + i, title: ["Slow Bloom", "Copper Rain", "Paper Moons", "Static Garden"][i - 1], artist: "Hollow Pines" }, addedBy: ["Ana", "Ben", "Ana", "Cy"][i - 1] })), nowPlaying: { entryId: "e1", track, addedBy: "Ana", position: ${freezeSec}, duration: 337, paused: false }, link: { code: "A", display: "A", url: null, link: "https://burrata.example/#party=A", qrSvg: '<svg viewBox="0 0 29 29" xmlns="http://www.w3.org/2000/svg"><rect width="29" height="29" fill="#fff"/>' + Array.from({ length: 160 }, (_, k) => { const x = (k * 7) % 25 + 2, y = (k * 13) % 25 + 2; return (k % 3 ? '<rect x="' + x + '" y="' + y + '" width="1.3" height="1.3"/>' : ""); }).join("") + '<rect x="2" y="2" width="7" height="7" fill="none" stroke="#000"/><rect x="20" y="2" width="7" height="7" fill="none" stroke="#000"/><rect x="2" y="20" width="7" height="7" fill="none" stroke="#000"/></svg>', expiresAt: 0 } }` : "null"}
     : cmd === "get_playback_waveform" ? { generation: 1, durationSeconds: 337, bins, observedFraction: 1, continuousFromZero: true, observedEndSeconds: 337, complete: true }
     : (["get_playback_snapshot", "playback_state", "migrate_native_playback"].includes(cmd) || ["get_playback_snapshot", "migrate_native_playback"].includes(a?.name)) ? snap : inv(cmd, a);
 })();`;
 const setting = (effect) => effects.includes(effect) ? (effect === "pulse" && STRENGTH === "strong" ? "subtle" : STRENGTH) : "off";
 const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-grid-vertical.v1", "${arg("vertical", "bottom")}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR && !IDLE ? "1" : "0"}"); localStorage.setItem("burrata.np-slim-keep.v1", "1"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
-  localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still");
+  localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still"); localStorage.setItem("burrata.np-background.v1", "${arg("bg", "ambient")}"); localStorage.setItem("burrata.np-side-lyrics.v1", "${arg("lyrics", "") === "1" ? "1" : "0"}");
   ${arg("waveform", "") ? 'localStorage.setItem("burrata.waveform-enabled.v1", "true");' : ""}
   ${MEASURE ? "" : `globalThis.__burrataBeatFreeze = ${freezeSec};`}`;
 for (const theme of themes) for (const [w, h] of sizes) {
@@ -67,6 +68,7 @@ for (const theme of themes) for (const [w, h] of sizes) {
   if (IDLE) { await sleep(5500); }
   if (HOVER && desktop) { await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 90, pointerType: "mouse" }); await sleep(500); }
   if (REVEALED) { if (desktop) await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 20, pointerType: "mouse" }); else await p.eval(`document.querySelector(".bgs .g-cur")?.click()`); await sleep(700); }
+  if (arg("lyrics", "") === "1") { await p.eval(`document.querySelector(".lyrics-open")?.click()`); await sleep(900); }
   if (PARTY) { await p.eval(`window.dispatchEvent(new CustomEvent("burrata:open-kiosk"))`); await sleep(1500); }
   if (arg("display", "")) {
     // Open the Display menu: desktop corner button, phone via the player ⋯ menu ("Display…").

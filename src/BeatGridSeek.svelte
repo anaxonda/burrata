@@ -286,6 +286,9 @@
 <style>
   /* The chrome (title block, grid, slim line, times) sits right under the cover; --npg-* come from np-layout.css (one composition rule). */
   .bgs { position: fixed; left: 0; right: 0; top: var(--npg-chrome-top, auto); margin: 0 auto; width: min(calc(100% - 96px), 1600px); bottom: auto; z-index: 61; color: #f4f2f7; font-variant-numeric: tabular-nums; transition: opacity .25s ease; --bg-ink: #f4f2f7; --bg-soft: rgba(244,242,247,.66); }
+  :global(.app-shell.np-side) .bgs { left: 0; right: 50%; width: auto; margin: 0 24px; }
+  :global(.app-shell.np-side) .bgs .g-title { display: none; }
+  :global(.app-shell.np-side) .bgs.over .bgs-grid { left: 16px; right: calc(50% + 16px); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
   .bgs.revealed { opacity: 0; pointer-events: none; }
   @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
