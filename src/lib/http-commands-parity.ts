@@ -428,7 +428,7 @@ export const DESKTOP_ONLY_BY_REASON: Readonly<Record<string, readonly string[]>>
   ],
   "destructive or local-only (the server refuses them from the network)": [
     "ack_backup_frontend_preferences", "ack_backup_playback_restore", "ack_factory_reset", "apply_backup_settings",
-    "clear_playback_history", "factory_reset", "get_backup_frontend_preferences", "get_backup_playback_restore",
+    "clear_playback_history", "remove_playback_history_entry", "factory_reset", "get_backup_frontend_preferences", "get_backup_playback_restore",
     "get_factory_reset_status", "get_restore_work_policy", "preview_restored_playlist_sync",
     "reset_application_settings", "restore_backup", "resume_reviewed_restored_playlist_sync",
     "review_restored_automatic_work", "set_network_share", "submit_backup_checkpoint",

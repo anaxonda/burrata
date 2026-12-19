@@ -223,6 +223,7 @@
     "allow-search-playback-history",
     "allow-get-track-library-summary",
     "allow-clear-playback-history",
+    "allow-remove-playback-history-entry",
     "allow-enrich-chapters",
     "allow-cache-artwork",
     "allow-read-cached-artwork-display",
