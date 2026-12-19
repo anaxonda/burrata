@@ -45,7 +45,7 @@ pub fn exact_musicbrainz_alias(name: &str, alias: &str) -> bool {
             == normalizer.normalize(&alias.trim().to_lowercase())
 }
 
-fn vetted_musicbrainz_alias(value: &Value) -> Option<&str> {
+pub(crate) fn vetted_musicbrainz_alias(value: &Value) -> Option<&str> {
     if value["ended"].as_bool() == Some(true)
         || value["type"]
             .as_str()
@@ -2239,7 +2239,9 @@ impl ArtistService {
             }
         }
         // Only follow an explicit identity relation, never a name-based Wikipedia search.
-        if biography.is_none() && artist.provider == "musicbrainz" {
+        // Read-only (navigation) profiles need identity evidence, not decoration: skip the
+        // sequential Wikipedia and Wikimedia fetches that pushed anchors past the timeout.
+        if store_mapping && biography.is_none() && artist.provider == "musicbrainz" {
             if let Some(qid) = links.iter().find_map(|link| wikidata_item_id(&link.url)) {
                 if let Ok(Some((text, source))) =
                     tokio::time::timeout(Duration::from_secs(3), self.wikipedia_biography(&qid))
@@ -2327,7 +2329,7 @@ impl ArtistService {
                 }
             }
         }
-        if image_url.is_none() && artist.provider == "musicbrainz" {
+        if store_mapping && image_url.is_none() && artist.provider == "musicbrainz" {
             if let Some(qid) = links.iter().find_map(|link| wikidata_item_id(&link.url)) {
                 if let Ok(Some((image, source))) =
                     tokio::time::timeout(Duration::from_secs(3), self.wikidata_portrait(&qid)).await

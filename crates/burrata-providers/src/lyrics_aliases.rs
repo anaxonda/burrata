@@ -523,10 +523,39 @@ pub async fn requests(
 ) -> Vec<LyricsRequest> {
     let mut titles = vec![request.track_name.clone()];
     let mut artists = vec![request.artist_name.clone()];
-    for artist in artist_credit_aliases::cached_verified_playback_artist_aliases(store, track)
-        .search_artist_candidates()
-    {
+    let known = crate::search_names::cached_track_artist_names(store, track, &request.artist_name);
+    for artist in crate::search_names::name_strings(&known) {
         add(&mut artists, &artist, 8);
+    }
+    // A verified single-artist identity whose profile is not cached yet: one bounded fetch of
+    // its aliases, so native-script names are searched even without a verified recording.
+    for id in crate::search_names::verified_artist_ids(store, track) {
+        if crate::search_names::cached_profile(store, &id).is_some() {
+            continue;
+        }
+        if let Ok(Ok(profile)) = tokio::time::timeout(
+            Duration::from_secs(2),
+            service.json_for_metadata(
+                "musicbrainz",
+                &format!("artist/{id}?inc=aliases"),
+                "lyrics.alias-artist.musicbrainz.v1",
+                &id,
+                None,
+            ),
+        )
+        .await
+        {
+            if profile["id"].as_str() != Some(id.as_str()) {
+                continue;
+            }
+            for name in crate::search_names::musicbrainz_artist_names(
+                &request.artist_name,
+                &profile,
+                crate::search_names::Identity::Verified,
+            ) {
+                add(&mut artists, &name.name, 8);
+            }
+        }
     }
     if let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track) {
         if let Ok(Ok(raw)) = tokio::time::timeout(

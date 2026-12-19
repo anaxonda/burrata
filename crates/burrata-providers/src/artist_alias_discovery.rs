@@ -929,23 +929,7 @@ pub fn cached_scoped_name_aliases(store: &Store, track: &Track) -> Vec<String> {
     if profile["id"].as_str() != Some(id.as_str()) || !profile_owns_name(&profile, name) {
         return Vec::new();
     }
-    let mut names = Vec::new();
-    if let Some(canonical) = profile["name"].as_str() {
-        names.push(canonical.to_owned());
-    }
-    names.extend(
-        profile["aliases"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|alias| {
-                !alias["type"]
-                    .as_str()
-                    .is_some_and(|kind| kind.eq_ignore_ascii_case("Search hint"))
-            })
-            .filter_map(|alias| alias["name"].as_str())
-            .map(str::to_owned),
-    );
+    let mut names = crate::search_names::musicbrainz_profile_names(&profile);
     names.sort_by_key(|alias| crate::matching::normalize_single_artist_name(alias));
     names.dedup_by(|left, right| {
         crate::matching::normalize_single_artist_name(left)

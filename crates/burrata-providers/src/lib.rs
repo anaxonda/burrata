@@ -72,6 +72,7 @@ pub mod media;
 pub mod media_context_lookup;
 pub mod radio;
 pub mod radio_song;
+pub mod search_names;
 pub mod song_artwork;
 pub mod youtube_autoplay_metadata;
 pub mod youtube_channel;
