@@ -13419,6 +13419,22 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /* Beat grid instead of the playback bar: the normal bar fades out and comes back on reveal (pointer at the bottom edge, focus, tap on the time). */
   :global(.app-shell.np-gridbar) footer.player, :global(.app-shell.np-gridbar .phone-player-tabs) { transition: opacity .25s ease, transform .25s ease; }
   :global(.app-shell.np-gridbar:not(.np-reveal)) footer.player:not(:focus-within), :global(.app-shell.np-gridbar:not(.np-reveal) .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
+  /* Phone portrait, grid shown: the footer keeps only a compact title + artist line just above the grid (tap still opens track info). */
+  /* Phone landscape: cover left, right column = title + artist, then the grid, centred vertically (never an empty half). */
+  @media (orientation: landscape) and (max-height: 600px) {
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player) { opacity: 1 !important; transform: none !important; top: auto !important; bottom: calc(50% + 36px) !important; left: var(--np-left) !important; right: 0 !important; width: auto !important; padding: 0 14px !important; display: block !important; background: none !important; pointer-events: none !important; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player > :not(.now-playing)) { display: none !important; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player .now-playing) { pointer-events: auto; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player .player-track-title) { font-size: 17px; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player .phone-recording-links button) { min-height: 28px; font-size: 13px; }
+  }
+  @media (orientation: portrait) {
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player) { opacity: 1 !important; transform: none !important; top: auto !important; bottom: calc((100dvh - var(--np-stage, 430px)) / 2 + 42px) !important; padding: 0 18px !important; display: block !important; background: none !important; pointer-events: none !important; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player > :not(.now-playing)) { display: none !important; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player .now-playing) { pointer-events: auto; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player .player-track-title) { font-size: 17px; }
+    :global(.app-shell.phone.np-gridbar:not(.np-reveal) > footer.player .phone-recording-links button) { min-height: 28px; font-size: 13px; }
+  }
   :global(.app-shell.np-idle) footer.player:not(:focus-within), :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
 </style>

@@ -79,3 +79,9 @@ export function createReveal(options: { delayMs?: number; blocked: () => boolean
 }
 /** Pointer near the bottom edge (mouse only) reveals the bar. */
 export const nearBottomEdge = (clientY: number, viewportHeight: number, thresholdPx = 70): boolean => viewportHeight - clientY <= thresholdPx && clientY <= viewportHeight;
+
+/** Tap on the zoom pill: 8 -> 12 -> 16 -> Whole -> 8. */
+export function cycleZoom(current: GridZoom): GridZoom {
+  const i = GRID_ZOOM_STEPS.indexOf(current);
+  return GRID_ZOOM_STEPS[(i + 1) % GRID_ZOOM_STEPS.length]!;
+}

@@ -270,9 +270,9 @@
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
   :global(.app-shell.light) .np-backdrop-crop { opacity: .6; }
   :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.45) brightness(1.08); }
-  :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(color-mix(in srgb, var(--base, #f4f2ef) 14%, transparent), color-mix(in srgb, var(--base, #f4f2ef) 34%, transparent)); }
+  :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.26)); }
   /* In Now Playing the playback bar is translucent so the ambient backdrop runs edge to edge beneath it (no seam); a soft local scrim keeps text legible. */
-  :global(.app-shell.np-open footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }
+  :global(.app-shell.np-open > footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }
   :global(.app-shell.light.np-open footer.player) { background: linear-gradient(transparent, rgba(255,255,255,.4)) !important; }
   @media (prefers-reduced-transparency: reduce), (prefers-reduced-data: reduce) { .np-backdrop-crop { display: none; } }
   /* ARTWORK MOTION RULES (spinning record, background drift, beat views). Priority: never jarring.
@@ -286,13 +286,15 @@
      Overlay slot for the beat views: above the cover, below the controls; empty (and inert) until they exist. */
   /* The halo and ring of the beat views may reach beyond the stage; the ambient cover mask stays clipped. */
   .artwork-stage:has(.bv) { overflow: visible; }
+  /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
+  :global(.app-shell.phone) .artwork-stage { overflow: visible; }
   /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
   .hero-art, .record-sheen { grid-area: 1 / 1; }
   .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center;
     background:
-      conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.26) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.18) 60%, transparent 68%),
-      repeating-radial-gradient(circle, rgba(255,255,255,.04) 0 1px, transparent 1px 3px);
-    -webkit-mask: radial-gradient(circle, transparent 0 33.5%, #000 34.5% 100%); mask: radial-gradient(circle, transparent 0 33.5%, #000 34.5% 100%);
+      conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.16) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.11) 60%, transparent 68%),
+      repeating-radial-gradient(circle, rgba(255,255,255,.05) 0 1px, transparent 1px 3px);
+    -webkit-mask: radial-gradient(circle, transparent 0 3%, #000 4% 100%); mask: radial-gradient(circle, transparent 0 3%, #000 4% 100%);
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), inset 0 0 40px rgba(0,0,0,.45); mix-blend-mode: screen; }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { box-shadow: 0 0 0 2px rgba(0,0,0,.65), 0 0 18px 3px rgba(0,0,0,.75); }
   .np-overlay-slot { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
@@ -313,7 +315,7 @@
     radial-gradient(circle, #0000 0 33%, #000 33.5% 34%, transparent 34.5%),
     repeating-radial-gradient(circle, #1a1a1a 0 2px, #0c0c0c 2px 4px);
     will-change: transform; }
-  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 16%; width: 68%; height: 68%; border-radius: 50%; overflow: hidden; }
+  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 3%; width: 94%; height: 94%; border-radius: 50%; overflow: hidden; }
   .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: #0e0e10; box-shadow: 0 0 0 2px #0008, inset 0 0 3px #000; }
   .hero-art.record.both-art { display: block; }
   .content {

@@ -24,11 +24,11 @@ describe("BeatGridSeek", () => {
     expect(t.querySelector(".g-trackline")).not.toBeNull();
     expect(t.querySelector(".g-bpm")?.textContent).toBe("120 BPM"); expect(t.querySelector(".g-key")?.textContent).toBe("8A");
     expect(t.querySelector(".g-slim")).not.toBeNull();
-    expect(t.querySelector(".g-dur")?.textContent).toBe("4:00"); expect(t.querySelector(".g-mid")?.textContent).toBe("12 s");
+    expect(t.querySelector(".g-dur")?.textContent).toBe("4:00"); expect(t.querySelector(".g-zoom")?.textContent?.trim()).toBe("12 s");
   });
   it("whole track hides the slim line and shows a playhead; the slim line can be switched off", async () => {
     const w = await render({ zoom: "whole" });
-    expect(w.querySelector(".g-slim")).toBeNull(); expect(w.querySelector(".g-playhead")).not.toBeNull(); expect(w.querySelector(".g-mid")?.textContent).toBe("Whole track");
+    expect(w.querySelector(".g-slim")).toBeNull(); expect(w.querySelector(".g-playhead")).not.toBeNull(); expect(w.querySelector(".g-zoom")?.textContent?.trim()).toBe("Whole");
     destroy?.(); const n = await render({ zoom: 12, slim: false }); expect(n.querySelector(".g-slim")).toBeNull();
   });
   it("reduce motion shows the whole track instead of a sliding window", async () => {

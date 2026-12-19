@@ -14,7 +14,7 @@
   import { drawTile, drawWhole, tileSignature, TILE_SECONDS, waveformGain, withAlpha } from "./lib/beat-strip-render";
   import { formatKey } from "./lib/key-display";
   import { formatSeekTime } from "./lib/seek-preview";
-  import { scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, type GridZoom } from "./lib/beat-grid-seek";
+  import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, type GridZoom } from "./lib/beat-grid-seek";
 
   let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], zoom = 12, onZoomChange, slim = true, snap = false, revealed = false, top = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
@@ -44,6 +44,8 @@
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   let light = $state(false);
   let width = $state(0), height = $state(0);
+  let remaining = $state(false), curSec = $state(0);
+  let touched = $state(false);
   let barText = $state(""), curText = $state("0:00"), tipText = $state("");
   let dragging = $state(false);
   let lastWindowZoom: GridZoom = 12;
@@ -62,6 +64,12 @@
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
   $effect(() => { if (!dragging) clock.update(positionSec, performance.now(), playing); });
 
+  // The normal playback bar (revealed) borrows the cover accent while the grid is in use, instead of the app green.
+  $effect(() => {
+    const footer = document.querySelector<HTMLElement>("footer.player"); if (!footer) return;
+    footer.style.setProperty("--accent", light ? palette.accentLight : palette.accent);
+    return () => footer.style.removeProperty("--accent");
+  });
   onMount(() => {
     const shell = root?.closest(".app-shell");
     const read = () => { light = Boolean(shell?.classList.contains("light")); };
@@ -122,7 +130,7 @@
     const pos = Math.max(0, Math.min(duration || Infinity, currentPosition(now)));
     const eff = pos - latencyMs / 1000;
     const sec = Math.floor(pos);
-    if (sec !== lastSecond) { lastSecond = sec; curText = formatSeekTime(pos); }
+    if (sec !== lastSecond) { lastSecond = sec; curText = formatSeekTime(pos); curSec = pos; }
     if (model) {
       const src = beatSource(model, { positionSec: pos, nowMs: now }, latencyMs);
       if (src.bar !== lastBar) { lastBar = src.bar ?? -1; }
@@ -165,6 +173,7 @@
   });
 
   // --- interaction ---
+  let touchTimer: ReturnType<typeof setTimeout> | undefined;
   let startX = 0, startY = 0, startT = 0, moved = false, vertical = false, lastTap = 0;
   const pointers = new Map<number, { x: number; y: number }>();
   let pinchStart = 0, lastWheel = 0;
@@ -176,6 +185,7 @@
     onSeek?.(target);
   }
   function down(e: PointerEvent) {
+    touched = true; clearTimeout(touchTimer); touchTimer = setTimeout(() => touched = false, 3500);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchStart = Math.hypot(a!.x - b!.x, a!.y - b!.y); dragging = false; if (tipEl) tipEl.style.opacity = "0"; return; }
     win?.setPointerCapture(e.pointerId);
@@ -261,7 +271,7 @@
       <div class="g-trackline" bind:this={trackEl}></div>
       <i class="g-nowline"></i>
     {/if}
-    <div class="g-head"><span class="g-bpm">{bpmLabel}</span>{#if keyLabel && !isLive}<span class="g-dot">·</span><span class="g-key">{keyLabel}</span>{/if}{#if isLive}<span class="g-live-tag">LIVE</span>{/if}<span class="g-bar">{barText}</span></div>
+    <div class="g-head" class:touched><span class="g-bpm">{bpmLabel}</span>{#if keyLabel && !isLive}<span class="g-dot">·</span><span class="g-key">{keyLabel}</span>{/if}{#if isLive}<span class="g-live-tag">LIVE</span>{/if}<span class="g-bar">{barText}</span>{#if !isLive && duration > 0}<button type="button" class="g-zoom" title="Zoom" aria-label={`Zoom: ${zoomLabel}. Tap to change`} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); setZoom(cycleZoom(effZoom)); }}><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>{whole ? "Whole" : `${effZoom} s`}</button>{/if}</div>
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
   {#if showSlim}
@@ -272,19 +282,20 @@
   {/if}
   <div class="g-times">
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
-    <span class="g-mid">{isLive ? "Live" : zoomLabel}</span>
-    <span class="g-dur">{isLive ? "" : formatSeekTime(duration)}</span>
+    <button type="button" class="g-dur" onclick={() => remaining = !remaining} aria-label="Toggle remaining time">{isLive ? "" : remaining ? "−" + formatSeekTime(Math.max(0, duration - curSec)) : formatSeekTime(duration)}</button>
   </div>
 </div>
 
 <style>
-  .bgs { position: fixed; left: 0; right: 0; margin: 0 auto; width: min(calc(100% - 80px), 1180px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 61; color: #f4f2f7; font-variant-numeric: tabular-nums; transition: opacity .25s ease, transform .25s ease; --bg-ink: #f4f2f7; --bg-soft: rgba(244,242,247,.66); }
+  .bgs { position: fixed; left: 0; right: 0; margin: 0 auto; width: min(calc(100% - 96px), 1600px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 61; color: #f4f2f7; font-variant-numeric: tabular-nums; transition: opacity .25s ease, transform .25s ease; --bg-ink: #f4f2f7; --bg-soft: rgba(244,242,247,.66); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
   .bgs.top { bottom: auto; top: calc(8px + env(safe-area-inset-top, 0px)); }
   .bgs.revealed { opacity: 0; pointer-events: none; transform: translateY(-6px); }
-  @media (max-width: 700px) { .bgs { width: calc(100% - 28px); } }
+  @media (max-width: 700px) { .bgs { width: calc(100% - 32px); } }
+  /* Phone portrait: title line + grid are centred in the space below the cover. */
+  @media (orientation: portrait) and (max-width: 700px) { .bgs:not(.top) { bottom: auto; top: calc(var(--np-stage, 430px) + (100dvh - var(--np-stage, 430px)) / 2 - 36px); } }
   /* Phone landscape: the cover fills the left half, so the grid takes the right column where the seek bar lives. */
-  @media (orientation: landscape) and (max-height: 600px) { .bgs { left: calc(50% + 12px); right: 14px; width: auto; margin: 0; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); } }
+  @media (orientation: landscape) and (max-height: 600px) { .bgs { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + env(safe-area-inset-right, 0px)); width: auto; margin: 0; } .bgs:not(.top) { bottom: auto; top: calc(50% - 24px); } }
   .bgs-grid { position: relative; height: 64px; border-radius: 14px; overflow: hidden; cursor: grab; touch-action: pan-y; outline: none; isolation: isolate;
     background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03)), color-mix(in srgb, var(--bg-deep) 58%, rgba(8,8,12,.4));
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.18), 0 14px 34px -12px rgba(0,0,0,.5); }
@@ -303,7 +314,10 @@
   .g-head { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: baseline; gap: 7px; padding: 8px 14px 0; font-size: 10.5px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase; color: color-mix(in srgb, var(--bg-ink) 84%, transparent); white-space: nowrap; pointer-events: none; z-index: 2; text-shadow: 0 1px 6px rgba(0,0,0,.35); }
   .bgs.light .g-head { text-shadow: none; }
   .g-head > span:first-child, .g-head > .g-bar { padding: 1px 7px; border-radius: 999px; background: rgba(8,8,12,.34); } .bgs.light .g-head > span:first-child, .bgs.light .g-head > .g-bar { background: rgba(255,255,255,.55); }
-  .g-bpm { color: var(--bg-ink); } .g-key { color: color-mix(in srgb, var(--bg-accent) 70%, white); } .bgs.light .g-key { color: var(--bg-accent); } .g-dot { opacity: .5; }
+  .g-bpm { color: var(--bg-ink); } .g-key { color: #fff; background: color-mix(in srgb, var(--bg-accent) 70%, #000); padding: 0 6px; border-radius: 999px; } .bgs.light .g-head .g-key { color: #fff; } .g-head .g-key { color: #fff; } .bgs.light .g-key { color: var(--bg-accent); } .g-dot { opacity: .5; }
+  .g-zoom { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 1px 7px; border: 0; border-radius: 999px; background: rgba(8,8,12,.34); color: inherit; font: inherit; letter-spacing: .08em; cursor: pointer; opacity: 0; transition: opacity .2s; }
+  .bgs.light .g-zoom { background: rgba(255,255,255,.55); }
+  .bgs-grid:hover .g-zoom, .bgs-grid:focus-within .g-zoom, .g-head.touched .g-zoom, .g-zoom:focus-visible { opacity: 1; }
   .g-live-tag { color: var(--bg-accent); } .g-bar { margin-left: auto; }
   .g-tip { position: absolute; top: -26px; transform: translateX(-50%); padding: 2px 7px; border-radius: 6px; background: rgba(8,8,12,.82); color: #fff; font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 3; }
   /* Whole track */
@@ -316,13 +330,13 @@
   .live .bgs-grid { cursor: default; }
   /* Slim seek line */
   .g-slim { position: relative; height: 16px; margin-top: 6px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
-  .g-slim .g-track { position: relative; width: 100%; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--bg-ink) 30%, transparent); overflow: visible; }
+  .g-slim .g-track { position: relative; width: 100%; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--bg-ink) 38%, transparent); overflow: visible; }
   .g-slim .g-fill { position: absolute; inset: 0; border-radius: 2px; transform-origin: 0 50%; transform: scaleX(0); background: linear-gradient(90deg, var(--bg-tint), var(--bg-accent)); will-change: transform; }
   .g-slim .g-knob { position: absolute; left: 0; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-accent) 35%, transparent), 0 1px 4px rgba(0,0,0,.4); opacity: 0; transition: opacity .15s; will-change: transform; pointer-events: none; }
   .g-slim:hover .g-knob { opacity: 1; }
-  .g-sbm { position: absolute; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: color-mix(in srgb, var(--bg-accent) 70%, white); }
-  .g-times { display: flex; align-items: baseline; justify-content: space-between; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
+  .g-sbm { position: absolute; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--bg-accent); box-shadow: 0 0 0 1.5px rgba(255,255,255,.85); }
+  .g-times { display: flex; align-items: baseline; justify-content: space-between; margin-top: 0; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-times .g-cur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
   .g-times .g-cur:hover { text-decoration: none; background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
-  .g-times .g-mid { letter-spacing: .08em; text-transform: uppercase; font-size: 10px; }
+  .g-times .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: inherit; font: inherit; cursor: pointer; border-radius: 6px; }
 </style>
