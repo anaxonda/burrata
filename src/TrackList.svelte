@@ -784,6 +784,7 @@
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
           {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
+          {#if phoneLayout && showPlayCounts}{@const phonePlays = trackPlayCount(track)}{#if phonePlays !== null}<span class="plays-inline" title={`${phonePlays.toLocaleString("en-US")} plays`}>{artistName || albumName || rowMeta ? " · " : ""}{formatPlayCount(phonePlays)}</span>{/if}{/if}
           {#if !queueOnly}<SetTracks {track} />{/if}
         </div>
         {/if}
@@ -792,8 +793,8 @@
       {#if phoneLayout && onPlay && jellyfinMatch}{@render playJellyfin(jellyfinMatch)}{/if}
       {#if showLibraryStatus && (libraryMembership ?? ownedIds).has(track.id)}<span class="library-saved-status" aria-label="In library" title={`${track.title} is in your library`}>In library</span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
-      {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{:else}<span class="play-count play-count-empty" aria-hidden="true"></span>{/if}{/if}
-      {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{:else if listHasDuration}<span class="duration-slot" aria-hidden="true">–</span>{/if}
+      {#if showPlayCounts && !phoneLayout}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{:else}<span class="play-count play-count-empty" aria-hidden="true"></span>{/if}{/if}
+      {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{:else if listHasDuration && !phoneLayout}<span class="duration-slot" aria-hidden="true">–</span>{/if}
       <div class="row-actions">
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}

@@ -311,7 +311,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let renamePlaylistName=$state(""),renamingPlaylist=$state(false),importTargetCollectionId=$state<string|null>(null);
   let selectionAnchorId=$state<string|null>(null);
 
-  import { OPEN_CREDIT_ARTIST, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
+  import { OPEN_CREDIT_ARTIST, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist, fallbackArtistLabel } from "./lib/track-display";
   import { youtubeOutcomeMessage, youtubeProgressLabel, youtubeSupportNeedsAttention, updateYoutubeSupport, type YoutubeSupportStatus, type YoutubeUpdateProgress } from "./lib/youtube-support";
   import { failureNeedsYtDlpUpdate, failureOffersAnotherSource, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
@@ -5280,7 +5280,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const full = {
       title: alternative ? activeRecordingMatch.resolvedRecording.title
         : playingTrack?.title ?? preview?.title ?? "Nothing playing",
-      artist: alternative ? alternativePlayingArtist : (playingTrack?.artist || (playingTrack ? "Artist unknown" : "Select a recording")),
+      artist: alternative ? alternativePlayingArtist : (playingTrack?.artist || (playingTrack ? fallbackArtistLabel(playingTrack) ?? "Artist unknown" : "Select a recording")),
     };
     return displayPlaybackText(playbackDisplay.title, full, showSetTitleChoice, activeDisplayDetection,
       identifiedPlayingChapter ?? (activeChapter ? { title: activeChapter.title } : null));

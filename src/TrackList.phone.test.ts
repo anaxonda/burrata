@@ -132,3 +132,14 @@ describe("split long press (default on)", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe("phone row columns", () => {
+  it("moves plays into the subtitle and drops the empty duration slot", async () => {
+    const withPlays = tracks.map((track, index) => ({ ...track, provenance: { playCount: 48_000_000 - index } })) as never[];
+    const target = render({ tracks: withPlays, onPlay: vi.fn(), showPlayCounts: true });
+    await tick();
+    expect(target.querySelector(".play-count")).toBeNull();
+    expect(target.querySelector(".duration-slot")).toBeNull();
+    expect(target.querySelector("li .track-subtitle .plays-inline")?.textContent).toMatch(/48M plays/);
+  });
+});

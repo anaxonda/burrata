@@ -1061,3 +1061,19 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone.phone-art-full .phone-np-handle { display: none; }
 .app-shell.phone.phone-art-full .now-playing-view { bottom: 0 !important; }
 .app-shell.phone.phone-art-full .now-playing-view .artwork-stage { padding: 0; height: 100dvh; display: grid; place-items: center; }
+
+/* Portrait rows: heart + more; the download action lives in the menu (landscape has room for it). */
+@media (orientation: portrait) {
+  .app-shell.phone .track-list-viewport li .row-actions .row-download { display: none; }
+}
+/* Inline play count ("48M plays") rides the subtitle in muted small text instead of taking a column. */
+.app-shell.phone .track-list-viewport li .track-subtitle > .plays-inline { flex: none; color: var(--muted); font-size: 12px; }
+/* Virtualized phone rows are exactly the height the window maths assumes (a taller row made the spacers drift and rows overlap). */
+.app-shell.phone .track-list-viewport.virtualized .shared-track-list > li:not(.virtual-spacer) {
+  box-sizing: border-box; height: var(--track-row-height, 56px); max-height: var(--track-row-height, 56px); padding-block: 0; overflow: hidden;
+}
+/* Artist Top tracks meta: one compact row (small Source chip, muted count). */
+.app-shell.phone .top-tracks-meta { flex-wrap: nowrap; gap: 8px; margin: 0 0 2px; min-height: 0; }
+.app-shell.phone .top-tracks-source { flex: 0 1 auto; min-width: 0; font-size: 12px; }
+.app-shell.phone .top-tracks-source select { min-height: 32px; padding-block: 2px; font-size: 12px; max-width: 9rem; }
+.app-shell.phone .top-tracks-meta .loaded-track-count { flex: none; white-space: nowrap; margin-left: auto; }

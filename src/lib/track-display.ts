@@ -180,3 +180,18 @@ export function sharedTrackContextName(tracks: readonly Track[]): string | null 
   };
   return shared(track => displayAlbum(track.album)) ?? shared(track => track.artist.trim() || null);
 }
+
+/** The artist line to show when a track has no artist: the "Artist - Title" prefix, then the channel/uploader, never a literal "unknown" while a hint exists. */
+export function fallbackArtistLabel(track: Track): string | null {
+  if (track.artist.trim()) return track.artist.trim();
+  const featured = youtubeFeaturedArtist(track);
+  if (featured) return featured;
+  const split = /^(?<artist>[^\p{Cc}]{1,80}?)\s+[-–—]\s+\S/u.exec(track.title.trim())?.groups?.artist.trim();
+  if (split) return split;
+  const provenance = object(track.provenance);
+  for (const key of ["channelName", "uploaderChannelTitle", "uploader", "channel"]) {
+    const value = provenance[key];
+    if (typeof value === "string" && value.trim()) return value.trim().replace(/\s+-\s+Topic$/i, "");
+  }
+  return null;
+}
