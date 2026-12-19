@@ -68,8 +68,9 @@
   });
   // The docked bar renders in the app header, which can update before this page's own block is torn down: it reads
   // snapshots, refreshed only while this component is alive, never the page's props directly.
+  let shownCount = $state<number | undefined>(undefined);
   let shownName = $state(""), shownAria = $state<string | undefined>(undefined), shownActive = $state(0);
-  $effect.pre(() => { shownName = listName; shownAria = ariaLabel; shownActive = badge; });
+  $effect.pre(() => { try { shownCount = resultCount; } catch { /* The page is being torn down: keep the last count. */ } shownName = listName; shownAria = ariaLabel; shownActive = badge; });
   const label = $derived(`Search in ${shownName}`);
   const dockId = Symbol("list-header");
   $effect(() => {
@@ -86,7 +87,7 @@
 
 {#snippet filterControls()}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} bind:filter={filter} count={resultCount} {noun} onchange={filterChanged} /></div>
+    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} /></div>
   {:else}
     <div class="list-option-controls">{@render options?.()}</div>
   {/if}
