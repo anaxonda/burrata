@@ -491,6 +491,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { SET_TRACKS, NO_SET_ENTRIES, isSetLike, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
+  import { foldHold, foldState, setAllFolds } from "./lib/playlist-fold";
   import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
@@ -9201,6 +9202,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (action === "remove") { for (const item of picked) await removePlaylistRecordingOccurrences(item); return; }
     for (const item of picked.filter(row => !row.favorite)) await favorite(item);
   }
+  let playlistFoldMenu = $state<DOMRect | null>(null);
+  let playlistsPageEl = $state<HTMLElement | null>(null);
+  function openPlaylistFoldMenu(rect: DOMRect) { playlistFoldMenu = rect; }
   function cancelListSelection() {
     if (view === "collections") { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; localOccurrenceAnchor = null; }
     else { checked = []; batchSelectionMode = false; mergeConfirmed = false; }
@@ -11672,8 +11676,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
       {#snippet playlistFolders(parentId: string | null)}
         {#each organizedPhonePlaylists.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
-          <details class="phone-source-group" open>
-            <summary>{folder.name}</summary>
+          <details class="phone-source-group" open data-fold={`folder:${folder.id}`} use:foldState={`folder:${folder.id}`}>
+            <summary use:foldHold={openPlaylistFoldMenu}>{folder.name}</summary>
             {#each (organizedPhonePlaylists.folderEntries.get(folder.id) ?? []).filter(item => shows(item.name) || shows(folder.name)) as item (item.id)}
               {@render playlistRow(item.id, item.name, item.trackCount)}
             {/each}
@@ -11681,14 +11685,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </details>
         {/each}
       {/snippet}
-      <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
+      <section class="phone-page-list phone-playlists-page" aria-label="Playlists" bind:this={playlistsPageEl}>
         <header class="phone-playlists-header">
           <h1 class="sr-only">Playlists</h1>
           <button type="button" class="icon-button" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
           {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
           <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" />
           <button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>
+          <button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>
         </header>
+        {#if playlistFoldMenu}
+          <ActionMenu label="Playlists actions" role="menu" anchorRect={playlistFoldMenu} onClose={() => playlistFoldMenu = null}>
+            <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, false); playlistFoldMenu = null; }}>Collapse all</button>
+            <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, true); playlistFoldMenu = null; }}>Expand all</button>
+          </ActionMenu>
+        {/if}
         {#if shows(favoritesName)}{@render playlistRow("favorites", favoritesName, null, "♥ ")}{/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
         {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
@@ -11698,8 +11709,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
         {@render playlistFolders(null)}
         {#snippet phoneSourceGroup(group: (typeof phonePlaylistGroups.groups)[number])}
-          <details class="phone-source-group" data-source={group.id} open={group.count > 0}>
-            <summary>{group.label}{#if group.count}<small>{group.count}</small>{/if}</summary>
+          <details class="phone-source-group" data-source={group.id} open={group.count > 0} data-fold={`source:${group.id}`} use:foldState={`source:${group.id}`}>
+            <summary use:foldHold={openPlaylistFoldMenu}>{group.label}{#if group.count}<small>{group.count}</small>{/if}</summary>
             {#each group.rows as { id, imported, collection } (id)}
               {@const title = imported?.title ?? collection?.name ?? ""}
               {#if shows(title)}{@render playlistRow(id, title, collection?.trackCount ?? 0)}{/if}
@@ -11715,8 +11726,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/snippet}
         {#each sourceGroups.visible as group (group.id)}{@render phoneSourceGroup(group)}{/each}
         {#if sourceGroups.more.length}
-          <details class="phone-source-group phone-more-sources" open={Boolean(needle)}>
-            <summary>More sources<small>{sourceGroups.more.length}</small></summary>
+          <details class="phone-source-group phone-more-sources" open={Boolean(needle)} data-fold="more-sources" use:foldState="more-sources">
+            <summary use:foldHold={openPlaylistFoldMenu}>More sources<small>{sourceGroups.more.length}</small></summary>
             {#each sourceGroups.more as group (group.id)}{@render phoneSourceGroup(group)}{/each}
           </details>
         {/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { foldState, setAllFolds } from "./lib/playlist-fold";
   import TileIcon from "./TileIcon.svelte";
   import ListHeader from "./ListHeader.svelte";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -386,6 +387,11 @@
     personalPlaylistsOpen = false;
     folderTree?.collapseAll();
     sidebarContent?.querySelectorAll<HTMLDetailsElement>("details[open]").forEach(group => group.open = false);
+    setAllFolds(sidebarContent, false);
+  }
+  function expandSidebar() {
+    collapseDefaults = false;
+    setAllFolds(sidebarContent, true);
   }
 
   function hasSection(id:string){return sections.some(section=>section.id===assignments[id]);}
@@ -497,7 +503,7 @@
       <PlaylistSections bind:this={playlistSections} showUnsorted={false} collapseByDefault={collapseDefaults} filterActive={Boolean(playlistFilter.trim())} {sections} {assignments} artworkById={playlistArtwork} collections={organized.ordered.filter(item=>!isTopPlaylist(item.id) && matchesPlaylist(item.name, item.ownerName, item.ownerId))} {activeCollectionId} onPlaylist={(id)=>{onPlaylist(id);closeDrawer();}} onPlaylistContext={(id,event)=>onPlaylistContext?.(id,event)} {onCreateSection} {onRenameSection} {onDeleteSection} {onMovePlaylist} {onCreatePlaylist}/>
       {#snippet playlistFolders(parentId: string | null)}
         {#each organized.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
-          <details class="source-group" open={!collapseDefaults || Boolean(playlistFilter.trim())}>
+          <details class="source-group" open={!collapseDefaults || Boolean(playlistFilter.trim())} data-fold={`folder:${folder.id}`} use:foldState={`folder:${folder.id}`}>
             <summary class="source-heading"><span class="source-name">{folder.name}</span></summary>
             {#each (organized.folderEntries.get(folder.id) ?? []).filter(item => matchesPlaylist(item.name, folder.name, item.ownerName, item.ownerId)) as item (item.id)}
               <button draggable="true" ondragstart={(event)=>dragPlaylist(event,item.id)} class="playlist-card collection-card" class:active={activeCollectionId === item.id} onclick={() => { onPlaylist(item.id); closeDrawer(); }} oncontextmenu={(event) => { if (onPlaylistContext) { event.preventDefault(); onPlaylistContext(item.id, event); closeDrawer(); } }}>
@@ -560,6 +566,7 @@
       {/if}
       {#if sidebarMenu.scope === "sidebar"}
         <button type="button" role="menuitem" onclick={() => runSidebarAction(collapseSidebar)}>Collapse all sidebar items</button>
+        <button type="button" role="menuitem" onclick={() => runSidebarAction(expandSidebar)}>Expand all sidebar items</button>
       {/if}
     </ActionMenu>
   {/if}
