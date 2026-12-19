@@ -893,6 +893,19 @@ impl PlaybackHistory {
             .map_err(|e| e.to_string())
     }
 
+    /// Delete one recorded play by its session id. Returns whether a row existed,
+    /// so repeating a removal is harmless.
+    pub fn remove_entry(&self, session_id: &str) -> Result<bool, String> {
+        let removed = self
+            .lock_connection()?
+            .execute(
+                "DELETE FROM playback_history WHERE session_id = ?1",
+                [session_id],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(removed > 0)
+    }
+
     pub fn clear(&self) -> Result<(), String> {
         self.lock_connection()?
             .execute("DELETE FROM playback_history", [])
@@ -1312,6 +1325,19 @@ mod tests {
         assert_eq!(history.list(10, 0).unwrap()[0].chapter, None);
         history.clear().unwrap();
         assert!(history.list(10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn removing_one_entry_leaves_the_other_plays() {
+        let dir = tempdir().unwrap();
+        let history = PlaybackHistory::open(&dir.path().join("history.sqlite")).unwrap();
+        history.record("s1", "local", &track(), None).unwrap();
+        history.record("s2", "local", &track(), None).unwrap();
+        assert!(history.remove_entry("s1").unwrap());
+        assert!(!history.remove_entry("s1").unwrap());
+        let left = history.list(10, 0).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].session_id, "s2");
     }
 
     #[test]

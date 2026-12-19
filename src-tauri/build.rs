@@ -402,6 +402,7 @@ const COMMANDS: &[&str] = &[
     "search_playback_history",
     "get_track_library_summary",
     "clear_playback_history",
+    "remove_playback_history_entry",
     "enrich_chapters",
     "cache_artwork",
     "read_cached_artwork_display",

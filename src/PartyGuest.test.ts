@@ -114,6 +114,31 @@ describe("PartyGuest", () => {
     expect(target.querySelector("[data-testid=party-notice]")!.textContent).toBe("Vote counted");
   });
 
+  it("offers pause only when the host allows everyone, and shows Host and who paused", async () => {
+    let state: Record<string, unknown> = { ...base, queue: [{ entryId: "e1", track: track("q", "Queued Song"), addedBy: "Host" }] };
+    handlers = { get_party_state: () => state, party_set_paused: () => ({ paused: true, by: "Ann" }) };
+    const target = render();
+    await settle();
+    expect(target.querySelector("[data-testid=party-pause]")).toBeNull();
+    target.querySelectorAll<HTMLButtonElement>(".tabs button")[1]!.click();
+    await settle();
+    expect(target.textContent).toContain("added by Host");
+    state = { ...base, settings: { ...base.settings, pauseControl: "everyone" } };
+    handlers.get_party_state = () => state;
+    const second = render();
+    await settle();
+    const button = second.querySelector<HTMLButtonElement>("[data-testid=party-pause]")!;
+    expect(button.textContent?.trim()).toBe("Pause");
+    button.click();
+    await settle();
+    expect(calls.find((c) => c.command === "party_set_paused")!.args).toEqual({ paused: true });
+    state = { ...base, status: "paused", settings: { ...base.settings, pauseControl: "everyone" }, nowPlaying: { ...base.nowPlaying, paused: true, pausedBy: "Ann" } };
+    second.querySelector<HTMLButtonElement>("[data-testid=party-pause]")!.click();
+    await settle();
+    expect(second.querySelector("[data-testid=party-paused-by]")!.textContent).toBe("Paused by Ann");
+    expect(second.querySelector("[data-testid=party-pause]")!.textContent?.trim()).toBe("Resume");
+  });
+
   it("hides the skip button when the host turned skipping off", async () => {
     handlers = { get_party_state: () => ({ ...base, skip: { mode: "off", votes: 0, needed: 2 } }) };
     const target = render();

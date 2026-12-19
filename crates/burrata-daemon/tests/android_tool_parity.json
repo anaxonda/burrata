@@ -1140,6 +1140,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "party_set_paused": {
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
     "party_vote_skip": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"

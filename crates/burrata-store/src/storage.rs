@@ -6781,6 +6781,46 @@ impl Store {
         Ok(true)
     }
 
+    /// Removes the playlist entries with these occurrence ids and nothing else:
+    /// other occurrences of the same recording stay, and so do their notes.
+    /// Returns the occurrence ids that were removed; unknown ids are ignored,
+    /// so repeating a call is harmless.
+    pub fn remove_playlist_occurrences(
+        &self,
+        collection_id: &str,
+        occurrence_ids: &[String],
+    ) -> Result<Vec<String>> {
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let rows = ordered_occurrence_rows(&tx, collection_id)?;
+        let wanted: std::collections::HashSet<&str> =
+            occurrence_ids.iter().map(String::as_str).collect();
+        let (removed, kept): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|row| wanted.contains(row.occurrence_id.as_str()));
+        if removed.is_empty() {
+            return Ok(Vec::new());
+        }
+        tx.execute(
+            "DELETE FROM playlist_ordered_entries WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM collection_members WHERE collection_id=?1",
+            [collection_id],
+        )
+        .map_err(err)?;
+        for (position, row) in kept.iter().enumerate() {
+            tx.execute("INSERT INTO playlist_ordered_entries(collection_id,position,listing_id,occurrence_id) VALUES(?1,?2,?3,?4)", params![collection_id,position as i64,row.listing_id,row.occurrence_id]).map_err(err)?;
+            tx.execute("INSERT OR IGNORE INTO collection_members(collection_id,recording_id,position) SELECT ?1,recording_id,?2 FROM catalog_listings WHERE id=?3", params![collection_id,position as i64,row.listing_id]).map_err(err)?;
+        }
+        let occurrences = ordered_occurrence_rows(&tx, collection_id)?;
+        sync_hierarchy_occurrences(&tx, collection_id, &occurrences)?;
+        tx.commit().map_err(err)?;
+        Ok(removed.into_iter().map(|row| row.occurrence_id).collect())
+    }
+
     /// Validate reviewed sources against existing rows before an import changes collection state.
     pub fn validate_portable_sources_for_import(
         &self,
@@ -14997,6 +15037,59 @@ mod tests {
                 .unwrap(),
             hierarchy_before
         );
+    }
+
+    #[test]
+    fn removing_one_occurrence_keeps_the_other_copies_of_the_recording() {
+        let (_directory, store) = db();
+        let collection = store.create_collection("Remove one").unwrap();
+        let a = track("remove-a", "");
+        let b = track("remove-b", "");
+        store
+            .append_playlist_entries(&collection.id, &[a.clone(), b.clone(), a.clone()])
+            .unwrap();
+        let before = store.list_playlist_occurrences(&collection.id).unwrap();
+        let removed = store
+            .remove_playlist_occurrences(
+                &collection.id,
+                &[before[2].occurrence_id.clone(), "unknown".into()],
+            )
+            .unwrap();
+        assert_eq!(removed, vec![before[2].occurrence_id.clone()]);
+        let after = store.list_playlist_occurrences(&collection.id).unwrap();
+        assert_eq!(
+            after
+                .iter()
+                .map(|r| (r.occurrence_id.clone(), r.listing_id.clone(), r.position))
+                .collect::<Vec<_>>(),
+            vec![
+                (before[0].occurrence_id.clone(), a.id.clone(), 0),
+                (before[1].occurrence_id.clone(), b.id.clone(), 1),
+            ]
+        );
+        // The recording is still a member through its first occurrence.
+        assert_eq!(
+            store
+                .list_tracks("collection", Some(&collection.id))
+                .unwrap()
+                .len(),
+            2
+        );
+        // Repeating is harmless; removing the last copy drops membership.
+        assert!(store
+            .remove_playlist_occurrences(&collection.id, &[before[2].occurrence_id.clone()])
+            .unwrap()
+            .is_empty());
+        store
+            .remove_playlist_occurrences(&collection.id, &[before[1].occurrence_id.clone()])
+            .unwrap();
+        let ids: Vec<String> = store
+            .list_tracks("collection", Some(&collection.id))
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, vec![a.id.clone()]);
     }
 
     #[test]

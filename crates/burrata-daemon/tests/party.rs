@@ -320,6 +320,7 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     for (tool, args) in [
         ("party_add_to_queue", json!({"trackId": ids[0]})),
         ("party_vote_skip", json!({})),
+        ("party_set_paused", json!({"paused": true})),
         ("queue_tracks", json!({"trackIds": [ids[0]]})),
         ("party_start", json!({})),
         ("get_party", json!({})),

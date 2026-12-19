@@ -1,6 +1,6 @@
 <script lang="ts">
   import { capabilities } from "./lib/api";
-  import { errorText, partyTool, type PartyHostState } from "./lib/party";
+  import { errorText, partyTool, type PartyHostState, type PartyStartWith } from "./lib/party";
   import SharingSheet from "./SharingSheet.svelte";
   import PartyPanel from "./PartyPanel.svelte";
   import PartyHat from "./PartyHat.svelte";
@@ -12,6 +12,7 @@
   let error = $state("");
   let starting = $state(false);
   let permissions = $state(false);
+  let startWith = $state<PartyStartWith>("currentQueue");
   let qr = $state(false);
   const canHost = $derived(capabilities().guest !== true);
   const canStart = $derived(capabilities().hostPlaybackEngine !== false);
@@ -35,7 +36,7 @@
     try {
       // Starting a party turns sharing on first.
       if (!running && ensureSharing && !(await ensureSharing())) return;
-      await partyTool("party_start"); await refresh(); qr = true;
+      await partyTool("party_start", { startWith }); await refresh(); qr = true;
     }
     catch (failure) { error = errorText(failure, "Could not start the party."); }
     finally { starting = false; }
@@ -67,6 +68,12 @@
     {#if party?.active}
       <button type="button" class="primary" data-testid="party-qr" onclick={() => (qr = true)}>Party QR &amp; link</button>
     {:else if canStart}
+      <label class="party-start-with">Start with
+        <select data-testid="party-start-with" bind:value={startWith} disabled={busy || starting}>
+          <option value="currentQueue">Current queue (shown to guests as Host)</option>
+          <option value="empty">Empty queue</option>
+        </select>
+      </label>
       <button type="button" class="primary" data-testid="party-start" disabled={busy || starting} onclick={() => void start()}>Start a party</button>
     {:else}
       <span>Start a party on a device with playback.</span>

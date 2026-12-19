@@ -919,27 +919,50 @@ pub(super) fn call<'a>(
             }
             "get_artist_artwork" => {
                 let artist = artist_field(&a)?;
-                let image = if artist.provider == "spotify" {
-                    ctx.remote_playlists
-                        .as_ref()
-                        .ok_or_else(|| {
-                            CommandError::new(
-                                ErrorCode::Unsupported,
-                                "Spotify artwork is unavailable on this host",
-                            )
-                        })?
-                        .spotify_artist_artwork(&artist.id)
-                        .await
-                        .map_err(failed)?
-                } else {
-                    ctx.artists
-                        .get_artist_artwork(
-                            &artist,
-                            &catalog_credentials(ctx, &artist.provider).await?,
-                        )
-                        .await
-                        .map_err(failed)?
+                // Where the person came from (for example the Spotify artist of a
+                // playlist track): its image is the first fallback.
+                let origin: Option<ArtistRef> = match a.get("origin") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(parse(value)?),
                 };
+                let name = a
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(|name| name.chars().take(200).collect::<String>());
+                let credentials = artist_credentials(ctx.connections.clone())
+                    .await
+                    .map_err(failed)?;
+                let artists = ctx.artists.clone();
+                let remote = ctx.remote_playlists.clone();
+                let own_credentials = credentials.clone();
+                let image_for = move |target: ArtistRef| -> futures_util::future::BoxFuture<
+                    'static,
+                    Result<Option<String>, String>,
+                > {
+                    let artists = artists.clone();
+                    let remote = remote.clone();
+                    let credentials = own_credentials.clone();
+                    Box::pin(async move {
+                        if target.provider == "spotify" {
+                            return match remote {
+                                Some(remote) => remote.spotify_artist_artwork(&target.id).await,
+                                None => Err("Spotify artwork is unavailable on this host".into()),
+                            };
+                        }
+                        artists.get_artist_artwork(&target, &credentials).await
+                    })
+                };
+                let image = ctx
+                    .artists
+                    .get_artist_artwork_chained(
+                        &artist,
+                        origin.as_ref(),
+                        name.as_deref(),
+                        &credentials,
+                        &image_for,
+                    )
+                    .await
+                    .map_err(failed)?;
                 Ok(json!({"imageUrl": image}))
             }
             "search_albums" => {

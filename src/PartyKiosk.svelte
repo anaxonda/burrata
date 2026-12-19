@@ -277,6 +277,7 @@
           <h1 data-testid="kiosk-title">{playing?.track.title ?? "Nothing playing yet"}</h1>
           {#if playing}<h2>{playing.track.artist ?? ""}</h2>{/if}
           {#if playing?.addedBy}<p class="kiosk-by">added by {playing.addedBy}</p>{/if}
+          {#if isPaused && playing?.pausedBy}<p class="kiosk-by" data-testid="kiosk-paused-by">Paused by {playing.pausedBy}</p>{/if}
           {#if playing}
             <div class="kiosk-progress" data-testid="kiosk-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(progressFraction(position, duration) * 100)}><div style:width={`${progressFraction(position, duration) * 100}%`}></div></div>
             <p class="kiosk-time" data-testid="kiosk-remaining">{remainingText(position, duration)}</p>

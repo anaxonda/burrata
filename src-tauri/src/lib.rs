@@ -2070,6 +2070,14 @@ async fn get_track_library_summary(
 fn clear_playback_history(state: State<'_, AppState>) -> Result<()> {
     state.history.clear()
 }
+/// Delete one play from the listening history by its session id.
+#[tauri::command]
+fn remove_playback_history_entry(state: State<'_, AppState>, session_id: String) -> Result<bool> {
+    if session_id.is_empty() || session_id.len() > 200 {
+        return Err("Invalid history entry".into());
+    }
+    state.history.remove_entry(&session_id)
+}
 #[tauri::command]
 fn save_audio_match(
     state: State<'_, AppState>,
@@ -10725,7 +10733,7 @@ pub fn run() {
             import_onetagger_discogs,  import_local_playlist,
             analyze_local_assets, get_analysis_status, start_selected_asset_analysis, get_selected_asset_analysis, cancel_selected_asset_analysis, apply_selected_asset_analysis, start_selected_stream_analysis, start_stream_media_analysis, get_cached_stream_media_analysis, get_selected_stream_analysis, cancel_selected_stream_analysis, apply_selected_stream_analysis, scan_local_playlists, sync_playlists, playlist_watcher_running,
             get_radio_song_track,set_playlist_shortcut_binding,get_playlist_preferences,set_playlist_shortcut,set_favorites_playlist, get_radio_history_setting,set_radio_history_setting,record_radio_history,
-            record_playback,  search_playback_history, get_track_library_summary, clear_playback_history,  enrich_chapters, cache_artwork, cache_asset_artwork, artwork_display::read_cached_artwork_display, get_song_radio
+            record_playback,  search_playback_history, get_track_library_summary, clear_playback_history, remove_playback_history_entry,  enrich_chapters, cache_artwork, cache_asset_artwork, artwork_display::read_cached_artwork_display, get_song_radio
             ]);
             // Diagnostic only: synchronous commands run inside this call on the
             // main thread, so a slow one here is UI-freezing work to move off it.

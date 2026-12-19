@@ -280,14 +280,57 @@ pub(super) fn call<'a>(
                 let _guard = ctx.mutations.lock().await;
                 let dry_run = dry_run_requested(&a)?;
                 let id = str_arg(&a, "playlistId", 300)?;
-                let track_ids = string_array(&a, "trackIds", 500)?;
-                if track_ids.is_empty() {
-                    return Err(CommandError::invalid_argument("trackIds must not be empty"));
-                }
                 let edit = ctx
                     .playlist_edit
                     .clone()
                     .ok_or_else(|| CommandError::failed("Playlist editing is unavailable"))?;
+                if let Some(entries) = a.get("entries") {
+                    // Specific entries: the ordinal-th copy of each track.
+                    let entries = entries
+                        .as_array()
+                        .filter(|rows| !rows.is_empty() && rows.len() <= 500)
+                        .ok_or_else(|| {
+                            CommandError::invalid_argument("entries must hold 1-500 items")
+                        })?
+                        .iter()
+                        .map(|row| {
+                            let track = row
+                                .get("trackId")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty() && id.len() <= 500);
+                            let ordinal = row.get("ordinal").and_then(Value::as_u64);
+                            match (track, ordinal) {
+                                (Some(track), Some(ordinal)) if ordinal < 100_000 => {
+                                    Ok((track.to_owned(), ordinal as usize))
+                                }
+                                _ => Err(CommandError::invalid_argument(
+                                    "Each entry needs a trackId and an ordinal",
+                                )),
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut result = crate::shared::remove_playlist_occurrence_entries(
+                        &ctx.store,
+                        &id,
+                        &entries,
+                        dry_run,
+                        |store, id| edit.ensure_editable_collection(store, id),
+                    )
+                    .map_err(playlist_error)?;
+                    return if dry_run {
+                        Ok(planned_change("remove_playlist_entries", result))
+                    } else {
+                        if result["removed"].as_array().is_some_and(|v| !v.is_empty()) {
+                            ctx.notify_library();
+                        }
+                        result["copied"] = json!(result["playlistId"] != json!(id));
+                        Ok(result)
+                    };
+                }
+                let track_ids = string_array(&a, "trackIds", 500)?;
+                if track_ids.is_empty() {
+                    return Err(CommandError::invalid_argument("trackIds must not be empty"));
+                }
                 let mut result = crate::shared::remove_playlist_entries(
                     &ctx.store,
                     &id,

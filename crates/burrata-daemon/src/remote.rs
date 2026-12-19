@@ -1131,6 +1131,7 @@ mod tests {
         "list_tracks",
         "list_tracks_page",
         "party_add_to_queue",
+        "party_set_paused",
         "party_vote_skip",
         "playback_state",
         "query_tracks",

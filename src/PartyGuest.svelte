@@ -89,6 +89,22 @@
     await add(track, playNext);
   }
 
+  const canPause = $derived(view?.settings?.pauseControl === "everyone");
+  const nowPaused = $derived(view?.status === "paused" || view?.nowPlaying?.paused === true);
+  async function togglePause(): Promise<void> {
+    busy = true;
+    notice = "";
+    try {
+      await partyTool("party_set_paused", { paused: !nowPaused });
+      flash(nowPaused ? "Resumed" : "Paused");
+    } catch (failure) {
+      fail(errorText(failure, "Could not change playback."));
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  }
+
   async function voteSkip(): Promise<void> {
     busy = true;
     notice = "";
@@ -144,6 +160,10 @@
         <strong data-testid="party-now-title">{item.track.title}</strong>
         <div class="muted">{item.track.artist ?? ""}</div>
         {#if item.addedBy}<div class="muted">added by {item.addedBy}</div>{/if}
+        {#if nowPaused && item.pausedBy}<div class="muted" data-testid="party-paused-by">Paused by {item.pausedBy}</div>{/if}
+        {#if canPause}
+          <button type="button" class="skip" disabled={busy} onclick={() => void togglePause()} data-testid="party-pause">{nowPaused ? "Resume" : "Pause"}</button>
+        {/if}
         {#if skip && skip.mode !== "off"}
           <button type="button" class="skip" disabled={busy || (skip.mode === "vote" && you?.votedToSkip)} onclick={() => void voteSkip()} data-testid="party-skip">
             {skip.mode === "direct" ? "Skip" : you?.votedToSkip ? "You voted to skip" : "Vote to skip"}
