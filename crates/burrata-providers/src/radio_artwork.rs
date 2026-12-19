@@ -9,12 +9,12 @@ const CACHE: &str = "radio.station-artwork.v2";
 const MAX_HTML: usize = 256 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 /// Full-screen station art: separate cache, larger inputs and output.
-const LARGE_CACHE: &str = "radio.station-artwork-large.v3";
+const LARGE_CACHE: &str = "radio.station-artwork-large.v4";
 const MAX_LARGE_IMAGE: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST: usize = 128 * 1024;
-const LARGE_EDGE: u32 = 600;
+const LARGE_EDGE: u32 = 1200;
 const LARGE_MIN_EDGE: u32 = 192;
-const MAX_LARGE_OUTPUT: usize = 2 * 1024 * 1024;
+const MAX_LARGE_OUTPUT: usize = 3 * 1024 * 1024;
 
 pub async fn resolve_station_artwork(
     station_id: String,
@@ -139,11 +139,12 @@ fn cached_logo(store: &Store, key: &str, site_key: Option<&str>) -> Result<Cache
     })
 }
 
-/// A higher-resolution station image for full-screen Now Playing. Ranks
-/// declared icon sizes (apple-touch-icon, `<link sizes>`, the web app
-/// manifest, `/apple-touch-icon.png`) and scales the winner to fit 600 px.
-/// Returns `None` when nothing better than a favicon exists; callers then
-/// keep the regular station favicon.
+/// A higher-resolution station image for full-screen Now Playing. Sources, best first: schema.org JSON-LD
+/// `logo`, the largest web-app-manifest icon, a roughly square, non-dynamic `og:image`/`twitter:image`,
+/// touch icons and `<link rel=icon>`, the station's own favicon, and finally a Wikidata logo (P154) matched
+/// by station name and homepage domain. SVG logos are returned as a sanitized SVG data URL; rasters are
+/// scaled to fit 1200 px. Returns `None` when nothing better than a favicon exists; callers then keep the
+/// regular station favicon.
 pub async fn resolve_station_artwork_large(
     station_id: String,
     store: &Store,
@@ -168,103 +169,12 @@ pub async fn resolve_station_artwork_large(
     let Ok(_permit) = LIMIT.acquire().await else {
         return Ok(None);
     };
-    let work = async {
-        let mut candidates = Vec::new();
-        // Station directories often list an http:// or stale deep-link homepage.
-        // Try it over HTTPS first, then the site root, which carries the same icons.
-        let homepages = station
-            .homepage_url
-            .as_deref()
-            .and_then(|homepage| validate_stream_url(homepage).ok())
-            .map(|homepage| homepage_candidates(&homepage))
-            .unwrap_or_default();
-        for homepage in homepages {
-            if !candidates.is_empty() {
-                break;
-            }
-            if let Ok((final_homepage, headers, html)) =
-                fetch_bounded(homepage, ArtworkResource::Homepage).await
-            {
-                let mime = headers
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if mime.starts_with("text/html") {
-                    let html = String::from_utf8_lossy(&html);
-                    let (icons, manifest) = discover_large_icons(&html, &final_homepage);
-                    candidates.extend(icons);
-                    if let Some(manifest) = manifest {
-                        if let Ok((manifest_url, _, body)) =
-                            fetch_bounded(manifest, ArtworkResource::Manifest).await
-                        {
-                            candidates.extend(manifest_icons(&body, &manifest_url));
-                        }
-                    }
-                }
-                if let Ok(touch) = final_homepage.join("/apple-touch-icon.png") {
-                    if touch.scheme() == "https" {
-                        candidates.push(IconCandidate {
-                            url: touch,
-                            declared: 180,
-                            touch: true,
-                        });
-                    }
-                }
-            }
-        }
-        if let Some(favicon) = station
-            .favicon_url
-            .as_deref()
-            .map(unescape_html_ampersands)
-            .and_then(|value| url::Url::parse(&value).ok())
-            .filter(|url| url.scheme() == "https")
-        {
-            candidates.push(IconCandidate {
-                url: favicon,
-                declared: 0,
-                touch: false,
-            });
-        }
-        let mut best: Option<(u32, Vec<u8>)> = None;
-        for candidate in rank_large_candidates(candidates).into_iter().take(5) {
-            let Ok((_, headers, bytes)) =
-                fetch_bounded(candidate.url, ArtworkResource::LargeIcon).await
-            else {
-                continue;
-            };
-            let mime = headers
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or_default();
-            if !supported_raster(mime, &bytes) {
-                continue;
-            }
-            let Ok(png) = decode_large(&bytes, LARGE_EDGE).await else {
-                continue;
-            };
-            let edge = png_edge(&png).unwrap_or(0);
-            if edge >= LARGE_MIN_EDGE {
-                best = Some((edge, png));
-                break;
-            }
-            if best.as_ref().map_or(true, |(seen, _)| edge > *seen) {
-                best = Some((edge, png));
-            }
-        }
-        // A tiny result would look no better than the favicon thumbnail.
-        // Prefer large icons, but a small station-specific icon still beats none;
-        // the full-screen view sizes small ones instead of stretching them.
-        best.filter(|(edge, _)| *edge >= 32)
-            .map(|(_, png)| {
-                format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(png)
-                )
-            })
-            .ok_or_else(|| "Station has no large artwork".to_owned())
-    };
-    let data = tokio::time::timeout(Duration::from_secs(15), work)
+    let work = find_large_artwork(
+        &station.name,
+        station.homepage_url.as_deref(),
+        station.favicon_url.as_deref(),
+    );
+    let data = tokio::time::timeout(Duration::from_secs(30), work)
         .await
         .ok()
         .and_then(Result::ok);
@@ -275,6 +185,469 @@ pub async fn resolve_station_artwork_large(
         if data.is_some() { 7 * 86400 } else { 3600 },
     );
     Ok(data)
+}
+
+/// The source search behind `resolve_station_artwork_large`; separate so it can be exercised against real
+/// homepages (`cargo test -- --ignored live_`) without a store.
+async fn find_large_artwork(
+    station_name: &str,
+    homepage_url: Option<&str>,
+    favicon_url: Option<&str>,
+) -> Result<String, String> {
+    let mut sources = Vec::new();
+    let mut final_home: Option<url::Url> = None;
+    // Station directories often list an http:// or stale deep-link homepage.
+    // Try it over HTTPS first, then the site root, which carries the same icons.
+    let homepages = homepage_url
+        .and_then(|homepage| validate_stream_url(homepage).ok())
+        .map(|homepage| homepage_candidates(&homepage))
+        .unwrap_or_default();
+    for homepage in homepages {
+        if !sources.is_empty() {
+            break;
+        }
+        if let Ok((final_homepage, headers, html)) =
+            fetch_bounded(homepage, ArtworkResource::Homepage).await
+        {
+            let mime = headers
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if mime.starts_with("text/html") {
+                let html = String::from_utf8_lossy(&html);
+                let mut manifest_candidates = Vec::new();
+                if let Some(manifest) = discover_large_icons(&html, &final_homepage).1 {
+                    if let Ok((manifest_url, _, body)) =
+                        fetch_bounded(manifest, ArtworkResource::Manifest).await
+                    {
+                        manifest_candidates = manifest_icons(&body, &manifest_url);
+                    }
+                }
+                sources = plan_large_sources(&html, &final_homepage, manifest_candidates);
+                final_home = Some(final_homepage);
+            }
+        }
+    }
+    if let Some(favicon) = favicon_url
+        .map(unescape_html_ampersands)
+        .and_then(|value| url::Url::parse(&value).ok())
+        .filter(|url| url.scheme() == "https")
+    {
+        sources.push(LargeSource {
+            url: favicon,
+            kind: SourceKind::Icon,
+        });
+    }
+    let mut best: Option<(u32, String)> = None;
+    for source in sources.into_iter().take(10) {
+        let Some(found) = evaluate_source(&source).await else {
+            continue;
+        };
+        if found.edge >= LARGE_MIN_EDGE {
+            return Ok(found.data_url);
+        }
+        if best.as_ref().map_or(true, |(seen, _)| found.edge > *seen) {
+            best = Some((found.edge, found.data_url));
+        }
+    }
+    // Last resort before a tiny icon: a Wikidata logo for this station's name and website.
+    let home = final_home.or_else(|| {
+        homepage_url
+            .and_then(|h| url::Url::parse(h).ok())
+    });
+    if let Some(home) = home.as_ref() {
+        if let Some(url) = wikidata_logo_url(station_name, home).await {
+            if let Some(found) = evaluate_source(&LargeSource {
+                url,
+                kind: SourceKind::Wikidata,
+            })
+            .await
+            {
+                if found.edge >= 64 {
+                    return Ok(found.data_url);
+                }
+            }
+        }
+    }
+    // A small station-specific icon still beats none; the full-screen view sizes small ones
+    // instead of stretching them. A tiny result would look no better than the favicon thumbnail.
+    best.filter(|(edge, _)| *edge >= 32)
+        .map(|(_, data)| data)
+        .ok_or_else(|| "Station has no large artwork".to_owned())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceKind {
+    JsonLd,
+    Manifest,
+    /// `og:image` / `twitter:image`: only kept when roughly square and stable between fetches.
+    Social,
+    Icon,
+    Wikidata,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct LargeSource {
+    url: url::Url,
+    kind: SourceKind,
+}
+
+struct FoundArtwork {
+    edge: u32,
+    data_url: String,
+}
+
+/// Fetch, check and normalise one candidate: SVG is sanitized and kept, rasters are decoded to a PNG
+/// within 1200 px. Social images must be square-ish and identical across two fetches.
+async fn evaluate_source(source: &LargeSource) -> Option<FoundArtwork> {
+    let (_, headers, bytes) = fetch_bounded(source.url.clone(), ArtworkResource::LargeIcon)
+        .await
+        .ok()?;
+    let mime = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if let Some(edge) = sanitized_svg_edge(mime, &bytes) {
+        if source.kind == SourceKind::Social {
+            return None;
+        }
+        return Some(FoundArtwork {
+            edge,
+            data_url: format!(
+                "data:image/svg+xml;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&bytes)
+            ),
+        });
+    }
+    if !supported_raster(mime, &bytes) {
+        return None;
+    }
+    let png = decode_large(&bytes, LARGE_EDGE).await.ok()?;
+    let (width, height) = png_dimensions(&png)?;
+    if source.kind == SourceKind::Social {
+        if !roughly_square(width, height) {
+            return None;
+        }
+        // A rotating promo or now-playing image differs between two requests.
+        let (_, _, again) = fetch_bounded(source.url.clone(), ArtworkResource::LargeIcon)
+            .await
+            .ok()?;
+        if again != bytes {
+            return None;
+        }
+    }
+    Some(FoundArtwork {
+        edge: width.max(height),
+        data_url: format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(png)
+        ),
+    })
+}
+
+fn roughly_square(width: u32, height: u32) -> bool {
+    if width == 0 || height == 0 {
+        return false;
+    }
+    let (long, short) = (width.max(height) as f64, width.min(height) as f64);
+    long / short <= 1.3
+}
+
+/// Ordered fetch plan for a homepage: JSON-LD logos, manifest icons (largest first), social images,
+/// then touch/link icons ranked by declared size.
+fn plan_large_sources(
+    html: &str,
+    homepage: &url::Url,
+    manifest: Vec<IconCandidate>,
+) -> Vec<LargeSource> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut push = |url: url::Url, kind: SourceKind, out: &mut Vec<LargeSource>| {
+        if seen.insert(url.to_string()) {
+            out.push(LargeSource { url, kind });
+        }
+    };
+    for url in jsonld_logos(html, homepage).into_iter().take(2) {
+        push(url, SourceKind::JsonLd, &mut out);
+    }
+    let mut manifest = manifest;
+    manifest.sort_by(|a, b| b.declared.cmp(&a.declared));
+    for icon in manifest.into_iter().take(2) {
+        push(icon.url, SourceKind::Manifest, &mut out);
+    }
+    for url in social_images(html, homepage)
+        .into_iter()
+        .filter(|url| !looks_dynamic(url))
+        .take(2)
+    {
+        push(url, SourceKind::Social, &mut out);
+    }
+    let (icons, _) = discover_large_icons(html, homepage);
+    let mut icons = icons;
+    if let Ok(touch) = homepage.join("/apple-touch-icon.png") {
+        if touch.scheme() == "https" {
+            icons.push(IconCandidate {
+                url: touch,
+                declared: 180,
+                touch: true,
+            });
+        }
+    }
+    for icon in rank_large_candidates(icons).into_iter().take(4) {
+        push(icon.url, SourceKind::Icon, &mut out);
+    }
+    out
+}
+
+/// schema.org `logo` values (a string or an object with `url`/`contentUrl`) anywhere in the page's
+/// JSON-LD blocks, including `@graph` and nested `publisher` objects.
+fn jsonld_logos(html: &str, base: &url::Url) -> Vec<url::Url> {
+    fn walk(value: &serde_json::Value, base: &url::Url, out: &mut Vec<url::Url>, depth: u32) {
+        if depth > 8 {
+            return;
+        }
+        match value {
+            serde_json::Value::Array(items) => {
+                for item in items.iter().take(32) {
+                    walk(item, base, out, depth + 1);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                if let Some(logo) = map.get("logo") {
+                    let mut urls = Vec::new();
+                    logo_urls(logo, &mut urls, 0);
+                    out.extend(urls.iter().filter_map(|href| https_icon_url(base, href)));
+                }
+                for (key, child) in map.iter().take(64) {
+                    if key != "logo" {
+                        walk(child, base, out, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn logo_urls(value: &serde_json::Value, out: &mut Vec<String>, depth: u32) {
+        match value {
+            serde_json::Value::String(text) => out.push(text.clone()),
+            serde_json::Value::Array(items) if depth < 3 => {
+                for item in items.iter().take(4) {
+                    logo_urls(item, out, depth + 1);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for field in ["url", "contentUrl", "@id"] {
+                    if let Some(text) = map.get(field).and_then(|v| v.as_str()) {
+                        out.push(text.to_owned());
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse("script[type]").unwrap();
+    let mut out = Vec::new();
+    for script in document.select(&selector).take(24) {
+        if !script
+            .value()
+            .attr("type")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("application/ld+json"))
+        {
+            continue;
+        }
+        let text = script.text().collect::<String>();
+        if text.len() > 200 * 1024 {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+            walk(&value, base, &mut out, 0);
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|url| seen.insert(url.to_string()));
+    out
+}
+
+/// `og:image` and `twitter:image` (in that order).
+fn social_images(html: &str, base: &url::Url) -> Vec<url::Url> {
+    let document = scraper::Html::parse_document(html);
+    let selector = scraper::Selector::parse("meta[content]").unwrap();
+    let mut og = Vec::new();
+    let mut twitter = Vec::new();
+    for meta in document.select(&selector).take(128) {
+        let name = meta
+            .value()
+            .attr("property")
+            .or_else(|| meta.value().attr("name"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let Some(url) = meta
+            .value()
+            .attr("content")
+            .and_then(|content| https_icon_url(base, content.trim()))
+        else {
+            continue;
+        };
+        match name.as_str() {
+            "og:image" | "og:image:url" | "og:image:secure_url" => og.push(url),
+            "twitter:image" | "twitter:image:src" => twitter.push(url),
+            _ => {}
+        }
+    }
+    og.extend(twitter);
+    og
+}
+
+/// Images that change with the programme: now-playing art, promos, articles, or URLs carrying a
+/// timestamp-like number as cache buster.
+fn looks_dynamic(url: &url::Url) -> bool {
+    static WORDS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static NUMBER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)now[-_]?playing|nowplaying|current|cover|album|artwork|/art/|[-_/]art[-_./]|promo|article|/news/|story|/posts?/|episode|banner|hero|slide|thumb|/shows?/|/events?/|campaign|live[-_/]",
+        )
+        .unwrap()
+    });
+    let number = NUMBER.get_or_init(|| regex::Regex::new(r"\d{9,}").unwrap());
+    let target = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+    // A path that says "logo" is trusted over incidental words.
+    if url.path().to_ascii_lowercase().contains("logo") && !number.is_match(&target) {
+        return false;
+    }
+    words.is_match(&target) || number.is_match(&target)
+}
+
+/// Size of a safe SVG (edge from `viewBox`/`width`/`height`, 512 when unknown); `None` when the bytes
+/// are not an SVG or it could run script or reach out. SVGs are only ever shown through `<img>`, where
+/// scripts and external loads are inert, but unsafe constructs are refused anyway.
+fn sanitized_svg_edge(mime: &str, bytes: &[u8]) -> Option<u32> {
+    if bytes.len() > 256 * 1024 {
+        return None;
+    }
+    let mime = mime.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    if mime != "image/svg+xml" && mime != "image/svg" {
+        return None;
+    }
+    let text = std::str::from_utf8(bytes).ok()?;
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("<svg") {
+        return None;
+    }
+    static UNSAFE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let unsafe_re = UNSAFE.get_or_init(|| {
+        regex::Regex::new(
+            r#"<script|<foreignobject|<iframe|<!entity|<!doctype[^>]*\[|\son[a-z]+\s*=|javascript:|href\s*=\s*["']\s*(https?:|//)|url\(\s*["']?\s*(https?:|//)|@import"#,
+        )
+        .unwrap()
+    });
+    if unsafe_re.is_match(&lower) {
+        return None;
+    }
+    static VIEWBOX: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let viewbox = VIEWBOX.get_or_init(|| {
+        regex::Regex::new(r#"viewbox\s*=\s*["']\s*[-\d.]+[ ,]+[-\d.]+[ ,]+([\d.]+)[ ,]+([\d.]+)"#)
+            .unwrap()
+    });
+    let edge = viewbox
+        .captures(&lower)
+        .and_then(|c| {
+            let w = c[1].parse::<f64>().ok()?;
+            let h = c[2].parse::<f64>().ok()?;
+            Some(w.max(h))
+        })
+        .filter(|edge| *edge > 0.0)
+        .map(|edge| edge.round().clamp(1.0, 4096.0) as u32)
+        .unwrap_or(512);
+    // Vector art scales cleanly: count it as large.
+    Some(edge.max(LARGE_MIN_EDGE))
+}
+
+/// Does `homepage` belong to the entity whose official website is `website`? Same host or one a
+/// subdomain of the other, ignoring `www.`.
+fn same_site(website: &url::Url, homepage: &url::Url) -> bool {
+    let strip = |url: &url::Url| {
+        url.host_str()
+            .map(|host| host.trim_start_matches("www.").to_ascii_lowercase())
+    };
+    let (Some(a), Some(b)) = (strip(website), strip(homepage)) else {
+        return false;
+    };
+    a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}"))
+}
+
+/// P154 (logo image) of the first Wikidata entity whose P856 (official website) matches `homepage`.
+fn wikidata_logo_file(entities: &serde_json::Value, homepage: &url::Url) -> Option<String> {
+    entities["entities"].as_object()?.values().find_map(|entity| {
+        let claims = &entity["claims"];
+        let matches = claims["P856"].as_array()?.iter().any(|claim| {
+            claim["mainsnak"]["datavalue"]["value"]
+                .as_str()
+                .and_then(|site| url::Url::parse(site).ok())
+                .is_some_and(|site| same_site(&site, homepage))
+        });
+        if !matches {
+            return None;
+        }
+        claims["P154"].as_array()?.iter().find_map(|claim| {
+            claim["mainsnak"]["datavalue"]["value"]
+                .as_str()
+                .map(str::to_owned)
+        })
+    })
+}
+
+/// Bounded Wikidata lookup (two small requests): search by station name, then read websites and logos.
+async fn wikidata_logo_url(name: &str, homepage: &url::Url) -> Option<url::Url> {
+    let name = name.trim();
+    if name.len() < 3 || name.len() > 80 {
+        return None;
+    }
+    let mut search = url::Url::parse("https://www.wikidata.org/w/api.php").ok()?;
+    search
+        .query_pairs_mut()
+        .append_pair("action", "wbsearchentities")
+        .append_pair("search", name)
+        .append_pair("language", "en")
+        .append_pair("type", "item")
+        .append_pair("limit", "5")
+        .append_pair("format", "json");
+    let (_, _, body) = fetch_bounded(search, ArtworkResource::Json).await.ok()?;
+    let found: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let ids = found["search"]
+        .as_array()?
+        .iter()
+        .filter_map(|hit| hit["id"].as_str())
+        .filter(|id| id.starts_with('Q') && id[1..].bytes().all(|b| b.is_ascii_digit()))
+        .take(5)
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return None;
+    }
+    let mut entities = url::Url::parse("https://www.wikidata.org/w/api.php").ok()?;
+    entities
+        .query_pairs_mut()
+        .append_pair("action", "wbgetentities")
+        .append_pair("ids", &ids.join("|"))
+        .append_pair("props", "claims")
+        .append_pair("format", "json");
+    let (_, _, body) = fetch_bounded(entities, ArtworkResource::Json).await.ok()?;
+    let entities: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    commons_file_url(&wikidata_logo_file(&entities, homepage)?)
+}
+
+/// Commons `Special:FilePath` URL, which serves a 1200 px PNG rendering of SVG logos.
+fn commons_file_url(file: &str) -> Option<url::Url> {
+    if file.is_empty() || file.len() > 200 || file.contains('/') {
+        return None;
+    }
+    let mut url = url::Url::parse("https://commons.wikimedia.org/wiki/Special:FilePath/").ok()?;
+    url.path_segments_mut().ok()?.pop_if_empty().push(file);
+    url.query_pairs_mut().append_pair("width", "1200");
+    Some(url)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -407,7 +780,19 @@ fn rank_large_candidates(candidates: Vec<IconCandidate>) -> Vec<IconCandidate> {
     unique
 }
 
+/// Width and height of a PNG from its IHDR chunk.
+fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.get(12..16) != Some(b"IHDR") {
+        return None;
+    }
+    Some((
+        u32::from_be_bytes(png.get(16..20)?.try_into().ok()?),
+        u32::from_be_bytes(png.get(20..24)?.try_into().ok()?),
+    ))
+}
+
 /// Largest edge of a PNG from its IHDR chunk.
+#[cfg(test)]
 fn png_edge(png: &[u8]) -> Option<u32> {
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.get(12..16) != Some(b"IHDR") {
         return None;
@@ -422,6 +807,7 @@ enum ArtworkResource {
     Icon,
     LargeIcon,
     Manifest,
+    Json,
 }
 
 async fn fetch_bounded(
@@ -436,6 +822,7 @@ async fn fetch_bounded(
         ArtworkResource::Icon => MAX_IMAGE,
         ArtworkResource::LargeIcon => MAX_LARGE_IMAGE,
         ArtworkResource::Manifest => MAX_MANIFEST,
+        ArtworkResource::Json => 1024 * 1024,
     };
     let mut seen = HashSet::new();
     for hop in 0..=3 {
@@ -456,6 +843,7 @@ async fn fetch_bounded(
         }
         let client = reqwest::Client::builder()
             .no_proxy()
+            .user_agent("Burrata/1 (station artwork)")
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(8))
@@ -884,5 +1272,138 @@ mod tests {
         assert!(!supported_raster("image/png", b"<html>error</html>"));
         assert!(!supported_raster("image/svg+xml", b"<svg/>"));
         assert!(!supported_raster("text/html", b"\x89PNG\r\n\x1a\n"));
+    }
+
+    fn base() -> url::Url {
+        url::Url::parse("https://www.station.test/").unwrap()
+    }
+
+    #[test]
+    fn jsonld_logo_is_read_from_strings_objects_and_graphs() {
+        let html = r#"<html><head><script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"x"},{"@type":"Organization","logo":{"@type":"ImageObject","url":"/img/logo-600.png","width":600}}]}</script>
+        <script type="application/ld+json">{"@type":"RadioStation","logo":"http://cdn.station.test/mark.svg"}</script>
+        <script type="application/ld+json">{ broken</script></head></html>"#;
+        let logos = jsonld_logos(html, &base());
+        assert_eq!(
+            logos.iter().map(|u| u.as_str()).collect::<Vec<_>>(),
+            ["https://www.station.test/img/logo-600.png", "https://cdn.station.test/mark.svg"]
+        );
+        assert!(jsonld_logos("<html></html>", &base()).is_empty());
+    }
+
+    #[test]
+    fn social_images_prefer_og_and_dynamic_urls_are_rejected() {
+        let html = r#"<meta property="og:image" content="https://www.station.test/media/logo-1000.png">
+        <meta name="twitter:image" content="https://www.station.test/nowplaying/cover.jpg">
+        <meta property="og:image" content="https://www.station.test/img/promo-summer.jpg">
+        <meta property="og:image" content="https://www.station.test/art.jpg?t=1766000000123">"#;
+        let images = social_images(html, &base());
+        assert_eq!(images.len(), 4);
+        let kept = images.iter().filter(|u| !looks_dynamic(u)).count();
+        assert_eq!(kept, 1);
+        assert!(!looks_dynamic(&images[0]));
+        assert!(looks_dynamic(&url::Url::parse("https://x.test/article/12/header.jpg").unwrap()));
+        assert!(looks_dynamic(&url::Url::parse("https://x.test/live/now-playing.jpg").unwrap()));
+        assert!(looks_dynamic(&url::Url::parse("https://x.test/logo.png?v=1766000000").unwrap()));
+        assert!(!looks_dynamic(&url::Url::parse("https://x.test/static/logo.png?v=3").unwrap()));
+    }
+
+    #[test]
+    fn source_plan_orders_jsonld_manifest_social_then_icons() {
+        let html = r#"<head><link rel="apple-touch-icon" sizes="180x180" href="/touch.png">
+        <link rel="icon" href="/fav.ico">
+        <meta property="og:image" content="/og-logo.png">
+        <script type="application/ld+json">{"logo":"/schema-logo.png"}</script></head>"#;
+        let manifest = vec![
+            IconCandidate { url: url::Url::parse("https://www.station.test/m192.png").unwrap(), declared: 192, touch: false },
+            IconCandidate { url: url::Url::parse("https://www.station.test/m512.png").unwrap(), declared: 512, touch: false },
+        ];
+        let plan = plan_large_sources(html, &base(), manifest);
+        let summary = plan
+            .iter()
+            .map(|s| (s.kind, s.url.path().to_owned()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            summary,
+            [
+                (SourceKind::JsonLd, "/schema-logo.png".to_owned()),
+                (SourceKind::Manifest, "/m512.png".to_owned()),
+                (SourceKind::Manifest, "/m192.png".to_owned()),
+                (SourceKind::Social, "/og-logo.png".to_owned()),
+                (SourceKind::Icon, "/touch.png".to_owned()),
+                (SourceKind::Icon, "/apple-touch-icon.png".to_owned()),
+                (SourceKind::Icon, "/fav.ico".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn squareness_accepts_logos_and_rejects_photos() {
+        assert!(roughly_square(1000, 1000));
+        assert!(roughly_square(1000, 800));
+        assert!(!roughly_square(1200, 680));
+        assert!(!roughly_square(1542, 622));
+        assert!(!roughly_square(0, 10));
+    }
+
+    #[test]
+    fn svg_logos_are_kept_only_when_inert() {
+        let ok = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120"><path d="M0 0h10"/></svg>"#;
+        assert_eq!(sanitized_svg_edge("image/svg+xml; charset=utf-8", ok), Some(300));
+        assert_eq!(sanitized_svg_edge("image/png", ok), None);
+        for bad in [
+            &br#"<svg><script>alert(1)</script></svg>"#[..],
+            br#"<svg onload="x()"></svg>"#,
+            br#"<svg><foreignObject/></svg>"#,
+            br#"<svg><image href="https://evil.test/a.png"/></svg>"#,
+            br#"<svg><style>@import url(x.css);</style></svg>"#,
+            b"<html></html>",
+        ] {
+            assert_eq!(sanitized_svg_edge("image/svg+xml", bad), None, "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn wikidata_logo_needs_a_matching_official_website() {
+        let entities = json!({"entities":{
+            "Q1":{"claims":{"P856":[{"mainsnak":{"datavalue":{"value":"https://other.test/"}}}],
+                            "P154":[{"mainsnak":{"datavalue":{"value":"Wrong.svg"}}}]}},
+            "Q2":{"claims":{"P856":[{"mainsnak":{"datavalue":{"value":"http://station.test"}}}],
+                            "P154":[{"mainsnak":{"datavalue":{"value":"Station logo.svg"}}}]}}}});
+        assert_eq!(wikidata_logo_file(&entities, &base()).as_deref(), Some("Station logo.svg"));
+        let none = json!({"entities":{"Q1":{"claims":{"P154":[{"mainsnak":{"datavalue":{"value":"A.svg"}}}]}}}});
+        assert_eq!(wikidata_logo_file(&none, &base()), None);
+        assert_eq!(
+            commons_file_url("Station logo.svg").unwrap().as_str(),
+            "https://commons.wikimedia.org/wiki/Special:FilePath/Station%20logo.svg?width=1200"
+        );
+        assert!(commons_file_url("a/b.svg").is_none());
+    }
+
+    /// Real-network probe: `cargo test -p burrata-providers --lib live_large -- --ignored --nocapture`.
+    /// BURRATA_LIVE_STATIONS="Name|https://homepage;Name2|https://home2"
+    #[tokio::test]
+    #[ignore]
+    async fn live_large_station_artwork() {
+        let list = std::env::var("BURRATA_LIVE_STATIONS").unwrap_or_default();
+        for entry in list.split(';').filter(|e| !e.is_empty()) {
+            let (name, home) = entry.split_once('|').unwrap();
+            let started = std::time::Instant::now();
+            let result = find_large_artwork(name, Some(home), None).await;
+            match result {
+                Ok(data) => {
+                    let (mime, b64) = data.strip_prefix("data:").unwrap().split_once(";base64,").unwrap();
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+                    let dims = png_dimensions(&bytes);
+                    println!("LIVE {name}: {mime} {} bytes dims={dims:?} in {:?}", bytes.len(), started.elapsed());
+                    if let Some(dir) = std::env::var_os("BURRATA_LIVE_OUT") {
+                        let ext = if mime.contains("svg") { "svg" } else { "png" };
+                        let file = std::path::Path::new(&dir).join(format!("{}.{ext}", name.replace(' ', "_")));
+                        std::fs::write(file, bytes).unwrap();
+                    }
+                }
+                Err(error) => println!("LIVE {name}: none ({error}) in {:?}", started.elapsed()),
+            }
+        }
     }
 }
