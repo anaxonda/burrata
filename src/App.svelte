@@ -13184,7 +13184,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && !liveRadioPlayback && playerDuration > 0}
-    <div class="np-slim-keep" style:--np-slim-inset={phone ? "16px" : "48px"}><SlimSeekLine positionSec={playerPosition} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} /></div>
+    <div class="np-slim-keep" style:--np-slim-inset={phone ? "16px" : "48px"}><div class="np-slim-title"><strong>{playingTrack.title}</strong>{#if playingTrack.artist}<span>{playingTrack.artist}</span>{/if}</div><SlimSeekLine positionSec={playerPosition} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} /></div>
   {/if}
   {#if npGridMode && playingTrack}
     <BeatGridSeek track={expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
@@ -13491,6 +13491,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /* Phone portrait, grid shown: the footer keeps only a compact title + artist line just above the grid (tap still opens track info). */
   .np-slim-keep { position: fixed; left: var(--np-slim-inset); right: var(--np-slim-inset); bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 62; color: #f4f2f7; animation: np-slim-in .25s ease; }
   :global(.app-shell.light) .np-slim-keep { color: #1c1a22; }
+  /* Title and artist stay visible when the controls hide (never a cover with no name). */
+  .np-slim-title { display: flex; gap: 8px; justify-content: center; align-items: baseline; margin-bottom: 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 8px rgba(0,0,0,.35); }
+  .np-slim-title strong { font-weight: 650; overflow: hidden; text-overflow: ellipsis; } .np-slim-title span { opacity: .7; overflow: hidden; text-overflow: ellipsis; }
+  :global(.app-shell.light) .np-slim-title { text-shadow: none; }
   @keyframes np-slim-in { from { opacity: 0; } to { opacity: 1; } }
   :global(.app-shell.np-idle) footer.player:not(:focus-within), :global(.app-shell.np-idle .phone-np-handle), :global(.app-shell.np-idle .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   footer.player, :global(.phone-np-handle), :global(.phone-player-tabs) { transition: opacity .3s ease, transform .3s ease; }
