@@ -335,3 +335,10 @@ Set the download daemon's music directory to the existing music library before e
 - Track `provenance.bpmAnalysis` now carries `beatGrid` (`firstBeatMs`, `beatsPerBar`, `downbeatOffsetMs`, `downbeatConfidence`, `beatCount`, `sections[{startMs,bpm}]`), `octaveConfidence`, and precise `bpm` (2 decimals). `provenance.keyAnalysis.camelot` is added. No MCP/CLI tool exposes the grid directly yet: add `get_beat_grid(trackId)` (and a stream/variant-keyed form) before the UI beat views ship.
 - `get_live_bpm` / live estimates gain `lastBeatAgoMs` and `beatPhaseConfidence` (ms from the last beat to the END of the audible PCM window; add output-device latency). A single "beat source" endpoint `{source: grid|live, bpm, beatPhaseMs, beatsPerBar, downbeatOffsetMs, confidence}` is documented in docs/bpm-key-detection.md but not yet a tool: needs a playback-clock-aware tool/event.
 - Overrides (downbeat shift, half/double, key) have no record type yet; device sync needs a new `analysisOverride` record keyed by audio-content id (see docs/bpm-key-detection.md "Storage").
+
+## Page history and addresses (HI, 2026-12-18)
+
+- Page addresses live in the URL hash (`#/artist/<provider>/<id>`, `#/library/album/<id>`, `#/playlist/<id>`, `#/settings/<category>`, ...). There is no tool or CLI call to resolve or open an address (`open_address` / a `navigate` UI-bridge command taking the same string); automation and the MCP cannot deep-link the running app yet.
+- Restoring a library album/artist address needs `get_library_entity` for the display fields; a lighter `get_library_entity_header` would avoid loading derived data just to open a page.
+- Release-level addresses for catalog (non-library) albums are not restorable: search release pages keep their data in an in-memory snapshot, so `#/search/...` restores the search, not the album.
+- Offline notice for the web client has no daemon-side signal besides the event stream; a `GET /v1/health` (no auth, no body) would be the cheapest probe than `/v1/web/status`.

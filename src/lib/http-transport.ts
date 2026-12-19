@@ -380,6 +380,11 @@ export class HttpTransport implements Transport {
     if (names) this.openStream();
   }
 
+  /** The page shows "server not reachable" from these (see server-reachability). */
+  private announceReachability(reachable: boolean): void {
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("burrata:server-reachability", { detail: { reachable } }));
+  }
+
   private closeStream(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
@@ -414,7 +419,9 @@ export class HttpTransport implements Transport {
         subscriber({ event: name, id: parsed.seq ?? 0, payload: parsed.payload });
       }
     };
+    current.onopen = () => this.announceReachability(true);
     current.onerror = () => {
+      this.announceReachability(false);
       // CLOSED means the browser gave up (for example a 401); CONNECTING
       // means it is retrying with Last-Event-ID on its own.
       if (current.readyState === 2 && this.source === current) {

@@ -247,6 +247,12 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
   import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
+  import { handleSideButton } from "./lib/side-buttons";
+  import { takeBootAddress } from "./lib/boot-address";
+  import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
+  import { fetchStatus } from "./lib/http-transport";
+  import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
+  import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
@@ -500,7 +506,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
   import { foldHold, foldState, setAllFolds } from "./lib/playlist-fold";
-  import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
+  import { armPageBack, claimPageStep, handleHostBack, hasOpenLayer, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
+  import { encodeRouteHash, ownsHash, parseRouteHash, type HashTarget } from "./lib/route-hash";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
   import { applyPendingBackupPlaybackRestore, type BackupPlaybackRestoreAck } from "./lib/backup-playback-hydration";
@@ -2468,7 +2475,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistScrollRestore = { top };
   }
   let artistSection = $state<"overview" | "releases" | "tracks" | "collaborations" | "local" | "history">("overview");
-  type Route = { phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
+  type Route = { settingsHome?: boolean; phoneHome?: boolean; phoneListing?: Section; radioStationId?: string; settingsCategory?: SettingsCategory; libraryBrowser?: LibraryBrowserState; searchReleaseSnapshotKey?:string|null; searchNavigationSnapshotKey?:string|null; nativeArtistSnapshotKey?:string|null; spotifyNavigationSnapshotKey?:string|null; directorySnapshot?: DirectoryBrowserSnapshot; directoryLocation?: {rootId:string;relativePath:string}|null; view: View; collectionId: string; provider: string; genreUrl: string; query: string; filter: string; localFilter: "all" | "local" | "not-local" | "missing"; sort: string; descending: boolean; librarySource: string; searchCategory: string; searchMode: typeof searchMode; importId?: string; artistName: string; artistRef: ArtistRef | null; linkedArtistRefs?: readonly ArtistRef[]; artistProviderOnly?: boolean; artistTrack: Track | null; artistSection: typeof artistSection; artistScroll: number; loadedTrackCount?:number; durationMinimum?:string; durationMaximum?:string; spotifyArtistId?:string; spotifyAlbumId?:string; spotifyArtistSearchFallback?: SpotifyArtistSearchFallback | null; remoteOwner?:string; remotePlaylistUrl?:string; chartId?: string; historyQuery?: string; historyProvider?: string; historyStationId?: string; historyFrom?: string; historyTo?: string; historyOrder?: string; historySortField?: TrackSortField; historySortDirection?: SortDirection; historyMinDuration?: string; historyMaxDuration?: string; historyDownloadAvailability?: "all" | "downloaded" | "not-downloaded"; historyLoadedCount?: number; historyScroll?: number; historyFocusedSessionId?: string | null; focusedPlaylistRowKey?: string | null; selected: Track | null; scroll: number };
   type WorkspaceTabState = {
     route: Route;
     back: Route[];
@@ -4144,7 +4151,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       ? `music video version · ${time(seconds)}` : undefined;
   });
   function captureRoute(): Route {
-    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
+    return { phoneHome: phone ? phoneHome : undefined, phoneListing: phone ? phoneListing : undefined, radioStationId: view === "radio" ? selectedRadioStationId : undefined, settingsCategory: view === "settings" ? settingsCategory : undefined, settingsHome: view === "settings" ? settingsHome : undefined, libraryBrowser: { ...libraryBrowser }, searchReleaseSnapshotKey:view === "search" && searchRelease ? captureSearchRelease() : null, searchNavigationSnapshotKey:view === "search" && !searchRelease ? searchComponent?.captureNavigationSnapshot(`route-search:${++navigationSnapshotSequence}`) : null, nativeArtistSnapshotKey:view === "artist" && !spotifyArtistId && !spotifyAlbumId ? nativeArtistComponent?.captureNavigationSnapshot(`route-catalog:${++navigationSnapshotSequence}`) : null, spotifyNavigationSnapshotKey:view === "artist" && (spotifyArtistId || spotifyAlbumId) ? spotifyArtistComponent?.captureNavigationSnapshot(`route-artist:${++navigationSnapshotSequence}`) : null, directorySnapshot:view === "directory-browser" ? directoryBrowser?.getSnapshot() : undefined, directoryLocation:directoryLocation ? {...directoryLocation}:null, view, collectionId, provider, genreUrl, query, filter, localFilter, sort, descending, librarySource, searchCategory, searchMode, importId: view === "charts" ? activeBrowserImport?.id : undefined, artistName: activeArtistName, artistRef: activeArtistRef, linkedArtistRefs, artistProviderOnly, artistTrack: activeArtistTrack, artistSection, artistScroll, loadedTrackCount:tracks.length,durationMinimum,durationMaximum,spotifyArtistId, spotifyAlbumId, spotifyArtistSearchFallback, remoteOwner, remotePlaylistUrl, chartId: view === "charts" ? chart?.id : undefined, historyQuery, historyProvider, historyStationId, historyFrom, historyTo, historyOrder, historySortField, historySortDirection, historyMinDuration, historyMaxDuration, historyDownloadAvailability, historyLoadedCount: view === "history" ? historyItems.length : undefined, historyScroll: view === "history" ? historyScroll : undefined, historyFocusedSessionId, focusedPlaylistRowKey, selected, scroll: table?.scrollTop ?? 0 };
   }
   function rememberRoute(overrides: Partial<Route> = {}) {
     routeRestorationEpoch++; restoringRoute = false; restoringNativeArtistSnapshot = false;
@@ -4242,6 +4249,16 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     backRoutes = jump.back; forwardRoutes = jump.forward;
     return restoreRoute(jump.target);
   }
+  /**
+   * Back / Forward from every input (arrows, Alt+Arrow, side buttons, edge swipe, history list): the stacks move now
+   * and the session history follows by the same number of entries.
+   */
+  async function stepRoute(direction: "back" | "forward", n = 1): Promise<boolean> {
+    if (restoringRoute) return false;
+    if ((direction === "back" ? backRoutes : forwardRoutes).length < n) return false;
+    if (pageHistoryInstalled) pageStep(direction === "back" ? -n : n);
+    return n === 1 ? travelRoute(direction) : travelRouteBy(direction, n);
+  }
   /** Back / Forward history list (right-click, long press, Shift+F10): the stacks are the only history model. */
   let navHistory = $state<{ direction: "back" | "forward"; anchor: { x: number; y: number } } | null>(null);
   const routeTitle = (route: Route) => describeRoute(route, id => namedCollections.find(item => item.id === id)?.name);
@@ -4264,7 +4281,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       if (phone) { phoneListing = route.phoneListing ?? "tracks"; phoneHome = route.phoneHome ?? false; }
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
-      if (route.settingsCategory) { settingsCategory = route.settingsCategory; settingsHome = false; }
+      if (route.settingsCategory) { settingsCategory = route.settingsCategory; settingsHome = route.settingsHome ?? false; }
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
       searchNavigationSnapshotKey = route.searchNavigationSnapshotKey ?? null;
       searchReleaseRequest++;
@@ -6768,8 +6785,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (e.key === "Escape" && (showDownloads || showQueue || showPlayingInfo)) { openPlayerPanel(null); return; }
     if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
+      if (e.key === "ArrowLeft" && handleHostBack()) return;
+      if (e.key === "ArrowRight" && hasOpenLayer()) return;
       if (e.key === "ArrowLeft" && remotePlaylistOpen && !restoringRoute) void pageBack();
-      else void travelRoute(e.key === "ArrowLeft" ? "back" : "forward");
+      else void stepRoute(e.key === "ArrowLeft" ? "back" : "forward");
       return;
     }
     if (downloadTrack || playlistTrack) return;
@@ -9987,6 +10006,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     await run(async () => { autotagSettings = await call("save_autotag_settings", { enabled: autotagSettings.enabled, shazamFallback: autotagSettings.shazamFallback }); });
   }
   async function openSettingsCategory(category: SettingsCategory, targetId?: string) {
+    // On a phone, a settings category is a page of its own: Back returns to the Settings list.
+    if (phone && view === "settings" && settingsHome && !restoringRoute && pageHistoryInstalled) rememberRoute();
     settingsCategory = category;
     settingsHome = false;
     if (category === "connections") connectionsVisited = true;
@@ -11459,8 +11480,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen ||
     (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
+    if (backRoutes.length) { await stepRoute("back"); return; }
     if (phone && view === "settings" && !settingsHome) { settingsHome = true; return; }
-    if (backRoutes.length) { await travelRoute("back"); return; }
     if (remotePlaylistOpen) { remotePlaylistUrl = ""; return; }
     if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
     else if (phone && phoneViewTab === "library") await selectPhoneTab("library");
@@ -11470,7 +11491,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
-      if (!phone || !open()) return;
+      if (!open()) return;
       return pushLayer(close);
     });
   }
@@ -11491,7 +11512,105 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!phone) return;
     installBackStack({ canGoBack: () => canPageBack && !restoringRoute, goBack: () => void pageBack() });
   });
-  $effect(() => { if (phone && canPageBack) armPageBack(); });
+  // Pages behind the current one are real history entries; only phone-only steps (no in-app route behind) need the sentinel.
+  $effect(() => { if (phone && canPageBack && (!pageHistoryInstalled || backRoutes.length === 0)) armPageBack(); });
+
+  // --- One history model for all layouts: every page change is one session-history entry carrying its address. ---
+  const initialAddress = takeBootAddress();
+  let pageHistoryInstalled = $state(false);
+  // Web "Full screen" page action: browser only (the desktop and Android apps have their own), never when installed as a web app.
+  // Web client: say so when the server cannot be reached, retry with backoff, clear on reconnect.
+  let serverUnreachable = $state(false);
+  $effect(() => {
+    if (typeof window === "undefined" || capabilities().web !== true) return;
+    const monitor = createReachabilityMonitor({ probe: () => fetchStatus(), onChange: ok => { serverUnreachable = !ok; } });
+    const fromStream = (event: Event) => monitor.report((event as CustomEvent<{ reachable: boolean }>).detail?.reachable === true);
+    const offline = () => monitor.report(false), online = () => monitor.report(true);
+    window.addEventListener(REACHABILITY_EVENT, fromStream);
+    window.addEventListener("offline", offline); window.addEventListener("online", online);
+    return () => { monitor.stop(); window.removeEventListener(REACHABILITY_EVENT, fromStream); window.removeEventListener("offline", offline); window.removeEventListener("online", online); };
+  });
+  let documentFullscreen = $state(false);
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => { documentFullscreen = Boolean(document.fullscreenElement); };
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  });
+  const webFullscreen = $derived.by(() => {
+    if (typeof document === "undefined") return fullscreenOffer({ browser: false, standalone: false, apiAvailable: false, ios: false });
+    const caps = capabilities();
+    return fullscreenOffer(readFullscreenEnvironment(caps.web === true && !caps.tauri && !inAndroidApp(), isStandalone(), isIosDevice(navigator.userAgent, navigator.maxTouchPoints)));
+  });
+  function runWebFullscreen() {
+    pinPage = null;
+    if (webFullscreen.kind === "hint") setNotice(webFullscreen.text);
+    else if (webFullscreen.kind === "api") void toggleDocumentFullscreen().catch(failure => setNotice(safePreviewError(failure)));
+  }
+  const currentHash = $derived(encodeRouteHash({
+    view: phone && phoneHome && view === "library" ? "home" : view,
+    collectionId, artistRef: activeArtistRef, spotifyArtistId, spotifyAlbumId,
+    libraryTab: libraryBrowser.tab, entity: libraryBrowser.entity ? { kind: libraryBrowser.entity.kind, id: libraryBrowser.entity.id } : null,
+    settingsCategory, settingsHome: phone ? settingsHome : false, radioStationId: selectedRadioStationId, query,
+  }));
+  /** Show the page an address names, as the start of a fresh history (reload, an old entry, a pasted link). Unknown addresses open home. */
+  async function openAddress(hash: string) {
+    backRoutes = []; forwardRoutes = [];
+    const target: HashTarget = parseRouteHash(hash);
+    try {
+      leaveNowPlaying();
+      switch (target.kind) {
+        case "library": await openSection(target.tab as Section, false); break;
+        case "libraryEntity": {
+          const entity = await call<LibraryEntity | null>("get_library_entity", { id: target.id, includeDerived: true }).catch(() => null);
+          if (!entity || entity.kind !== target.entity) { await openSection("tracks", false); break; }
+          navigateLibraryBrowser({ ...initialLibraryBrowserState(), tab: entity.kind === "artist" ? "artists" : "albums", entity });
+          if (view !== "library") await navigate("library", false);
+          break;
+        }
+        case "artist": await discoverArtistRef({ provider: target.provider, id: target.id } as ArtistRef, "overview", [], "", target.provider === "spotify"); break;
+        case "spotifyAlbum": await openSpotifyAlbum(target.id, ""); break;
+        case "playlist":
+          if (target.id === DOWNLOADS_PLAYLIST_ID || collections.some(item => item.id === target.id)) await openPlaylist(target.id);
+          else await openSection("tracks", false);
+          break;
+        case "favorites": case "history": case "downloads": await navigate(target.kind, false); break;
+        case "folders": await openSection("folders", false); break;
+        case "radio": if (target.stationId) selectedRadioStationId = target.stationId; await navigate("radio", false); break;
+        case "search": query = target.query; await navigate("search", false); break;
+        case "settings":
+          await navigate("settings", false);
+          if (target.category) await openSettingsCategory(target.category as SettingsCategory); else settingsHome = true;
+          break;
+        default:
+          if (phone) { await selectPhoneTab("library"); phoneHome = true; } else if (view !== "library" || libraryBrowser.entity) await openSection("tracks", false);
+      }
+    } catch (failure) { setNotice(safePreviewError(failure)); }
+    backRoutes = []; forwardRoutes = [];
+  }
+  $effect(() => {
+    if (pageHistoryInstalled || startupPending || startupLibraryPagePending) return;
+    untrack(() => {
+      installPageHistory({
+        depth: () => backRoutes.length,
+        travel: async delta => { leaveNowPlaying(); if (delta < 0) await travelRouteBy("back", -delta); else await travelRouteBy("forward", delta); },
+        openAddress: hash => void openAddress(hash),
+        ownsHash,
+        snapshot: () => ({ depth: backRoutes.length, hash: currentHash }),
+      });
+      pageHistoryInstalled = true;
+      if (initialAddress.startsWith("#/")) void openAddress(initialAddress);
+    });
+  });
+  $effect(() => () => uninstallPageHistory());
+  $effect(() => {
+    const depth = backRoutes.length, hash = currentHash;
+    if (pageHistoryInstalled) untrack(() => syncPage(depth, hash));
+  });
+  /** Mouse side buttons: 3 = back, 4 = forward. Closes a sheet first, like the back gesture. */
+  function sideButton(event: MouseEvent) {
+    handleSideButton(event, { closeLayer: handleHostBack, back: () => void stepRoute("back"), forward: () => void stepRoute("forward"), layerOpen: hasOpenLayer });
+  }
   // Phone page motion: pages push in from the right, Back pops, tab switches cross-fade. Only the page container animates.
   let motionPrevious: { key: string; tab: string | null; depth: number } | null = null;
   let swipedBack = false;
@@ -11515,7 +11634,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!phone || startupPending) return;
     return edgeSwipeBack(() => document.querySelector<HTMLElement>("main#main-content"), {
       enabled: () => backRoutes.length > 0 && !restoringRoute && !phoneMoreOpen && !showFullNowPlaying && !phoneToolsOpen && !pinPage && !document.querySelector("dialog[open]"),
-      onCommit: () => { if (!claimPageStep()) return; swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void travelRoute("back"); },
+      onCommit: () => { if (!claimPageStep()) return; swipedBack = true; setTimeout(() => { swipedBack = false; }, 800); void stepRoute("back"); },
     });
   });
   $effect(() => { if (!phone) { phoneMoreOpen = false; phoneToolsOpen = false; pinPage = null; } });
@@ -11523,7 +11642,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { void view; untrack(() => { phoneMoreOpen = false; phoneToolsOpen = false; }); });
 </script>
 
-<svelte:window onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
+<svelte:window onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
+{#if serverUnreachable}
+  <div class="server-offline-notice" role="status" style="position:fixed;top:0;left:0;right:0;z-index:2000;padding:6px 12px;text-align:center;font-size:0.85rem;background:var(--surface-raised, #2b2b2b);color:var(--text, #fff);border-bottom:1px solid var(--border, #555)">{location.host} not reachable — retrying…</div>
+{/if}
 {#if startupPending}
   <div class="backup-hydration-gate" role={startupError ? "alert" : "status"}>
     {#if backupHydrationError}
@@ -11634,7 +11756,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet mobileListBack()}
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
-      {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
+      {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
     {/snippet}
     {#snippet mobileListOptions()}
       {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>{/if}
@@ -11669,7 +11791,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/snippet}
     {#if !phoneListOwnsNavigation}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
-      <div class="navigation-controls"><button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+      <div class="navigation-controls"><button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
@@ -11689,7 +11811,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
         {#if view === "library" && !phone}
-          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu">{#if webFullscreen.kind !== "none"}<button class="dropdown-option" onclick={runWebFullscreen}>{documentFullscreen ? "Exit full screen" : "Full screen"}</button>{/if}<button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
@@ -11853,7 +11975,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <header class="phone-playlists-header sticky-bar">
           <h1 class="sr-only">Playlists</h1>
           <button type="button" class="icon-button" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
-          {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
+          {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
           <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" />
           <button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>
           <button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>
@@ -13076,9 +13198,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
     {@const listPage = view === "collections" || view === "favorites" || libraryPage}
     <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
+      {#if webFullscreen.kind !== "none"}
+        <div class="sheet-group"><button type="button" class="sheet-row" onclick={runWebFullscreen}><span aria-hidden="true">⤢</span><span>{documentFullscreen ? "Exit full screen" : "Full screen"}</span></button></div>
+      {/if}
       {#if chromePrefs.forward || chromePrefs.tabs}
         <div class="sheet-group">
-          {#if chromePrefs.forward}<button type="button" class="sheet-row" use:navHistoryTrigger={(x, y) => { pinPage = null; openNavHistory("forward")(x, y); }} disabled={restoringRoute || !forwardRoutes.length} onclick={() => { pinPage = null; void travelRoute("forward"); }}><span aria-hidden="true">→</span><span>Forward</span></button>{/if}
+          {#if chromePrefs.forward}<button type="button" class="sheet-row" use:navHistoryTrigger={(x, y) => { pinPage = null; openNavHistory("forward")(x, y); }} disabled={restoringRoute || !forwardRoutes.length} onclick={() => { pinPage = null; void stepRoute("forward"); }}><span aria-hidden="true">→</span><span>Forward</span></button>{/if}
           {#if chromePrefs.tabs}<button type="button" class="sheet-row" disabled={restoringRoute} onclick={() => { pinPage = null; void createWorkspaceTab(); }}><MenuIcon name="plus" /><span>New tab</span></button>{/if}
         </div>
       {/if}
@@ -13116,7 +13241,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#if navHistory}
     <NavHistoryMenu title={navHistory.direction === "back" ? "Back to" : "Forward to"} entries={navHistoryEntries} anchor={navHistory.anchor}
-      onPick={n => { const direction = navHistory!.direction; navHistory = null; void travelRouteBy(direction, n); }} onClose={() => navHistory = null} />
+      onPick={n => { const direction = navHistory!.direction; navHistory = null; void stepRoute(direction, n); }} onClose={() => navHistory = null} />
   {/if}
   <PhoneTabs tabs={phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
