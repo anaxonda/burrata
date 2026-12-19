@@ -292,6 +292,8 @@
     will-change: transform; }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 16%; width: 68%; height: 68%; border-radius: 50%; overflow: hidden; }
   .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: var(--base, #101512); box-shadow: 0 0 0 2px #0008; }
+  /* No spindle hole over a station logo or generated label text. */
+  .hero-art.record:has(:global(.logo-frame))::after, .hero-art.record:has(:global(img.generated-cover))::after { display: none; }
   .hero-art.record.both-art { display: block; }
   .content {
     container-type: inline-size;

@@ -240,16 +240,33 @@ async fn find_large_artwork(
         });
     }
     let mut best: Option<(u32, String)> = None;
+    let mut primary: Option<FoundArtwork> = None;
+    // Once a good logo is found, only look at the few sources that may legitimately beat it.
+    let mut challengers = 0;
     for source in sources.into_iter().take(10) {
+        if primary.is_some() && !(is_challenger(&source) && challengers < 2) {
+            continue;
+        }
         let Some(found) = evaluate_source(&source).await else {
             continue;
         };
+        if let Some(current) = primary.as_ref() {
+            challengers += 1;
+            if logo_beats(&found, &source, current) {
+                primary = Some(found);
+            }
+            continue;
+        }
         if found.edge >= LARGE_MIN_EDGE {
-            return Ok(found.data_url);
+            primary = Some(found);
+            continue;
         }
         if best.as_ref().map_or(true, |(seen, _)| found.edge > *seen) {
             best = Some((found.edge, found.data_url));
         }
+    }
+    if let Some(found) = primary {
+        return Ok(found.data_url);
     }
     // Last resort before a tiny icon: a Wikidata logo for this station's name and website.
     let home = final_home.or_else(|| homepage_url.and_then(|h| url::Url::parse(h).ok()));
@@ -274,6 +291,27 @@ async fn find_large_artwork(
         .ok_or_else(|| "Station has no large artwork".to_owned())
 }
 
+/// Sources worth comparing against an already-found logo: manifest icons and `og:image`s whose path
+/// says "logo" (the only social images trusted at all).
+fn is_challenger(source: &LargeSource) -> bool {
+    match source.kind {
+        SourceKind::Manifest => true,
+        SourceKind::Social => source.url.path().to_ascii_lowercase().contains("logo"),
+        _ => false,
+    }
+}
+
+/// Does `candidate` replace the logo found first? A wide wordmark gives way to a square image of at least
+/// 512 px; a manifest icon gives way to a logo-named social image at least 1.8x as large.
+fn logo_beats(candidate: &FoundArtwork, source: &LargeSource, current: &FoundArtwork) -> bool {
+    let square = roughly_square(candidate.width, candidate.height);
+    let current_wide = !roughly_square(current.width, current.height);
+    if current_wide && square && candidate.edge >= 512 && candidate.edge > current.edge / 2 {
+        return true;
+    }
+    source.kind == SourceKind::Social && square && candidate.edge * 10 >= current.edge * 18
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SourceKind {
     JsonLd,
@@ -292,6 +330,8 @@ struct LargeSource {
 
 struct FoundArtwork {
     edge: u32,
+    width: u32,
+    height: u32,
     data_url: String,
 }
 
@@ -311,6 +351,8 @@ async fn evaluate_source(source: &LargeSource) -> Option<FoundArtwork> {
         }
         return Some(FoundArtwork {
             edge,
+            width: edge,
+            height: edge,
             data_url: format!(
                 "data:image/svg+xml;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(&bytes)
@@ -336,6 +378,8 @@ async fn evaluate_source(source: &LargeSource) -> Option<FoundArtwork> {
     }
     Some(FoundArtwork {
         edge: width.max(height),
+        width,
+        height,
         data_url: format!(
             "data:image/png;base64,{}",
             base64::engine::general_purpose::STANDARD.encode(png)
@@ -1359,6 +1403,38 @@ mod tests {
                 (SourceKind::Icon, "/fav.ico".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn square_logos_and_logo_named_social_images_can_replace_the_first_find() {
+        let art = |w: u32, h: u32| FoundArtwork {
+            edge: w.max(h),
+            width: w,
+            height: h,
+            data_url: String::new(),
+        };
+        let url = |p: &str| url::Url::parse(&format!("https://x.test{p}")).unwrap();
+        let manifest = LargeSource {
+            url: url("/m.png"),
+            kind: SourceKind::Manifest,
+        };
+        let social = LargeSource {
+            url: url("/up/RP_Logo_Flat.png"),
+            kind: SourceKind::Social,
+        };
+        assert!(is_challenger(&manifest) && is_challenger(&social));
+        assert!(!is_challenger(&LargeSource {
+            url: url("/og.png"),
+            kind: SourceKind::Social
+        }));
+        // RP: 1000 px logo-named og beats the 512 manifest.
+        assert!(logo_beats(&art(1000, 1000), &social, &art(512, 512)));
+        assert!(!logo_beats(&art(700, 700), &social, &art(512, 512)));
+        // MPR: a square 1080 beats a 750x144 wordmark; a small square does not.
+        assert!(logo_beats(&art(1080, 1080), &manifest, &art(750, 144)));
+        assert!(!logo_beats(&art(256, 256), &manifest, &art(750, 144)));
+        // A wide image never replaces a square one.
+        assert!(!logo_beats(&art(1542, 622), &social, &art(1000, 1000)));
     }
 
     #[test]
