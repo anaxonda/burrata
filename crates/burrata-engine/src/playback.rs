@@ -268,16 +268,16 @@ fn configured_preparation_window_seconds() -> f64 {
 
 fn startup_deadline(request_started: Instant, first_audio_seen: bool) -> Instant {
     if first_audio_seen {
-        Instant::now() + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
+        Instant::now() + burrata_providers::playback_sources::playback_resolution_deadline()
     } else {
-        request_started + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
+        request_started + burrata_providers::playback_sources::playback_resolution_deadline()
     }
 }
 fn steady_buffering_deadline(buffering_started: Instant) -> Instant {
     buffering_started + STEADY_BUFFERING_RECOVERY_DELAY
 }
 fn operation_deadline(operation_started: Instant) -> Instant {
-    operation_started + burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE
+    operation_started + burrata_providers::playback_sources::playback_resolution_deadline()
 }
 fn ready_seek_watchdog_deadline(status: &str, operation_started: Instant) -> Option<Instant> {
     (status != "paused").then(|| operation_deadline(operation_started))
@@ -1733,7 +1733,7 @@ impl Default for State {
             pending_seek_generation: None,
             seek_watchdog_epoch: 0,
             recovery: 0,
-            startup_budget: burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE,
+            startup_budget: burrata_providers::playback_sources::playback_resolution_deadline(),
             recovery_deadline: None,
             recovered_audio_since: None,
             healthy_output_since: None,
@@ -6084,8 +6084,12 @@ impl PlaybackService {
             .inner
             .store
             .playback_settings()
-            .map(|settings| settings.playback_startup_timeout())
-            .unwrap_or(burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
+            .map(|settings| {
+                burrata_providers::playback_sources::effective_startup_budget(
+                    settings.playback_startup_timeout(),
+                )
+            })
+            .unwrap_or_else(|_| burrata_providers::playback_sources::playback_resolution_deadline());
         self.cancel();
         let position = {
             let mut state = self.inner.state.lock().unwrap();
@@ -7819,8 +7823,12 @@ impl PlaybackService {
             .inner
             .store
             .playback_settings()
-            .map(|settings| settings.playback_startup_timeout())
-            .unwrap_or(burrata_providers::playback_sources::PLAYBACK_RESOLUTION_DEADLINE);
+            .map(|settings| {
+                burrata_providers::playback_sources::effective_startup_budget(
+                    settings.playback_startup_timeout(),
+                )
+            })
+            .unwrap_or_else(|_| burrata_providers::playback_sources::playback_resolution_deadline());
         let started = tokio::time::Instant::now();
         let startup_deadline = started + startup_budget;
         // Soft selection can keep the current track audible briefly. Leave

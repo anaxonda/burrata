@@ -450,6 +450,29 @@ impl PreloadResolution {
 /// probes, retries, and provider fallbacks. Per-operation timeouts alone can add
 /// up to minutes when several providers fail in sequence.
 pub const PLAYBACK_RESOLUTION_DEADLINE: Duration = Duration::from_secs(20);
+/// Largest startup deadline the measured extraction time may grow to.
+pub const PLAYBACK_RESOLUTION_DEADLINE_MAX: Duration = Duration::from_secs(30);
+
+/// Startup deadline for a machine whose YouTube extraction takes `p90`:
+/// two extractions plus search time, never below the base 20 s and never
+/// above 30 s. A slow extractor then lets the exact upload finish before any
+/// fallback is tried, instead of failing at a deadline sized for a fast one.
+pub fn resolution_deadline_for(p90: Duration) -> Duration {
+    (p90 * 2 + Duration::from_secs(4))
+        .clamp(PLAYBACK_RESOLUTION_DEADLINE, PLAYBACK_RESOLUTION_DEADLINE_MAX)
+}
+
+/// The startup deadline from the learned extraction p90 (see
+/// [`resolution_deadline_for`]).
+pub fn playback_resolution_deadline() -> Duration {
+    resolution_deadline_for(crate::youtube_extraction_estimate::p90())
+}
+
+/// A configured startup timeout is a floor: a slow measured extractor may
+/// extend it up to the maximum, never shorten it.
+pub fn effective_startup_budget(configured: Duration) -> Duration {
+    configured.max(playback_resolution_deadline())
+}
 /// Separate bounded idle lead time for stable next-track source discovery.
 /// Stream URLs and decoders are still prepared close to the queue handoff.
 pub const NEXT_SOURCE_DISCOVERY_BUDGET: Duration = Duration::from_secs(45);
@@ -5659,9 +5682,20 @@ async fn resolve_inner_prepared_ordinary_primary(
                     own_source_fast_retry_eligible_within(error, deadline.remaining())
                 }) {
                     own_access_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    // Only a machine measured as slow gets the late retry:
+                    // a hung extractor on a fast one should fall back.
+                    let after_timeout = crate::youtube_extraction_estimate::p90()
+                        > crate::youtube_extraction_estimate::DEFAULT_P90
+                        && result.as_ref().err().is_some_and(|error| {
+                            error == PLAYBACK_DEADLINE_MESSAGE
+                                || crate::playback_failure::classify_extractor_failure(error)
+                                    .category
+                                    == crate::playback_failure::FailureCategory::Timeout
+                        });
                     let budget = own_source_retry_budget(
                         deadline.remaining(),
                         crate::youtube_extraction_estimate::attempt_cap(),
+                        after_timeout,
                     )
                     .filter(|_| {
                         trace.can_spend_extraction_for("youtube")
@@ -5993,6 +6027,10 @@ const OWN_SOURCE_RETRY_MIN: Duration = Duration::from_secs(8);
 /// runs when this fair window survives it, so a slow own source can never
 /// starve an accepted exact search candidate of its extraction time.
 const OWN_SOURCE_RETRY_FALLBACK_RESERVE: Duration = FAIR_FALLBACK_WINDOW;
+/// After an extraction timeout the exact upload is known to exist and only
+/// the extractor is slow, so its single retry (alternate player clients)
+/// keeps just enough for the fallback search to start.
+const OWN_SOURCE_TIMEOUT_RETRY_FALLBACK_RESERVE: Duration = Duration::from_secs(2);
 
 /// A source-access refusal or timeout of an explicit own source is often a
 /// transient stream/session hiccup. Terminal, support and sign-in failures are
@@ -6026,12 +6064,21 @@ fn own_source_fast_retry_eligible(error: &str) -> bool {
 /// Budget for the one fast retry, or `None` when too little time remains.
 /// The retry runs only when it still gets its minimum after the fair
 /// search-fallback window is reserved.
-fn own_source_retry_budget(remaining: Duration, attempt_cap: Duration) -> Option<Duration> {
+fn own_source_retry_budget(
+    remaining: Duration,
+    attempt_cap: Duration,
+    after_timeout: bool,
+) -> Option<Duration> {
     let available = remaining.checked_sub(OWN_SOURCE_RETRY_DELAY)?;
     if available.min(attempt_cap) < OWN_SOURCE_RETRY_MIN {
         return None;
     }
-    let reserved = available.saturating_sub(OWN_SOURCE_RETRY_FALLBACK_RESERVE);
+    let reserve = if after_timeout {
+        OWN_SOURCE_TIMEOUT_RETRY_FALLBACK_RESERVE
+    } else {
+        OWN_SOURCE_RETRY_FALLBACK_RESERVE
+    };
+    let reserved = available.saturating_sub(reserve);
     (reserved >= OWN_SOURCE_RETRY_MIN).then(|| reserved.min(attempt_cap))
 }
 
@@ -14953,19 +15000,43 @@ mod tests {
         let cap = Duration::from_secs(12);
         // 12 s left after a timed-out first attempt: no retry, the search
         // fallback keeps the whole window.
-        assert_eq!(own_source_retry_budget(Duration::from_secs(12), cap), None);
-        assert_eq!(own_source_retry_budget(Duration::from_secs(18), cap), None);
+        assert_eq!(own_source_retry_budget(Duration::from_secs(12), cap, false), None);
+        assert_eq!(own_source_retry_budget(Duration::from_secs(18), cap, false), None);
         // Delay + minimum retry + fair window keeps the reserve.
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(21), cap),
+            own_source_retry_budget(Duration::from_secs(21), cap, false),
             Some(Duration::from_secs(8))
         );
         assert_eq!(
-            own_source_retry_budget(Duration::from_secs(60), cap),
+            own_source_retry_budget(Duration::from_secs(60), cap, false),
             Some(cap)
         );
-        assert_eq!(own_source_retry_budget(Duration::from_secs(2), cap), None);
-        assert_eq!(own_source_retry_budget(Duration::ZERO, cap), None);
+        assert_eq!(own_source_retry_budget(Duration::from_secs(2), cap, false), None);
+        // A timeout on a measured-slow machine keeps only a 2 s fallback
+        // reserve, so the one alternate-client retry fits after an 18 s try.
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(12), cap, true),
+            Some(Duration::from_secs(9))
+        );
+        assert_eq!(own_source_retry_budget(Duration::from_secs(8), cap, true), None);
+        assert_eq!(own_source_retry_budget(Duration::ZERO, cap, false), None);
+    }
+
+    #[test]
+    fn startup_deadline_scales_with_measured_extraction_p90() {
+        let s = Duration::from_secs;
+        assert_eq!(resolution_deadline_for(s(3)), s(20));
+        assert_eq!(resolution_deadline_for(s(8)), s(20));
+        assert_eq!(resolution_deadline_for(s(10)), s(24));
+        assert_eq!(resolution_deadline_for(s(13)), s(30));
+        assert_eq!(resolution_deadline_for(s(60)), s(30));
+        // A configured timeout is a floor; the default estimate never lowers it.
+        assert_eq!(effective_startup_budget(s(45)), s(45));
+        assert_eq!(effective_startup_budget(s(20)), s(20));
+        // A slow extraction gets most of a 30 s budget before any fallback.
+        let slow = crate::youtube_extraction_estimate::cap_for(s(13));
+        let first = own_source_first_attempt_budget(resolution_deadline_for(s(13)), true, slow);
+        assert!(first >= s(18), "{first:?}");
     }
 
     /// Fake extractor that hangs on the own source and takes 5 s for the
@@ -14992,6 +15063,7 @@ mod tests {
         let retry = own_source_retry_budget(
             parent.remaining(),
             crate::youtube_extraction_estimate::attempt_cap(),
+            false,
         );
         assert!(retry.is_none(), "{retry:?}");
         // Search takes 4 s, then the exact candidate extracts in 5 s.
