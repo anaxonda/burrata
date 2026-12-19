@@ -32,7 +32,7 @@ describe("guest library gate", () => {
     const http = new HttpTransport({ fetch: fetchMock, guest: true });
     http.setGuestPermissions(jellyfinOnly);
     for (const [tool, args] of [["list_playlists", {}], ["list_tracks_page", { view: "library", limit: 1, offset: 0 }]] as const) {
-      const failure = await http.callTool(tool, args as Record<string, unknown>).catch(error => error);
+      const failure = (await http.callTool(tool, args as Record<string, unknown>).catch(error => error)) as Error;
       expect(isSilentRefusal(String(failure))).toBe(true);
       expect(failure.message).toBe(NOT_SHARED_BACKGROUND);
     }
@@ -41,7 +41,7 @@ describe("guest library gate", () => {
   it("turns a server refusal into friendly text for a guest, never the raw message", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ isError: true, structuredContent: { error: { code: "TOKEN_SCOPE_DENIED", message: "The host has not shared that library view with guests" } } }), { status: 403 }));
     const http = new HttpTransport({ fetch: fetchMock, guest: true });
-    const action = await http.callTool("save_library_tracks", {}).catch(error => error);
+    const action = (await http.callTool("save_library_tracks", {}).catch(error => error)) as Error;
     expect(action.message).toBe(NOT_SHARED_ACTION);
   });
   it("strips class prefixes from any shown error", () => {
