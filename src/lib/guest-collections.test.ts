@@ -1,0 +1,44 @@
+import { describe, expect, it, vi } from "vitest";
+import { GuestCollections, isGuestCollection } from "./guest-collections";
+import { GuestPlaylists, MemoryBackend } from "./guest-playlists";
+import { HttpTransport } from "./http-transport";
+import type { Track } from "./types";
+
+const track = (id: string) => ({ id, title: `T${id}`, artist: "A" }) as unknown as Track;
+
+describe("browser playlists as ordinary collections", () => {
+  const make = () => new GuestCollections(new GuestPlaylists(new MemoryBackend()));
+
+  it("creates, adds, opens, reorders, removes, renames and deletes through the normal commands", async () => {
+    const c = make();
+    const made = (await c.handle("create_collection", { name: "Mine" })).value as { id: string };
+    expect(isGuestCollection(made.id)).toBe(true);
+    await c.handle("append_playlist_entries", { collectionId: made.id, tracks: [track("1"), track("2"), track("3")] });
+    const page = (await c.handle("list_tracks_page", { view: "collection", collectionId: made.id, offset: 0, limit: 10 })).value as { tracks: Track[]; total: number };
+    expect(page.tracks.map(t => t.id)).toEqual(["1", "2", "3"]);
+    await c.handle("move_playlist_entry", { collectionId: made.id, from: 0, to: 2 });
+    await c.handle("remove_from_collection", { collectionId: made.id, trackIds: ["2"] });
+    const after = (await c.handle("list_tracks_page", { view: "collection", collectionId: made.id })).value as { tracks: Track[] };
+    expect(after.tracks.map(t => t.id)).toEqual(["3", "1"]);
+    await c.handle("rename_collection", { collectionId: made.id, name: "Renamed" });
+    expect((await c.list())[0]).toMatchObject({ name: "Renamed", trackCount: 2 });
+    await c.handle("delete_collection", { collectionId: made.id });
+    expect(await c.list()).toEqual([]);
+  });
+
+  it("leaves host collections to the host", async () => {
+    expect((await make().handle("rename_collection", { collectionId: "host-1", name: "x" })).handled).toBe(false);
+  });
+
+  it("lists host and browser playlists together for a guest, without a refused host call", async () => {
+    const fetchMock = vi.fn();
+    const http = new HttpTransport({ fetch: fetchMock, guest: true });
+    http.setGuestPermissions({ library: { mode: "none" }, libraryAccess: { playlists: { mode: "none" } } } as never);
+    const collections = make();
+    http.setGuestCollections(collections);
+    await collections.handle("create_collection", { name: "Mine" });
+    const all = await http.call<{ name: string }[]>("list_collections");
+    expect(all.map(c => c.name)).toEqual(["Mine"]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

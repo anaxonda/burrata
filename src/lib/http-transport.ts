@@ -4,7 +4,7 @@ import { pickAndroidBackupFile } from "./android-backup";
 import { CLIENT_HEADER, checkResponse, clientHeaderValue } from "./server-version";
 import type { NativeCommand } from "./native-playback";
 import type { PlaybackBackend } from "./playback-backend";
-import type { Track } from "./types";
+import type { Collection, Track } from "./types";
 import type { Transport, TransportCapabilities, TransportEvent, TransportHandler } from "./transport";
 
 /** Header every browser POST carries; a cross-site form cannot set it. */
@@ -12,6 +12,7 @@ export const CSRF_HEADER = "X-Burrata-Request";
 
 import { notSharedMessage } from "./not-shared";
 import { refusedLocally } from "./guest-gate";
+import type { GuestCollections } from "./guest-collections";
 import type { GuestSwitches } from "./my-permissions";
 
 export class WebCallError extends Error {
@@ -112,6 +113,12 @@ export class HttpTransport implements Transport {
   }
 
   private guestSwitches: GuestSwitches | null = null;
+  private guestCollections: GuestCollections | null = null;
+
+  /** Browser-kept playlists, shown as ordinary collections (guest only). */
+  setGuestCollections(collections: GuestCollections | null): void {
+    this.guestCollections = collections;
+  }
 
   /** What the host shares with this guest; reads it will certainly refuse are not sent. */
   setGuestPermissions(perms: GuestSwitches | null): void {
@@ -214,6 +221,14 @@ export class HttpTransport implements Transport {
     if (this.embedded) {
       const own = await this.callAsEmbeddedOwner(command, args);
       if (own.handled) return own.value as T;
+    }
+    if (this.guest && this.guestCollections) {
+      if (command === "list_collections") {
+        const host = await this.invoke<Collection[]>("list_collections", {}).catch(() => [] as Collection[]);
+        return [...(Array.isArray(host) ? host : []), ...(await this.guestCollections.list())] as T;
+      }
+      const mine = await this.guestCollections.handle(command, args);
+      if (mine.handled) return mine.value as T;
     }
     const local = await this.callInBrowser(command, args);
     if (local.handled) return local.value as T;

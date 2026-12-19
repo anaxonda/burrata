@@ -380,3 +380,7 @@ Set the download daemon's music directory to the existing music library before e
 - **Detected sink kind is Linux-only** (PipeWire/Pulse via `pactl`); other platforms report `local`. No tool lists the system's sinks or says which one Burrata is connected to; a read-only `list_audio_outputs` (name, kind, rate, buffer) would make the diagnosis possible without shell access.
 - **Format choice is not reported before playback.** The selected format id, codec and bitrate appear in the playback quality line after the source is chosen; `inspect_audio_source` does not list the alternatives that were rejected. The shared ranking is `burrata_core::audio_format_rank`.
 - `get_playback_diagnostics_status`, `get_playback_diagnostics_report` and `inspect_native_output` are already read scope and allowed under `burrata-cli --read-only` in this tree (the installed build used for the 2026-12-19 AirPlay diagnosis predated that). `inspect_native_output` still needs `BURRATA_NATIVE_OUTPUT_QUALIFICATION=1` and a synthetic fixture, so it cannot inspect real playback; the underrun counters above are the live read.
+
+## 2026-12-19 guest UI round
+- `get_my_permissions` returns raw switches; the page mirrors the daemon's library gate (`src/lib/guest-gate.ts`). A server-computed `effectiveViews` list (saved, playlists, jellyfin, subsonic, catalog) would remove the duplicated logic.
+- Guest refusals are `TOKEN_SCOPE_DENIED` with host-worded messages; a stable machine code per refusal reason (view/source/catalog) would let the UI word them without matching text.

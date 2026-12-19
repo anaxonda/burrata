@@ -1,5 +1,7 @@
 import { downloadToThisDevice } from "./guest-store";
 import { allowedFrom, loadMyPermissions, type Allowed, type MyPermissions } from "./my-permissions";
+import { GuestCollections } from "./guest-collections";
+import { GuestPlaylists, indexedDbBackend } from "./guest-playlists";
 import { offerRemaining } from "./handoff";
 import type { HttpTransport } from "./http-transport";
 import type { SavedClientSession } from "./playback-backend";
@@ -58,6 +60,7 @@ class WebDevice {
     if (request === this.permissionsRequest && this.active?.http === active.http && me) {
       this.me = me;
       active.http.setGuestPermissions(me.permissions);
+      active.http.setGuestCollections(me.permissions?.browserPlaylists ? new GuestCollections(new GuestPlaylists(indexedDbBackend())) : null);
     }
   }
 
