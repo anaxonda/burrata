@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installBackStack, installPageHistory, pageStep, pushLayer, resetBackStackForTests, syncPage } from "./back-stack";
+import { modalDialog } from "./modal-dialog";
+import { handleHostBack, installBackStack, installPageHistory, pageStep, pushLayer, resetBackStackForTests, syncPage } from "./back-stack";
 import { ownsHash } from "./route-hash";
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 40));
@@ -123,5 +124,35 @@ describe("page history", () => {
     syncPage(0, "#/search");
     history.back(); await settle();
     expect(app.openAddress).toHaveBeenCalled();
+  });
+
+  it("wide layout: an open Dialog closes on Back without moving the page; Forward does not reopen it", async () => {
+    const app = makeApp(); app.install();
+    app.open("#/artist/mb/1"); // no installBackStack: the wide layout has no phone sentinel
+    const dialog = document.createElement("dialog"); document.body.append(dialog);
+    const onCancel = vi.fn(() => action.destroy());
+    const action = modalDialog(dialog, onCancel);
+    expect(dialog.hasAttribute("open")).toBe(true);
+    history.back(); await settle();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(dialog.hasAttribute("open")).toBe(false);
+    expect(app.travel).not.toHaveBeenCalled();
+    expect(app.at).toBe(1);
+    expect(location.hash).toBe("#/artist/mb/1");
+    history.forward(); await settle();
+    expect(dialog.hasAttribute("open")).toBe(false);
+    expect(app.at).toBe(1);
+    expect(location.hash).toBe("#/artist/mb/1");
+  });
+
+  it("the host or Alt+Left back closes the dialog first, then a later back moves the page", async () => {
+    const app = makeApp(); app.install();
+    app.open("#/history");
+    const dialog = document.createElement("dialog"); document.body.append(dialog);
+    const action = modalDialog(dialog, () => action.destroy());
+    expect(handleHostBack()).toBe(true); await settle();
+    expect(dialog.hasAttribute("open")).toBe(false);
+    expect(app.at).toBe(1);
+    expect(handleHostBack()).toBe(false); // no layer, no phone page handler: the caller steps the page
   });
 });

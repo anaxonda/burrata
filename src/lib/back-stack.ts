@@ -190,6 +190,9 @@ export function armPageBack() {
   if (installed && current === 0 && stack.length === 0) push(false);
 }
 
+/** True while a sheet, dialog or full view is open above the current page. */
+export function hasOpenLayer(): boolean { return stack.length > 0; }
+
 /** Register an open sheet. Returns a release function for when it closes by other means. */
 export function pushLayer(close: () => void): () => void {
   if (!installed) return () => {};

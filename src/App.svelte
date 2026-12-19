@@ -246,6 +246,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
   import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
+  import { handleSideButton } from "./lib/side-buttons";
   import { takeBootAddress } from "./lib/boot-address";
   import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
   import { fetchStatus } from "./lib/http-transport";
@@ -504,7 +505,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
   import { foldHold, foldState, setAllFolds } from "./lib/playlist-fold";
-  import { armPageBack, claimPageStep, handleHostBack, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
+  import { armPageBack, claimPageStep, handleHostBack, hasOpenLayer, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
   import { encodeRouteHash, ownsHash, parseRouteHash, type HashTarget } from "./lib/route-hash";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
@@ -6782,6 +6783,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (e.key === "Escape" && (showDownloads || showQueue || showPlayingInfo)) { openPlayerPanel(null); return; }
     if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
+      if (e.key === "ArrowLeft" && handleHostBack()) return;
+      if (e.key === "ArrowRight" && hasOpenLayer()) return;
       if (e.key === "ArrowLeft" && remotePlaylistOpen && !restoringRoute) void pageBack();
       else void stepRoute(e.key === "ArrowLeft" ? "back" : "forward");
       return;
@@ -11411,7 +11414,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** One history entry per open sheet, so the back gesture closes the top sheet first. */
   function backLayer(open: () => boolean, close: () => void) {
     $effect(() => {
-      if (!phone || !open()) return;
+      if (!open()) return;
       return pushLayer(close);
     });
   }
@@ -11529,11 +11532,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   /** Mouse side buttons: 3 = back, 4 = forward. Closes a sheet first, like the back gesture. */
   function sideButton(event: MouseEvent) {
-    if (event.button !== 3 && event.button !== 4) return;
-    event.preventDefault();
-    if (event.type !== "mouseup" || document.querySelector("dialog[open]")) return;
-    if (event.button === 3) { if (!handleHostBack()) void stepRoute("back"); }
-    else void stepRoute("forward");
+    handleSideButton(event, { closeLayer: handleHostBack, back: () => void stepRoute("back"), forward: () => void stepRoute("forward"), layerOpen: hasOpenLayer });
   }
   // Phone page motion: pages push in from the right, Back pops, tab switches cross-fade. Only the page container animates.
   let motionPrevious: { key: string; tab: string | null; depth: number } | null = null;
