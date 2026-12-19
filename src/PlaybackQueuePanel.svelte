@@ -679,7 +679,7 @@
      list, so it never covers queue rows. */
   .queue-undo-notice { display: flex; flex: none; align-items: center; gap: 8px; margin: 6px 10px; padding: 6px 6px 6px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 9px; background: color-mix(in srgb, var(--accent) 9%, var(--surface)); color: var(--accent); font-size: 12px; }
   .queue-undo-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-  .queue-undo-notice button { flex: none; min-height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 12px; cursor: pointer; }
+  .queue-undo-notice button { flex: none; min-height: 28px; padding: 0 10px; }
   .queue-undo-notice .queue-undo-dismiss { width: 28px; padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 16px; }
   .queue-header { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 14px; padding: 15px 17px 12px; border-bottom: 1px solid var(--line); }
   .eyebrow { margin: 0 0 4px; color: var(--muted); font-size: 9px; font-weight: 650; letter-spacing: .13em; }
@@ -691,7 +691,7 @@
   .queue-list { padding: 5px 9px 8px; }
   .queue-selection { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 2px 3px 6px; }
   .queue-selection span { flex: 1; color: var(--muted); font-size: 10px; }
-  .queue-selection button { min-height: 28px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-raised, var(--surface)); color: var(--text); font-size: 10px; }
+  .queue-selection button { min-height: 28px; padding: 4px 7px; font-size: 10px; }
   .queue-selection button:disabled { opacity: .5; }
   .queue-list article { display: flex; align-items: center; gap: 3px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent); border-radius: 7px; }
   .queue-list article.current { background: color-mix(in srgb, var(--accent) 10%, transparent); }

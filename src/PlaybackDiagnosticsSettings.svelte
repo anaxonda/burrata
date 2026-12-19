@@ -100,6 +100,6 @@
   .heading{display:flex;align-items:center;gap:.4rem}.report-details{font-size:.82rem}.report-details > :not(summary){margin-top:.55rem}.report-details label{display:flex;flex-direction:column;align-items:stretch;gap:.35rem;margin:.55rem 0 0}
   p{margin:0;color:var(--muted,#a3a8ae);font-size:12px;line-height:1.45}.report-details > summary{cursor:pointer;padding:8px 0;font-size:12px}
   .diagnostics-count{font-size:.78rem}.diagnostics-actions{display:flex;gap:.45rem;flex-wrap:wrap}
-  button{border:1px solid var(--line,#454a50);border-radius:7px;padding:.4rem .6rem;color:inherit;background:#ffffff0a;cursor:pointer}
+  
   button:disabled{opacity:.55;cursor:not-allowed}.diagnostics-message{color:var(--success,#75d49a)}.diagnostics-error{color:var(--danger,#ff8c8c)}
 </style>

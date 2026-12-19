@@ -877,8 +877,8 @@
   .sharing-card :global(.sharing-title h3), .sharing-card :global(.settings-group-hint) { margin: 0; }
   .own-device > summary { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; cursor: pointer; padding: 0.6rem 0; }
   .own-device strong { overflow-wrap: anywhere; }
-  .manage-label { padding: 0.5rem 0.75rem; background: var(--raised); border: 1px solid var(--line); border-radius: var(--button-radius, 8px); font-size: 12px; font-weight: 600; }
-  .own-device[open] > summary .manage-label, .own-device > summary:hover .manage-label { border-color: var(--accent); }
+  .manage-label { min-height: var(--btn-height, 32px); display: inline-flex; align-items: center; padding: 0 0.75rem; background: var(--button-fill); border-radius: var(--button-radius, 8px); font-size: 12px; font-weight: 600; }
+  .own-device[open] > summary .manage-label, .own-device > summary:hover .manage-label { background: var(--button-hover); }
   .devices-tailnet { display: grid; gap: 0.3rem; margin: 0.4rem 0; }
   .devices-group { border-top: 1px solid var(--line); padding: 0.6rem 0; }
   .devices-group h4 { margin: 0 0 0.2rem; font-size: 0.95rem; }

@@ -79,6 +79,6 @@
   :global(.app-shell.phone) .album-search { --album-search-inset: var(--phone-grid-inset); }
   form { margin-inline: calc(-1 * var(--album-search-inset,1.25rem)); padding-inline: var(--album-search-inset,1.25rem); gap: .5rem; }
   form > button { flex: none; min-height: 40px; }
-  button{font:inherit;padding:.65rem .8rem;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+  
   .albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,18rem),1fr));gap:.75rem}article{align-items:flex-start;border:1px solid var(--border,#454a50);border-radius:10px;padding:1rem}h2,h3,p{margin:.25rem 0}h2{font-size:1.4rem}h3{font-size:1rem}.eyebrow,small,.muted{color:var(--muted,#a3a8ae);font-size:.82rem}.eyebrow{font-weight:700;letter-spacing:.09em}.source-link{white-space:nowrap}a{color:var(--accent,#9dbfff)}details{margin-top:.6rem}
 </style>

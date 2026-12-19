@@ -114,7 +114,7 @@
   label{display:grid;gap:4px;min-width:0;font-size:11px;color:var(--muted)}
   input{box-sizing:border-box;width:100%;min-width:0;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--base);color:var(--text);font:inherit;font-size:13px}
   input:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-  button{min-height:34px;padding:6px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
+  
   button:disabled{opacity:.5;cursor:not-allowed}
   button.primary{background:var(--accent);color: var(--accent-ink)}
   .actions{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}

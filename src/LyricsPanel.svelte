@@ -636,7 +636,7 @@
   .lyrics-actions{display:flex;align-items:center;gap:.5rem;flex-shrink:0}.lyrics-actions .lyrics-translation-controls{padding:0}
 .lyrics-heading{display:flex;align-items:start;justify-content:space-between;gap:1rem}
   h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:#b5beb8;font-size:.83rem;line-height:1.45}
-  button{border:1px solid var(--line,#454a50);border-radius:7px;background:#ffffff0a;color:inherit;padding:.4rem .65rem;cursor:pointer}
+  
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}
   .lyrics-scroll p{margin:0;padding:.5rem .3rem;color:#9ca69f;line-height:1.5;font-size:1rem;transition:color .15s ease}
   .lyrics-scroll p.active{color:var(--text,#f0f4f1);font-weight:650}
