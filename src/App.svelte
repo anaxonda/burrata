@@ -682,7 +682,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | "monochromeCheck" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -979,6 +979,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistBiographySourceOrder: [...DEFAULT_BIOGRAPHY_ORDER],
     artistImageSourceOrder: [...DEFAULT_IMAGE_ORDER],
     bandcampFallbackEnabled: true,
+    monochromeLosslessEnabled: false,
     backgroundSourcePreparation: true,
     albumYoutubeMusicLinking: true,
     downloadFallbackEnabled: false,
@@ -10204,6 +10205,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           settings = next as unknown as Settings;
         }).catch(() => {});
       });
+      register<{reason?: string}>("monochrome-check-needed", () => {
+        if (settings.monochromeLosslessEnabled) setNotice("Monochrome needs a quick check.", "persistent", "monochromeCheck");
+      });
+      register<{verified?: boolean}>("monochrome-verification-changed", event => {
+        if (noticeState.owner === "monochromeCheck") setNotice(event?.verified ? "Monochrome check done. Lossless playback is ready." : "");
+      });
       register<{trackId:string;title:string;provider:string}>("playback-source-ready", result => {
         if (result.provider === "bandcamp") setNotice(`A verified Bandcamp source is ready for ${result.title}. You can play it again.`);
         else if (result.provider === "approximateAlbumExcerpt") setNotice(`An approximate album excerpt is ready for ${result.title}. You can play it again.`);
@@ -11577,6 +11584,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
+          {#if noticeState.owner === "monochromeCheck"}<button type="button" onclick={() => void call("open_monochrome_verification").catch(error => setNotice(String(error)))}>Open</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureAnotherSource && !skippedFailureYouTubeQuery}<button type="button" class="choose-another-source" onclick={() => void openRegularYouTubeSearch(skippedFailureAnotherSource)}>Choose another source</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skipNoticePlayAnyway}{@const choice = skipNoticePlayAnyway}<button type="button" disabled={playAnywayBusy} title={playAnywayDescription(choice.offer)} onclick={() => void playAnyway(choice.trackId, choice.offer, true)}>Play anyway</button>{/if}
@@ -11937,6 +11945,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             fallback={settings.streamingFallbackSources ?? ["youtube", "soundcloud", "bandcamp"]}
             sources={[{id:"youtube",name:"YouTube"},{id:"soundcloud",name:"SoundCloud"},{id:"bandcamp",name:"Bandcamp",canLead:false,note:"Fallback only"},{id:"monochrome",name:"Monochrome",note:"Needs a strong recording match"}]}
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
+          <SettingRow label="Monochrome (lossless)" hint={supports("open_monochrome_verification") ? "Plays Monochrome in lossless quality. It asks for a quick check (a box you tick) about once an hour; until then the next source plays." : "The Monochrome check must be done in the desktop app. Until then the next source plays."}><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="matching-settings-title" title="Matching">
           <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Also uses the alternatives you allow under Advanced." : "Plays only the requested recording; metadata may differ."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Strict plays only the requested recording, allowing metadata and credit variations. Flexible can also use the alternatives you allow under Advanced, such as another release, live version or remix, labeled when used.">

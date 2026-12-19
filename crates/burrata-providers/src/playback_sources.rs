@@ -8262,12 +8262,12 @@ async fn resolve_serial(
             }
         }
         // The lossless resolver path is opt-in through an injected service and
-        // runs only for the user's preferred Monochrome source. It never
+        // runs only when the user enabled Monochrome lossless. It never
         // replaces a selected/pinned candidate or consumes extra fallback
         // attempts; absent auth/service preserves the legacy route.
         if provider == "monochrome"
             && !pinned
-            && settings.preferred_streaming_source == "monochrome"
+            && settings.monochrome_lossless_enabled
             && candidates.is_empty()
         {
             if let Some(service) =

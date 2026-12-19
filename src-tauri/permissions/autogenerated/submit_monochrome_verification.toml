@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-submit-monochrome-verification"
+description = "Enables the submit_monochrome_verification command without any pre-configured scope."
+commands.allow = ["submit_monochrome_verification"]
+
+[[permission]]
+identifier = "deny-submit-monochrome-verification"
+description = "Denies the submit_monochrome_verification command without any pre-configured scope."
+commands.deny = ["submit_monochrome_verification"]

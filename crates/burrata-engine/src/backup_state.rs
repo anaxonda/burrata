@@ -573,6 +573,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "streamingFallbackSources",
     "streamingFallbackPolicyVersion",
     "bandcampFallbackEnabled",
+    "monochromeLosslessEnabled",
     "backgroundSourcePreparation",
     "downloadFallbackEnabled",
     "downloadFallbackSources",
@@ -5544,6 +5545,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         | "overridePlaylistTrackUrls"
         | "streamingFallbackEnabled"
         | "bandcampFallbackEnabled"
+        | "monochromeLosslessEnabled"
         | "backgroundSourcePreparation"
         | "downloadFallbackEnabled"
         | "downloadFallbackAllowLossy"

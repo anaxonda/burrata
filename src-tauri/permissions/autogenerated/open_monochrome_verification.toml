@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-monochrome-verification"
+description = "Enables the open_monochrome_verification command without any pre-configured scope."
+commands.allow = ["open_monochrome_verification"]
+
+[[permission]]
+identifier = "deny-open-monochrome-verification"
+description = "Denies the open_monochrome_verification command without any pre-configured scope."
+commands.deny = ["open_monochrome_verification"]

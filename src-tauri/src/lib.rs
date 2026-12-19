@@ -215,6 +215,7 @@ pub use burrata_providers::traxsource_duration_proof;
 pub use burrata_providers::verification_staging;
 pub use burrata_store::track_sort_sql;
 pub use burrata_store::track_sort_text;
+mod monochrome_check;
 mod monochrome_relay;
 mod webview_audio_transcode;
 mod webview_audio_transport;
@@ -10203,6 +10204,20 @@ pub fn run() {
                 automation.set_device_sync(device_sync);
             }
             let webview_audio_transport = webview_audio_transport::WebviewAudioTransport::new();
+            {
+                // Monochrome lossless: registered always, used only when the user enabled it;
+                // without the person's check it asks (event) and playback falls back.
+                let verification = Arc::new(burrata_providers::monochrome_verification::MonochromeVerification::new());
+                let auth = Arc::new(burrata_providers::monochrome_verification::VerificationAuthSource::new(
+                    verification.clone(),
+                    Some(Arc::new(monochrome_check::TauriCheckNotifier(app.handle().clone()))),
+                ));
+                let registrar = Arc::new(monochrome_relay::NativeRelayRegistrar::new(webview_audio_transport.clone()));
+                if let Ok(service) = monochrome_playback::MonochromePlaybackService::new("https://monochrome.st", auth, registrar) {
+                    acquisition.set_app_service(Some(Arc::new(service)));
+                }
+                app.manage(verification);
+            }
             let webview_audio_transcoder = webview_audio_transcode::WebviewAudioTranscoder::new();
             #[cfg(target_os = "linux")]
             let mpris = match mpris::MprisService::start(app.handle().clone(), automation.clone(), automation.subscribe_playback_state()) {
@@ -10574,7 +10589,7 @@ pub fn run() {
             submit_backup_checkpoint,
             inspect_backup_settings,
             apply_backup_settings,
-            list_track_files,list_track_info_files,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
+            list_track_files,list_track_info_files,monochrome_check::get_monochrome_verification,monochrome_check::open_monochrome_verification,monochrome_check::submit_monochrome_verification,locate_missing_track_file,remove_missing_track_file_record,set_preferred_track_file,set_remote_playlist_write_sync_enabled,remote_playlist_connection_status,connect_remote_playlist_provider,disconnect_remote_playlist_provider,list_remote_playlists,browse_remote_playlist,browse_youtube_channel_videos,browse_remote_artist,browse_remote_artist_tracks,browse_remote_album_tracks,browse_spotify_track,prepare_spotify_recording_crosswalk,search_remote_playlists,cancel_remote_read,repair_spotify_durations_public,cancel_public_spotify_duration_repair,public_spotify_duration_repair_running,list_remote_playlist_bindings,import_remote_playlists,get_remote_playlist_import_job,cancel_remote_playlist_import,refresh_remote_playlist_binding,get_remote_playlist_sync_preview,search_remote_playlist_writeback_candidates,apply_remote_playlist_sync_preview,get_managed_provider_session_status,start_managed_provider_login,start_managed_provider_background,stop_managed_provider_session,confirm_managed_provider_account,create_verification_playlist,create_youtube_handoff_pairing_code,
             inspect_backup, consume_import_drop, create_backup, estimate_backup, get_backup_job, get_active_backup_job, cancel_backup_job, restore_backup, get_restore_work_policy, review_restored_automatic_work, choose_backup_restore_root, get_backup_schedule, set_backup_schedule, choose_backup_schedule_destination, get_backup_frontend_preferences, ack_backup_frontend_preferences, get_backup_playback_restore, ack_backup_playback_restore,
             get_release_setup, complete_release_setup, check_library_files, pick_directory, preview_relocate_assets, relocate_assets, undo_relocate_assets, get_relocate_assets_undo, repair_soulseek_metadata,  set_radio_recognition, choose_music_directory,
             migrate_native_playback, get_playback_snapshot, playback_command,

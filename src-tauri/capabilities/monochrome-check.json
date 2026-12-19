@@ -1,0 +1,16 @@
+{
+  "identifier": "monochrome-check",
+  "description": "The Monochrome check window may hand back only the proof it earned, nothing else.",
+  "windows": [
+    "monochrome-check"
+  ],
+  "remote": {
+    "urls": [
+      "https://monochrome.st/*",
+      "https://*.monochrome.st/*"
+    ]
+  },
+  "permissions": [
+    "allow-submit-monochrome-verification"
+  ]
+}
