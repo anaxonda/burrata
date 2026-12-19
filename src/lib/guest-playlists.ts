@@ -1,4 +1,5 @@
 import { randomUuid } from "./uuid";
+import type { Track } from "./types";
 
 /**
  * A guest's own playlists, kept in this browser (IndexedDB). The server is not
@@ -8,6 +9,8 @@ export interface GuestPlaylist {
   id: string;
   name: string;
   trackIds: string[];
+  /** Snapshots of tracks added from the normal UI, so the playlist opens without the host's library. */
+  tracks?: Track[];
   updatedAt: number;
 }
 
@@ -34,10 +37,10 @@ export class MemoryBackend implements PlaylistBackend {
 const DB = "burrata-guest";
 const STORE = "playlists";
 
-export function indexedDbBackend(factory: IDBFactory = indexedDB): PlaylistBackend {
+export function indexedDbBackend(factory?: IDBFactory): PlaylistBackend {
   const open = () =>
     new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open(DB, 1);
+      const request = (factory ?? indexedDB).open(DB, 1);
       request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "id" });
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
@@ -83,9 +86,27 @@ export class GuestPlaylists {
     if (playlist && name.trim()) await this.backend.put({ ...playlist, name: name.trim(), updatedAt: this.now() });
   }
 
-  async add(id: string, trackIds: string[]): Promise<void> {
+  async add(id: string, trackIds: string[], tracks: Track[] = []): Promise<void> {
     const playlist = await this.get(id);
-    if (playlist) await this.backend.put({ ...playlist, trackIds: [...playlist.trackIds, ...trackIds], updatedAt: this.now() });
+    if (!playlist) return;
+    const known = new Map((playlist.tracks ?? []).map(track => [track.id, track]));
+    for (const track of tracks) known.set(track.id, track);
+    const all = [...playlist.trackIds, ...trackIds];
+    await this.backend.put({ ...playlist, trackIds: all, tracks: [...known.values()].filter(track => all.includes(track.id)), updatedAt: this.now() });
+  }
+
+  async removeIds(id: string, gone: Set<string>): Promise<void> {
+    const playlist = await this.get(id);
+    if (playlist) await this.backend.put({ ...playlist, trackIds: playlist.trackIds.filter(trackId => !gone.has(trackId)), tracks: playlist.tracks?.filter(track => !gone.has(track.id)), updatedAt: this.now() });
+  }
+
+  async move(id: string, from: number, to: number): Promise<void> {
+    const playlist = await this.get(id);
+    if (!playlist || from < 0 || to < 0 || from >= playlist.trackIds.length || to >= playlist.trackIds.length) return;
+    const ids = [...playlist.trackIds];
+    const [moved] = ids.splice(from, 1);
+    ids.splice(to, 0, moved);
+    await this.backend.put({ ...playlist, trackIds: ids, updatedAt: this.now() });
   }
 
   async removeAt(id: string, index: number): Promise<void> {
@@ -130,3 +151,9 @@ export class GuestPlaylists {
 
 /** Shown beside the guest's playlists: they are stored per address of the host. */
 export const ADDRESS_CHANGE_NOTE = "If the address changes, export your playlists first: they are kept in this browser for this address only.";
+
+let shared: GuestPlaylists | null = null;
+/** The one browser-side playlist store every guest component shares. */
+export function getGuestPlaylistStore(): GuestPlaylists {
+  return (shared ??= new GuestPlaylists(indexedDbBackend()));
+}

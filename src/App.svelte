@@ -159,7 +159,6 @@
   import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
-  import GuestPlaylistsPanel from "./GuestPlaylistsPanel.svelte";
   import GuestStartParty from "./GuestStartParty.svelte";
   import {
     applyBackupFrontendPreferences,
@@ -241,6 +240,20 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import WebOfferBanner from "./WebOfferBanner.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import GuestLibrary from "./GuestLibrary.svelte";
+  import GuestSettings from "./GuestSettings.svelte";
+  // A guest keeps its theme in this browser; the host never stores it.
+  $effect(() => { if (!webDevice.active?.guest) return; try { const saved = localStorage.getItem("burrata.guest.theme"); if (saved === "dark" || saved === "light" || saved === "system") settings.theme = saved; } catch { /* storage unavailable */ } });
+  import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
+  // Browser-kept playlists appear beside shared ones in every picker.
+  $effect(() => {
+    if (!webDevice.active?.guest || !webDevice.allowed.browserPlaylists) return;
+    const load = () => void call<Collection[]>("list_collections").then(rows => { collections = rows; }).catch(() => {});
+    load();
+    window.addEventListener("burrata:guest-playlists-changed", load);
+    return () => window.removeEventListener("burrata:guest-playlists-changed", load);
+  });
+  // A background read the host refused is not a failure the guest can act on.
+  $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
   const guestLibraryAccess = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
     ? webDevice.me.permissions?.libraryAccess : undefined);
   const guestLibraryPending = $derived(webDevice.active?.guest === true && !webDevice.me);
@@ -8994,7 +9007,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
   const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
-  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch)));
+  // A guest may add to its own browser playlists and to host playlists it is allowed to edit.
+  const guestMayAddTo = (id: string) => {
+    if (id.startsWith("guest:")) return true;
+    const edit = webDevice.me?.permissions?.editPlaylists;
+    return edit?.mode === "all" || edit?.playlists?.includes(id) === true;
+  };
+  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch) && (!webDevice.active?.guest || guestMayAddTo(item.id))));
   const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationName.toLocaleLowerCase()));
   const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination));
   const newPlaylistDestinationName = $derived(
@@ -11718,7 +11737,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
-          <span>{[error, playbackQueueSaveError].filter(Boolean).join(" ")}</span>
+          <span>{cleanErrorText([error, playbackQueueSaveError].filter(Boolean).join(" "))}</span>
           <button class="notification-close" aria-label="Dismiss error" onclick={() => { error = ""; playbackQueueSaveError = ""; }}>×</button>
         </div>
       {/if}
@@ -11797,7 +11816,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:np-idle={npControlsHidden} class:np-open={showFullNowPlaying} class:np-gridbar={npGridMode} class:np-across={npGridMode && npGridPlacement === "across"} class:np-side={npGridMode && sideBySideActive(npSideLyrics, phone, screenWidth)} class:np-gbar={npGridMode && npGridPlacement === "bar"} class:np-gvtop={npGridMode && npGridPlacement === "full" && npGridVertical === "top"} class:np-gflow={npGridMode && (npGridPlacement === "bar" || (npGridPlacement === "full" && npGridVertical === "bottom"))} class:np-reveal={npRevealed} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
-  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
+  <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} hideSearch={Boolean(webDevice.active?.guest) && !webDevice.allowed.search} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
     onNavigate={(next) => { if (next === "library") { if (view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)) navigateLibraryBrowser(initialLibraryBrowserState()); if (view !== "library" || librarySource !== "all") void chooseLibrarySource("all"); } else if (view !== next || (next === "search" && searchRelease)) void navigate(next as View); }}
@@ -11895,6 +11914,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>{/if}
     </header>
     {/if}
+    {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>{/if}
     {#if webDevice.active?.guest}
       {@const guestTransport = webDevice.active.http}
       {#key guestTransport}
@@ -11990,13 +12010,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if guestLibraryAccess}
         {@const guestHttp = webDevice.active?.http}
         <GuestLibrary access={guestLibraryAccess} {call} {playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} {playbackFailed}
-          onNext={webDevice.allowed.queue ? track => queueArtistTracks([track], "next") : undefined}
-          onQueue={webDevice.allowed.queue ? track => queueArtistTracks([track], "append") : undefined}
+          /* A guest queues on its own device: the host playback switch does not apply. */
+          onNext={track => queueArtistTracks([track], "next")}
+          onQueue={track => queueArtistTracks([track], "append")}
           canCreate={webDevice.me?.permissions?.savePlaylistsOnServer === true} canExport={webDevice.me?.permissions?.exportPlaylists === true}
           editPlaylists={webDevice.me?.permissions?.editPlaylists}
           playlistTool={guestHttp ? (tool, args) => guestHttp.callTool(tool, args) : undefined}
           onPlaylistCreated={() => webDevice.refreshGuestPermissions()}
-          onBrowserPlaylists={webDevice.allowed.browserPlaylists ? () => window.dispatchEvent(new Event("burrata:guest-playlists")) : undefined}
+          browserPlaylists={webDevice.allowed.browserPlaylists}
           onPlay={async (track, rows, index) => { await startPreview(track, false, false, rows, index); }} />
       {:else}
         <p role="status">Checking shared library access…</p>
@@ -12092,6 +12113,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if spotifyAlbumId}<SpotifyArtist mobileListActions={phone ? mobileListActions : undefined} onDownloadAlbum={queueAlbumWithOwnership} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
         <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobileBackPrelude : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
       </section>
+    {:else if view === "settings" && webDevice.active?.guest}
+      <GuestSettings theme={settings.theme ?? "system"} onTheme={value => { settings.theme = value; try { localStorage.setItem("burrata.guest.theme", value); } catch { /* storage unavailable */ } }} />
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
         <div class="settings-layout" class:phone-home={phone && settingsHome}>
@@ -13121,7 +13144,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
         <DownloadDestination bind:value={downloadDestination} />
-        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{error}</p>{/if}
+        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{cleanErrorText(error)}</p>{/if}
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
         <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
@@ -13360,7 +13383,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <NavHistoryMenu title={navHistory.direction === "back" ? "Back to" : "Forward to"} entries={navHistoryEntries} anchor={navHistory.anchor}
       onPick={n => { const direction = navHistory!.direction; navHistory = null; void stepRoute(direction, n); }} onClose={() => navHistory = null} />
   {/if}
-  <PhoneTabs tabs={phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
+  <PhoneTabs tabs={webDevice.active?.guest && !webDevice.allowed.search ? phoneTabs.filter(tab => tab.id !== "search") : phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),
     onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
@@ -13547,7 +13570,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   />
 {/if}
 
-{#if webDevice.active?.guest && webDevice.allowed.browserPlaylists}<GuestPlaylistsPanel />{/if}
 
 <style>
   .now-playing-load-state {

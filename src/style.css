@@ -45,7 +45,17 @@ textarea {
     color 140ms ease,
     box-shadow 140ms ease;
 }
+/* iOS/WebKit draws native gradient buttons and pill sliders unless appearance is reset. */
+button,
+input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"])),
+textarea {
+  -webkit-appearance: none;
+  appearance: none;
+}
+input[type="search"]::-webkit-search-decoration,
+input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 button {
+  -webkit-tap-highlight-color: transparent;
   min-height: var(--button-min-height, 34px);
   cursor: pointer;
   color: var(--text);
@@ -1018,6 +1028,43 @@ input[type="range"] {
   height: 4px;
   border: 0;
   cursor: pointer;
+}
+/* iOS WebKit (iPad/iPhone Safari) ignores accent-color on sliders, so only there draw the same thin track and round thumb. */
+@supports (-webkit-touch-callout: none) {
+:where(input[type="range"]:not(.waveform-range, .waveform-disabled-range)) {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+:where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+:where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+:where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+}
+:where(input[type="range"]:not(.waveform-range, .waveform-disabled-range))::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
 }
 audio {
   display: none;

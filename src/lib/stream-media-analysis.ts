@@ -35,6 +35,7 @@ export function streamAudioVariantIdentity(variant: StreamAudioVariant | null | 
 export async function streamAudioVariantSha256(variant: StreamAudioVariant | null | undefined): Promise<string | null> {
   const identity = streamAudioVariantIdentity(variant);
   if (!identity) return null;
+  if (!globalThis.crypto?.subtle) return null; // plain-HTTP pages have no SubtleCrypto
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
   return [...new Uint8Array(hash)].map(value => value.toString(16).padStart(2, "0")).join("");
 }

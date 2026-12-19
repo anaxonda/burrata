@@ -1,0 +1,82 @@
+import type { Collection, Track } from "./types";
+import { GuestPlaylists, type GuestPlaylist } from "./guest-playlists";
+
+/**
+ * A browser guest's own playlists as ordinary collections, so the normal Playlists section, playlist page and
+ * "Add to playlist" picker work on them. Ids carry a prefix; storage is the IndexedDB `GuestPlaylists` store.
+ */
+export const GUEST_COLLECTION_PREFIX = "guest:";
+export const FIRST_CREATE_HINT = "Your playlists are kept in this browser. Use the same browser and address to find them again.";
+export const isGuestCollection = (id: unknown): id is string => typeof id === "string" && id.startsWith(GUEST_COLLECTION_PREFIX);
+
+const toCollection = (playlist: GuestPlaylist): Collection => ({
+  id: GUEST_COLLECTION_PREFIX + playlist.id,
+  name: playlist.name,
+  trackCount: playlist.trackIds.length,
+  sourceProvider: "guest-local",
+});
+const localId = (id: string) => id.slice(GUEST_COLLECTION_PREFIX.length);
+
+export class GuestCollections {
+  constructor(private readonly store: GuestPlaylists) {}
+
+  async list(): Promise<Collection[]> {
+    return (await this.store.list()).map(toCollection);
+  }
+
+  /** Handles a collection command on a browser playlist; `handled: false` leaves it to the host. */
+  async handle(command: string, args: Record<string, unknown>): Promise<{ handled: boolean; value?: unknown }> {
+    const result = await this.run(command, args);
+    if (result.handled && command !== "list_tracks_page" && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("burrata:guest-playlists-changed"));
+    }
+    return result;
+  }
+
+  private async run(command: string, args: Record<string, unknown>): Promise<{ handled: boolean; value?: unknown }> {
+    const id = args.collectionId ?? args.playlistId;
+    switch (command) {
+      case "create_collection": {
+        const made = await this.store.create(String(args.name ?? ""));
+        return { handled: true, value: toCollection(made) };
+      }
+      case "rename_collection":
+        if (!isGuestCollection(id)) return { handled: false };
+        await this.store.rename(localId(id), String(args.name ?? ""));
+        return { handled: true, value: null };
+      case "delete_collection":
+        if (!isGuestCollection(id)) return { handled: false };
+        await this.store.delete(localId(id));
+        return { handled: true, value: null };
+      case "add_to_collection":
+      case "append_playlist_entries": {
+        if (!isGuestCollection(id)) return { handled: false };
+        const tracks = Array.isArray(args.tracks) ? (args.tracks as Track[]) : [];
+        const ids = tracks.length ? tracks.map(track => track.id) : Array.isArray(args.trackIds) ? (args.trackIds as string[]) : [];
+        await this.store.add(localId(id), ids, tracks);
+        return { handled: true, value: id };
+      }
+      case "remove_from_collection": {
+        if (!isGuestCollection(id)) return { handled: false };
+        const gone = new Set(Array.isArray(args.trackIds) ? (args.trackIds as string[]) : []);
+        await this.store.removeIds(localId(id), gone);
+        return { handled: true, value: id };
+      }
+      case "move_playlist_entry":
+        if (!isGuestCollection(id)) return { handled: false };
+        await this.store.move(localId(id), Number(args.from), Number(args.to));
+        return { handled: true, value: id };
+      case "list_tracks_page": {
+        const collection = args.collectionId;
+        if (!isGuestCollection(collection)) return { handled: false };
+        const playlist = await this.store.get(localId(collection));
+        const snapshots = new Map((playlist?.tracks ?? []).map(track => [track.id, track]));
+        const all = (playlist?.trackIds ?? []).flatMap(trackId => snapshots.get(trackId) ?? []);
+        const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? all.length);
+        return { handled: true, value: { tracks: all.slice(offset, offset + limit), total: all.length } };
+      }
+      default:
+        return { handled: false };
+    }
+  }
+}

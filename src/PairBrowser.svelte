@@ -20,7 +20,7 @@
   let code = $state(linkCode);
   const CODE_DIGITS = 8;
   let guestOpen = $state(false);
-  let error = $state("");
+  let error = $state((() => { try { const why = sessionStorage.getItem("burrata.guest.endedReason") ?? ""; sessionStorage.removeItem("burrata.guest.endedReason"); sessionStorage.removeItem("burrata.guest.active"); return why; } catch { return ""; } })());
   let busy = $state(false);
   /** This browser's name in the owner's device list: prefilled from the user agent, editable before pairing. */
   let deviceName = $state(deviceNameFromUserAgent(typeof navigator !== "undefined" ? navigator.userAgent : "", typeof navigator !== "undefined" ? navigator.platform : ""));

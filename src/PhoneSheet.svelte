@@ -45,6 +45,7 @@
   .phone-sheet-title h2 small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 13px; font-weight: 400; }
   .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
   .phone-sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .phone-sheet[open] { padding-bottom: max(12px, env(safe-area-inset-bottom, 0px)); box-sizing: border-box; }
   .phone-sheet-title, .phone-sheet-footer { flex: none; }
   .phone-sheet-footer { display: flex; gap: 8px; margin-top: 6px; }
   .phone-sheet-footer button { flex: 1 1 0; width: auto; min-height: 44px; margin: 0; }

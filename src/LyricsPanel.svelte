@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from "./lib/copy-text";
   import MenuIcon from "./MenuIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import { tick, untrack, onDestroy, onMount } from "svelte";
@@ -516,7 +517,7 @@
         {#if !translation && showTranslation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)}<button type="button" class="dropdown-option" onclick={() => void translateLoadedLyrics()} disabled={translating}>Retry translation</button>{/if}
         {#if saveLyrics && lyrics?.sourceHash}<button type="button" class="dropdown-option" disabled={savingLyrics || !track.localPath} title={!track.localPath ? "Download this song first" : "Embed original source lyrics in this downloaded audio file"} onclick={async () => {savingLyrics = true; saveMessage = ""; try {await saveLyrics!(lyrics!.sourceHash!); saveMessage = "Lyrics saved to audio file.";} catch(error) {saveMessage = String(error);} finally {savingLyrics = false;}}}>{savingLyrics ? "Saving…" : "Embed lyrics in audio file"}</button>{/if}
         {#if lyrics?.sourceHash}
-          <button type="button" class="dropdown-option" onclick={async () => {try {await navigator.clipboard.writeText(displayedLyricsText());saveMessage="Lyrics copied.";} catch {saveMessage="Could not copy lyrics to the clipboard.";}}}>Copy lyrics</button>
+          <button type="button" class="dropdown-option" onclick={async () => {try {await copyText(displayedLyricsText());saveMessage="Lyrics copied.";} catch {saveMessage="Could not copy lyrics to the clipboard.";}}}>Copy lyrics</button>
           {#if exportLyrics}<button type="button" class="dropdown-option" onclick={async () => {try {const result=await exportLyrics!(lyrics!.sourceHash!,displayedLyricsText());saveMessage=result.cancelled ? "" : "Lyrics saved as text.";} catch(error){saveMessage=String(error);}}}>Save lyrics as text file</button>{/if}
         {/if}
         {#if changeTranslationLanguage}<LanguagePicker value={translationLanguage} onChange={async language => {const expectedScope=scope, expectedHash=lyrics?.sourceHash;await changeTranslationLanguage!(language);if(scope!==expectedScope || lyrics?.sourceHash!==expectedHash)return;translationAbort?.abort(); translationEpoch++;translation=null;translationMessage="";translating=false;sourceTranslationEnabled=false;if(showTranslation)void translateLoadedLyrics();}} />{/if}
