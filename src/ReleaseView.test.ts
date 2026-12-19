@@ -35,6 +35,10 @@ function render(props: Record<string, unknown> = {}) {
   return target;
 }
 
+const moreButton = (target: HTMLElement) => target.querySelector<HTMLButtonElement>(".more-trigger")!;
+const albumMenu = () => document.querySelector<HTMLDialogElement>("dialog.album-menu");
+const menuAction = (id: string) => albumMenu()?.querySelector<HTMLButtonElement>(`[data-action="${id}"]`) ?? null;
+
 describe("ReleaseView", () => {
   it("opens the selected release credit even before the tracks load", async () => {
     const composer = { provider: "musicbrainz" as const, id: "composer" };
@@ -98,29 +102,31 @@ describe("ReleaseView", () => {
     expect(onPlay).toHaveBeenLastCalledWith(tracks[0], [tracks[1], tracks[0]], 1);
   });
 
-  it("runs the visible Download album button through its app callback in album order", async () => {
+  it("runs Download album from the one album ActionSheet through its app callback in album order", async () => {
     const onDownloadAlbum=vi.fn(async()=>({status:"completed"}));
     const target=render({onDownloadAlbum});
-    target.querySelector<HTMLButtonElement>(".download-menu .menu-content .download-album-action")?.click();
+    moreButton(target).click(); await settle();
+    menuAction("download")!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledOnce();
     expect(onDownloadAlbum).toHaveBeenCalledWith([tracks[1],tracks[0]]);
+    expect(albumMenu()).toBeNull();
   });
 
   it("opens album actions by keyboard, returns focus on Escape, and selects Soulseek search", async () => {
     const onSearchAlbumSoulseek = vi.fn();
     const target = render({ onSearchAlbumSoulseek, soulseekSearchAvailable: true });
-    const menu = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    const summary = menu.querySelector<HTMLElement>("summary")!;
-    summary.focus(); summary.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    summary.click(); await settle();
-    expect(menu.open).toBe(true);
-    const action = menu.querySelector<HTMLButtonElement>('[aria-label^="Search album"]')!;
+    const trigger = moreButton(target);
+    trigger.focus(); trigger.click(); await settle();
+    expect(albumMenu()).not.toBeNull();
+    const action = menuAction("soulseek")!;
+    expect(action.getAttribute("aria-label")).toMatch(/^Search album/);
     action.focus(); action.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(menu.open).toBe(false);
-    expect(document.activeElement).toBe(summary);
-    summary.click();
-    target.querySelector<HTMLButtonElement>('[aria-label^="Search album"]')!.click();
+    await settle();
+    expect(albumMenu()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    trigger.click(); await settle();
+    menuAction("soulseek")!.click();
     await settle();
     expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Opened Soulseek album search");
@@ -129,10 +135,9 @@ describe("ReleaseView", () => {
   it("hides unconfigured Soulseek and still exposes download callback failures", async () => {
     const onDownloadAlbum = vi.fn().mockRejectedValue(new Error("music folder is unavailable"));
     const target = render({ onDownloadAlbum, onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: false });
-    const menu = target.querySelector<HTMLDetailsElement>(".download-menu")!;
-    menu.querySelector("summary")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(target.querySelector('[aria-label^="Search album"]')).toBeNull();
-    target.querySelector<HTMLButtonElement>(".download-album-action")!.click(); await settle();
+    moreButton(target).click(); await settle();
+    expect(menuAction("soulseek")).toBeNull();
+    menuAction("download")!.click(); await settle();
     expect(onDownloadAlbum).toHaveBeenCalledOnce();
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Album download failed: music folder is unavailable");
   });
@@ -200,46 +205,46 @@ describe("ReleaseView", () => {
   it("offers a whole-album download using track-number order", async () => {
     const onDownloadAlbum = vi.fn();
     const target = render({ onDownloadAlbum });
-    target.querySelector<HTMLButtonElement>(".download-menu .menu-content .download-album-action")!.click();
+    moreButton(target).click(); await settle();
+    menuAction("download")!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith([tracks[1], tracks[0]]);
   });
 
-  it("keeps analysis and its local-file requirement in More, preserves preflight eligibility, progress, cancel, and Escape focus", async () => {
+  it("keeps analysis and its local-file requirement in the album menu, preserves preflight eligibility, progress, cancel, and Escape focus", async () => {
     vi.clearAllMocks();
     const onAnalyzeLoudness = vi.fn(async () => ({ jobId: "album-job", playbackTracks: tracks }));
     const localMatchCandidates = tracks.map(track => ({ ...track, localAvailability: "missing" as const }));
     const target = render({ tracks: localMatchCandidates, onAnalyzeLoudness, onDownloadAlbum: vi.fn() });
-    expect(target.querySelector(".more-menu .album-loudness-analysis")).not.toBeNull();
-    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    const summary = more.querySelector<HTMLElement>("summary")!;
-    expect(target.querySelector(".download-menu summary")?.textContent).toContain("Download album");
-    summary.focus(); summary.click(); await settle();
-    expect(more.open).toBe(true);
-    expect(more.textContent).toContain("Requires local files for every track");
-    expect(more.textContent).toContain("Download or import the tracks first");
-    const analyze = [...more.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Analyze album loudness"))!;
-    analyze.click(); await settle();
+    const trigger = moreButton(target);
+    trigger.focus(); trigger.click(); await settle();
+    const menu = albumMenu()!;
+    expect(menu).not.toBeNull();
+    expect(menu.textContent).toContain("Requires local files for every track");
+    expect(menu.textContent).toContain("Download or import the tracks first");
+    menuAction("analyze")!.click(); await settle();
     expect(onAnalyzeLoudness).toHaveBeenCalledWith(localMatchCandidates.slice().reverse(), 0);
-    expect(more.textContent).toContain("1 of 2 tracks analyzed");
-    expect(more.querySelector("button")?.textContent).toContain("Analyzing album");
-    const cancel = [...more.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Cancel analysis"))!;
+    // Analysis keeps the menu usable: reopen to see progress and the cancel entry.
+    expect(target.textContent).toContain("1 of 2 tracks analyzed");
+    if (!albumMenu()) { trigger.click(); await settle(); }
+    expect(menuAction("analyze")!.textContent).toContain("Analyzing album");
+    const cancel = [...albumMenu()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Cancel analysis"))!;
     cancel.click(); await settle();
     expect(call).toHaveBeenCalledWith("cancel_loudness_analysis", { jobId: "album-job" });
-    more.open = true;
-    more.querySelector<HTMLButtonElement>("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(more.open).toBe(false);
-    expect(document.activeElement).toBe(summary);
+    if (!albumMenu()) { trigger.click(); await settle(); }
+    albumMenu()!.querySelector<HTMLButtonElement>("button:not(.action-menu-close)")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(albumMenu()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
   });
 
   it("does not analyze a known partial catalog programme", async () => {
     const onAnalyzeLoudness = vi.fn(async () => ({ jobId: "must-not-start", playbackTracks: tracks }));
     const target = render({ release: { ...release, trackCount: 10 }, onAnalyzeLoudness });
-    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    more.querySelector<HTMLElement>("summary")!.click(); await settle();
-    const analyze = [...more.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Analyze album loudness"))!;
+    moreButton(target).click(); await settle();
+    const analyze = menuAction("analyze")!;
     expect(analyze.disabled).toBe(true);
-    expect(more.textContent).toContain("Album analysis requires all 10 release tracks. 2 are currently loaded.");
+    expect(albumMenu()!.textContent).toContain("Album analysis requires all 10 release tracks. 2 are currently loaded.");
     analyze.click(); await settle();
     expect(onAnalyzeLoudness).not.toHaveBeenCalled();
   });

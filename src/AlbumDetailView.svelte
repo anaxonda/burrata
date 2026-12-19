@@ -345,6 +345,7 @@
     <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={albumGroups} onClose={() => albumMenuOpen = false}>
       {#snippet extra()}
         {#if onAnalyzeLoudness}
+          <p class="sheet-note">Requires local files for every track. Download or import the tracks first. Analysis measures the release without added inter-track silence.</p>
           {#if !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
           {#if loudnessAnalysisState === "running"}<button type="button" class="sheet-row" onclick={() => void cancelAlbumLoudnessAnalysis()}><MenuIcon name="close" /><span>Cancel analysis</span></button>{/if}
         {/if}
