@@ -20,6 +20,7 @@
   import type { PlayingTrackDetectionView } from "./lib/playing-track-detection";
   import { detectedObservationTrack } from "./lib/detected-track";
 import { trackSource } from "./lib/source-link";
+import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate } from "./lib/types";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
@@ -298,6 +299,7 @@ import { trackSource } from "./lib/source-link";
     return stationName.trim() || (typeof provenance.radioStationName === "string" ? provenance.radioStationName : "") || track.title;
   });
   const originalSource = $derived(trackSource(track));
+  const playingSource = $derived(playingSourceNote(track, candidate, streamQuality));
   const metadataPage = $derived(docked && !radioLinks.isRadio && originalSource?.label === providerLabel(catalogProvider)
     ? originalSource : null);
   const sourcePage = $derived.by(() => {
@@ -566,6 +568,7 @@ import { trackSource } from "./lib/source-link";
       {#if track.label}<div><dt>Label</dt><dd>{track.label}</dd></div>{/if}
       {#if track.releaseDate}<div><dt>Released</dt><dd>{track.releaseDate}</dd></div>{/if}
       {#if track.durationSeconds}<div><dt>Duration</dt><dd>{Math.floor(track.durationSeconds / 60)}:{String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}</dd></div>{/if}
+      {#if playingSource}<div><dt>Playing</dt><dd data-testid="playing-source-note">{playingSource.replace(/^Playing from /, "")}</dd></div>{/if}
       {#if candidate?.provider === "monochrome" && candidate.formats[0]}
         <div><dt>Audio source</dt><dd>Monochrome · {candidate.formats[0].extension.toUpperCase()}{candidate.formats[0].lossless ? " (lossless)" : ""}</dd></div>
       {/if}
