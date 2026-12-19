@@ -2058,7 +2058,9 @@ import { compareTrackText } from "./lib/track-sort";
     releaseEditionPages = {}; loadingReleaseEditions = {}; releaseEditionErrors = {};
   }
 
-  async function loadSection(next: typeof section) {
+  async function loadSection(requested: typeof section) {
+    // The old Collaborations tab is the Overview "Relationships" section now.
+    const next = requested === "collaborations" ? "overview" : requested;
     onSectionChange?.(next);
     section = next;
     if (next !== "local") localArtistRequestGeneration++;
@@ -2083,10 +2085,6 @@ import { compareTrackText } from "./lib/track-sort";
           ? initial.promise
           : getArtistTracks(artist, undefined, query || undefined));
         if (generation === requestGeneration) tracks = result;
-      }
-      if (next === "collaborations" && (!collaborations || (!collaborations.items.length && collaborations.warnings.length))) {
-        const result = await getArtistCollaborations(selectedArtist.artist);
-        if (generation === requestGeneration) collaborations = result;
       }
       if (generation !== requestGeneration) return;
       if (next === "releases" && !supplementalArtists.length) await completeReleaseOrder(generation);
@@ -2415,7 +2413,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/snippet}
     </ArtistBanner>
     <nav class="tabs section-switcher" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"]] as item}
+      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(section === "local" ? [["local", "In library"]] : section === "history" ? [["history", "History"]] : [])] as item}
         {#if !bandcampLabel || item[0] === "releases"}
           <button class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
         {/if}

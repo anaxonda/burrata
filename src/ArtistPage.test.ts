@@ -1153,7 +1153,8 @@ describe("ArtistPage", () => {
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ names: ["Exact Local Artist", "Exact Local Alias"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all" }));
     expect(target.querySelectorAll('[aria-label="Local artist recordings"] .track-title')).toHaveLength(1);
     // The tab is "In library" with a plain track count and a source filter, not the technical matching text.
-    expect([...target.querySelectorAll(".section-switcher button")].map(b => b.textContent)).toEqual(["Overview", "Discography", "Tracks"]);
+    // The menu-only In library section shows as a temporary fourth tab while it is open.
+    expect([...target.querySelectorAll(".section-switcher button")].map(b => b.textContent)).toEqual(["Overview", "Discography", "Tracks", "In library"]);
     expect(target.textContent).toContain("2 tracks");
     expect(target.textContent).not.toContain("exact artist-credit");
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "all" }));

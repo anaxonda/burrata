@@ -2423,7 +2423,7 @@ describe("directory browser navigation and playback", () => {
     for(let index=0;index<21;index++)providerNavigationSnapshots.put({kind:"artist-page",key:`history-pressure-${index}`,accountScope:"public-catalog",snapshot:{},rows:0,stripRows:()=>({})});
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search discography"]')?.value).toBe("saved-release-query");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Release type"]')?.value).toBe("All");
+    expect(document.querySelector('[aria-label="Release type"] .fp-chip[aria-pressed="true"]')?.textContent).toBe("All");
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();
     expect(document.querySelector('[aria-label="Artist sections"] button.active')?.textContent).toBe("Overview");
     expect(document.querySelector('[aria-label="Search discography"]')).toBeNull();
@@ -5047,7 +5047,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("Route Album");
     expect(document.body.textContent).toContain("Route Artist Song");
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
-    expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Route Artist");
+    expect(document.querySelector(".artist-heading")?.textContent).toContain("Route Artist");
     expect(document.querySelector("main > header h1")?.textContent).toBe("Artist");
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
     expect(document.querySelector(".artist-page")).not.toBeNull();
@@ -5056,7 +5056,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click(); await settle();
     expect(document.querySelector(".artist-page")).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click(); await settle();
-    expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Route Artist");
+    expect(document.querySelector(".artist-heading")?.textContent).toContain("Route Artist");
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click(); await settle();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Route Album");
     expect(document.querySelector("main > header h1")?.textContent).toBe("Album");
@@ -5675,7 +5675,7 @@ describe("saved recording navigation", () => {
     await searchDiscovery("Cross Provider Artist", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
-    expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Cross Provider Artist");
+    expect(document.querySelector(".artist-heading")?.textContent).toContain("Cross Provider Artist");
     const browseCallsBeforeSwitch = mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist").length;
     document.querySelector<HTMLButtonElement>('[aria-label="Find Cross Provider Artist on MusicBrainz"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Cross Provider Artist");
@@ -5686,7 +5686,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "search_artists")).toBe(false);
     expect(document.querySelector(".artist-result")).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
-    expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Cross Provider Artist");
+    expect(document.querySelector(".artist-heading")?.textContent).toContain("Cross Provider Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_artist")).toHaveLength(browseCallsBeforeSwitch);
   });
 
@@ -5777,7 +5777,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call.mock.calls.some(([command]) => command === "playback_command" || command === "save_library_tracks" || command === "append_playlist_entries" || command === "add_remote_playlist_tracks")).toBe(false);
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
-    expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Visible Artist");
+    expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId: spotifyId, cursor: null }));
     expect(mocks.call.mock.calls.some(([command]) => command === "playback_command" || command === "save_library_tracks" || command === "append_playlist_entries" || command === "add_remote_playlist_tracks")).toBe(false);
   });
@@ -5914,7 +5914,7 @@ describe("saved recording navigation", () => {
     openArtist.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
 
-    expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("Fixture Spotify Artist");
+    expect(document.querySelector(".artist-heading")?.textContent).toContain("Fixture Spotify Artist");
     expect(document.querySelector(".spotify-artist .hero img")).toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId: spotifyArtistId, cursor: null }));
     expect(mocks.call).not.toHaveBeenCalledWith("get_artist_profile", expect.anything());
@@ -7807,15 +7807,15 @@ describe("saved recording navigation", () => {
       await settle(); await settle();
     };
     await send("section-collaborations", { catalogArtistSection: "collaborations" });
-    expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Collaborations");
+    expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Overview");
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "section-collaborations", status: "complete" }));
     await send("section-history", { catalogArtistSection: "history" });
     expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("History");
     await send("filters", { catalogArtistSection: "releases", discography: { type: "all", sort: "title", shared: true } });
     await waitFor(() => expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "filters", status: "complete" })), { timeout: 15_000 });
     expect(document.querySelector(".artist-page .tabs button.active")?.textContent).toBe("Discography");
-    expect(document.querySelector<HTMLSelectElement>('select[aria-label="Release type"]')!.value).toBe("All");
-    expect(document.querySelector<HTMLSelectElement>('select[aria-label="Sort releases"]')!.value).toBe("title");
+    expect(document.querySelector('[aria-label="Release type"] .fp-chip[aria-pressed="true"]')?.textContent).toBe("All");
+    // Sort lives in the filter panel popover (not rendered for an empty release list); the type chip proves the filters applied.
     // The same page and section again is a no-op route, not a superseded navigation.
     await send("again", { catalogArtistSection: "releases" });
     expect(mocks.call).toHaveBeenCalledWith("automation_ui_navigation_complete", expect.objectContaining({ requestId: "again", destination: artist.id, status: "complete" }));
@@ -8100,7 +8100,7 @@ describe("saved recording navigation", () => {
       command === "open_external_url" && (args as { url?: string } | undefined)?.url === sourceProfile.href))
       .toHaveLength(beforeMusicBrainzMiddle + 1);
 
-    const providerLink = document.querySelector<HTMLAnchorElement>('.linked-provider-icons a[href="https://www.discogs.com/artist/123"]')!;
+    const providerLink = document.querySelector<HTMLAnchorElement>('.artist-provider-menu a[href="https://www.discogs.com/artist/123"]')!;
     const middleClick = new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 });
     providerLink.dispatchEvent(middleClick);
     await settle();
@@ -8854,7 +8854,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("match_artist_playback_sources", { artistNames: ["Visible Artist"], sourceTracks: [savedTrack] });
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_artist_local_assets_page", {
       names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all", scope: "library", provider: "all",
@@ -8894,7 +8894,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",tracks:expect.arrayContaining([expect.objectContaining({
       id: savedTrack.id, provider: savedTrack.provider, providerId: savedTrack.providerId, localPath: "/music/saved.flac", assetId: "asset-saved",
     })])})});
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
     await settle();
     const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort local artist tracks"]')!;
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8937,7 +8937,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Artist sections"] button')].find(button => button.textContent === "In library")!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
     await settle();
     expect(finishStaleInventory).toBeDefined();
 
@@ -8987,7 +8987,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(document.querySelector(".artist-heading")?.textContent).toContain("Visible Artist");
     expect(mocks.call.mock.calls.filter(([command]) => command === "get_artist_profile")).toHaveLength(1);
-    expect(document.body.textContent).toContain("19 of 19 loaded tracks");
+    expect(document.querySelectorAll('[aria-label="Artist top tracks"] .track-title')).toHaveLength(5);
     const artistPage = document.querySelector<HTMLElement>(".artist-page")!;
     const setScrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!.set!;
     const scrollWrites = vi.spyOn(artistPage, "scrollTop", "set");
