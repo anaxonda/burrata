@@ -1789,6 +1789,9 @@ pub fn helper_temp_dir_with(
         },
         Ok(()) => {}
         Err(error) if out_of_space(&error) => {}
+        // The managed root's profile directory is gone (a process-wide manager outliving
+        // its profile): scratch space is disposable, so use the system temp instead.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(format!(
                 "Could not prepare yt-dlp temporary storage: {error}"
@@ -23482,6 +23485,21 @@ Remixer: Bugz in the Attic"
             crate::playback_failure::extractor_diagnostic_reason(&failure),
             "storage_unavailable"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_helper_temp_falls_back_when_the_profile_directory_is_gone() {
+        let system = tempfile::tempdir().unwrap();
+        let root = system
+            .path()
+            .join("gone-profile/youtube-support/helper-tmp");
+        let temp = helper_temp_dir_with(Some(&root), system.path(), |_| {
+            Some(MANAGED_HELPER_TEMP_HEADROOM)
+        })
+        .unwrap();
+        assert_eq!(temp.path().parent(), Some(system.path()));
+        assert!(!root.exists());
     }
 
     #[cfg(unix)]
