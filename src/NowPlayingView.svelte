@@ -8,6 +8,9 @@
   import { dismissDetails } from "./lib/dismiss";
   import { onMount } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
+  import BeatViews from "./BeatViews.svelte";
+  import type { BeatStrength } from "./lib/np-appearance";
+  import type { LiveBpmEstimate } from "./lib/types";
   import { highResArtworkSources } from "./lib/artwork-url";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
@@ -22,10 +25,12 @@
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, beat = null, recordLabel = "none", onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
-    artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
+    /** Beat effects (Pulse / Beat ring / Grid strip) over the cover; null or all Off draws nothing. */
+    beat?: { pulse: BeatStrength; ring: BeatStrength; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number } | null;
+    recordLabel?: "none" | "cover"; artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
@@ -161,15 +166,17 @@
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
-    <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork}>
+    <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork} class:label-cover={artworkStyle === "record" && recordLabel === "cover"}>
       {#if showSetArtwork}
         <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} />
       {/if}
       {#if (artworkMode === "detected" || artworkMode === "both") && detectedArtworkUrl}
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
       {/if}
+      {#if artworkStyle === "record" && recordLabel === "cover" && backdropUrl}<i class="record-label" style:background-image={`url("${backdropUrl}")`} aria-hidden="true"></i>{/if}
     </div>
-    <div class="np-overlay-slot" data-np-overlay></div>
+    {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
@@ -261,7 +268,13 @@
   /* Blur is static on the image (rasterised once); drift animates only the wrapper's transform, which the compositor handles. */
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
-  :global(.app-shell.light) .np-backdrop-crop { opacity: .38; }
+  /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
+  :global(.app-shell.light) .np-backdrop-crop { opacity: .6; }
+  :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.45) brightness(1.22); }
+  :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(rgba(255,255,255,.05), rgba(255,255,255,.42)); }
+  /* In Now Playing the playback bar is translucent so the ambient backdrop runs edge to edge beneath it (no seam); a soft local scrim keeps text legible. */
+  :global(.app-shell.np-open > footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }
+  :global(.app-shell.light.np-open footer.player) { background: linear-gradient(transparent, rgba(255,255,255,.4)) !important; }
   @media (prefers-reduced-transparency: reduce), (prefers-reduced-data: reduce) { .np-backdrop-crop { display: none; } }
   /* ARTWORK MOTION RULES (spinning record, background drift, beat views). Priority: never jarring.
      - Speed changes, start and stop ease over >= 1 s; no jumps when the track changes.
@@ -272,6 +285,25 @@
        to <= 3 per second; a phrase marker on Subtle is a gentle swell.
      - Settings: Background movement (Still/Slow drift/Lively), Spin speed, per-effect Beat strength (Off/Subtle/Strong, see pulseLimits()); prefers-reduced-motion is fully still.
      Overlay slot for the beat views: above the cover, below the controls; empty (and inert) until they exist. */
+  /* The halo and ring of the beat views may reach beyond the stage; the ambient cover mask stays clipped. */
+  .artwork-stage:has(.bv) { overflow: visible; }
+  /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
+  :global(.app-shell.phone) .artwork-stage, :global(.app-shell.np-gridbar) .artwork-stage { overflow: visible; }
+  /* A big dark shadow is clipped flat by the Now Playing view's bottom edge (olive seam on pastel backdrops): keep it inside the gap. */
+  :global(.app-shell.light) .hero-art:not(.record) { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
+  :global(.app-shell.phone) .artwork-stage :global(.artwork-ambient), :global(.app-shell.light) .artwork-stage :global(.artwork-ambient) { display: none; }
+  /* Light theme backdrop: oversize the blurred crop so its faded edges stay off-screen (no grey bands), and use a pale cover-tinted base instead of the dark one. */
+  :global(.app-shell.light) .np-backdrop { background: color-mix(in srgb, var(--base, #d8d4d8) 22%, #fff); }
+  :global(.app-shell.light) .np-backdrop-crop { width: calc(max(100vw, 100dvh) * 1.3); height: calc(max(100vw, 100dvh) * 1.3); }
+  /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
+  .hero-art, .record-sheen { grid-area: 1 / 1; }
+  .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center;
+    background:
+      conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.16) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.11) 60%, transparent 68%),
+      repeating-radial-gradient(circle, rgba(255,255,255,.05) 0 1px, transparent 1px 3px);
+    -webkit-mask: radial-gradient(circle, transparent 0 3%, #000 4% 100%); mask: radial-gradient(circle, transparent 0 3%, #000 4% 100%);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), inset 0 0 40px rgba(0,0,0,.45); mix-blend-mode: screen; }
+  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { box-shadow: 0 0 0 2px rgba(0,0,0,.65), 0 0 18px 3px rgba(0,0,0,.75); }
   .np-overlay-slot { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
   /* Artwork and lyrics side by side (desktop option): the stage fills the left half, the right half holds the title and the lyrics. */
   @media (min-width: 1100px) {
@@ -290,8 +322,10 @@
     radial-gradient(circle, #0000 0 33%, #000 33.5% 34%, transparent 34.5%),
     repeating-radial-gradient(circle, #1a1a1a 0 2px, #0c0c0c 2px 4px);
     will-change: transform; }
-  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 16%; width: 68%; height: 68%; border-radius: 50%; overflow: hidden; }
-  .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: var(--base, #101512); box-shadow: 0 0 0 2px #0008; }
+  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 3%; width: 94%; height: 94%; border-radius: 50%; overflow: hidden; }
+  .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: #0e0e10; box-shadow: 0 0 0 2px #0008, inset 0 0 3px #000; }
+  .hero-art.record.label-cover > :global(.image-frame), .hero-art.record.label-cover > img.detected-artwork { filter: brightness(.34) saturate(.6) blur(16px); }
+  .record-label { position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; transform: translate(-50%, -50%); border-radius: 50%; background-size: cover; background-position: 50% 50%; box-shadow: 0 0 0 2px rgba(0,0,0,.7), 0 0 0 5px rgba(255,255,255,.08); }
   .hero-art.record.both-art { display: block; }
   .content {
     container-type: inline-size;

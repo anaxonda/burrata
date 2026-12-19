@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// Beat views (Pulse / Beat ring / Grid strip) screenshots over a stub playing track with BPM, beat grid, key, cover and waveform.
+//   node scripts/dev/np-beat-shots.mjs --url http://127.0.0.1:14203 --out DIR [--look a|b|c] [--cover warm|cool] [--placement artwork|screen]
+//        [--sizes 1640x900,1140x500,390x844] [--themes dark,light] [--effects pulse,ring,grid] [--strength strong] [--beat 82] [--record 1]
+//        [--measure 15]   (main-thread busy % over N seconds with the effects running live, no freeze)
+// The beat is frozen (globalThis.__burrataBeatFreeze) so every shot shows the same moment: beat N plus 40 ms.
+import fs from "node:fs";
+import path from "node:path";
+import { session } from "./ui-shots.mjs";
+const arg = (n, f) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ? process.argv[i + 1] : f; };
+const OUT = path.resolve(arg("out", "beat-shots"));
+const URL_BASE = arg("url", "http://127.0.0.1:14203");
+const sizes = arg("sizes", "1640x900,1140x500,390x844").split(",").map(s => s.split("x").map(Number));
+const themes = arg("themes", "dark,light").split(",");
+const LOOK = arg("look", "a"), COVER = arg("cover", "warm"), PLACEMENT = arg("placement", "artwork");
+const effects = arg("effects", "pulse,ring").split(",").filter(Boolean), STRENGTH = arg("strength", "strong");
+const GRIDBAR = arg("gridbar", "1") === "1", ZOOM = arg("zoom", "12"), REVEALED = arg("revealed", "0") === "1", HOVER = arg("hover", "0") === "1", LABEL = arg("label", "none"), PLACE = arg("place", "bar"), IDLE = arg("idle", "0") === "1", TOUCH = arg("touch", "0") === "1", SLIM = arg("slim", "1"), SNAP = arg("snap", "0");
+const BEAT = Number(arg("beat", "82")), RECORD = arg("record", "0") === "1", MEASURE = arg("measure", "");
+const TAG = arg("tag", `${COVER}-z${ZOOM}${REVEALED ? "-revealed" : ""}${HOVER ? "-hover" : ""}${LABEL === "cover" ? "-label" : ""}${PLACE === "across" ? "-across" : ""}${IDLE ? "-idle" : ""}${TOUCH ? "-touch" : ""}${RECORD ? "-record" : ""}`);
+const BPM = 124, FIRST_MS = 480, PERIOD = 60000 / BPM;
+const freezeSec = (FIRST_MS + BEAT * PERIOD + 40) / 1000;
+fs.mkdirSync(OUT, { recursive: true });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Two synthetic covers: a warm sunset and a cool teal night. SVG data URLs: no network, no user data.
+const svg = (inner) => "data:image/svg+xml;utf8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">${inner}</svg>`);
+const COVERS = {
+  warm: svg(`<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b1055"/><stop offset=".55" stop-color="#d4456b"/><stop offset="1" stop-color="#ffb35c"/></linearGradient></defs><rect width="600" height="600" fill="url(#g)"/><circle cx="300" cy="360" r="130" fill="#ffd88a"/><rect y="400" width="600" height="200" fill="#1a0b2e" opacity=".85"/>`),
+  cool: svg(`<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#04202e"/><stop offset=".6" stop-color="#0e6b7a"/><stop offset="1" stop-color="#7fe0d0"/></linearGradient></defs><rect width="600" height="600" fill="url(#g)"/><circle cx="200" cy="200" r="90" fill="#e9fffb" opacity=".85"/><path d="M0 460 Q150 380 300 450 T600 420 V600 H0Z" fill="#021a22" opacity=".8"/>`),
+};
+const grid = { version: 1, firstBeatMs: FIRST_MS, beatsPerBar: 4, downbeatOffsetMs: FIRST_MS, downbeatConfidence: 0.8, beatCount: 700, sections: [{ startMs: FIRST_MS, bpm: BPM }] };
+const playing = `(() => {
+  const inv = window.__TAURI__.core.invoke;
+  const track = { id: "np1", provider: "local", providerId: "np1", sourceUrl: "", artist: "Aurora Vale", title: "Glass Harbour", album: "Night Drive", trackNumber: 5, durationSeconds: 337, favorite: false, bpm: ${BPM}, key: "Am",
+    provenance: { bpmAnalysis: { source: "decoded audio", status: "complete", bpm: ${BPM}, confidence: 0.86, beatGrid: ${JSON.stringify(grid)} } }, localAvailability: "available", localPath: "/music/np1.flac", artworkUrl: ${JSON.stringify(COVERS[COVER])} };
+  const snap = { engine: "native", revision: 5, generation: 1, status: "playing", trackId: "np1", entryId: "e1", track, candidate: null, queue: [track], queueRevision: 1, queueOffset: 0, queueTotal: 1, queueEntryIds: ["e1"], currentIndex: 0, paused: false, position: ${freezeSec}, duration: 337, volume: 0.8, canSeek: true, canVolume: true, shuffle: false, repeat: "off", playerMessage: "", quality: {} };
+  // Synthetic waveform: sections (quiet intro, build, drop) with a kick on every beat, 4096 bins like the real command.
+  const bins = Array.from({ length: 4096 }, (_, i) => { const t = i * 337 / 4096, sec = t < 24 ? 0.35 : t < 60 ? 0.6 : t < 90 ? 0.95 : t < 110 ? 0.5 : 0.9; const beat = ((t - 0.48) / (60 / ${BPM})) % 1, kick = Math.exp(-Math.max(0, beat) * 5); const a = Math.min(1, sec * (0.38 + 0.62 * kick) * (0.85 + 0.15 * Math.sin(t * 7.3))); return { min: -a * 0.96, max: a }; });
+  window.__TAURI__.core.invoke = async (cmd, a) => (["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(cmd)) ? null
+    : cmd === "list_track_bookmarks" ? [48, 131, 214, 268].map((t, i) => ({ id: "b" + i, recordingId: null, sourceKey: "k", track, positionSeconds: t, name: "Mark " + (i + 1), note: "", createdAt: "2026-01-01T00:00:00Z" }))
+    : cmd === "get_playback_waveform" ? { generation: 1, durationSeconds: 337, bins, observedFraction: 1, continuousFromZero: true, observedEndSeconds: 337, complete: true }
+    : (["get_playback_snapshot", "playback_state", "migrate_native_playback"].includes(cmd) || ["get_playback_snapshot", "migrate_native_playback"].includes(a?.name)) ? snap : inv(cmd, a);
+})();`;
+const setting = (effect) => effects.includes(effect) ? (effect === "pulse" && STRENGTH === "strong" ? "subtle" : STRENGTH) : "off";
+const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR && !IDLE ? "1" : "0"}"); localStorage.setItem("burrata.np-slim-keep.v1", "1"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
+  localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still");
+  ${arg("waveform", "") ? 'localStorage.setItem("burrata.waveform-enabled.v1", "true");' : ""}
+  ${MEASURE ? "" : `globalThis.__burrataBeatFreeze = ${freezeSec};`}`;
+for (const theme of themes) for (const [w, h] of sizes) {
+  const p = await session({ name: `${w}x${h}`, width: w, height: h, mobile: w < 700 || (w > h && h < 600) }, theme);
+  await p.s("Page.addScriptToEvaluateOnNewDocument", { source: prefs + playing });
+  await p.goto(URL_BASE + "/");
+  const desktop = w > 700 && h >= 600;
+  for (let i = 0; i < 12; i++) {
+    await p.eval(desktop ? `document.querySelector('footer.player button[aria-label="Full-screen Now Playing"]:not(:disabled)')?.click() ?? false` : `document.querySelector("footer.player .now-playing-open:not(:disabled)")?.click()`);
+    await sleep(600);
+    if (await p.eval(`Boolean(document.querySelector(".now-playing-view"))`)) break;
+  }
+  await sleep(2800);
+  if (!(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; p.close(); continue; }
+  if (TOUCH) { await p.eval(`(() => { const g = document.querySelector(".bgs-grid"); const o = { pointerType: "touch", pointerId: 7, clientX: 180, clientY: 500, bubbles: true }; g.dispatchEvent(new PointerEvent("pointerdown", o)); g.dispatchEvent(new PointerEvent("pointerup", o)); })()`); await sleep(400); }
+  if (IDLE) { await sleep(5500); }
+  if (HOVER && desktop) { await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 90, pointerType: "mouse" }); await sleep(500); }
+  if (REVEALED) { if (desktop) await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 20, pointerType: "mouse" }); else await p.eval(`document.querySelector(".bgs .g-cur")?.click()`); await sleep(700); }
+  if (arg("inject", "")) await p.eval(`(() => { const st = document.createElement("style"); st.textContent = ${JSON.stringify(arg("inject", ""))}; document.head.append(st); })()`);
+  if (MEASURE) {
+    await p.s("Page.bringToFront").catch(() => {}); await p.s("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {}); await sleep(500);
+    await p.s("Performance.enable");
+    const all = async () => Object.fromEntries((await p.s("Performance.getMetrics")).metrics.map(x => [x.name, x.value])); const task = async () => (await all()).TaskDuration ?? 0; const a0 = await all();
+    console.log("probe", await p.eval(`JSON.stringify({cur: document.querySelector(".g-cur")?.textContent, tl: document.querySelector(".g-trackline")?.style.transform, np: Boolean(document.querySelector(".now-playing-view")), hidden: document.hidden, vis: document.visibilityState, bgs: document.querySelector(".bgs")?.className, anims: document.getAnimations().length, stack: document.elementsFromPoint(420, 600).map(e => e.tagName + "." + (e.className?.baseVal ?? e.className) + "|" + getComputedStyle(e).backgroundImage.slice(0, 60) + "|" + getComputedStyle(e).boxShadow.slice(0, 60)).slice(0, 8), shell: document.querySelector(".app-shell")?.className.slice(0,200)})`));
+    const secs = Number(MEASURE) || 15, t0 = await task(); await sleep(secs * 1000);
+    { const a1 = await all(); console.log("breakdown s/10s: " + ["ScriptDuration", "LayoutDuration", "RecalcStyleDuration"].map(k => k.replace("Duration", "") + "=" + ((a1[k] - a0[k]) / secs * 100).toFixed(1) + "%").join(" ")); }
+    console.log(`main-thread busy ${(((await task()) - t0) / secs * 100).toFixed(1)}% over ${secs}s (${w}x${h} ${theme}, effects=${effects.join("+") || "none"} ${STRENGTH}, look=${LOOK})`);
+  }
+  if (MEASURE) console.log("probe2", await p.eval(`JSON.stringify({cur: document.querySelector(".g-cur")?.textContent, tl: document.querySelector(".g-trackline")?.style.transform})`));
+  if (MEASURE) console.log("tile draws", await p.eval(`globalThis.__bvDraws`));
+  const file = path.join(OUT, `beat-${TAG}-${w}x${h}-${theme}.png`);
+  await p.shot(file);
+  console.log(await p.eval(`JSON.stringify({ bv: Boolean(document.querySelector(".bv")), grid: Boolean(document.querySelector(".bgs")), revealed: Boolean(document.querySelector(".bgs.revealed")), shell: document.querySelector(".app-shell")?.className.includes("np-gridbar"), tiles: document.querySelectorAll(".trackline canvas").length, segs: document.querySelectorAll(".bv-dot-beat").length })`), file);
+  if (p.errors().length) console.log("page errors", p.errors().slice(0, 3));
+  p.close();
+}
+process.exit(process.exitCode ?? 0);

@@ -48,7 +48,7 @@ describe("background movement and beat settings", () => {
     expect(parseBeatStrength(null)).toBe("off");
     expect(pulseLimits("off", false)).toEqual({ scale: 0, opacity: 0 });
     expect(pulseLimits("strong", true)).toEqual({ scale: 0, opacity: 0 });
-    expect(pulseLimits("strong", false).scale).toBeLessThanOrEqual(0.04);
+    expect(pulseLimits("strong", false).scale).toBeLessThanOrEqual(0.03);
     expect(pulseEveryBeats("subtle", 170)).toBe(1);
     expect(pulseEveryBeats("subtle", 200)).toBe(2);
     expect(pulseEveryBeats("strong", 200)).toBe(1);
