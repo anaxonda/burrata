@@ -591,6 +591,44 @@ fn resolution_error(
 const PLAN_TTL: Duration = Duration::from_secs(90);
 const PLAN_CACHE_MAX: usize = 64;
 
+/// New online sign requests a guest may make per window; serving a signed link is not counted.
+const GUEST_ONLINE_SIGNS_PER_WINDOW: usize = 60;
+const GUEST_ONLINE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Rate-limit how many public online tracks one guest can have the host resolve and proxy.
+fn guest_online_budget(device_id: &str, signing: bool) -> bool {
+    use std::collections::{HashMap, VecDeque};
+    static SIGNS: std::sync::OnceLock<Mutex<HashMap<String, VecDeque<std::time::Instant>>>> =
+        std::sync::OnceLock::new();
+    if !signing {
+        return true;
+    }
+    let mut map = SIGNS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if map.len() > 512 {
+        map.retain(|_, times| {
+            times
+                .back()
+                .is_some_and(|t| now.duration_since(*t) < GUEST_ONLINE_WINDOW)
+        });
+    }
+    let times = map.entry(device_id.to_owned()).or_default();
+    while times
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= GUEST_ONLINE_WINDOW)
+    {
+        times.pop_front();
+    }
+    if times.len() >= GUEST_ONLINE_SIGNS_PER_WINDOW {
+        return false;
+    }
+    times.push_back(now);
+    true
+}
+
 /// A legacy guest keeps the existing authorization on serve. An explicitly
 /// scoped guest must authorize the same listing at sign and at serve time.
 pub(crate) async fn authorize_guest_stream(
@@ -608,11 +646,26 @@ pub(crate) async fn authorize_guest_stream(
         return Ok(None);
     };
     if perms.library_access.is_none() {
+        if crate::guest_access::may_stream_online(&perms, id, download) {
+            return guest_online_budget(&device.id, signing)
+                .then_some(None)
+                .ok_or(());
+        }
         return (signing || crate::guest_access::may_stream(&perms, ctx, id, download))
             .then_some(None)
             .ok_or(());
     }
-    let track = explicit_guest_stream_track(ctx, &perms, id, download).await?;
+    let track = match explicit_guest_stream_track(ctx, &perms, id, download).await {
+        Ok(track) => track,
+        // Not a shared listing: a public online result still plays on the guest's own device.
+        Err(()) if crate::guest_access::may_stream_online(&perms, id, download) => {
+            return (guest_online_budget(&device.id, signing)
+                && devices.guest_permissions(&device.id).as_ref() == Some(&perms))
+            .then_some(None)
+            .ok_or(());
+        }
+        Err(()) => return Err(()),
+    };
     (devices.guest_permissions(&device.id).as_ref() == Some(&perms))
         .then_some(Some(track))
         .ok_or(())

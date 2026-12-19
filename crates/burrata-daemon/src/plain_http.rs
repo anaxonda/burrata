@@ -25,7 +25,7 @@
 //!   and accepts only guest sessions bound to this cleartext transport.
 //!   Bearer tokens, owner and paired-device sessions, HTTPS-minted ordinary
 //!   guest sessions, invitations, certificate setup, device pairing and
-//!   downloads are refused with `403 PLAIN_HTTP_SCOPE`.
+//!   downloads are refused (except a LAN guest's own Save to device) with `403 PLAIN_HTTP_SCOPE`.
 //!
 //! Owner and paired devices stay on the HTTPS listener. The host can switch
 //! this listener off; guest and party links then use HTTPS.
@@ -98,6 +98,10 @@ enum Access {
     Open,
     /// Needs a guest session allowed by this listener's scope.
     PartyGuest,
+    /// Keeping a copy: only an ordinary LAN guest session (never a party guest),
+    /// and the stream handler applies the same per-track rules as streaming,
+    /// plus the guest's Save-to-device switch.
+    GuestDownload,
     /// Never over plain HTTP.
     Never,
 }
@@ -119,9 +123,10 @@ fn classify(method: &Method, path: &str) -> Access {
         }
         // Signed artwork links and streams of queued items.
         (true, "/v1/assets/artwork") => Access::PartyGuest,
-        (true, p) if p.starts_with("/v1/stream/") && !p.ends_with("/download") => {
-            Access::PartyGuest
+        (true, p) if p.starts_with("/v1/stream/") && p.ends_with("/download") => {
+            Access::GuestDownload
         }
+        (true, p) if p.starts_with("/v1/stream/") => Access::PartyGuest,
         // The UI itself; the API namespaces are never a page.
         (true, p) if !p.starts_with("/v1/") && !p.starts_with("/automation/") => Access::Open,
         _ => Access::Never,
@@ -228,6 +233,22 @@ fn scope_with(app: Router, remote: RemoteState, scope: GuestScope) -> Router {
                             "this is not available over plain HTTP; use the HTTPS address",
                         )
                     }
+                    Access::GuestDownload => match remote.device(headers) {
+                        Some(device)
+                            if matches!(scope, GuestScope::LanGuest)
+                                && device.is_lan_guest()
+                                && !device.is_party_guest() => {}
+                        Some(_) => {
+                            return refuse(
+                                StatusCode::FORBIDDEN,
+                                "PLAIN_HTTP_SCOPE",
+                                "downloads are not available here; use the HTTPS address",
+                            )
+                        }
+                        None => {
+                            return refuse(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
+                        }
+                    },
                     Access::PartyGuest => match remote.device(headers) {
                         Some(device) if scope.allows(&device) => {}
                         Some(_) => {
@@ -400,6 +421,11 @@ mod tests {
         assert_eq!(classify(&post, "/v1/web/pair"), Access::Open);
         assert_eq!(classify(&post, "/v1/call"), Access::PartyGuest);
         assert_eq!(classify(&get, "/v1/stream/abc"), Access::PartyGuest);
+        assert_eq!(
+            classify(&get, "/v1/stream/abc/download"),
+            Access::GuestDownload
+        );
+        assert_eq!(classify(&post, "/v1/stream/abc/download"), Access::Never);
         for never in [
             (&post, "/v1/pair/device"),
             (&post, "/v1/web/invitations"),
@@ -408,7 +434,6 @@ mod tests {
             (&get, "/v1/commands"),
             (&get, "/automation/tools"),
             (&post, "/automation/call"),
-            (&get, "/v1/stream/abc/download"),
             (&post, "/"),
             (&Method::DELETE, "/v1/call"),
         ] {
@@ -471,7 +496,6 @@ mod tests {
             );
         }
         for never in [
-            (&get, "/v1/stream/track/download"),
             (&post, "/v1/pair/device"),
             (&post, "/v1/web/invitations"),
             (&get, "/v1/web/setup"),

@@ -380,3 +380,9 @@ Set the download daemon's music directory to the existing music library before e
 - **Detected sink kind is Linux-only** (PipeWire/Pulse via `pactl`); other platforms report `local`. No tool lists the system's sinks or says which one Burrata is connected to; a read-only `list_audio_outputs` (name, kind, rate, buffer) would make the diagnosis possible without shell access.
 - **Format choice is not reported before playback.** The selected format id, codec and bitrate appear in the playback quality line after the source is chosen; `inspect_audio_source` does not list the alternatives that were rejected. The shared ranking is `burrata_core::audio_format_rank`.
 - `get_playback_diagnostics_status`, `get_playback_diagnostics_report` and `inspect_native_output` are already read scope and allowed under `burrata-cli --read-only` in this tree (the installed build used for the 2026-12-19 AirPlay diagnosis predated that). `inspect_native_output` still needs `BURRATA_NATIVE_OUTPUT_QUALIFICATION=1` and a synthetic fixture, so it cannot inspect real playback; the underrun counters above are the live read.
+
+## 2026-12-19 guest server work (GS)
+- Guests cannot read download operations at all: `list_download_operations`/`get_download_operation` carry no owning device (requestedBy is a client-supplied name). Add a server-set `requestedByDeviceId` to operations so guests can follow their own server downloads.
+- `get_lyrics`/`resolve_track_album` read host playback/store unless given a named track; a `track`-only (no host id) mode should be an explicit tool contract, not a gate rewrite.
+- Event stream: operation/download events carry no owner device, so guests get none of them; events should include an optional `deviceId` for per-guest filtering.
+- `search_library` and `list_library_entities` have no shared-scope filter, so they stay denied for guests.

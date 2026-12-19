@@ -223,9 +223,10 @@ impl RemotePolicy {
             ));
         }
         if device.is_guest() && !guest_allows(spec) {
+            eprintln!("burrata-daemon: guest tool refused: {}", spec.name);
             return Err(CommandError::new(
                 ErrorCode::TokenScopeDenied,
-                format!("guests cannot call {}", spec.name),
+                "The host has not shared this with guests",
             ));
         }
         // A Connections-only token remains read-tier outside the peer protocol.
@@ -381,8 +382,6 @@ pub const GUEST_DENIED_READ: &[&str] = &[
     "list_track_files_for_recordings",
     "list_track_info_files",
     "notes_markers",
-    "resolve_track_album",
-    "get_cached_track_album",
     "verify_spotify_album_membership",
     "browse_spotify_track",
     "get_lastfm_top_track_artwork",
@@ -1017,6 +1016,8 @@ mod tests {
         "get_tracks",
         "get_waveform_analysis",
         "get_youtube_transcript",
+        "get_cached_track_album",
+        "resolve_track_album",
         "inspect_audio_source",
         "inspect_source_chapters",
         "library_stats",
@@ -1061,6 +1062,114 @@ mod tests {
         "ui_list_tracks_page",
         "wait_for",
     ];
+
+    /// Read tools in `GUEST_ALLOWED` that `guest_access::gate` refuses on purpose even to a guest
+    /// with every switch on (host-private state or data the guest UI never needs). Each is
+    /// reachable through no permission; keeping them here makes that a decision, not drift.
+    const INTENTIONALLY_DENIED: &[&str] = &[
+        "get_app_status",
+        "get_changes",
+        "get_live_bpm",
+        "get_live_playback_estimates",
+        "get_track_detections",
+        "list_genres",
+        "list_radio_stations",
+        "get_radio_song_track",
+        "wait_for",
+        "inspect_audio_source",
+        "inspect_source_chapters",
+        "analysis_status",
+        "assess_download_source",
+        "count_assets",
+        "get_chart_memberships",
+        "get_library_entity",
+        "get_library_track_membership",
+        "get_loudness_analysis_status",
+        "get_loudness_settings",
+        "get_party_state",
+        "get_playlist_enrichment_status",
+        "get_playlist_hierarchy",
+        "get_playlist_preferences",
+        "get_radio_playlist_option",
+        "get_selected_analysis",
+        "get_asset_by_id",
+        "library_stats",
+        "list_assets",
+        "list_assets_by_ids",
+        "list_deleted_collections",
+        "list_enrichment_suggestions",
+        "list_favorite_track_ids",
+        "list_library_albums_for_track",
+        "list_library_entities",
+        "list_library_entity_tracks",
+        "list_radio_playlist_targets",
+        "list_tracks",
+        "prepare_download_match_identity",
+        "prepare_spotify_recording_crosswalk",
+        "public_spotify_duration_repair_running",
+        "query_tracks",
+        "resolve_portable_playback_candidate",
+        "search_audio_sources",
+        "search_library",
+        "ui_list_library_entities",
+    ];
+
+    /// Every tool in `GUEST_ALLOWED` is reachable by some permission or listed as intentionally
+    /// denied, and the two lists never overlap, so `gate` and `guest_allows` cannot drift apart.
+    #[test]
+    fn gate_and_the_guest_allow_list_stay_in_sync() {
+        use crate::guest_access::{gate, GuestPermissions};
+        let everything: GuestPermissions = serde_json::from_value(json!({
+            "libraryAccess": {"savedLibrary": true, "jellyfin": true, "subsonic": true,
+                              "playlists": {"mode": "all"}},
+            "searchOnline": true, "playback": "full", "spotify": "playlists", "youtube": "playlists",
+            "savePlaylistsOnServer": true, "exportPlaylists": true, "saveToDevice": true,
+            "editPlaylists": {"mode": "all"}, "downloadOnServer": true, "canStartParty": true
+        }))
+        .unwrap();
+        let args = json!({
+            "track": {"title": "T", "artist": "A"},
+            "visibleTrack": {"trackName": "T", "artistName": "A", "durationSeconds": 1},
+            "trackId": "youtube:x", "ids": ["youtube:x"], "collectionId": "p", "collectionIds": ["p"],
+            "playlistId": "p", "view": "collection", "provider": "musicbrainz",
+            "sourceIds": ["youtube"], "query": "q"
+        });
+        let registry = burrata_service::catalog::registry();
+        let mut unreachable = Vec::new();
+        let mut wrongly_listed = Vec::new();
+        for name in GUEST_ALLOWED {
+            let spec = registry.lookup(name).unwrap_or_else(|| panic!("{name}"));
+            // Account tools name their provider in the arguments.
+            let reachable = ["musicbrainz", "spotify", "youtube"]
+                .iter()
+                .any(|provider| {
+                    let mut args = args.clone();
+                    args["provider"] = json!(provider);
+                    gate(&everything, spec, &args).is_ok()
+                });
+            let listed = INTENTIONALLY_DENIED.contains(name);
+            if !reachable && !listed {
+                unreachable.push(*name);
+            }
+            if reachable && listed {
+                wrongly_listed.push(*name);
+            }
+        }
+        assert!(
+            unreachable.is_empty(),
+            "no permission enables: {unreachable:?}"
+        );
+        assert!(
+            wrongly_listed.is_empty(),
+            "listed as denied but reachable: {wrongly_listed:?}"
+        );
+        for name in INTENTIONALLY_DENIED {
+            assert!(
+                GUEST_ALLOWED.contains(name),
+                "{name} is not in GUEST_ALLOWED"
+            );
+        }
+    }
 
     #[test]
     fn guest_policy_pins_the_allowed_tool_set() {

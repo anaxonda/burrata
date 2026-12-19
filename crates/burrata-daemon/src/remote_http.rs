@@ -106,6 +106,7 @@ pub fn router_with_shutdown(
         browser_origin_ok(headers) && device(&events_state, headers).is_some()
     });
     let revocation = revocation_watch_until(state.clone(), shutdown);
+    let scoper = guest_event_scoper(state.clone());
     Router::new()
         .route("/automation/tools", get(list_tools))
         .route("/automation/call", post(call_tool))
@@ -114,18 +115,71 @@ pub fn router_with_shutdown(
         .route("/v1/commands", get(list_commands))
         .with_state(state)
         .layer(DefaultBodyLimit::max(REQUEST_BODY_LIMIT))
-        .merge(events_http::router_revocable(
+        .merge(events_http::router_scoped(
             bus,
             auth,
             events_http::HEARTBEAT,
             events_http::Privacy::Remote,
             Some(revocation),
+            Some(scoper),
         ))
         .merge(crate::stream::router(
             stream_service,
             stream_auth,
             stream_signer,
         ))
+}
+
+/// Guests see only the events their permissions allow (see
+/// [`crate::guest_access::guest_may_see_event`]); owners and paired devices are unrestricted.
+fn guest_event_scoper(state: RemoteState) -> events_http::Scoper {
+    Arc::new(move |headers| {
+        let device = if browser_origin_ok(headers) {
+            device(&state, headers)?
+        } else {
+            return None;
+        };
+        if !device.is_guest() {
+            return None;
+        }
+        let party = device.is_party_guest();
+        let devices = state.devices.clone();
+        let id = device.id.clone();
+        let current = move || {
+            if party {
+                None
+            } else {
+                devices.listening_guest_permissions(&id).flatten()
+            }
+        };
+        let read = current.clone();
+        let allow = Arc::new(
+            move |message: &burrata_service::events::BusMessage| match message {
+                burrata_service::events::BusMessage::Event(event) => {
+                    crate::guest_access::guest_may_see_event(read().as_ref(), party, &event.name)
+                }
+                burrata_service::events::BusMessage::Lagged { .. } => true,
+            },
+        );
+        let last = std::sync::Mutex::new(None::<u64>);
+        let poll = Arc::new(move || {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            serde_json::to_string(&current())
+                .unwrap_or_default()
+                .hash(&mut hasher);
+            let now = hasher.finish();
+            let mut last = last.lock().ok()?;
+            let changed = last.is_some_and(|before| before != now);
+            *last = Some(now);
+            changed.then(|| events_http::synthetic("guest-permissions-changed", json!({})))
+        });
+        Some(events_http::EventScope {
+            allow,
+            poll: Some(poll),
+            ended: events_http::synthetic("guest-access-ended", json!({"reason": "ended"})),
+        })
+    })
 }
 
 /// Event connections end the moment their device is revoked or expires.
@@ -480,10 +534,11 @@ async fn gated_call(
                 match state.policy.check(Tier::Control, spec)? {
                     Verdict::Allow => Verdict::Allow,
                     _ => {
+                        eprintln!("burrata-daemon: guest tool refused: {}", spec.name);
                         return Err(CommandError::new(
                             ErrorCode::TokenScopeDenied,
-                            format!("guests cannot call {}", spec.name),
-                        ))
+                            "The host has not shared this with guests",
+                        ));
                     }
                 }
             }
@@ -543,6 +598,39 @@ async fn gated_call(
             }
         }
     }
+    if let Some(perms) = guest_perms
+        .as_ref()
+        .filter(|perms| perms.has_explicit_library_access())
+        .filter(|_| matches!(call.name.as_str(), "get_track" | "get_tracks"))
+    {
+        // Each requested track must be one this guest could stream (shared or an online result).
+        let ids = crate::guest_access::track_ids_of(&call.arguments);
+        if ids.is_empty() || ids.len() > 200 {
+            return Err(CommandError::new(
+                ErrorCode::TokenScopeDenied,
+                "The host has not shared this with guests",
+            ));
+        }
+        for id in ids {
+            let allowed = crate::stream::authorize_guest_stream(
+                &state.service.ctx,
+                &state.devices,
+                Some(device),
+                &id,
+                false,
+                true,
+            )
+            .await
+            .is_ok();
+            if !allowed {
+                return Err(CommandError::new(
+                    ErrorCode::TokenScopeDenied,
+                    "The host has not shared this track with guests",
+                ));
+            }
+        }
+        let _ = perms;
+    }
     let guest_artwork_provider = guest_perms
         .as_ref()
         .filter(|perms| perms.has_explicit_library_access())
@@ -595,11 +683,14 @@ async fn gated_call(
         );
     let request = |dry_run: bool| Request {
         name: call.name.clone(),
-        arguments: scoped_guest_library_arguments(
-            &call.name,
-            &call.arguments,
-            guest_perms.as_ref(),
-        ),
+        arguments: if guest_perms.is_some() {
+            crate::guest_access::sanitize_named_track_args(
+                &call.name,
+                &scoped_guest_library_arguments(&call.name, &call.arguments, guest_perms.as_ref()),
+            )
+        } else {
+            scoped_guest_library_arguments(&call.name, &call.arguments, guest_perms.as_ref())
+        },
         principal: match (&guest_perms, spec) {
             (Some(_), Some(spec)) if crate::guest_access::needs_full_principal(spec) => {
                 Principal::Full
