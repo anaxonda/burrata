@@ -10,7 +10,8 @@ export type ArtistLinkingEvidence =
   | { rule: "I" | "E1"; isrcs?: string[] }
   | { rule: "R1" | "R2" | "E2"; releases?: string[] }
   | { rule: "T2" | "T3" | "E3"; recordings?: string[] }
-  | { rule: "U"; reason?: string };
+  | { rule: "U"; reason?: string }
+  | { rule: "M"; matches?: string[] };
 
 export type ArtistCorroboration =
   | { status: "linked"; artist: ArtistRef; evidence: ArtistLinkingEvidence }
@@ -54,6 +55,8 @@ export function evidenceKindLabel(kind: string): string {
       return "Linked via shared recordings (T3)";
     case "U":
       return "Linked via unique artist name (U)";
+    case "M":
+      return "Linked by matching releases (M)";
     case "manual":
       return "Linked manually";
     case "musicbrainz":

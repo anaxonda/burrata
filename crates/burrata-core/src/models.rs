@@ -592,6 +592,8 @@ pub struct EffectiveArtistLinkingRules {
     pub min_shared_releases: u8,
     pub min_shared_tracks: u8,
     pub allow_unique_name: bool,
+    /// Link artists whose names differ (other script, no alias) by matching releases alone.
+    pub allow_name_independent: bool,
     pub release_title_minima: (u8, u8),
     pub track_title_minima: (u8, u8),
     pub unique_min_words: u8,
@@ -619,6 +621,7 @@ impl ArtistLinkingSettings {
             min_shared_releases: self.min_shared_releases.unwrap_or(min_releases).min(3),
             min_shared_tracks: self.min_shared_tracks.unwrap_or(min_tracks).min(5),
             allow_unique_name: self.allow_unique_name.unwrap_or(allow_unique),
+            allow_name_independent: self.preset != ArtistLinkingPreset::Strict,
             release_title_minima: (
                 self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
                 self.distinctive_min_letters

@@ -22,6 +22,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 // Anchor profile reads page MusicBrainz release groups at its 1 req/s limit.
 const ANCHOR_PROFILE_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_ALIAS_SEARCHES: usize = 4;
+// Name-independent matching reads at most this many differently named candidates per provider.
+const MAX_NAME_INDEPENDENT_CANDIDATES: usize = 3;
 const EVIDENCE_CONCURRENCY: usize = 4;
 const EVIDENCE_CACHE: &str = "artists.navigation.corroboration-evidence.v2";
 
@@ -564,18 +566,33 @@ async fn gather_provider_candidates(
     }
     let mut seen = std::collections::HashSet::new();
     let mut matching = Vec::new();
+    // Rows whose names differ from the seed (other script, no vetted alias): only used for the
+    // name-independent matching pass, and only when no row matched by name.
+    let mut independent = Vec::new();
     for row in rows {
         if row.artist.provider != provider
             || !provider_identity(provider, &row.artist.id)
             || (write_cache && row.artist_type.as_deref() == Some("Label"))
-            || (write_cache
-                && !corroboration::name_matches(&seed.name, &[], &row.name)
-                && !vetted_alias_match(seed, &row, &aliases))
             || !seen.insert(row.artist.id.clone())
         {
             continue;
         }
+        if write_cache
+            && !corroboration::name_matches(&seed.name, &[], &row.name)
+            && !vetted_alias_match(seed, &row, &aliases)
+        {
+            independent.push(row);
+            continue;
+        }
         matching.push(row);
+    }
+    let name_independent_pool = write_cache && matching.is_empty() && !independent.is_empty();
+    if name_independent_pool {
+        matching.extend(
+            independent
+                .into_iter()
+                .take(MAX_NAME_INDEPENDENT_CANDIDATES),
+        );
     }
     let same_name_count = matching
         .iter()
@@ -603,7 +620,9 @@ async fn gather_provider_candidates(
         }
     }
 
-    let limit = if write_cache {
+    let limit = if name_independent_pool {
+        matching.len()
+    } else if write_cache {
         evidence_budget
     } else {
         matching.len()
