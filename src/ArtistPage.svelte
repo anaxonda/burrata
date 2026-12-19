@@ -28,6 +28,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { NOTES_CHANGED_EVENT, noteFor, notedTrackIds } from "./lib/notes";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import { requestPageOptions } from "./lib/page-options";
+  import type { NameFallbackResult } from "./lib/artist-name-fallback";
   import { completeLibraryAlbumTrackCount } from "./lib/library";
   import { IncompleteAlbumTracklistError } from "./lib/catalog-tracklist";
   import { territoryLabel } from "./lib/territory-label";
@@ -69,7 +70,7 @@ import { compareTrackText } from "./lib/track-sort";
   let {
     activeTrack,
     artistName = null,
-    mobilePrelude, mobileBack,
+    mobilePrelude, mobileBack, findNameOnlyArtist, onUpgradeArtist,
     initialArtistRef = null,
     bandcampTrackOrigin = null,
     onRetrySpotifyArtist,
@@ -129,7 +130,7 @@ import { compareTrackText } from "./lib/track-sort";
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true, albumPlaybackSourceOrder = [],
-  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileBack?: Snippet; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileBack?: Snippet; findNameOnlyArtist?: (name: string, songTitle: string | null | undefined, signal: AbortSignal) => Promise<NameFallbackResult>; onUpgradeArtist?: (result: Extract<NameFallbackResult, { status: "resolved" }>) => void; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -2043,6 +2044,34 @@ import { compareTrackText } from "./lib/track-sort";
     });
   }
 
+  // Name-only page (opened from a song that never resolved to a catalog id): when it stays empty, look the artist up by
+  // verified exact name. One verified candidate upgrades the page in place; otherwise a quiet "Find this artist" remains.
+  let nameOnly = $state<"idle" | "checking" | "unresolved">("idle");
+  const nameOnlyAttempts = new Set<string>();
+  $effect(() => {
+    const name = artistName?.trim() ?? "";
+    const find = findNameOnlyArtist;
+    if (initialArtistRef || !name || !find) { nameOnly = "idle"; return; }
+    const searchEmpty = !selectedArtist && !busy && searchTerm === name && results.length === 0;
+    const thin = Boolean(selectedArtist && profile && !busy && !topTracks.length && !combinedReleaseItems.length
+      && !primaryReleaseUnavailable && !Object.values(linkedReleaseLoading).some(Boolean));
+    if (!searchEmpty && !thin) return;
+    const current = selectedArtist ? artistCatalogKey(selectedArtist.artist) : "";
+    const key = `${name}|${current}`;
+    if (nameOnlyAttempts.has(key)) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      nameOnly = "checking";
+      void find(name, activeTrack?.title, controller.signal).then(result => {
+        if (controller.signal.aborted) return;
+        nameOnlyAttempts.add(key);
+        if (result.status === "resolved" && artistCatalogKey(result.artist) !== current && onUpgradeArtist) { nameOnly = "idle"; onUpgradeArtist(result); }
+        else nameOnly = "unresolved";
+      }).catch(() => { if (!controller.signal.aborted) nameOnly = "unresolved"; });
+    }, 1500);
+    return () => { clearTimeout(timer); controller.abort(); if (nameOnly === "checking") nameOnly = "idle"; };
+  });
+
   function backToResults() {
     onArtistSelected?.(null, query);
     advanceRequestGeneration();
@@ -2411,6 +2440,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/if}
       {/snippet}
     </ArtistBanner>
+    {#snippet findThisArtist()}<button type="button" class="find-artist-action entity-link" onclick={() => { query = artistName?.trim() || query; backToResults(); }}>Find this artist</button>{/snippet}
     <nav class="tabs section-switcher" aria-label="Artist sections">
       {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(section === "local" ? [["local", "In library"]] : section === "history" ? [["history", "History"]] : [])] as item}
         {#if !bandcampLabel || item[0] === "releases"}
@@ -2462,7 +2492,9 @@ import { compareTrackText } from "./lib/track-sort";
         {#if topTracks.length}
           {#if visibleTopTracks.length}<TrackList showPlayCounts {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleTopTracks.slice(0, OVERVIEW_TOP_COUNT)} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.slice(0, OVERVIEW_TOP_COUNT).map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={(track, _list, index) => onPlayTrack?.(track, visibleTopTracks, index)} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{#if topTracks.length > OVERVIEW_TOP_COUNT || activeTopPage?.nextCursor}<button type="button" class="show-all" onclick={() => void loadSection("tracks")}>Show all</button>{/if}{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
         {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
-          {#if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
+          {#if nameOnly === "unresolved" && !combinedReleaseItems.length}
+            <p class="muted">We could not match this artist to a catalog by name.</p>{@render findThisArtist()}
+          {:else if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
             <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
           {:else if topProvider === "lastfm" && lastfmCoverage?.status === "unavailable"}
             <p class="muted">Unavailable right now ·
@@ -2705,7 +2737,7 @@ import { compareTrackText } from "./lib/track-sort";
           {/if}
         {/each}
       </div>
-      {#if !combinedReleaseItems.length && !busy && !primaryReleaseUnavailable && !Object.values(linkedReleaseLoading).some(Boolean)}<p class="muted">No releases are available from the linked catalogs.</p>{/if}
+      {#if !combinedReleaseItems.length && !busy && !primaryReleaseUnavailable && !Object.values(linkedReleaseLoading).some(Boolean)}<p class="muted">No releases are available from the linked catalogs.</p>{#if nameOnly === "unresolved"}{@render findThisArtist()}{/if}{:else if nameOnly === "checking" && !combinedReleaseItems.length}<p class="muted" role="status">Looking for this artist…</p>{/if}
     {:else if section === "tracks"}
       {#snippet loadedOptions()}<select bind:value={trackAvailability} aria-label="Track availability"><option value="all">All tracks</option><option value="on-device">On this device</option><option value="not-on-device">Not on this device</option></select><select bind:value={trackSort} aria-label="Sort tracks"><option value="sourceOrder">Source order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select><select bind:value={trackSortDirection} aria-label="Sort direction"><option value="asc">Ascending</option><option value="desc">Descending</option></select><TrackDurationFilter expanded showClear={false} bind:minDuration={trackMinDuration} bind:maxDuration={trackMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><label class="notes-filter"><input type="checkbox" bind:checked={notedOnly} /> Has note</label>{/snippet}
       <div class="artist-list-controls sticky-toolbar">
