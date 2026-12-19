@@ -471,6 +471,18 @@ pub struct DownloadRequest {
     pub playlist_context: Option<DownloadPlaylistContext>,
 }
 
+/// How much audio the output device is asked to buffer. Automatic keeps local
+/// outputs low-latency and requests a larger buffer for network/virtual sinks
+/// (AirPlay bridges, null sinks captured by another process).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputBufferMode {
+    #[default]
+    Automatic,
+    Low,
+    Large,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DownloadLayout {
@@ -740,6 +752,9 @@ pub struct Settings {
     /// desktop app). Off until the user enables it.
     #[serde(default)]
     pub monochrome_lossless_enabled: bool,
+    /// Output buffer size policy. Device-specific: not synced or backed up.
+    #[serde(default)]
+    pub output_buffer: OutputBufferMode,
     /// Play the owner's library copy (local file or media server) instead of
     /// a stream or video of the same recording.
     #[serde(default = "default_true")]
@@ -1098,6 +1113,7 @@ impl Default for Settings {
             streaming_fallback_policy_version: 1,
             bandcamp_fallback_enabled: true,
             monochrome_lossless_enabled: false,
+            output_buffer: OutputBufferMode::Automatic,
             background_source_preparation: true,
             prefer_library_copy: true,
             library_copy_quality: default_library_copy_quality(),

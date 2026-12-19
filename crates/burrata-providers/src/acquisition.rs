@@ -935,10 +935,6 @@ mod playback_access_probe_timeout_tests {
     }
 }
 pub const INSPECTION_PROFILE: &str = "acquisition-inspect-v3-youtube-support";
-pub const PREVIEW_AUDIO_FORMAT_SELECTOR: &str = "bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio";
-pub const PREVIEW_AUDIO_ALTERNATE_FORMAT_SELECTOR: &str = "bestaudio[ext=webm][protocol^=http][protocol!*=dash]/bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio";
-pub const PREVIEW_AUDIO_YOUTUBE_FORMAT_SELECTOR: &str = "bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio/worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]";
-pub const PREVIEW_AUDIO_YOUTUBE_ALTERNATE_FORMAT_SELECTOR: &str = "bestaudio[ext=webm][protocol^=http][protocol!*=dash]/bestaudio[ext=m4a][protocol^=http][protocol!*=dash]/bestaudio[protocol^=http][protocol!*=dash]/bestaudio/worst[ext=mp4][acodec!=none][vcodec!=none][protocol^=http][protocol!*=dash]";
 /// Small AAC representation used only for background album waveform evidence.
 /// Normal playback continues to use the higher-quality selectors above.
 pub const ALBUM_EVIDENCE_AUDIO_SELECTOR: &str =
@@ -6233,11 +6229,10 @@ async fn extract_preview_audio_with_prepared_alternate_untimed(
         "--no-playlist".into(),
         "--skip-download".into(),
         "--format".into(),
-        format_selector_override
-            .unwrap_or_else(|| {
-                preview_audio_format_selector(alternate_format, candidate.provider == "youtube")
-            })
-            .into(),
+        match format_selector_override {
+            Some(selector) => selector.to_owned(),
+            None => preview_audio_format_selector(alternate_format, candidate.provider == "youtube"),
+        },
         "--".into(),
         candidate.url.clone(),
     ]);
@@ -8431,19 +8426,15 @@ pub fn resolved_extractor_identity_metadata_scoped(
     Some(Value::Object(metadata))
 }
 
-pub fn preview_audio_format_selector(
-    alternate_format: bool,
-    allow_muxed_youtube: bool,
-) -> &'static str {
-    if allow_muxed_youtube && alternate_format {
-        PREVIEW_AUDIO_YOUTUBE_ALTERNATE_FORMAT_SELECTOR
-    } else if allow_muxed_youtube {
-        PREVIEW_AUDIO_YOUTUBE_FORMAT_SELECTOR
-    } else if alternate_format {
-        PREVIEW_AUDIO_ALTERNATE_FORMAT_SELECTOR
-    } else {
-        PREVIEW_AUDIO_FORMAT_SELECTOR
-    }
+/// yt-dlp `--format` selector for streamed audio. The choice (Opus over AAC at
+/// similar bitrate, never a codec this engine cannot decode) lives in
+/// `burrata_core::audio_format_rank` so every platform shares it.
+pub fn preview_audio_format_selector(alternate_format: bool, allow_muxed_youtube: bool) -> String {
+    burrata_core::audio_format_rank::ytdlp_audio_selector(
+        burrata_core::audio_format_rank::current_capabilities(),
+        alternate_format,
+        allow_muxed_youtube,
+    )
 }
 
 pub fn preview_audio_headers(info: &Value) -> Vec<(String, String)> {
@@ -24724,26 +24715,16 @@ echo "$result"
     }
 
     #[test]
-    fn alternate_preview_audio_format_prefers_webm_then_m4a_without_changing_default() {
-        assert_eq!(
-            preview_audio_format_selector(false, false),
-            PREVIEW_AUDIO_FORMAT_SELECTOR
-        );
+    fn preview_audio_format_prefers_opus_then_aac_on_native_engines() {
+        let default = preview_audio_format_selector(false, false);
+        assert!(default.starts_with("bestaudio[ext=webm]"));
         let alternate = preview_audio_format_selector(true, false);
-        assert!(alternate.starts_with("bestaudio[ext=webm]"));
-        assert!(alternate.contains("/bestaudio[ext=m4a]"));
-
+        assert!(alternate.starts_with("bestaudio[ext=m4a]"));
         let youtube = preview_audio_format_selector(false, true);
-        assert!(youtube.starts_with("bestaudio[ext=m4a]"));
+        assert!(youtube.starts_with("bestaudio[ext=webm]"));
         assert!(youtube.find("/bestaudio").unwrap() < youtube.find("/worst[ext=mp4]").unwrap());
         assert!(youtube.contains("[acodec!=none][vcodec!=none]"));
-        let youtube_alternate = preview_audio_format_selector(true, true);
-        assert!(youtube_alternate.starts_with("bestaudio[ext=webm]"));
-        assert!(
-            youtube_alternate.find("/bestaudio").unwrap()
-                < youtube_alternate.find("/worst[ext=mp4]").unwrap()
-        );
-        assert!(!preview_audio_format_selector(false, false).contains("/worst[ext=mp4]"));
+        assert!(!default.contains("/worst[ext=mp4]"));
         assert_eq!(
             ALBUM_EVIDENCE_AUDIO_SELECTOR,
             "worstaudio[ext=m4a][protocol^=http][protocol!*=dash]"

@@ -413,6 +413,8 @@ export interface Settings {
   streamingFallbackPolicyVersion?: number;
   bandcampFallbackEnabled?: boolean;
   monochromeLosslessEnabled?: boolean;
+  /** Device buffer policy; Automatic enlarges it for network/virtual sinks. */
+  outputBuffer?: "automatic" | "low" | "large";
   backgroundSourcePreparation?: boolean;
   albumYoutubeMusicLinking?: boolean;
   preferLibraryCopy?: boolean;
