@@ -8,6 +8,8 @@
   let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, children }: {
     label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; children: Snippet;
   } = $props();
+  // A sheet with the x and the default "Cancel" label needs no second close button; a custom label (e.g. "Done") stays.
+  const showClose = $derived(!closeX || closeLabel !== "Cancel");
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
 
@@ -20,9 +22,9 @@
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
   <!-- A sheet with the x in its header is closed by it (and Back, tap outside, swipe down): no second Cancel button. -->
-  {#if onClear || !closeX}<div class="phone-sheet-footer">
+  {#if onClear || showClose}<div class="phone-sheet-footer">
     {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
-    {#if !closeX}<button type="button" class="sheet-cancel" onclick={onClose}>{closeLabel}</button>{/if}
+    {#if showClose}<button type="button" class="sheet-cancel" onclick={onClose}>{closeLabel}</button>{/if}
   </div>{/if}
 </dialog>
 
