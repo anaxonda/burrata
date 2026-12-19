@@ -178,6 +178,7 @@
   import { classifyPlaybackFailure, FIXED_RESOLVER_FAILURES, truncateAtSentence } from "./lib/playback-failure";
   import { allTrackSortFieldsAvailable, trackSortAvailability, trackSortOptionLabel, type TrackSortAvailability } from "./lib/track-sort-availability";
   import { onMount, onDestroy, tick, setContext, untrack } from "svelte";
+  import { PAGE_OPTIONS_EVENT } from "./lib/page-options";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { createQueuedPlaybackOutbox, type QueuedPlayRequest } from "./lib/queued-playback";
   import { startupMark, takeStartupTimingReport, timeStartupStep } from "./lib/startup-timing";
@@ -11189,6 +11190,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     phoneTabs = next;
     savePreference(tabKey, JSON.stringify(next));
   }
+  onMount(() => { const open = () => openPageOptions(); window.addEventListener(PAGE_OPTIONS_EVENT, open); return () => window.removeEventListener(PAGE_OPTIONS_EVENT, open); });
   function openPageOptions() { if (phone && phonePage && !phoneHomeShown) pinPage = phonePage; }
   const phoneTrackListNavigation = $derived(phone && !phoneHomeShown && view === "library" &&
     !mediaServerScope && libraryBrowser.tab === "tracks" && !libraryBrowser.entity);
@@ -11727,7 +11729,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void stepRoute("forward")}>→</button>{/if}
     {/snippet}
     {#snippet mobileListOptions()}
-      {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>{/if}
+      {#if phonePage}<button type="button" class="icon-button mobile-list-navigation mobile-list-options" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>{/if}
     {/snippet}
     {#snippet mobileListActions()}
       {@render mobileListBack()}
@@ -11739,6 +11741,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/snippet}
     {#snippet mobileListPrelude()}
       <div class="mobile-list-prelude">{@render mobileListActions()}</div>
+    {/snippet}
+    {#snippet mobileBackPrelude()}
+      <div class="mobile-list-prelude">{@render mobileListBack()}</div>
     {/snippet}
     {#if workspaceTabs.length > 1 && (!phone || chromePrefs.tabs)}
       <WorkspaceTabs tabs={displayedWorkspaceTabs} activeId={activeWorkspaceTab} busy={restoringRoute}
@@ -12003,7 +12008,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "artist"}
       <section class="artist-page-host">
         {#if spotifyAlbumId}<SpotifyArtist mobileListActions={phone ? mobileListActions : undefined} onDownloadAlbum={queueAlbumWithOwnership} onSearchAlbumSoulseek={soulseekAlbumSearchAvailable ? (title, artist) => void openSoulseekAlbumSearchByTitle(title, artist).catch(failure => setNotice(String(failure))) : undefined} onSearchAlbumYouTube={(title, artists) => void openRegularYouTubeSearch(youtubeSearchText(title, artists.join(" ")))} showProviderCounts={!!spotifyArtistId && showProviderCounts} onSaveCompleteAlbum={async (entry, items, expected) => { await saveCompleteLibraryAlbum(call, entry, items, expected); requestLocalPrefixRefresh(undefined, true); }} onSaveToLibrary={saveTracksToLibrary} onTrackAlbum={(track) => void openTrackAlbum(track)} bind:this={spotifyArtistComponent} navigationSnapshotKey={spotifyNavigationSnapshotKey} artistId={spotifyArtistId || spotifyAlbumId} initialAlbumId={spotifyAlbumId || null} call={spotifyArtistCall} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} onPlay={playArtistTrack} onPlaylist={addArtistTrack} onAddSelectedToPlaylist={addTracksToPlaylist} onQueueSelected={items=>queueArtistTracks(items,"append")} onAddAlbumToPlaylist={addAlbumToPlaylist} onBrowseArtistProvider={browseArtistProvider} onFavorite={(track)=>void favorite(track)} onDownload={(track)=>void openDownloadChooser(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onArtist={(track)=>void discoverArtist(track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} onAlbumOpening={()=>rememberRoute()} initialScroll={artistScroll} onScroll={(value)=>artistScroll=value}/>{:else}
-        <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileListActions: phone ? mobileListActions : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
+        <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadArtistPage} label="artist" renderErrorLabel="Couldn't display this artist" componentProps={{ ...artistPageProps, mobilePrelude: phone ? mobileListPrelude : undefined, mobileBack: phone ? mobileBackPrelude : undefined }} volatileProps={artistPlaybackProps} onInstance={captureNativeArtistInstance} />{/if}
       </section>
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">

@@ -4,6 +4,7 @@
   import ActionMenu from "./ActionMenu.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import MenuIcon from "./MenuIcon.svelte";
+  import { requestPageOptions } from "./lib/page-options";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import TrackList from "./TrackList.svelte";
@@ -364,6 +365,7 @@
     <ActionMenu label="Playlist actions" anchorRect={queueAnchor} onClose={() => queueAnchor = null}>
       <button disabled={!visibleTracks.length} onclick={() => queueAll("next")}><MenuIcon name="play" /><span>Play {actionScope} next</span></button>
       <button disabled={!visibleTracks.length} onclick={() => queueAll("append")}><MenuIcon name="queue" /><span>Queue {actionScope}</span></button>
+      {#if mobileListActions}<button onclick={() => { queueAnchor = null; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
     </ActionMenu>
   {/if}
   <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar">
