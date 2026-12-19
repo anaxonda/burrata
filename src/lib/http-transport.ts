@@ -10,6 +10,10 @@ import type { Transport, TransportCapabilities, TransportEvent, TransportHandler
 /** Header every browser POST carries; a cross-site form cannot set it. */
 export const CSRF_HEADER = "X-Burrata-Request";
 
+import { notSharedMessage } from "./not-shared";
+import { refusedLocally } from "./guest-gate";
+import type { GuestSwitches } from "./my-permissions";
+
 export class WebCallError extends Error {
   constructor(
     message: string,
@@ -105,6 +109,13 @@ export class HttpTransport implements Transport {
 
   setEmbedded(embedded: boolean): void {
     this.embedded = embedded;
+  }
+
+  private guestSwitches: GuestSwitches | null = null;
+
+  /** What the host shares with this guest; reads it will certainly refuse are not sent. */
+  setGuestPermissions(perms: GuestSwitches | null): void {
+    this.guestSwitches = perms;
   }
 
   setGuest(guest: boolean): void {
@@ -354,6 +365,9 @@ export class HttpTransport implements Transport {
         "NOT_ALLOWED_FOR_THIS_DEVICE",
       );
     }
+    if (this.guest && refusedLocally(tool, args, this.guestSwitches)) {
+      throw new WebCallError(notSharedMessage(tool), "TOKEN_SCOPE_DENIED", 403);
+    }
     try {
       return await this.send<T>(tool, args, {}, keepalive);
     } catch (failure) {
@@ -386,6 +400,9 @@ export class HttpTransport implements Transport {
     }
     if (!response.ok || !body || body.isError) {
       const error = body?.structuredContent?.error ?? body?.error;
+      if (this.guest && error?.code === "TOKEN_SCOPE_DENIED") {
+        throw new WebCallError(notSharedMessage(tool), "TOKEN_SCOPE_DENIED", response.status);
+      }
       throw new WebCallError(
         error?.message ?? `The Burrata server answered HTTP ${response.status}.`,
         error?.code ?? "FAILED",

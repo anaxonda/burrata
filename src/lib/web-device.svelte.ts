@@ -55,7 +55,10 @@ class WebDevice {
     if (!active?.guest) return;
     const request = ++this.permissionsRequest;
     const me = await loadMyPermissions((tool, args) => active.http.callTool(tool, args as Record<string, unknown>));
-    if (request === this.permissionsRequest && this.active?.http === active.http && me) this.me = me;
+    if (request === this.permissionsRequest && this.active?.http === active.http && me) {
+      this.me = me;
+      active.http.setGuestPermissions(me.permissions);
+    }
   }
 
   detach(): void {

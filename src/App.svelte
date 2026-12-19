@@ -237,6 +237,9 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import WebOfferBanner from "./WebOfferBanner.svelte";
   import { webDevice } from "./lib/web-device.svelte";
   import GuestLibrary from "./GuestLibrary.svelte";
+  import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
+  // A background read the host refused is not a failure the guest can act on.
+  $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
   const guestLibraryAccess = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
     ? webDevice.me.permissions?.libraryAccess : undefined);
   const guestLibraryPending = $derived(webDevice.active?.guest === true && !webDevice.me);
@@ -11634,7 +11637,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <section class="notification-stack" class:fullscreen aria-label="Notifications">
       {#if error || playbackQueueSaveError}
         <div class="banner error" role="alert">
-          <span>{[error, playbackQueueSaveError].filter(Boolean).join(" ")}</span>
+          <span>{cleanErrorText([error, playbackQueueSaveError].filter(Boolean).join(" "))}</span>
           <button class="notification-close" aria-label="Dismiss error" onclick={() => { error = ""; playbackQueueSaveError = ""; }}>×</button>
         </div>
       {/if}
@@ -13035,7 +13038,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button aria-label="Close download chooser" onclick={() => { downloadRequest++; downloadTrack = null; downloadPlaylistContext = null; downloadCandidates = []; downloadCandidate = null; }}>✕</button>
         </header>
         <DownloadDestination bind:value={downloadDestination} />
-        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{error}</p>{/if}
+        {#if error}<p class="banner error download-error" role="alert" data-testid="download-error">{cleanErrorText(error)}</p>{/if}
         {#if downloadLoading}<p role="status">{downloadCandidate ? "Checking quality and additional sources…" : "Finding a source…"}</p>{/if}
         <DownloadSourceChooser candidates={downloadCandidates} selected={downloadCandidate} selectedFormatId={downloadCandidate ? candidateFormats[candidateKey(downloadCandidate)] : undefined} soulseekStatus={downloadSoulseekStatus} loading={downloadLoading} preferredProvider={preferredSource(settings)} providerOrder={downloadProviderOrder(preferredSource(settings),true,settings.downloadFallbackSources??defaultDownloadFallbackSources)} existingFiles={downloadFiles} onSelect={(candidate)=>void inspectDownloadCandidate(candidate)} onPreferred={(assetId)=>downloadTrack&&void preferTrackFile(downloadTrack,assetId)} onReplace={(assetId)=>{const file=downloadFiles.find(item=>item.id===assetId);if(file)downloadDisposition={mode:"replace",targetAssetId:file.id,expectedHash:file.hash};}} />
         {#if downloadDisposition.mode==="replace"}<div class="download-replacement" role="status">Replace selected file after validation. A recoverable backup will be kept. <button onclick={()=>downloadDisposition={mode:"keep"}}>Keep existing files instead</button></div>{/if}
