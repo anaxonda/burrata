@@ -792,6 +792,7 @@ tbody tr.rejected {
   margin-bottom: 18px;
   background: var(--raised);
 }
+.artwork-empty:has(.image-frame) { height: auto; aspect-ratio: 1; overflow: hidden; }
 .artwork-empty {
   height: 160px;
   display: flex;

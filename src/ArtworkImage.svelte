@@ -1,7 +1,9 @@
 <script lang="ts">
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
   import type { ArtworkUpgradeCandidate } from "./lib/fullscreen-artwork";
-  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, artworkLookup }: { artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
+  import { generatedCover, type GeneratedCoverInput } from "./lib/generated-cover";
+  import { analyzeLogoImage, type LogoDisplay } from "./lib/logo-display";
+  let { urls = [], upgradeCandidates = [], ambient = false, fit = "cover", rejectPlaceholder = false, fillFrame = false, generated = null, logo = false, label = false, artworkLookup }: { /** Track identity for the generated cover drawn when there is no artwork (instead of the note glyph). */ generated?: GeneratedCoverInput | null; /** The image is a radio station logo: shown on a backdrop, sized by its shape. */ logo?: boolean; /** The frame is a circular record label: centre generated text, keep logos inside the circle. */ label?: boolean; artworkLookup?: ArtworkLookup; urls?: (string | null | undefined)[]; upgradeCandidates?: ArtworkUpgradeCandidate[]; ambient?: boolean; fit?: "cover" | "contain"; rejectPlaceholder?: boolean; fillFrame?: boolean } = $props();
   let loadedArtwork = $state<{ key: string; url: string } | null>(null);
   const sources = $derived([...new Set([...urls, loadedArtwork?.key === artworkLookup?.key ? loadedArtwork?.url : null].filter((url): url is string => Boolean(url)))]);
   const signature = $derived(`${sources.join("\n")}\n--upgrade--\n${upgradeCandidates.map(candidate => candidate.url).join("\n")}`);
@@ -11,6 +13,13 @@
   let upgradeGeneration = 0;
   $effect(() => { signature; index = 0; upgradedSource = null; upgradeAttempted = false; upgradeGeneration++; });
   const source = $derived(upgradedSource ?? sources[index]);
+  let frameEl = $state<HTMLElement | null>(null);
+  let lightTheme = $state(false);
+  // The app marks light themes with a `.light` ancestor; read it when the frame mounts or the identity changes.
+  $effect(() => { generated; logo; lightTheme = Boolean(frameEl?.closest(".light")); });
+  const generatedUrl = $derived(generated ? generatedCover(generated, { light: lightTheme, label }).dataUrl : null);
+  let logoLayout = $state<LogoDisplay | null>(null);
+  $effect(() => { source; logoLayout = null; });
 
   function targetPixelWidth(node: HTMLImageElement) {
     const cssWidth = node.parentElement?.clientWidth || 600;
@@ -76,6 +85,7 @@
     }
     const natural = shortSide(node.naturalWidth, node.naturalHeight);
     const frame = node.parentElement?.clientWidth ?? 0;
+    if (logo) { logoLayout = analyzeLogoImage(node, lightTheme); smallSourceSize = null; return; }
     smallSourceSize = !fillFrame && natural > 0 && frame > natural * 2.5 ? Math.round(Math.min(natural * 2, frame * 0.45)) : null;
     tryUpgrade(node, natural);
   }
@@ -91,13 +101,14 @@
   }
 </script>
 
-<span class="image-frame" class:contain-frame={fit === "contain"} aria-hidden="true">
+<span class="image-frame" class:contain-frame={fit === "contain"} class:logo-frame={logo && logoLayout !== null} class:label-frame={label} bind:this={frameEl} style:background={logo && logoLayout ? logoLayout.backdrop : undefined} aria-hidden="true">
   {#if artworkLookup && !urls.some(Boolean)}
     {@const lookup = artworkLookup}
     {#key lookup.key}<span class="artwork-sentinel" use:observeArtwork={{ ...lookup, apply: url => loadedArtwork = { key: lookup.key, url } }}></span>{/key}
   {/if}
-  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} class:contain-image={fit === "contain"} class:fill-frame={fillFrame} style={smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
+  {#if source}<img src={source} alt="" loading="lazy" class:small-source={smallSourceSize !== null} class:contain-image={fit === "contain" || logo} class:fill-frame={fillFrame} class:logo-image={logo && logoLayout !== null} class:logo-tile={logoLayout?.tile} style={logo && logoLayout ? `width:${Math.round(logoLayout.scale * (label ? 78 : 100))}%;height:${Math.round(logoLayout.scale * (label ? 78 : 100))}%` : smallSourceSize ? `width:${smallSourceSize}px;height:${smallSourceSize}px` : undefined} onload={onImageLoad} onerror={onImageError} />
     {#if ambient}<img class="artwork-ambient" src={source} alt="" loading="lazy" decoding="async" />{/if}
+  {:else if generatedUrl}<img class="generated-cover" src={generatedUrl} alt="" decoding="async" />{#if ambient}<img class="artwork-ambient" src={generatedUrl} alt="" decoding="async" />{/if}
   {:else}<span class="placeholder">♫</span>{/if}
 </span>
 
@@ -108,5 +119,9 @@
   img:not(.artwork-ambient){width:100%;height:100%;object-fit:cover}
   img.contain-image:not(.artwork-ambient){object-fit:contain}
   img.fill-frame:not(.artwork-ambient){width:100%;height:100%}
+  img.logo-image:not(.artwork-ambient){object-fit:contain}
+  img.logo-tile:not(.artwork-ambient){background:#fff;border-radius:6%;padding:4%;box-sizing:border-box}
+  .label-frame img.logo-tile:not(.artwork-ambient){border-radius:50%;padding:9%}
+  img.generated-cover:not(.artwork-ambient){object-fit:cover}
   img.small-source{object-fit:contain;border-radius:12%}.placeholder{color:var(--muted)}
 </style>

@@ -1,5 +1,6 @@
 <script lang="ts">
   import HeartIcon from "./HeartIcon.svelte";
+  import ArtworkImage from "./ArtworkImage.svelte";
   import VideoDescriptionText from "./VideoDescriptionText.svelte";
   import { existingYoutubeDescription, validYoutubeDescriptionId } from "./lib/youtube-description";
   import { getContext, onMount } from "svelte";
@@ -422,7 +423,7 @@ import { playingSourceNote } from "./lib/playing-source";
           if (!artworkDisplayUrl && originalCoverUrl.startsWith("asset:")) onArtworkError?.(track, originalCoverUrl);
         }} />{/key}
       {:else}
-        <div class="cover-placeholder" aria-label="No artwork available">♫</div>
+        <div class="cover-placeholder" role="img" aria-label="No artwork available"><ArtworkImage urls={[]} generated={track} /></div>
       {/if}
       <div class="hero-copy">
       {#if candidate?.provider || track.provider}<p class="eyebrow">{candidate?.provider ?? track.provider} audio</p>{/if}
@@ -612,7 +613,7 @@ import { playingSourceNote } from "./lib/playing-source";
   .close { display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px; padding: 0; color: var(--muted); touch-action: manipulation; }
   .track-hero { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; gap: 16px; }
   img, .cover-placeholder { display: grid; width: 132px; aspect-ratio: 1; object-fit: cover; border-radius: 11px; box-shadow: 0 8px 24px #0004; }
-  .cover-placeholder { place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
+  .cover-placeholder { overflow: hidden; place-items: center; background: var(--raised); color: var(--muted); font-size: 54px; }
   .hero-copy { min-width: 0; }
   .hero-copy .eyebrow { margin-bottom: 6px; }
   h2 { margin: 0 0 6px; overflow-wrap: anywhere; font-size: clamp(19px, 2vw, 26px); line-height: 1.15; letter-spacing: -.025em; }

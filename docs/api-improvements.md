@@ -342,3 +342,9 @@ Set the download daemon's music directory to the existing music library before e
 - Restoring a library album/artist address needs `get_library_entity` for the display fields; a lighter `get_library_entity_header` would avoid loading derived data just to open a page.
 - Release-level addresses for catalog (non-library) albums are not restorable: search release pages keep their data in an in-memory snapshot, so `#/search/...` restores the search, not the album.
 - Offline notice for the web client has no daemon-side signal besides the event stream; a `GET /v1/health` (no auth, no body) would be the cheapest probe than `/v1/web/status`.
+
+## Station logos and generated covers (AF, 2026-12-19)
+
+- `resolve_radio_station_artwork_large` still returns only a data URL (PNG, or a sanitized `image/svg+xml` data URL for vector logos). The logo shape metadata the UI needs (aspect, light-on-transparent, dominant colour) is computed client-side from a 48 px canvas sample (`src/lib/logo-display.ts`), so there is no tool for it: a headless/web client without a canvas, or the MCP, cannot ask "is this logo wide / white-on-transparent". Add `{dataUrl, width, height, source: jsonld|manifest|social|touch|favicon|wikidata}` to the result (new `resolve_radio_station_artwork_info`, keeping the string form for old callers).
+- The logo source used is not reported (JSON-LD vs manifest vs og vs Wikidata); a diagnostics field would help explain a wrong logo.
+- The generated no-artwork cover is a pure client function of artist/album/title; there is no host tool for it (a share link or an Android notification cannot show it).
