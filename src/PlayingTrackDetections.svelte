@@ -119,7 +119,7 @@
   .detection-markers-toggle { display:flex; flex-direction:row; margin:0; align-items:center; gap:6px; min-height:28px; color:var(--muted); font-size:11px; cursor:pointer; }
   .detection-markers-toggle input { flex:0 0 auto; width:14px; height:14px; margin:0; accent-color:var(--accent); }
   .detection-help { position:static; flex:0 0 auto; }
-  .detection-help > button { display:grid; place-items:center; width:28px; height:28px; padding:0; border:1px solid var(--line); border-radius:50%; color:var(--muted); font-size:12px; font-weight:700; cursor:pointer; }
+  .detection-help > button { display:grid; place-items:center; width:28px; height:28px; padding:0; border-color:transparent; border-radius:var(--button-round); background:transparent; color:var(--muted); font-size:12px; font-weight:700; cursor:pointer; }
   .detection-help > button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .detection-help-copy { position:absolute; z-index:4; top:calc(100% + 5px); right:0; width:min(260px, 100%); max-width:calc(100vw - 32px); box-sizing:border-box; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:var(--surface); box-shadow:0 8px 24px #0004; }
   .detection-help-copy p { margin:0; color:var(--muted); font-size:11px; line-height:1.45; }

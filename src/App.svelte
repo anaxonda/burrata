@@ -1062,6 +1062,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Phone Settings: true shows the category list; opening a category (tap, search, deep link) sets it false and Back returns to the list. */
   let settingsHome = $state(true);
   $effect(() => { if (view !== "settings") settingsHome = true; });
+  /** Paired device count for the Connections summary on the Settings home list. */
+  let settingsDeviceCount = $state<number | null>(null);
+  $effect(() => {
+    if (view !== "settings" || !(phone ? settingsHome : true)) return;
+    let current = true;
+    void call<{ peers?: unknown[] } | null>("get_device_sync_status").then(status => { if (current && Array.isArray(status?.peers)) settingsDeviceCount = status.peers.length; }).catch(() => {});
+    return () => { current = false; };
+  });
   /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
   let phoneTabPage = $state(false);
   /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
@@ -2837,7 +2845,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
       downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
-      connections: soulseekConfigured ? "Devices & Sharing, Soulseek connected" : "Devices & Sharing, accounts, services",
+      connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
       integrations: automationPermissions.control || automationPermissions.manage || automationPermissions.uiControl ? "Assistant access on" : "Assistant access off",
       advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
     };

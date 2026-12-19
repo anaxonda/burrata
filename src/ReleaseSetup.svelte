@@ -271,7 +271,7 @@
           {#if updateLabel("stable")}<p role="status">{updateLabel("stable")}</p>{/if}
           {#if availability.stable?.error}<button disabled={busy} onclick={() => void checkYoutube("stable")}>Check again</button>{/if}
           <p class="update-description" id="yt-dlp-last-check">{lastCheckSummary(youtube)}</p>
-          <label class="auto-update"><input type="checkbox" checked={youtube.autoUpdate !== false} onchange={(event) => void saveAutoUpdate(event.currentTarget.checked)} /> Keep YouTube support updated automatically</label>
+          <SettingRow label="Keep YouTube support updated automatically"><input type="checkbox" class="setting-switch" role="switch" checked={youtube.autoUpdate !== false} onchange={(event) => void saveAutoUpdate(event.currentTarget.checked)} /></SettingRow>
           <p class="update-description">Installs verified stable releases in the background while Burrata is idle. Never installs nightly builds.</p>
           {#if youtube.autoUpdateMessage}<p class="update-description" role="status">{youtube.autoUpdateMessage}</p>{/if}
         {/if}
@@ -367,7 +367,7 @@
         <h3 id="first-run-title">Choose your music folder</h3>
         <p>Burrata uses this folder for music you choose to download. You can skip this and set it later.</p>
         <div class="directory-row"><span title={musicDirectory || "No folder selected"}>{musicDirectory || "No folder selected"}</span><button disabled={busy} onclick={() => void chooseDirectory()}>Choose folder</button></div>
-        <label class="check"><input type="checkbox" bind:checked={radioRecognition} /> Enable radio track recognition</label>
+        <SettingRow label="Enable radio track recognition"><input type="checkbox" class="setting-switch" role="switch" bind:checked={radioRecognition} /></SettingRow>
         <button class="primary" disabled={busy} onclick={() => void completeSetup()}>{busy ? "Saving…" : "Complete setup"}</button>
         <button class="quiet" disabled={busy} onclick={() => void completeSetup()}>Skip for now</button>
       </section>
@@ -382,7 +382,7 @@
     {/if}
     {#if category === "all"}<section class="tool-section" aria-labelledby="recognition-title">
       <div class="section-heading"><h3 id="recognition-title">Radio recognition</h3><InfoPopover label="About radio recognition">Burrata sends a short sample of the radio stream for identification. This uses network data and processing.</InfoPopover></div>
-      <label class="check"><input type="checkbox" checked={radioRecognition} disabled={busy} onchange={(event) => void saveRecognition(event.currentTarget.checked)} /> Enable radio track recognition</label>
+      <SettingRow label="Enable radio track recognition"><input type="checkbox" class="setting-switch" role="switch" checked={radioRecognition} disabled={busy} onchange={(event) => void saveRecognition(event.currentTarget.checked)} /></SettingRow>
     </section>
 
     {/if}

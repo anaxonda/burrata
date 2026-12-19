@@ -13,7 +13,7 @@
     <SettingChoice label="Swipe a row left" value={rowGesturePrefs.swipeLeft} options={SWIPE_ACTIONS.map(action => ({ value: action.id, label: action.label }))} onchange={value => rowGesturePrefs.set({ swipeLeft: value as SwipeAction })} />
   </SettingRow>
   <SettingRow label="Split long-press" hint="Left part of a row selects it; the right third opens its menu.">
-    <input type="checkbox" checked={rowGesturePrefs.splitLongPress} onchange={event => rowGesturePrefs.set({ splitLongPress: event.currentTarget.checked, splitHintSeen: false })} />
+    <input type="checkbox" class="setting-switch" role="switch" checked={rowGesturePrefs.splitLongPress} onchange={event => rowGesturePrefs.set({ splitLongPress: event.currentTarget.checked, splitHintSeen: false })} />
   </SettingRow>
   <p class="settings-help">Off by default. Swipe actions in queue and playlist lists that remove rows keep their own left swipe.</p>
 </SettingsDisclosure>

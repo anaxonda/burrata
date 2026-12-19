@@ -153,7 +153,7 @@
     {#if status?.lyricsTranslationCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.lyricsTranslation} /> Remove saved AI key</label>{/if}
     <div id="lyrics-translation-connection" class="connection-subsection">
       <h3>Lyrics translation</h3>
-      <label class="check"><input type="checkbox" bind:checked={config.lyricsTranslation!.enabled} /> Translate lyrics</label>
+      <SettingRow label="Translate lyrics"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lyricsTranslation!.enabled} /></SettingRow>
       <label>Service<select aria-label="Lyrics translation service" value={config.lyricsTranslation!.provider ?? "openaiCompatible"} onchange={(event) => { config.lyricsTranslation!.provider = event.currentTarget.value as "openaiCompatible" | "googleFree" | "auto"; }}><option value="auto">Free first · AI fallback</option><option value="googleFree">Google Translate · free</option><option value="openaiCompatible">AI · shared connection</option></select></label>
       <small>{config.lyricsTranslation!.provider === "googleFree" ? "No API key required. The free service may be rate limited." : "Uses the AI connection above. Starts when you choose Show translation."}</small>
       <LanguagePicker value={config.lyricsTranslation!.targetLanguage} onChange={language=>{config.lyricsTranslation!.targetLanguage=language;}} />
@@ -162,7 +162,7 @@
   <details id="soulseek-connection" ontoggle={(event) => { slskdOpen = event.currentTarget.open; if (slskdOpen && status) { void loadShares(); void loadDownloadSettings(); void loadShareMode(); } }}>
     <summary>Soulseek / slskd · {credentialLabel(status?.slskdCredential)}</summary>
     <div class="connection-intro"><p>Search and download from Soulseek through a local slskd service.</p><InfoPopover label="About slskd">Run slskd on this computer as a separate background service. Burrata uses its API and copies completed files from its download folder; you do not need a public server.</InfoPopover></div>
-    <label class="check"><input type="checkbox" bind:checked={config.slskd.enabled} /> Enable Soulseek search and downloads</label>
+    <SettingRow label="Enable Soulseek search and downloads"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.slskd.enabled} /></SettingRow>
     <label>slskd address<input aria-label="slskd address" bind:value={config.slskd.baseUrl} placeholder="http://localhost:5030" /></label>
     <details>
       <summary>Advanced download settings</summary>
@@ -232,7 +232,7 @@
     <summary>Discogs · {credentialLabel(status?.discogsCredential)}</summary>
     <div class="connection-intro"><p>Release lookups; a personal token adds catalog search.</p><InfoPopover label="About Discogs">Burrata can look up known public releases with this setting on. A personal token enables Discogs catalog search.</InfoPopover></div>
     <button disabled={busy} onclick={() => void importOneTagger()}>Import token from OneTagger</button>
-    <label class="check"><input type="checkbox" bind:checked={config.discogsEnabled} /> Use Discogs metadata</label>
+    <SettingRow label="Use Discogs metadata"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.discogsEnabled} /></SettingRow>
     <label>Personal token<input aria-label="Discogs token" type="password" autocomplete="off" bind:value={discogsToken} placeholder={status?.discogsCredential.present ? "Leave blank to keep saved token" : "Discogs personal access token"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.discogs} /> Remove saved Discogs token</label>
     <button onclick={() => void guide("https://www.discogs.com/settings/developers")}>Get a Discogs token ↗</button>
@@ -240,14 +240,14 @@
   <details id="lastfm-connection">
     <summary>Last.fm · {credentialLabel(status?.lastfmCredential)}</summary>
     <div class="connection-intro"><p>Popularity-ranked tracks on artist pages.</p><InfoPopover label="About Last.fm">MusicBrainz identities and credits work without a key.</InfoPopover></div>
-    <label class="check"><input type="checkbox" bind:checked={config.lastfmEnabled} /> Use Last.fm top tracks</label>
+    <SettingRow label="Use Last.fm top tracks"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.lastfmEnabled} /></SettingRow>
     <label>API key<input aria-label="Last.fm API key" type="password" autocomplete="off" bind:value={lastfmKey} placeholder={status?.lastfmCredential.present ? "Leave blank to keep saved key" : "Last.fm API key"} /></label>
     <label class="check"><input type="checkbox" bind:checked={clear.lastfm} /> Remove saved Last.fm key</label>
     <button onclick={() => void guide("https://www.last.fm/api/account/create")}>Get a Last.fm API key ↗</button>
   </details>
   <details id="acoustid-connection"><summary>AcoustID{#if status} · {status.acoustidBuiltinKeyAvailable && !status.acoustidCredential?.present ? "Built-in application key" : credentialLabel(status.acoustidCredential)}{/if}</summary>
     <div class="connection-intro"><p>Identify new downloads by audio fingerprint.</p><InfoPopover label="About AcoustID">Burrata generates fingerprints locally and looks them up online. {#if status} {status.acoustidBuiltinKeyAvailable ? "This build includes an application key. You can use your own instead." : "Enter an AcoustID application key to enable lookups."}{/if}</InfoPopover></div>
-    <label class="check"><input type="checkbox" bind:checked={config.acoustidEnabled} /> Use AcoustID recognition</label>
+    <SettingRow label="Use AcoustID recognition"><input type="checkbox" class="setting-switch" role="switch" bind:checked={config.acoustidEnabled} /></SettingRow>
     <label>Application key<input aria-label="AcoustID application key" type="password" autocomplete="off" bind:value={acoustidKey} placeholder={status?.acoustidCredential?.present ? "Leave blank to keep saved key" : status?.acoustidBuiltinKeyAvailable ? "Leave blank to use the built-in key" : "AcoustID application key"} /></label>
     {#if status?.acoustidCredential?.present}<label class="check"><input type="checkbox" bind:checked={clear.acoustid} /> Remove saved AcoustID key</label>{/if}
     <button onclick={()=>void guide("https://acoustid.org/webservice")}>Get your own AcoustID key ↗</button>

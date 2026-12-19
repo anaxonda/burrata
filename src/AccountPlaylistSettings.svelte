@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingRow from "./SettingRow.svelte";
   type Visibility = { spotify?: boolean; youtube?: boolean };
   let { value = {}, onChange }: {
     value?: Visibility;
@@ -18,14 +19,8 @@
     <h3 id="account-playlist-settings-title">Playlists in the sidebar</h3>
     <p>Show playlists from connected accounts in the sidebar. Search remains available separately.</p>
   </header>
-  <label class="settings-option">
-    <input type="checkbox" checked={Boolean(value.spotify)} onchange={event => update("spotify", event.currentTarget.checked)} />
-    <span>Show Spotify playlists</span>
-  </label>
-  <label class="settings-option">
-    <input type="checkbox" checked={Boolean(value.youtube)} onchange={event => update("youtube", event.currentTarget.checked)} />
-    <span>Show YouTube playlists</span>
-  </label>
+  <SettingRow label="Show Spotify playlists"><input type="checkbox" class="setting-switch" role="switch" checked={Boolean(value.spotify)} onchange={event => update("spotify", event.currentTarget.checked)} /></SettingRow>
+  <SettingRow label="Show YouTube playlists"><input type="checkbox" class="setting-switch" role="switch" checked={Boolean(value.youtube)} onchange={event => update("youtube", event.currentTarget.checked)} /></SettingRow>
 </section>
 
 <style>

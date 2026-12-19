@@ -713,7 +713,7 @@
   .compact.drawer-open .playlist-section { margin-top:0; }
   .compact.drawer-open .library-brand { display:none; }
   .compact .drawer-heading { display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;color:var(--text);font-size:13px; }
-  .compact .drawer-heading button { width:30px;height:30px;border:1px solid var(--line);border-radius:7px;background:transparent;color:var(--text);font-size:20px; }
+  .compact .drawer-heading button { width:30px;height:30px;padding:0;border-color:transparent;border-radius:var(--button-round);background:transparent;color:var(--text);font-size:20px; }
   @media (min-width: 901px) {
     .library-sidebar { width:var(--sidebar-width,200px); }
   }

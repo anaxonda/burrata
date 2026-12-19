@@ -588,7 +588,7 @@
           </ul>
         </details>
       {/if}
-      <label class="devices-connections-switch"><input type="checkbox" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
+      <label class="devices-connections-switch"><input type="checkbox" class="setting-switch" role="switch" checked={sync?.connectionsEnabled !== false} disabled={busy} onchange={(event) => void run("start_device_sync", { action: "setConnections", enabled: event.currentTarget.checked }, "Could not change connection sharing.")} /> Share and receive sign-ins on this device</label>
       {#if sync && !sync.hub && sync.connectionsEnabled !== false}
         <details>
           <summary>Receive sign-ins on this device</summary>
@@ -674,7 +674,7 @@
                   {#if row.server.role === "remote"}
                     <button type="button" class="secondary" disabled={busy} onclick={() => void useServer(!row.server!.enabled)}>{row.server.enabled ? "Use this computer's library" : "Use this server's library"}</button>
                   {:else}
-                    <label><input type="checkbox" checked={destination === "server"} onchange={(event) => makeDefaultDestination(event.currentTarget.checked)} /> Send downloads here by default</label>
+                    <label><input type="checkbox" class="setting-switch" role="switch" checked={destination === "server"} onchange={(event) => makeDefaultDestination(event.currentTarget.checked)} /> Send downloads here by default</label>
                   {/if}
                 {:else}
                 {#if !access || access.available.syncLibrary || row.peer}
@@ -735,7 +735,7 @@
                 {:else}
                   {#if row.client}
                     <label>
-                      <input type="checkbox" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
+                      <input type="checkbox" class="setting-switch" role="switch" checked={row.control} disabled={busy || !row.controlSwitchable} onchange={(event) => void setControl(row, event.currentTarget.checked)} /> Allow it to control playback here
                     </label>
                   {/if}
                 {/if}
