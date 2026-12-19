@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Notice from "./Notice.svelte";
   import ListHeader from "./ListHeader.svelte";
   import type { AlbumSearchPage, ArtistReleaseRef } from "./lib/artist-types";
 
@@ -55,8 +56,8 @@
     <ListHeader bind:value={query} listName="albums" ariaLabel="Search albums" />
     <button type="submit" disabled={busy || !query.trim()}>{busy ? "Searching…" : "Search albums"}</button>
   </form>
-  {#if error}<p class="notice error" role="alert">{error} <button class="secondary" onclick={() => void runSearch()}>Retry</button></p>{/if}
-  {#each warnings as warning}<p class="notice">{warning}</p>{/each}
+  {#if error}<Notice kind="error">{error} <button class="secondary" onclick={() => void runSearch()}>Retry</button></Notice>{/if}
+  {#each warnings as warning}<Notice role="none">{warning}</Notice>{/each}
   <div class="albums" aria-live="polite">
     {#each results as album (`${album.release.provider}:${album.sourceUrl}`)}
       <article>

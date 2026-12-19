@@ -4,6 +4,8 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+const confirmMock = vi.hoisted(() => vi.fn());
+vi.mock("./lib/confirm.svelte", () => ({ confirmDialog: confirmMock }));
 
 const calls: { command: string; args?: Record<string, unknown> }[] = [];
 let libraryAccessVersion: number | undefined;
@@ -406,13 +408,14 @@ describe("GuestAccessSection", () => {
     expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent?.includes("Guest QR"))).toBe(true);
     byId("guest-permissions")!.click();
     await settle();
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const confirm = confirmMock; confirm.mockReset(); confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     try {
       byId("guest-keep")!.click();
+      await settle();
       expect(calls.some((c) => c.command === "give_guest_lasting_access")).toBe(false);
       byId("guest-keep")!.click();
       expect(confirm).toHaveBeenCalledTimes(2);
-    } finally { confirm.mockRestore(); }
+    } finally { confirm.mockReset(); }
     await settle();
     expect(calls.some((c) => c.command === "give_guest_lasting_access")).toBe(true);
     byId("guest-remove")!.click();

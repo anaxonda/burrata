@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   /**
    * "Tracks in this set": an inline count badge that lives inside a track row's existing subtitle line (so a
    * collapsed row never grows) and opens the merged chapter + detection list in the shared ActionSheet.
@@ -54,7 +55,7 @@
               <button type="button" class="set-entry-play sheet-row" aria-label={`Play ${entry.title}${entry.artist ? ` by ${entry.artist}` : ""} from ${formatSetTime(entry.seconds)}`} onclick={() => { if (onPlay) onPlay(entry); else set?.play(track, entry); close(); }}>
                 <time>{formatSetTime(entry.seconds)}</time><span class="set-entry-text"><strong>{entry.title}</strong>{#if entry.artist}<small>{entry.artist}</small>{/if}</span>
               </button>
-              <button type="button" class="set-entry-more" aria-haspopup="dialog" aria-label={`Actions for ${entry.title}`} title="Track actions" onclick={(event) => { const r = (event.currentTarget as HTMLElement).getBoundingClientRect(); rowMenu = { entry, anchor: { x: r.right, y: r.bottom } }; }}>⋯</button>
+              <button type="button" class="set-entry-more" aria-haspopup="dialog" aria-label={`Actions for ${entry.title}`} title="Track actions" onclick={(event) => { const r = (event.currentTarget as HTMLElement).getBoundingClientRect(); rowMenu = { entry, anchor: { x: r.right, y: r.bottom } }; }}><MenuIcon name="more" /></button>
             </li>
           {/each}
         </ul>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { modalDialog } from "./lib/modal-dialog";
   let selecting = $state(false);
   let queueToolsOpen = $state(false);
@@ -472,7 +473,7 @@
   <header class="queue-header">
     {#if phone}
       <strong>{inline ? "" : "Queue · "}{downloadAvailability === "all" ? queueTotal : visibleQueueRows.length + " of " + queueTotal} {queueTotal === 1 ? "track" : "tracks"}</strong>
-      <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}>⋯</button>
+      <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>
     {:else}
       <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{queueTotal}</span></h2></div>
       {@render identifyControl()}
@@ -567,7 +568,7 @@
               {/snippet}
             </QueueRow>
             <SetTracks {track} short onPlay={entry => entry.chapter && onPlayChapter ? onPlayChapter(track, entry.chapter, index) : entry.observation && onSeekDetection ? onSeekDetection(track, entry.observation, index) : undefined} />
-            <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions">⋯</summary>{#if activeMenuKey === `queue:${index}`}<TrackMenu {track} menuClass="track-menu queue-more-menu" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} onClose={closeOpenMenu}
+            <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions"><MenuIcon name="more" /></summary>{#if activeMenuKey === `queue:${index}`}<TrackMenu {track} menuClass="track-menu queue-more-menu" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} onClose={closeOpenMenu}
               onPlay={() => onPlay(index)} onPlaylist={onAddToPlaylist ? () => onAddToPlaylist?.(track, index) : undefined} onDetails={onInfoTrack ? () => onInfoTrack?.(track) : undefined}
               onRemoveFromQueue={index === currentIndex ? undefined : () => onRemove(index)}
               onCheckChapters={!trackChapters.length && onInspectChapters && !track.playbackRange && ["youtube","soundcloud"].includes(track.provider) ? () => onInspectChapters?.(track) : undefined}
@@ -589,7 +590,7 @@
                 <strong>{occurrence.track.title}</strong><small>{occurrence.track.artist || "Unknown artist"} · Detected on {occurrence.stationName}</small>
                 <time datetime={occurrence.playedAt}>{new Date(occurrence.playedAt).toLocaleString()}</time>
               </button>
-              {#if onContextRadioTrack}<button class="radio-more" aria-label={"Actions for " + occurrence.track.title} onclick={() => onContextRadioTrack?.(occurrence.track)}>⋯</button>{/if}
+              {#if onContextRadioTrack}<button class="radio-more" aria-label={"Actions for " + occurrence.track.title} onclick={() => onContextRadioTrack?.(occurrence.track)}><MenuIcon name="more" /></button>{/if}
             </article>
           {/each}
         </div>
@@ -602,7 +603,7 @@
           {#if onIdentifyRadio}<button class="identify" disabled={radioRecognizing && !onCancelIdentifyRadio} onclick={radioRecognizing ? onCancelIdentifyRadio ?? onIdentifyRadio : onIdentifyRadio}>{radioRecognizing ? onCancelIdentifyRadio ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify song"}</button>{/if}
         </header>
         {#if radioNowPlaying}<div class="radio-now-row"><div class="radio-track"><strong>{radioNowPlaying.title}</strong><small>{radioNowPlaying.artist || "Unknown artist"}{radioNowPlaying.album ? " · " + radioNowPlaying.album : ""}</small></div>
-        {#if onContextRadioTrack}<button class="radio-more" aria-label={"Actions for " + radioNowPlaying.title} onclick={()=>onContextRadioTrack?.(radioNowPlaying)}>⋯</button>{/if}</div>
+        {#if onContextRadioTrack}<button class="radio-more" aria-label={"Actions for " + radioNowPlaying.title} onclick={()=>onContextRadioTrack?.(radioNowPlaying)}><MenuIcon name="more" /></button>{/if}</div>
         {:else}<p class="radio-track">No song identified yet.</p>{/if}
       </section>
     {/if}
@@ -615,7 +616,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
           <div role="group" class="chapter-row" oncontextmenu={event => openRowMenu(event, `current:${chapter.id}`)} onkeydown={event => openRowMenu(event, `current:${chapter.id}`)}><button class="chapter-play" class:active={currentChapter?.id === chapter.id} class:paused={currentChapter?.id === chapter.id && paused} class:buffering={currentChapter?.id === chapter.id && buffering} aria-label={currentChapter?.id === chapter.id ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} chapter ${chapter.title}` : "Seek to chapter " + chapter.title} aria-current={currentChapter?.id === chapter.id ? "time" : undefined} aria-busy={currentChapter?.id === chapter.id && buffering ? "true" : undefined} onclick={() => onSeek(chapter.startTime)}>
             <span>{time(chapter.startTime)}</span><strong>{chapter.title}</strong><span class="chapter-play-icon" aria-hidden="true">{currentChapter?.id === chapter.id ? buffering ? "…" : paused ? "Ⅱ" : "♫" : "▶"}</span>
-          </button><details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `current:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `current:${chapter.id}`} title="Chapter actions">⋯</summary>{#if activeMenuKey === `current:${chapter.id}`}<ActionSheet class="queue-more-menu" label={"Actions for chapter " + chapter.title} title={chapter.title} closeLabel="Close chapter actions" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} groups={currentChapterGroups(chapter)} onClose={closeOpenMenu} />{/if}</details></div>
+          </button><details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `current:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `current:${chapter.id}`} title="Chapter actions"><MenuIcon name="more" /></summary>{#if activeMenuKey === `current:${chapter.id}`}<ActionSheet class="queue-more-menu" label={"Actions for chapter " + chapter.title} title={chapter.title} closeLabel="Close chapter actions" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} groups={currentChapterGroups(chapter)} onClose={closeOpenMenu} />{/if}</details></div>
         {/each}
       </section>
     {/if}

@@ -5,6 +5,8 @@ import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+const confirmMock = vi.hoisted(() => vi.fn());
+vi.mock("./lib/confirm.svelte", () => ({ confirmDialog: confirmMock }));
 import DownloadsList from "./DownloadsList.svelte";
 import * as api from "./lib/api";
 import { activeFilterCount, filterJobs, NO_FILTERS, rowStatus, serverNote } from "./lib/download-list";
@@ -95,7 +97,7 @@ describe("DownloadsList", () => {
   });
 
   it("removes deleted or unavailable records after one confirm with the count", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const confirm = confirmMock; confirm.mockReset(); confirm.mockResolvedValue(true);
     const target = render([job("a", "failed")], (tool, args) => (tool === "remove_unavailable_downloads" ? ((args as { dryRun?: boolean }).dryRun ? { planned: { removed: 3 } } : { removed: 3 }) : {}));
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Remove deleted or unavailable"))!.click();
@@ -104,7 +106,7 @@ describe("DownloadsList", () => {
     expect(String(confirm.mock.calls[0]![0])).toContain("Remove 3 download records");
     expect(calls.filter(([tool]) => tool === "remove_unavailable_downloads").map(([, args]) => args)).toEqual([{ dryRun: true }, {}]);
     // Declining removes nothing.
-    calls.length = 0; confirm.mockReturnValue(false);
+    calls.length = 0; confirm.mockResolvedValue(false);
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes("Remove deleted or unavailable"))!.click();
     await settle();
     expect(calls.filter(([tool, args]) => tool === "remove_unavailable_downloads" && !(args as { dryRun?: boolean }).dryRun)).toHaveLength(0);

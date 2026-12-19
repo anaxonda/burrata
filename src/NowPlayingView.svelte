@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   const releaseCoverCache = new Map<string, { url: string; expires: number }>();
 </script>
 
@@ -19,9 +20,12 @@
   import { shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
   import { fullscreenArtworkUpgradeCandidates, verifiedReleaseCoverUrls } from "./lib/fullscreen-artwork";
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
+  import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
+    /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
+    artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
     showFullArtwork?: boolean; onShowFullArtworkChange?: (show: boolean) => void;
@@ -94,6 +98,35 @@
     load(0);
     return () => { current = false; probe.onload = null; probe.onerror = null; };
   });
+  let pageHidden = $state(typeof document !== "undefined" && document.visibilityState === "hidden");
+  const discState = $derived(recordPlayState(playing, pageHidden));
+  const backdropUrl = $derived(artworkMode !== "set" && detectedArtworkUrl ? detectedArtworkUrl : highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl]).find(Boolean) ?? null);
+  /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
+  function portal(node: HTMLElement) { (node.closest(".app-shell") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
+  let reducedMotion = $state(typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
+  const driftCycle = $derived(driftSeconds(backgroundMovement, reducedMotion));
+  let discEl = $state<HTMLElement>();
+  let discAnim: Animation | null = null;
+  let shownRate = 0;
+  /** Starting, stopping and tempo changes ease the turning speed over ~1 s (never a jump); reduce-motion keeps the disc still. */
+  $effect(() => {
+    const el = discEl; const seconds = spinSeconds;
+    const still = discState !== "running" || reducedMotion;
+    if (artworkStyle !== "record" || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
+    if (!discAnim) { discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1800, iterations: Infinity }); discAnim.pause(); }
+    const anim = discAnim, target = still ? 0 : 1.8 / Math.max(0.2, seconds);
+    if (target > 0 && anim.playState !== "running") { anim.playbackRate = Math.max(shownRate, 0.01); anim.play(); }
+    const from = shownRate, start = performance.now();
+    let frame = 0;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / 1000), eased = t * t * (3 - 2 * t);
+      shownRate = from + (target - from) * eased;
+      if (shownRate > 0.01) anim.playbackRate = shownRate;
+      if (t < 1) frame = requestAnimationFrame(step); else if (target === 0) anim.pause();
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  });
   let artworkMenu = $state<HTMLDetailsElement>();
   const playerInset = $derived(Math.max(0, Number.isFinite(bottom) ? bottom : 0));
   const showSetArtwork = $derived(artworkMode !== "detected" || !detectedArtworkUrl);
@@ -110,8 +143,9 @@
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
   });
 </script>
+<svelte:document onvisibilitychange={() => pageHidden = document.visibilityState === "hidden"} />
 <svelte:window onkeydown={(event) => { if (event.key === "Escape" && !panelOpen && !event.defaultPrevented) { event.preventDefault(); onClose(); } }} />
-<section bind:this={view} class="now-playing-view" style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
+<section bind:this={view} class="now-playing-view" class:ambient={ambientBackground} class:side-by-side={sideBySide && Boolean(loadLyrics)} style:bottom={`${playerInset}px`} style:--player-inset={`${playerInset}px`} aria-label="Expanded Now Playing" tabindex="-1">
   {#if onToggleImmersive || onShowFullArtworkChange}
     <div class="fullscreen-corner">
       {#if onShowFullArtworkChange}<button type="button" class="artwork-fit-button" aria-pressed={showFullArtwork} onclick={() => onShowFullArtworkChange?.(!showFullArtwork)}>Show full artwork</button>{/if}
@@ -122,11 +156,12 @@
       {/if}
     </div>
   {/if}
+  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} class:drifting={driftCycle > 0} class:drift-paused={pageHidden}>{#if backdropUrl}<span class="np-backdrop-crop"><img src={backdropUrl} alt="" decoding="async" /></span>{/if}</div>{/if}
   <div class="artwork-stage" role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={artworkGestures ?? { accepts: () => false }}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
     {/if}
-    <div class="hero-art" class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork}>
+    <div class="hero-art" bind:this={discEl} class:record={artworkStyle === "record"} class:both-art={artworkMode === "both" && Boolean(detectedArtworkUrl)} class:full-artwork={showFullArtwork}>
       {#if showSetArtwork}
         <ArtworkImage urls={highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl])} upgradeCandidates={verifiedReleaseCover ? [] : fullscreenArtworkUpgradeCandidates(sourceArtworkUrl ? {...artworkTrack, artworkUrl:sourceArtworkUrl} : artworkTrack)} ambient rejectPlaceholder fillFrame fit={showFullArtwork ? "contain" : "cover"} />
       {/if}
@@ -134,6 +169,7 @@
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
       {/if}
     </div>
+    <div class="np-overlay-slot" data-np-overlay></div>
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
@@ -141,7 +177,7 @@
         {#if context !== "Now playing"}<div><small>PLAYING FROM</small><strong>{context}</strong></div>{/if}
         {#if onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
           <details use:dismissDetails class="artwork-menu" bind:this={artworkMenu}>
-            <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display">⋯</summary>
+            <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display"><MenuIcon name="more" /></summary>
             <div class="artwork-choice dropdown-menu" role="group" aria-label="Fullscreen display">
               <PlaybackDisplayChoices {titleMode} {artworkMode} allowSideBySide
                 onTitleModeChange={onTitleModeChange ? mode => { onTitleModeChange?.(mode); closeDisplayMenu(); } : undefined}
@@ -212,6 +248,51 @@
     overflow: hidden;
     box-shadow: 0 18px 60px #0003;
   }
+  /* One ambient backdrop for every Now Playing layout: the blurred cover over the whole screen under a scrim (theme colours),
+     so text and controls keep their contrast in dark and light. The phone landscape controls column is transparent over it. */
+  .np-backdrop { position: fixed; inset: 0; z-index: 54; overflow: hidden; pointer-events: none; background: var(--base, #101512); }
+  /* The same square crop as the visible cover (object-fit: cover), scaled up to cover the whole screen: the black side bars of 16:9
+     thumbnails never reach the backdrop. */
+  .np-backdrop-crop { position: absolute; left: 50%; top: 50%; width: max(100vw, 100dvh); height: max(100vw, 100dvh); transform: translate(-50%, -50%); overflow: hidden; opacity: .5; }
+  /* Slow Plexamp/Apple-Music-like drift of the ambient background: transform only, long cycles, no jumps. */
+  .np-backdrop.drifting .np-backdrop-crop { will-change: transform; animation: np-drift var(--np-drift, 70s) ease-in-out infinite alternate; }
+  .np-backdrop.drift-paused .np-backdrop-crop { animation-play-state: paused; }
+  @keyframes np-drift { from { transform: translate(-50%, -50%) scale(1.12) translate(-3%, -2%) rotate(-2deg); } to { transform: translate(-50%, -50%) scale(1.22) translate(3%, 2%) rotate(2deg); } }
+  /* Blur is static on the image (rasterised once); drift animates only the wrapper's transform, which the compositor handles. */
+  .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
+  .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
+  :global(.app-shell.light) .np-backdrop-crop { opacity: .38; }
+  @media (prefers-reduced-transparency: reduce), (prefers-reduced-data: reduce) { .np-backdrop-crop { display: none; } }
+  /* ARTWORK MOTION RULES (spinning record, background drift, beat views). Priority: never jarring.
+     - Speed changes, start and stop ease over >= 1 s; no jumps when the track changes.
+     - Beat pulses follow the beat at any tempo (no per-second cap) because they stay small: scale <= ~2-4%, or a glow/brightness
+       change well under ~10% luminance (<= ~0.15 opacity), soft ease-out 150-250 ms, downbeat only slightly stronger, no colour jumps.
+       On Subtle above ~180 BPM pulse every other beat; Strong pulses every beat.
+     - Only true FLASHES (WCAG 2.3.1: large, bright luminance change over a big area, e.g. phrase markers on Strong) are limited
+       to <= 3 per second; a phrase marker on Subtle is a gentle swell.
+     - Settings: Background movement (Still/Slow drift/Lively), Spin speed, per-effect Beat strength (Off/Subtle/Strong, see pulseLimits()); prefers-reduced-motion is fully still.
+     Overlay slot for the beat views: above the cover, below the controls; empty (and inert) until they exist. */
+  .np-overlay-slot { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+  /* Artwork and lyrics side by side (desktop option): the stage fills the left half, the right half holds the title and the lyrics. */
+  @media (min-width: 1100px) {
+    .now-playing-view.side-by-side .artwork-stage { position: fixed; left: 0; top: 0; width: 50%; height: var(--stage-height); }
+    .now-playing-view.side-by-side .content { width: calc(50% - 48px); max-width: none; margin: 0 0 0 calc(50% + 24px); padding: 24px 0 0; height: var(--stage-height); box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; }
+    .now-playing-view.side-by-side .recording { margin: 8px 0 12px; max-width: none; flex: none; }
+    .now-playing-view.side-by-side .cards { display: flex; flex: 1 1 0; min-height: 0; margin-top: 0; }
+    .now-playing-view.side-by-side .cards > :not(.lyrics-card) { display: none; }
+    .now-playing-view.side-by-side .lyrics-card { flex: 1 1 0; min-height: 0; overflow-y: auto; background: transparent; padding: 8px 0; scroll-behavior: smooth; }
+  }
+  .now-playing-view.ambient { background: transparent; }
+  .np-backdrop { contain: strict; }
+  .artwork-stage { background: transparent; }
+  /* Spinning record: the cover is the label of a vinyl disc that turns while playing (GPU rotate; paused keeps the angle). */
+  .hero-art.record { border-radius: 50%; overflow: hidden; box-shadow: 0 18px 60px #0006; position: relative; background:
+    radial-gradient(circle, #0000 0 33%, #000 33.5% 34%, transparent 34.5%),
+    repeating-radial-gradient(circle, #1a1a1a 0 2px, #0c0c0c 2px 4px);
+    will-change: transform; }
+  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 16%; width: 68%; height: 68%; border-radius: 50%; overflow: hidden; }
+  .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: var(--base, #101512); box-shadow: 0 0 0 2px #0008; }
+  .hero-art.record.both-art { display: block; }
   .content {
     container-type: inline-size;
     width: min(calc(100% - 64px), 1300px);

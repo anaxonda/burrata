@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
   import type { Candidate, LocalAsset } from "./lib/types";
   import { bestCandidate, candidateBadges, candidateFormatsLabel, candidateSizeLabel, filterBySources, filterCandidates, groupDownloadCandidates, providerLabel, sourceChips, whyBest, type CandidateFilters, type CandidateSort } from "./lib/download-source-chooser";
   import { parseDurationBound, type SortDirection } from "./lib/track-sort";
@@ -131,7 +132,7 @@
   </div>
 
   {#if soulseekStatus}<p class="source-status" role="status">{soulseekStatus}</p>{/if}
-  {#if candidates.length === 0 && !loading}<p class="empty">No sources found yet.</p>{:else if !visibleCandidates.length && !loading}<p class="empty">No sources match these filters.</p>{/if}
+  {#if candidates.length === 0 && !loading}<EmptyState tag="p" title="No sources found yet." />{:else if !visibleCandidates.length && !loading}<EmptyState tag="p" title="No sources match these filters." />{/if}
 
   {#if best}
     <div class="best-pick" aria-label="Best match">
@@ -176,7 +177,7 @@
   .candidate-main{display:grid;gap:3px;min-width:0}.candidate-main>strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:600}.candidate-meta{display:flex;flex-wrap:wrap;gap:2px 8px;color:var(--muted);font-size:10px}.candidate .lossless{color:var(--accent)}.candidate .size{color:var(--text)}
   .badges{display:flex;flex-wrap:wrap;gap:4px}.badge{padding:1px 7px;border-radius:99px;background:var(--raised);color:var(--muted);font-size:9px;white-space:nowrap}.badge.good{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent)}.badge.warn{background:color-mix(in srgb,#d9a441 20%,transparent);color:#d9a441}
   .why{color:var(--muted);font-size:10px}
-  .empty,.loading{display:flex;align-items:center;gap:8px;margin:0;padding:11px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);font-size:11px}.spinner{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+  .loading{display:flex;align-items:center;gap:8px;margin:0;padding:11px;border:1px dashed var(--line);border-radius:8px;color:var(--muted);font-size:11px}.spinner{width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
   @container (max-width:420px){.quick-filters input[type=number]{width:4rem}.chooser-heading>div{display:grid;gap:2px}.chooser-heading select{max-width:110px}}
   @media(prefers-reduced-motion:reduce){.spinner{animation:none}}
 </style>

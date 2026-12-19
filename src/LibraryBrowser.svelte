@@ -22,6 +22,7 @@
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import ListHeader from './ListHeader.svelte';
+  import ListCount from './ListCount.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
   import LibraryComposers from './LibraryComposers.svelte';
   import type { ComposerArtistTarget } from './lib/classical-library';
@@ -533,7 +534,7 @@
   </div>{/snippet}
   {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
   {#if !albumDetailView}
-    <div class="library-filter-bar">
+    <div class="library-filter-bar sticky-bar">
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} trailing={rowTrailing}
       activeCount={trackView
         ? Number(browserState.availability !== "all") + Number(parseDurationBound(browserState.minDuration) !== null || parseDurationBound(browserState.maxDuration) !== null)
@@ -545,7 +546,7 @@
     {#if browserState.entity?.kind === 'artist'}
     <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
     {/if}
-    {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
+    {#if !loading || items.length || tracks.length}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
   {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}
@@ -703,16 +704,7 @@
 <style>
   .library-browser { --library-inline-inset: 1rem; }
   :global(.app-shell.phone) .library-browser { --library-inline-inset: var(--phone-grid-inset, 8px); }
-  .library-filter-bar,
-  .library-browser > :global(:is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header)) {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    flex: none;
-    margin-inline: calc(-1 * var(--library-inline-inset));
-    padding-inline: var(--library-inline-inset);
-    background: var(--panel, var(--surface));
-  }
+  .library-browser { --sticky-inset: var(--library-inline-inset); }
   .library-filter-bar { display: flex; gap: .25rem; align-items: center; }
   .library-filter-bar > :global(.list-header),
   .library-browser > :global(:is(.library-composers, .library-notes, .library-bookmarks) > .controls > .list-header) {

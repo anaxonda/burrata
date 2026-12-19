@@ -1,0 +1,65 @@
+/** Now Playing appearance choices (stored per device): the backdrop behind the cover and the cover style. */
+export type ArtworkBackground = "ambient" | "black";
+export type ArtworkStyle = "square" | "record";
+export const artworkBackgroundKey = "burrata.np-background.v1";
+export const artworkStyleKey = "burrata.np-artwork-style.v1";
+
+export function parseArtworkBackground(value: string | null | undefined): ArtworkBackground { return value === "black" ? "black" : "ambient"; }
+export function parseArtworkStyle(value: string | null | undefined): ArtworkStyle { return value === "record" ? "record" : "square"; }
+export function loadNpAppearance(storage: Pick<Storage, "getItem">): { background: ArtworkBackground; style: ArtworkStyle } {
+  const read = (key: string) => { try { return storage.getItem(key); } catch { return null; } };
+  return { background: parseArtworkBackground(read(artworkBackgroundKey)), style: parseArtworkStyle(read(artworkStyleKey)) };
+}
+/** The disc turns only while audio plays and the page is visible; otherwise the animation is paused (it keeps its angle). */
+export function recordPlayState(playing: boolean, pageHidden: boolean): "running" | "paused" { return playing && !pageHidden ? "running" : "paused"; }
+
+export type SpinSpeed = "record" | "bar" | "beat";
+export const spinSpeedKey = "burrata.np-spin-speed.v1";
+export const parseSpinSpeed = (value: string | null | undefined): SpinSpeed => value === "bar" || value === "beat" ? value : "record";
+/** Tempo the disc follows. One place to change when a live beat source ({source, bpm, phase, confidence}) replaces track BPM. */
+export interface TempoSource { bpm?: number | null; confidence?: number | null }
+export function trackTempo(track: { bpm?: number | null } | null | undefined, live?: TempoSource | null): TempoSource | null {
+  if (live?.bpm) return live;
+  return track?.bpm ? { bpm: track.bpm } : null;
+}
+export const RECORD_RPM = 100 / 3;
+/** Revolutions per minute: 33 1/3 unless a follow-tempo mode has a usable BPM (60-220 after no folding; low confidence falls back). */
+export function spinRpm(mode: SpinSpeed, tempo: TempoSource | null | undefined): number {
+  const bpm = tempo?.bpm;
+  if (mode === "record" || !bpm || !Number.isFinite(bpm) || bpm < 40 || bpm > 260) return RECORD_RPM;
+  if (tempo?.confidence != null && tempo.confidence < 0.4) return RECORD_RPM;
+  return mode === "bar" ? bpm / 4 : bpm;
+}
+export const spinSeconds = (rpm: number) => 60 / rpm;
+
+/** Ambient background movement: Still / Slow drift (default) / Lively. Reduce-motion forces Still. */
+export type BackgroundMovement = "still" | "drift" | "lively";
+export const backgroundMovementKey = "burrata.np-bg-movement.v1";
+export const parseBackgroundMovement = (value: string | null | undefined): BackgroundMovement => value === "still" || value === "lively" ? value : "drift";
+/** Seconds for one cycle of the background drift; 0 = still. */
+export function driftSeconds(level: BackgroundMovement, reduceMotion: boolean): number {
+  if (reduceMotion || level === "still") return 0;
+  return level === "lively" ? 35 : 70;
+}
+
+/** Beat effects (views built later on the beat API): each switchable, strength Off (default) / Subtle / Strong. Keys only for now. */
+export type BeatEffect = "pulse" | "ring" | "grid";
+export type BeatStrength = "off" | "subtle" | "strong";
+export const beatEffectKey = (effect: BeatEffect) => `burrata.np-beat-${effect}.v1`;
+export const parseBeatStrength = (value: string | null | undefined): BeatStrength => value === "subtle" || value === "strong" ? value : "off";
+/** Pulse sizes the later views must respect: small, never a flash (scale fraction, extra glow opacity). Reduce-motion forces 0. */
+export function pulseLimits(strength: BeatStrength, reduceMotion: boolean): { scale: number; opacity: number } {
+  if (reduceMotion || strength === "off") return { scale: 0, opacity: 0 };
+  return strength === "strong" ? { scale: 0.04, opacity: 0.18 } : { scale: 0.015, opacity: 0.08 };
+}
+/** Only true flashes (WCAG 2.3.1: large, bright, over a big area) are capped; small beat pulses follow the beat at any tempo. */
+export const MAX_FLASHES_PER_SECOND = 3;
+/** Subtle pulses every other beat above this tempo; Strong pulses every beat. */
+export const SUBTLE_HALF_TIME_BPM = 180;
+export const pulseEveryBeats = (strength: BeatStrength, bpm: number): 1 | 2 => strength === "subtle" && bpm > SUBTLE_HALF_TIME_BPM ? 2 : 1;
+
+export const sideBySideKey = "burrata.np-side-lyrics.v1";
+/** Desktop only: artwork left, lyrics right. Below this window width the normal stacked view is used. */
+export const SIDE_BY_SIDE_MIN_WIDTH = 1100;
+export const parseSideBySide = (value: string | null | undefined): boolean => value === "1";
+export const sideBySideActive = (enabled: boolean, phone: boolean, width: number) => enabled && !phone && width >= SIDE_BY_SIDE_MIN_WIDTH;

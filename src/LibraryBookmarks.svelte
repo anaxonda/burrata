@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
 import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { compareTrackText } from "./lib/track-sort";
@@ -111,7 +112,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
       {#if showTrack}<span class="bookmark-track" title={bookmark.track?.artist ?? undefined}>{trackLabel(bookmark)}</span>{/if}
     </button>
     {#if onSaveBookmark}
-      <button type="button" class="note-toggle" aria-label={`Actions for ${bookmark.name}`} onclick={(event) => openActions(bookmark, event.currentTarget)} aria-haspopup="menu">…</button>
+      <button type="button" class="note-toggle" aria-label={`Actions for ${bookmark.name}`} onclick={(event) => openActions(bookmark, event.currentTarget)} aria-haspopup="menu"><MenuIcon name="more" /></button>
     {/if}
     {#if note}
       <button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}>{open ? "▴" : "▾"}</button>

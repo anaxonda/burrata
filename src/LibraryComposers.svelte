@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
 import { compareTrackText } from "./lib/track-sort";
@@ -272,7 +274,7 @@ import { compareTrackText } from "./lib/track-sort";
 {#snippet moreActions(action: ClassicalAction)}
   <button class="icon-action" type="button" aria-label={`More actions for ${action.title}`}
     title="More actions" onclick={event => showActions(event, action)}
-    oncontextmenu={event => showActions(event, action)}>⋯</button>
+    oncontextmenu={event => showActions(event, action)}><MenuIcon name="more" /></button>
 {/snippet}
 
 {#snippet availabilityControls()}
@@ -364,7 +366,7 @@ import { compareTrackText } from "./lib/track-sort";
               {@render moreActions(action)}
             </li>
           {:else}
-            <li class="empty">No recordings match this filter.</li>
+            <EmptyState tag="li" title="No recordings match this filter." />
           {/each}
         </ul>
       </section>
@@ -415,7 +417,7 @@ import { compareTrackText } from "./lib/track-sort";
             <small>{count(item.recordings.length, "recording")}{#if item.hasComplete}<span class="recording-badge complete">Complete</span>{/if}{#if item.fromTitles}<span class="recording-badge" title="Recognised from track titles with a catalogue number">from titles</span>{/if}</small>
           </button>{@render moreActions(action)}</li>
         {:else}
-          <li class="empty">No works match this filter.</li>
+          <EmptyState tag="li" title="No works match this filter." />
         {/each}
       </ul>
     {:else}
@@ -550,5 +552,4 @@ import { compareTrackText } from "./lib/track-sort";
   .icon-action:hover{border-color:var(--accent)}
   .recording-badge{flex:none;margin-inline-start:.4rem;padding:0 .45rem;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:11px;white-space:nowrap}
   .recording-badge.complete{border-color:color-mix(in srgb,var(--accent) 60%,transparent);color:var(--accent)}
-  .empty{padding:.5rem .4rem;color:var(--muted)}
 </style>

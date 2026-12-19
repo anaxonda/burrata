@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
 
   let { label, href, action, onAction, onClear, disabled = false }: {
@@ -15,7 +16,7 @@
   {#if href}<a {href} target="_blank" rel="noreferrer">{label} ↗</a>{:else}<span>{label}</span>{/if}
   {#if action || onClear}
     <details use:dismissDetails>
-      <summary aria-label={`Actions for ${label}`}>⋯</summary>
+      <summary aria-label={`Actions for ${label}`}><MenuIcon name="more" /></summary>
       <div>
         {#if action}<button type="button" {disabled} onclick={onAction}>{action}</button>{/if}
         {#if onClear}<button type="button" {disabled} onclick={onClear}>Restore automatic matching</button>{/if}

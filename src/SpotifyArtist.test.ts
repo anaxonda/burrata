@@ -402,7 +402,7 @@ describe("SpotifyArtist pagination", () => {
     expect([...list.querySelectorAll(".track-title")].map(button => button.textContent?.trim())).toEqual(["Alpha", "Alpha", "Zulu"]);
     [...list.querySelectorAll<HTMLButtonElement>('button.track-title[aria-label="Play Alpha"]')][1]!.click(); await settle();
     expect(onPlay).toHaveBeenLastCalledWith(repeated, [repeated, repeated, zulu], 1);
-    expect(target.textContent).toContain("3 matching · 3 loaded of 3");
+    expect(target.textContent).toContain("3 tracks");
     destroy?.(); destroy = undefined;
 
     const restoredCall = vi.fn(async (command: string) => {
@@ -413,7 +413,7 @@ describe("SpotifyArtist pagination", () => {
     expect(restoredCall).not.toHaveBeenCalledWith("browse_remote_artist_tracks", expect.anything());
     expect(sortChecked(restored, ".top-tracks")).toBe("title");
     expect(restored.querySelectorAll('ol[aria-label="Top Track Artist top tracks"] li')).toHaveLength(3);
-    expect(restored.textContent).toContain("3 matching · 3 loaded of 3");
+    expect(restored.textContent).toContain("3 tracks");
   });
 
   it("keeps sort fields enabled when duration filters hide every loaded track", async () => {

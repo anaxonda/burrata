@@ -1,9 +1,13 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
   // The Downloads page: a normal track list. Every row is a track with its download status. Search, filters and
   // sort live in the shared ListHeader; multi-select uses the shared SelectionBar. The list reads `download_jobs`
   // (the same tool the web and phone clients use), so what it shows is what the host recorded.
   import { onDestroy, untrack } from "svelte";
   import { call } from "./lib/api";
+  import ListCount from "./ListCount.svelte";
+  import { confirmDialog } from "./lib/confirm.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
@@ -190,7 +194,7 @@
       const plan = await call<{ planned?: { removed?: number }; removed?: number }>("remove_unavailable_downloads", { dryRun: true });
       const count = plan.planned?.removed ?? plan.removed ?? 0;
       if (!count) { message = "Nothing to remove: no failed, cancelled or missing downloads."; return; }
-      if (!window.confirm(`Remove ${count} download record${count === 1 ? "" : "s"} (failed, cancelled, or with the file gone)? Files are never deleted.`)) return;
+      if (!await confirmDialog(`Remove ${count} download record${count === 1 ? "" : "s"} (failed, cancelled, or with the file gone)? Files are never deleted.`, { title: "Remove download records", confirmLabel: "Remove" })) return;
       const done = await call<{ removed: number }>("remove_unavailable_downloads", {});
       message = `Removed ${done.removed} download record${done.removed === 1 ? "" : "s"}.`;
     });
@@ -209,7 +213,7 @@
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
 
   <div class="download-list-bar">
-    <span class="download-list-count">{rows.length}{total > items.length ? ` of ${total}` : ""} downloads</span>
+    <ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count" />
     <button type="button" onclick={() => { selecting = !selecting; if (!selecting) selected = new Set(); }}>{selecting ? "Done selecting" : "Select"}</button>
     <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
   </div>
@@ -238,7 +242,7 @@
       <div class="download-row-actions">
         {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
         {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
-        {#if rowGroups(job).length}<button type="button" class="download-row-more" aria-haspopup="dialog" aria-label={`Actions for ${downloadTitle(job)}`} title="More actions" onclick={event => openMenu(job, event)}>⋯</button>{/if}
+        {#if rowGroups(job).length}<button type="button" class="download-row-more" aria-haspopup="dialog" aria-label={`Actions for ${downloadTitle(job)}`} title="More actions" onclick={event => openMenu(job, event)}><MenuIcon name="more" /></button>{/if}
       </div>
     </li>
   {/snippet}
@@ -258,7 +262,7 @@
       {/if}
     {/each}
   </ul>
-  {#if !rows.length && !loading}<div class="empty"><span>↓</span><h2>{status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"}</h2><p>Choose a recording, compare its sources, then start a download.</p></div>{/if}
+  {#if !rows.length && !loading}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
   {#if total > items.length}<button type="button" class="download-list-more" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
   {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>
@@ -266,7 +270,7 @@
 <style>
   .downloads-list { width: 100%; box-sizing: border-box; display: grid; gap: 8px; padding: 8px 12px; align-content: start; }
   .download-list-bar { display: flex; align-items: center; gap: 8px; }
-  .download-list-count { flex: 1; color: var(--muted); font-size: 12px; }
+  :global(.download-list-count) { flex: 1; }
   .download-list-error { color: #d14; font-size: 12px; margin: 0; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }

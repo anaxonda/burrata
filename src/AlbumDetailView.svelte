@@ -35,6 +35,8 @@
   import TrackList from "./TrackList.svelte";
   import NoteCard from "./NoteCard.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import ListCount from "./ListCount.svelte";
+  import StickyBar from "./StickyBar.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import MenuIcon from "./MenuIcon.svelte";
@@ -351,11 +353,11 @@
       {/snippet}
     </ActionSheet>
   {/if}
-  <div class="album-filter-bar">
+  <StickyBar class="album-filter-bar">
     <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} trailing={mobileListActions} />
-  </div>
+  </StickyBar>
   <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
-  {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
+  <ListCount shown={visibleCount} spec={albumSpec} filter={albumFilter} />
   {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
@@ -372,22 +374,12 @@
   .album-detail{container-name:album-detail;container-type:inline-size}
   .album-detail > :global(.album-hero:has(.album-menu[open])) { z-index: 6; }
   .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
-  .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
   .phone-list-tools button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; background: transparent; border: 0; border-radius: var(--button-radius); color: var(--text); }
   .phone-filter-input { width: 100%; min-height: 44px; box-sizing: border-box; }
   .album-detail { --album-padding-inline: 1rem; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; --album-filter-inset: var(--album-padding-inline); padding-block-start: 0; }
   .album-detail:not(.owns-scroll) { --album-filter-inset: var(--library-inline-inset, var(--album-padding-inline)); padding: 0; }
-  .album-filter-bar {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    flex: none;
-    margin-inline: calc(-1 * var(--album-filter-inset));
-    padding-inline: var(--album-filter-inset);
-    background: var(--panel, var(--surface));
-  }
-  .album-filter-bar > :global(.list-header) { position: static; }
+  .album-detail { --sticky-inset: var(--album-filter-inset); }
   :global(.app-shell.phone) .album-detail { --album-padding-inline: 8px; }
   :global(.app-shell.phone) .album-detail:not(.owns-scroll) { padding-inline: 0; }
   @media(max-width:620px) { .album-detail { --album-padding-inline: .7rem; } }

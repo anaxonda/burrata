@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
   import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   import { parseDurationBound } from "./lib/track-sort";
@@ -7,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import CollectionActions from "./CollectionActions.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
   import type { ListFilterState } from "./lib/list-filters";
@@ -560,7 +562,7 @@
         {/each}
       </nav>
       <div class="phone-folder-menu-wrap">
-        <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}>⋯</button>
+        <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}><MenuIcon name="more" /></button>
         {#if folderMenuOpen}
           <PhoneSheet label="Folder actions" title="Folder actions" onClose={() => folderMenuOpen = false}>
             <div class="sheet-group">
@@ -637,6 +639,7 @@
 
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
+    {#if page && !loadingPage && folderTracks.length && onPlayAll}<CollectionActions class="directory-collection-actions" name={page.breadcrumbs?.[page.breadcrumbs.length - 1]?.name ?? selectedRoot.name} playTitle="Play all files in this folder" onPlay={() => onPlayAll?.(folderTracks, false, folderPlayView())} onShuffle={() => onPlayAll?.(folderTracks, true, folderPlayView())} />{/if}
     <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
     <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}

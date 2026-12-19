@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups } from "./lib/track-actions";
   import { call } from "./lib/api";
@@ -17,7 +18,7 @@
   title="More actions" aria-haspopup="dialog" onclick={(event) => {
     event.currentTarget.focus();
     anchor = event.currentTarget.getBoundingClientRect();
-  }}>⋯</button>
+  }}><MenuIcon name="more" /></button>
 {#if anchor}
   <ActionSheet label={`Actions for ${title}`} title={title} closeLabel="Close actions" anchorRect={anchor} {groups} onClose={() => anchor = null} />
 {/if}

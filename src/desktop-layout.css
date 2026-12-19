@@ -435,7 +435,7 @@ section .sticky-toolbar.compact-track-filter-bar {
   gap: 6px;
   min-height: 40px;
   /* The scroll container pads its content by --sticky-bleed and sticky offsets are measured inside that padding: offset by it so the opaque bar sticks flush under the header with nothing visible above it. */
-  top: calc(-1 * var(--sticky-bleed, 1rem));
+  top: calc(-1 * var(--sticky-bleed, 0px));
   padding-block: 3px;
   background: var(--panel, var(--surface));
 }

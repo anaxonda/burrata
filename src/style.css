@@ -512,6 +512,10 @@ h3 {
   border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
   background: color-mix(in srgb, var(--danger) 9%, var(--surface));
 }
+/* The one inline notice (Notice.svelte): muted, single line, red when it is an error. */
+.notice { margin: .35rem 0; color: var(--muted); font-size: .85rem; line-height: 1.45; overflow-wrap: anywhere; }
+.notice.error { color: var(--danger); }
+.notice button { margin-left: .5rem; }
 .banner.notice {
   color: var(--accent);
 }
@@ -595,16 +599,23 @@ h3 {
   flex: 1;
   min-height: 0;
 }
-.sticky-toolbar {
+/* The one sticky bar (StickyBar.svelte). Hosts set --sticky-inset (the scroller's inline padding the bar bleeds across)
+   and --sticky-bleed (its top padding, when the scroller has any). The background is opaque and the bar bleeds across
+   both, so content never shows above or beside it, and it sticks flush at the top on phone and desktop. */
+.sticky-bar, .sticky-toolbar,
+.library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) {
   position: sticky;
-  /* The scroll container pads its content by --sticky-bleed and sticky offsets are measured inside that padding: offset by it so the opaque bar sticks flush with nothing visible above it. */
-  top: calc(-1 * var(--sticky-bleed, 1rem));
-  padding-top: calc(.4rem + var(--sticky-bleed, 1rem));
+  top: calc(-1 * var(--sticky-bleed, 0px));
+  z-index: 5;
   flex: none;
-  z-index: 4;
-  padding-block: .4rem;
-  background: var(--panel, var(--base));
+  box-sizing: border-box;
+  margin-inline: calc(-1 * var(--sticky-inset, 0px));
+  padding-inline: var(--sticky-inset, 0px);
+  padding-block: calc(var(--sticky-pad, 0px) + var(--sticky-bleed, 0px)) var(--sticky-pad, 0px);
+  background: var(--panel, var(--surface, var(--base)));
 }
+.sticky-toolbar { --sticky-pad: .4rem; margin-inline: 0; padding-inline: 0; }
+.sticky-bar > :is(.list-header, .list-header.docked) { position: static; }
 table {
   width: 100%;
   border-collapse: collapse;
@@ -648,8 +659,8 @@ tbody tr:hover {
   background: color-mix(in srgb, var(--surface) 75%, var(--accent) 4%);
 }
 tbody tr.selected {
-  background: var(--raised);
-  box-shadow: inset 3px 0 var(--accent);
+  background: var(--row-selected-bg);
+  box-shadow: var(--row-selected-bar);
 }
 tbody tr.rejected {
   opacity: 0.5;
@@ -863,31 +874,6 @@ tbody tr.rejected {
 }
 .candidate .detail-actions {
   margin-bottom: 0;
-}
-.empty {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-  padding: 50px 25px;
-  color: var(--muted);
-  min-height: 260px;
-}
-.empty > span {
-  font-size: 43px;
-  color: var(--accent);
-  opacity: 0.65;
-}
-.empty h2 {
-  color: var(--text);
-  font-weight: 500;
-  margin: 16px 0 7px;
-}
-.empty p {
-  font-size: 12px;
-  line-height: 1.6;
-  max-width: 380px;
 }
 .details-empty {
   text-align: center;
@@ -2497,9 +2483,6 @@ select optgroup {
 .navigation-controls { display:flex;gap:6px;align-items:center; }
 .navigation-controls button { padding:6px 10px; }
 .library-overview { display:flex;gap:10px;overflow:auto;padding:10px 20px;flex-shrink:0;max-height:150px; }
-.library-playlist-tile { display:flex;flex-direction:column;gap:5px;align-items:flex-start;text-align:left;min-width:150px;max-width:210px;padding:12px;background:var(--surface);border:1px solid var(--line);border-radius:10px; }
-.library-playlist-tile strong { overflow-wrap:anywhere; }
-.library-playlist-tile small { color:var(--muted); }
 .local-playlist-region { overflow:auto;max-height:40vh;padding:0 20px;min-height:100px;flex-shrink:0; }
 .history-page,.album-search { overflow:auto;min-height:0;flex:1;padding:12px 20px; }
 .history-row { display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line); }
@@ -2535,7 +2518,7 @@ select optgroup {
 .player .now-playing { min-width:0; }
 .artist-page-host { flex:1;min-height:0;overflow:auto; }
 @media (min-width:768px) { .workspace:has(.details-empty) { grid-template-columns:minmax(0,1fr); } .workspace .details:has(.details-empty) { display:none; } }
-@media (max-width:767px) { .history-row { flex-wrap:wrap;gap:8px; } .history-row time { margin-left:35px;flex-basis:100%; } .player { padding:8px 10px; }.player .now-playing{flex:1 1 60%;}.player .seek{flex:1 1 45%;min-width:80px;}.player .volume{width:60px;}.navigation-controls{gap:3px;}main>header{padding:10px;gap:7px;}main>header h1{font-size:18px;}.library-overview{padding:8px 10px;max-height:120px;}.library-playlist-tile{min-width:130px;padding:9px;}.queue-panel{bottom:145px;} }
+@media (max-width:767px) { .history-row { flex-wrap:wrap;gap:8px; } .history-row time { margin-left:35px;flex-basis:100%; } .player { padding:8px 10px; }.player .now-playing{flex:1 1 60%;}.player .seek{flex:1 1 45%;min-width:80px;}.player .volume{width:60px;}.navigation-controls{gap:3px;}main>header{padding:10px;gap:7px;}main>header h1{font-size:18px;}.library-overview{padding:8px 10px;max-height:120px;}.queue-panel{bottom:145px;} }
 
 @media(max-width:767px){
   .player .transport button { display:inline-flex; }
@@ -2629,7 +2612,9 @@ select optgroup {
 }
 
 /* Current recording remains visible while paused; selection is independent. */
-.track-table tr.current,table tbody tr.current{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+/* One row look on every layout: the playing row is a soft wash; a selected row is a stronger wash with a left accent bar. */
+:root { --row-current-bg: color-mix(in srgb, var(--accent) 12%, transparent); --row-selected-bg: color-mix(in srgb, var(--accent) 20%, transparent); --row-selected-bar: inset 3px 0 var(--accent); }
+.track-table tr.current,table tbody tr.current{background:var(--row-current-bg)}
 
 /* Keep the personal playlist table's compact play/status cues in step with TrackList. */
 @keyframes table-track-buffer-pulse { to { opacity: .45; transform: scale(.88); } }
