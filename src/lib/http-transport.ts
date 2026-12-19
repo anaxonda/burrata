@@ -456,6 +456,8 @@ export interface WebStatus {
   guestOpen: boolean;
   guestEntryOpen?: boolean;
   guestEntryRequiresCode?: boolean;
+  /** True on the plain-HTTP LAN guest listener, whose front page is always the guest entry. */
+  lanGuest?: boolean;
   secure: boolean;
   /** A party is on (public: a guest whose session stopped asks whether it ended). */
   party?: boolean;

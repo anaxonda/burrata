@@ -20,6 +20,11 @@
   let error = $state("");
   let notice = $state("");
   let confirming = $state<Change | null>(null);
+  /** The address guests type: with `#guest` once ordinary LAN guests are allowed (Party links carry their own code). */
+  const guestLink = $derived(vis?.running.guestHttp ? `http://${vis.running.guestHttp}${vis.guestHttp.allowOrdinaryGuests ? "/#guest" : ""}` : "");
+  async function copyGuestLink() {
+    try { await navigator.clipboard.writeText(guestLink); notice = "Guest link copied."; } catch { error = "Could not copy the link."; }
+  }
 
   async function load(): Promise<void> {
     try { vis = await call<Visibility>("get_server_visibility"); } catch { vis = null; }
@@ -138,7 +143,8 @@
         <span>LAN Party guest page</span>
       </label>
       {#if vis.running.guestHttp}
-        <span data-testid="guest-address">Listening at http://{vis.running.guestHttp}</span>
+        <span data-testid="guest-address">Listening at {guestLink}</span>
+        <button type="button" data-testid="guest-address-copy" onclick={copyGuestLink}>Copy link</button>
       {:else if !vis.available.localNetwork}
         <span>No local network address available</span>
       {:else if vis.guestHttp.enabled}

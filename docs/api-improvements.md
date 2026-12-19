@@ -267,6 +267,14 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
   device; "Link again" (`forgetRemoval` then pairing) is the recovery.
 
 
+## LAN guest page gaps (2026-12-16)
+
+- There is no saved-versus-running view of server visibility and guest access: after `set_server_visibility` restarts the daemon, a client cannot tell what is saved from what is live.
+- Headless `get_guest_access` and `get_server_visibility` do not report `resumeAfterRestart`, so an agent cannot tell that open guest admission will close on the next restart.
+- `/v1/web/status` now carries `lanGuest` (true on the plain-HTTP LAN guest listener). Browser sign-in attempts (`/v1/web/pair`) are written to `remote-audit.log` as `web_pair:<door>:<attempt>` with the outcome; no tool returns them apart from `get_automation_audit`, which does not filter by door.
+- `set_guest_access` arguments are not recorded in the audit log, so a change cannot be reconstructed afterwards.
+- `embedded.rs` desktop save writes `guestHttp: {enabled}` only: harmless today because the desktop never supports ordinary LAN guests (`allowOrdinaryGuests` is null there), but it would drop the flag if that changed.
+
 ## Direct server music publication
 
 Set the download daemon's music directory to the existing music library before enabling `directLibraryFolder` through `save_library_connectors`. Enable the Jellyfin connector and supply its write-only API key. When Jellyfin mounts the root at a different path, set `jellyfinLibraryFolder` to the equivalent Jellyfin path. Clear `directLibraryFolder` to return to the configured Lidarr/extras handoff. New linked tracks, albums and playlists publish in the standard artist/album layout in source format. The existing publication journal can recover completed audio after a restart. Jellyfin visibility requires an indexed audio item at the final file's exact mapped path. The connector's retry can recheck indexing without downloading again. Earlier downloads outside the music root stay in place and require a separate migration decision.

@@ -1091,3 +1091,158 @@ async fn listening_guest_can_only_start_a_party_with_the_hosts_opt_in() {
     let (status, _) = net.cookie_call(cookie, "party_start", json!({})).await;
     assert_eq!(status, 401);
 }
+
+/// The plain-HTTP LAN guest listener: its status says so (the page then never shows the
+/// owner pairing box), entry follows the host's current code rules, and every attempt is audited.
+#[tokio::test(flavor = "multi_thread")]
+async fn lan_guest_listener_follows_code_changes_and_audits_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let ip = burrata_daemon::visibility::local_network_ip()
+        .unwrap_or_else(|| "127.0.0.1".parse().unwrap());
+    let mut config = DaemonConfig::new(dir.path().join("data"));
+    config.use_memory_credentials();
+    config.start_playback = false;
+    config.allow_network = true;
+    config.remote_manage = true;
+    std::env::set_var("BURRATA_DISCOVERY_BIND", "off");
+    config.listen = std::net::SocketAddr::new(ip, 0);
+    config.guest_http = Some(std::net::SocketAddr::new(ip, 0));
+    config.allow_ordinary_lan_guests = true;
+    let daemon = start(config).await.unwrap();
+    let guest = daemon.guest_http_addr.expect("LAN guest listener");
+    let http = Client::new();
+    let url = |path: &str| format!("http://{guest}{path}");
+    let status = || async {
+        http.get(url("/v1/web/status"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let pair = |code: Option<&str>, guest_entry: bool| {
+        http.post(url("/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", format!("http://{guest}"))
+            .json(&json!({"guest_entry": guest_entry, "code": code}))
+            .send()
+    };
+    let api = format!("http://{}/v1/call", daemon.addr);
+    let full = daemon.tokens.full.clone();
+    let manage = |args: Value| {
+        let (api, full) = (api.clone(), full.clone());
+        async move {
+            let reply: Value = Client::new()
+                .post(api)
+                .bearer_auth(full)
+                .json(&json!({"name": "set_guest_access", "arguments": args}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(reply["isError"], false, "{reply}");
+        }
+    };
+    let current_code = || {
+        let (api, full) = (api.clone(), full.clone());
+        async move {
+            let reply: Value = Client::new()
+                .post(api)
+                .bearer_auth(full)
+                .json(&json!({"name": "get_guest_access", "arguments": {}}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            result(&reply)["admission"]["code"]
+                .as_str()
+                .map(str::to_owned)
+        }
+    };
+
+    // Closed: the listener identifies itself, entry is refused.
+    let closed = status().await;
+    assert_eq!(closed["lanGuest"], true);
+    assert_eq!(closed["guestEntryOpen"], false);
+    assert_eq!(pair(None, true).await.unwrap().status().as_u16(), 401);
+
+    // The pairing box's request (no guest_entry) never admits a LAN guest.
+    assert_eq!(
+        pair(Some("12345678"), false)
+            .await
+            .unwrap()
+            .status()
+            .as_u16(),
+        401
+    );
+
+    // Open with a code required.
+    manage(json!({"permissions": {"requireCode": true}, "admission": "start"})).await;
+    let first = current_code().await.expect("a code");
+    let open = status().await;
+    assert_eq!(
+        (
+            open["guestEntryOpen"].clone(),
+            open["guestEntryRequiresCode"].clone()
+        ),
+        (json!(true), json!(true))
+    );
+    assert_eq!(pair(None, true).await.unwrap().status().as_u16(), 401);
+    assert_eq!(
+        pair(Some(&first), true).await.unwrap().status().as_u16(),
+        200
+    );
+
+    // The host switches the requirement off while a guest page is open: entry works without it.
+    manage(json!({"permissions": {"requireCode": false}, "admission": "start"})).await;
+    let relaxed = status().await;
+    assert_eq!(relaxed["guestEntryOpen"], true);
+    assert_eq!(relaxed["guestEntryRequiresCode"], false);
+    assert_eq!(pair(None, true).await.unwrap().status().as_u16(), 200);
+
+    // Requiring a code again replaces the code: the old one stops working, the new one works.
+    manage(json!({"permissions": {"requireCode": true}, "admission": "start"})).await;
+    let second = current_code().await.expect("a code");
+    assert_ne!(first, second);
+    assert_eq!(status().await["guestEntryRequiresCode"], true);
+    assert_eq!(
+        pair(Some(&first), true).await.unwrap().status().as_u16(),
+        401
+    );
+    assert_eq!(
+        pair(Some(&second), true).await.unwrap().status().as_u16(),
+        200
+    );
+
+    // Failed and successful attempts left a trace, with no codes in it.
+    let log = std::fs::read_to_string(daemon.data_dir.join("remote-audit.log")).unwrap();
+    assert!(
+        log.contains(
+            "web_pair:lan_guest:guest_entry\",\"dryRun\":false,\"outcomeCode\":\"INVALID_CODE\""
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains(
+            "web_pair:lan_guest:guest_entry_code\",\"dryRun\":false,\"outcomeCode\":\"OK\""
+        ),
+        "{log}"
+    );
+    assert!(
+        log.contains("web_pair:lan_guest:guest_entry\",\"dryRun\":false,\"outcomeCode\":\"OK\""),
+        "{log}"
+    );
+    assert!(
+        log.contains("web_pair:lan_guest:code\",\"dryRun\":false,\"outcomeCode\":\"INVALID_CODE\""),
+        "{log}"
+    );
+    for secret in [&first, &second] {
+        assert!(!log.contains(secret.as_str()));
+    }
+    daemon.shutdown().await;
+}

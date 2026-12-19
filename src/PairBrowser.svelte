@@ -1,14 +1,20 @@
 <script lang="ts">
-  import { fetchStatus, logoutBrowser, pairBrowser, type WebSession } from "./lib/http-transport";
+  import { fetchStatus, logoutBrowser, pairBrowser, WebCallError, type WebSession } from "./lib/http-transport";
   import { deviceNameFromUserAgent } from "./lib/device-name";
   import { markPartyJoined, partyClientId, partyCodeFromHash, savePartyName, savedPartyName, wasInParty, forgetLastParty, lastParty, partyPlaylistText } from "./lib/party";
 
   let { onPaired, existingSession = null }: { existingSession?: WebSession | null; onPaired: (session: WebSession) => void } = $props();
   const hash = typeof location !== "undefined" ? location.hash : "";
   const partyCode = partyCodeFromHash(hash);
-  const guestEntry = hash === "#guest";
+  /** The LAN guest listener (reported by status) shows the guest page even when the address lost its `#guest`. */
+  let lanGuest = $state(false);
+  let statusReady = $state(false);
+  const guestEntry = $derived(hash === "#guest" || lanGuest);
   let guestEntryOpen = $state(false);
   let guestEntryRequiresCode = $state(false);
+  /** Why the guest form changed under the guest: the host changed the code or closed/reopened entry. */
+  let guestNotice = $state("");
+  const STATUS_REFRESH_MS = 10_000;
   /** A scanned link carries the code (and the certificate fingerprint apps pin) in the address. */
   const linkCode = typeof location !== "undefined" ? new URLSearchParams(hash.replace(/^#/, "")).get("pair") ?? "" : "";
   let code = $state(linkCode);
@@ -33,7 +39,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function submit(input: { code?: string; guest?: boolean; guest_entry?: boolean }) {
+  async function submit(input: { code?: string; guest?: boolean; guest_entry?: boolean }, guestForm = false) {
     busy = true;
     error = "";
     try {
@@ -45,9 +51,69 @@
       error = failure instanceof Error ? failure.message : "Pairing failed.";
       // Ready for another try: clear a mistyped number.
       if (/^\d+$/.test(input.code ?? "")) code = "";
+      if (guestForm && failure instanceof WebCallError && failure.code === "INVALID_CODE") {
+        // The host may have changed or removed the code: look again before asking.
+        await refreshStatus();
+        if (!guestEntryOpen) error = "Guest sharing is closed. Ask your host to open it.";
+        else if (guestEntryRequiresCode) {
+          error = "";
+          guestNotice = "That code did not work. The host changed the guest code — ask for the new one.";
+          code = "";
+        } else {
+          error = "";
+          guestNotice = "The host no longer asks for a code. Press Continue as guest.";
+        }
+      }
     } finally {
       busy = false;
     }
+  }
+
+  /** Re-read the host's guest policy; says so when it changed since the form was drawn. */
+  async function refreshStatus(): Promise<boolean> {
+    try {
+      const status = await fetchStatus();
+      const wasReady = statusReady;
+      const before = { open: guestEntryOpen, required: guestEntryRequiresCode };
+      lanGuest = status.lanGuest === true;
+      guestOpen = status.guestOpen;
+      guestEntryOpen = status.guestEntryOpen === true;
+      guestEntryRequiresCode = status.guestEntryRequiresCode === true;
+      statusReady = true;
+      if (wasReady && guestEntry) {
+        if (before.open && !guestEntryOpen) guestNotice = "Guest sharing was closed by the host.";
+        else if (!before.open && guestEntryOpen) guestNotice = guestEntryRequiresCode ? "Guest sharing is open again. Ask the host for the guest code." : "Guest sharing is open again.";
+        else if (guestEntryOpen && before.required !== guestEntryRequiresCode) {
+          guestNotice = guestEntryRequiresCode ? "The host now asks for a guest code. Ask for it." : "The host no longer asks for a code.";
+        }
+      }
+      // A code typed for rules that no longer apply must not stay in the field.
+      if (guestEntry && !guestEntryRequiresCode) code = "";
+      if (!guestEntry && !partyCode && wasInParty()) {
+        partyNotice = status.party ? "You are no longer in this party. Ask the host for the link again." : "The party has ended";
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Join as a guest on the host's current rules, not the ones the page was drawn with. */
+  async function submitGuest() {
+    guestNotice = "";
+    busy = true;
+    error = "";
+    const typed = code;
+    await refreshStatus();
+    busy = false;
+    if (!guestEntryOpen) return;
+    if (guestEntryRequiresCode && !typed.trim()) {
+      if (!guestNotice) guestNotice = "Enter the guest code from the host.";
+      return;
+    }
+    const notice = guestNotice;
+    await submit({ guest_entry: true, ...(guestEntryRequiresCode ? { code: typed } : {}) }, true);
+    if (error && !guestNotice) guestNotice = notice;
   }
 
   /** Typed codes are numbers only; the eighth digit pairs, nothing else to press. */
@@ -77,19 +143,19 @@
   }
 
   $effect(() => {
-    void fetchStatus()
-      .then((status) => {
-        guestOpen = status.guestOpen;
-        guestEntryOpen = status.guestEntryOpen === true;
-        guestEntryRequiresCode = status.guestEntryRequiresCode === true;
-        if (!guestEntry && !partyCode && wasInParty()) {
-          partyNotice = status.party ? "You are no longer in this party. Ask the host for the link again." : "The party has ended";
-        }
-      })
-      .catch(() => {});
+    void refreshStatus().then((ok) => { if (!ok) statusReady = true; });
+    const refresh = () => { if (!document.hidden && !busy) void refreshStatus(); };
+    const timer = setInterval(refresh, STATUS_REFRESH_MS);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     if (partyCode) {
       if (!existingSession && savedPartyName()) void joinParty();
     } else if (linkCode) void submit({ code: linkCode });
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   });
 </script>
 
@@ -124,17 +190,20 @@
       }}>Keep current session</button>
     {/if}
     {#if guestEntryOpen}
-      <form onsubmit={(event) => { event.preventDefault(); void submit({ guest_entry: true, ...(guestEntryRequiresCode ? { code } : {}) }); }}>
+      <form onsubmit={(event) => { event.preventDefault(); void submitGuest(); }}>
         {#if guestEntryRequiresCode}
-          <label>Guest code <input bind:value={code} autocomplete="one-time-code" required maxlength="16" /></label>
+          <label>Guest code <input bind:value={code} autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" data-testid="guest-code" /></label>
         {/if}
         <button type="submit" disabled={busy}>Continue as guest</button>
       </form>
-    {:else}
+    {:else if statusReady}
       <p>Guest sharing is closed. Ask your host to open it.</p>
     {/if}
+    {#if guestNotice}<p role="status" data-testid="guest-notice">{guestNotice}</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
   </main>
+{:else if !statusReady && !linkCode}
+  <main class="pair-browser" aria-busy="true"></main>
 {:else if partyNotice}
   <main class="pair-browser" data-testid="party-notice">
     <h1 role="status">{partyNotice}</h1>

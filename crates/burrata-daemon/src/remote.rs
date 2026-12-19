@@ -592,6 +592,20 @@ impl RemoteAudit {
         ring.push_back(entry);
     }
 
+    /// A browser sign-in attempt: not a device call, so no token. Always written to the
+    /// durable log. Never put a code, token or address in `tool`.
+    pub fn record_event(&self, tool: &str, outcome: &str) {
+        let device = Device {
+            id: String::new(),
+            name: "web".into(),
+            tier: Tier::Read,
+            sync_allowed: false,
+            device_type: crate::device_access::DeviceType::App,
+            permissions: None,
+        };
+        self.record(&device, tool, false, outcome, true);
+    }
+
     pub fn latest(&self, limit: usize) -> Vec<RemoteAuditEntry> {
         let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         ring.iter().rev().take(limit).cloned().collect()

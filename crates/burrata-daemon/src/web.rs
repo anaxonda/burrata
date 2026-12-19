@@ -1570,6 +1570,9 @@ async fn status(State(state): State<WebState>) -> Response {
             "guestEntryOpen": guest_entry_open,
             "guestEntryRequiresCode": guest_entry_requires_code,
             "secure": state.secure,
+            // True only on the plain-HTTP LAN guest listener: its front page is the guest entry,
+            // never the owner pairing box.
+            "lanGuest": state.listener.lan_guest(),
             // Public on purpose: a party guest whose session stopped working
             // asks whether the party is still on ("The party has ended").
             "party": state.remote.service().party.is_active(),
@@ -1662,7 +1665,50 @@ fn locked_response(
     response
 }
 
+/// Audit every browser pairing attempt (no codes, tokens or addresses): the door,
+/// what was tried and how it ended. Rate-limit lockouts are not logged, to keep a
+/// flood from growing the log; the failures that caused the lock are.
 async fn pair(
+    State(state): State<WebState>,
+    peer: Peer,
+    headers: HeaderMap,
+    body: Result<Json<PairBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let door = match state.listener {
+        Listener::Standard if state.secure => "https",
+        Listener::Standard => "loopback",
+        Listener::PartyOnly => "party_http",
+        Listener::LanGuest => "lan_guest",
+    };
+    let attempt = match &body {
+        Ok(Json(b)) if b.guest_entry && b.code.as_deref().is_some_and(|c| !c.trim().is_empty()) => {
+            "guest_entry_code"
+        }
+        Ok(Json(b)) if b.guest_entry => "guest_entry",
+        Ok(Json(b)) if b.tailnet => "tailnet",
+        Ok(Json(b)) if b.guest => "guest",
+        Ok(_) => "code",
+        Err(_) => "malformed",
+    };
+    let service = state.remote.service().clone();
+    let response = pair_inner(axum::extract::State(state), peer, headers, body).await;
+    let status = response.status();
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        let outcome = match status.as_u16() {
+            200 => "OK",
+            401 => "INVALID_CODE",
+            403 => "FORBIDDEN",
+            400 => "INVALID_ARGUMENT",
+            _ => "FAILED",
+        };
+        service
+            .remote_audit
+            .record_event(&format!("web_pair:{door}:{attempt}"), outcome);
+    }
+    response
+}
+
+async fn pair_inner(
     State(state): State<WebState>,
     Peer(peer): Peer,
     headers: HeaderMap,
