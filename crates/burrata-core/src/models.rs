@@ -694,6 +694,10 @@ pub struct Settings {
     pub pause_on_source_open: bool,
     #[serde(default)]
     pub source_open_at_position: bool,
+    /// The person's saved Now Playing display presets (JSON text, `{"v":1,"presets":[...]}`), shared by every linked device.
+    /// The active preset stays per device (local storage). Parsed and validated by the UI; the engine only carries it.
+    #[serde(default)]
+    pub np_display_presets: String,
     pub preview_delay_ms: u32,
     #[serde(default = "default_playback_startup_timeout_seconds")]
     pub playback_startup_timeout_seconds: u32,
@@ -1087,6 +1091,7 @@ impl Default for Settings {
             download_audio_verification_enabled: false,
             pause_on_source_open: false,
             source_open_at_position: false,
+            np_display_presets: String::new(),
             preview_delay_ms: 250,
             playback_startup_timeout_seconds: default_playback_startup_timeout_seconds(),
             download_clear_finished_days: DOWNLOAD_CLEAR_FINISHED_DAYS_DEFAULT,

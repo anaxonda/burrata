@@ -135,7 +135,7 @@ pub const MAX_BATCH_BYTES: usize = 512 * 1024;
 
 /// Fields of the `application` settings object that sync. Everything else
 /// (audio device, paths, window, tab bar, secrets) is device-specific.
-pub const SYNCED_SETTING_KEYS: [&str; 16] = [
+pub const SYNCED_SETTING_KEYS: [&str; 17] = [
     // The group's one Liked Songs playlist (its id): see `apply_setting`.
     "favoritesPlaylistId",
     "theme",
@@ -153,6 +153,8 @@ pub const SYNCED_SETTING_KEYS: [&str; 16] = [
     "embedLyricsOnDownload",
     "pauseOnSourceOpen",
     "sourceOpenAtPosition",
+    // Saved Now Playing display presets (one JSON text; the active preset stays per device).
+    "npDisplayPresets",
 ];
 
 const SYSTEM_PLAYLIST_IDS: [&str; 1] = [DOWNLOADS_COLLECTION_ID];

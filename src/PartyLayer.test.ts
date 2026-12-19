@@ -37,65 +37,25 @@ vi.mock("./lib/api", () => ({
   },
 }));
 vi.mock("./lib/transport", () => ({ transport: () => ({}) }));
-import PartyKiosk from "./PartyKiosk.svelte";
+import PartyLayer from "./PartyLayer.svelte";
 
 let destroy: (() => void) | undefined;
 afterEach(() => { destroy?.(); destroy = undefined; Reflect.deleteProperty(document, "visibilityState"); document.body.innerHTML = ""; h.caps = { tauri: true }; h.calls = []; h.lyrics = { status: "notFound" }; h.nativeFullscreen = false; h.nativeFullscreenGate = null; vi.unstubAllGlobals(); vi.useRealTimers(); });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); if (!vi.isFakeTimers()) await new Promise((r) => setTimeout(r, 0)); await tick(); }
-async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000, currentArtwork?: { entryId: string; trackId: string; url: string }, onCurrentArtworkError?: (url: string) => void) {
+async function open(state: Record<string, unknown>, size?: [number, number], intervalMs = 60_000) {
   h.state = state;
   if (size) { Object.assign(window, { innerWidth: size[0], innerHeight: size[1] }); }
   const target = document.createElement("div");
   document.body.append(target);
   const onclose = vi.fn();
-  const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs, currentArtwork, onCurrentArtworkError } });
+  const instance = mount(PartyLayer, { target, props: { onclose, intervalMs } });
   destroy = () => unmount(instance);
   await settle();
   return { target, onclose };
 }
 const q = (target: HTMLElement, id: string) => target.querySelector(`[data-testid=${id}]`);
 
-describe("PartyKiosk", () => {
-  it("reuses the current owner's cover only for the matching Party occurrence", async () => {
-    const display = { entryId: "e0", trackId: "n", url: "blob:registered-cover" };
-    const onError = vi.fn();
-    const current = await open(full(), undefined, 60_000, display, onError);
-    expect(q(current.target, "kiosk-cover")?.getAttribute("src")).toBe(display.url);
-    expect(q(current.target, "kiosk-backdrop")?.getAttribute("style")).toContain(display.url);
-    q(current.target, "kiosk-cover")!.dispatchEvent(new Event("error"));
-    await settle();
-    expect(onError).toHaveBeenCalledExactlyOnceWith(display.url);
-    expect(q(current.target, "kiosk-cover")?.getAttribute("src")).toBe("cover.png");
-    destroy!();
-
-    const stale = await open(full(), undefined, 60_000, { ...display, entryId: "stale" });
-    expect(q(stale.target, "kiosk-cover")?.getAttribute("src")).toBe("cover.png");
-    destroy!();
-
-    h.caps = { web: true, guest: true };
-    const guest = await open(full(), undefined, 60_000, display);
-    expect(q(guest.target, "kiosk-cover")?.getAttribute("src")).toBe("cover.png");
-  });
-
-
-  it("shows now playing, who added what, progress, the party name and the join QR with the plain link", async () => {
-    const { target, onclose } = await open(full(), [1920, 1080]);
-    expect(q(target, "kiosk-title")!.textContent).toBe("Big Song");
-    expect(q(target, "kiosk-name")!.textContent).toBe("Lena's party");
-    expect(target.textContent).toContain("added by Ann");
-    expect(q(target, "kiosk-next")!.textContent).toContain("Next Song");
-    expect(q(target, "kiosk-next")!.textContent).toContain("added by Maria");
-    expect(q(target, "kiosk-remaining")!.textContent).toMatch(/^-2:[0-5]\d$/);
-    expect(q(target, "kiosk-votes")!.textContent).toBe("1 of 3 want to skip");
-    expect(target.textContent).toContain("Scan to add songs");
-    expect(q(target, "kiosk-link")!.textContent).toBe("h/#party=A");
-    expect(target.querySelector("#kq")).not.toBeNull();
-    expect(q(target, "kiosk-guests")!.textContent).toBe("4 here");
-    expect(target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("wide");
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    expect(onclose).toHaveBeenCalled();
-  });
-
+describe("PartyLayer", () => {
   it("says who paused the party while it stays paused", async () => {
     const state = full() as { nowPlaying: Record<string, unknown> };
     const { target } = await open({ ...state, nowPlaying: { ...state.nowPlaying, paused: true, pausedBy: "Ann" } }, [1920, 1080]);
@@ -147,9 +107,8 @@ describe("PartyKiosk", () => {
     const { target } = await open({ ...playing, queue: Array.from({ length: 6 }, (_, index) => ({
       entryId: `next-${index}`, track: { id: `track-${index}`, title: `Queued track ${index}` },
     })) }, [width, height]);
-    expect(q(target, "party-kiosk-view")?.getAttribute("data-phone-landscape")).toBe(String(width > height));
-    expect(q(target, "kiosk-cover")).not.toBeNull();
-    expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(3);
+    expect(q(target, "party-layer")?.getAttribute("data-phone-landscape")).toBe(String(width > height));
+    expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(2);
     const toggle = q(target, "kiosk-qr-toggle") as HTMLButtonElement;
     const calls = h.calls.length;
     expect(target.querySelector("#kq")).not.toBeNull();
@@ -173,7 +132,7 @@ describe("PartyKiosk", () => {
     await settle();
     expect(target.querySelector("#kq")).toBeNull();
     expect(q(target, "kiosk-empty")?.textContent).toContain("Add the first song");
-    expect(target.querySelector('[aria-label="Close"]')).not.toBeNull();
+    expect(target.querySelector('[aria-label="Close party screen"]')).not.toBeNull();
   });
 
   it("uses native window fullscreen and releases it when the Kiosk closes", async () => {
@@ -223,13 +182,12 @@ describe("PartyKiosk", () => {
 
   it("follows the screen size: stacked on a portrait tablet and compact on a phone", async () => {
     let view = await open(full(), [800, 1280]);
-    expect(view.target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("stacked");
+    expect(view.target.querySelector(".pl")!.getAttribute("data-layout")).toBe("stacked");
     expect(q(view.target, "kiosk-next")).not.toBeNull();
     destroy!(); document.body.innerHTML = "";
     view = await open(full(), [412, 915]);
-    expect(view.target.querySelector(".kiosk")!.getAttribute("data-layout")).toBe("phone");
+    expect(view.target.querySelector(".pl")!.getAttribute("data-layout")).toBe("phone");
     expect(q(view.target, "kiosk-next")).not.toBeNull();
-    expect(q(view.target, "kiosk-title")).not.toBeNull();
     expect(q(view.target, "kiosk-join")).not.toBeNull();
   });
 
@@ -239,44 +197,6 @@ describe("PartyKiosk", () => {
     expect(q(target, "kiosk-empty")!.textContent).toContain("Scan to add songs");
     expect(q(target, "kiosk-title")).toBeNull();
     expect(target.querySelector("#kq")).not.toBeNull();
-  });
-
-  it("shows host controls for five seconds after a tap, and only to the owner", async () => {
-    let { target } = await open(full(), [1920, 1080]);
-    expect(q(target, "kiosk-controls")).toBeNull();
-    (target.querySelector(".kiosk") as HTMLElement).click();
-    await tick();
-    expect(q(target, "kiosk-controls")).not.toBeNull();
-    (q(target, "kiosk-skip") as HTMLElement).click();
-    await settle();
-    expect(h.calls).toContainEqual(["playback_command", { command: { action: "next" } }]);
-    (q(target, "kiosk-playpause") as HTMLElement).click();
-    await settle();
-    expect(h.calls).toContainEqual(["playback_command", { command: { action: "pause" } }]);
-    destroy!(); document.body.innerHTML = "";
-
-    // Wired to the main player: its own handlers run and nothing bypasses them.
-    h.calls = [];
-    const onplaypause = vi.fn(), onnext = vi.fn();
-    h.state = full();
-    const t2 = document.createElement("div"); document.body.append(t2);
-    const inst = mount(PartyKiosk, { target: t2, props: { onclose: vi.fn(), intervalMs: 60_000, onplaypause, onnext, paused: true } });
-    destroy = () => unmount(inst);
-    await settle();
-    (t2.querySelector(".kiosk") as HTMLElement).click(); await tick();
-    expect(q(t2, "kiosk-playpause")!.textContent).toBe("Play");
-    (q(t2, "kiosk-playpause") as HTMLElement).click();
-    (q(t2, "kiosk-skip") as HTMLElement).click();
-    expect(onplaypause).toHaveBeenCalledTimes(1);
-    expect(onnext).toHaveBeenCalledTimes(1);
-    expect(h.calls.some(([tool]) => tool === "playback_command")).toBe(false);
-    destroy!(); document.body.innerHTML = "";
-
-    h.caps = { web: true, guest: true };
-    ({ target } = await open(full(), [1920, 1080]));
-    (target.querySelector(".kiosk") as HTMLElement).click();
-    await tick();
-    expect(q(target, "kiosk-controls")).toBeNull();
   });
 
   it("pauses hidden polling and coalesces resume behind an in-flight read", async () => {
@@ -303,52 +223,13 @@ describe("PartyKiosk", () => {
     expect(partyCalls()).toBeGreaterThan(2);
   });
 
-  it("shows a karaoke line only when synced lyrics exist, with an on/off toggle", async () => {
-    let { target } = await open(full(), [1920, 1080]);
-    expect(q(target, "kiosk-lyrics")).toBeNull();
-    expect(q(target, "kiosk-lyrics-toggle")).toBeNull();
-    destroy!(); document.body.innerHTML = "";
-    h.lyrics = { status: "synced", lines: [{ timeSeconds: 10, text: "first" }, { timeSeconds: 40, text: "sung now" }, { timeSeconds: 90, text: "later" }] };
-    ({ target } = await open(full(), [1920, 1080]));
-    expect(q(target, "kiosk-lyric-now")!.textContent).toBe("sung now");
-    (q(target, "kiosk-lyrics-toggle") as HTMLElement).click();
-    await tick();
-    expect(q(target, "kiosk-lyrics")).toBeNull();
-    (q(target, "kiosk-lyrics-toggle") as HTMLElement).click();
-    await tick();
-    expect(q(target, "kiosk-lyrics")).not.toBeNull();
-  });
-
-  it("keeps one lyrics lookup across refreshes of the same song and skips it on phones", async () => {
-    vi.useFakeTimers();
-    await open(full(), [1920, 1080], 20);
-    const lyricCalls = () => h.calls.filter(([tool]) => tool === "get_current_track_lyrics");
-    expect(lyricCalls()).toHaveLength(1);
-    h.state = full();
-    await vi.advanceTimersByTimeAsync(60);
-    await settle();
-    expect(lyricCalls()).toHaveLength(1);
-
-    const next = full();
-    next.nowPlaying.track.id = "next-recording";
-    h.state = next;
-    await vi.advanceTimersByTimeAsync(20);
-    await settle();
-    expect(lyricCalls()).toHaveLength(2);
-
-    destroy!();
-    document.body.innerHTML = "";
-    await open(full(), [412, 915], 20);
-    expect(lyricCalls()).toHaveLength(2);
-  });
-
   it("closes itself when the party it was showing ends, but still says so when opened with no party", async () => {
     vi.useFakeTimers();
     h.state = full();
     const target = document.createElement("div");
     document.body.append(target);
     const onclose = vi.fn();
-    const instance = mount(PartyKiosk, { target, props: { onclose, intervalMs: 20 } });
+    const instance = mount(PartyLayer, { target, props: { onclose, intervalMs: 20 } });
     destroy = () => unmount(instance);
     await settle();
     expect(onclose).not.toHaveBeenCalled();
@@ -361,5 +242,47 @@ describe("PartyKiosk", () => {
     const second = await open({ active: false });
     expect(second.target.textContent).toContain("No party is running.");
     expect(second.onclose).not.toHaveBeenCalled();
+  });
+
+  it("draws the party layer over Now Playing: name, Up next with who added it, the join QR with the plain link, guests, skip votes", async () => {
+    const { target, onclose } = await open(full(), [1920, 1080]);
+    expect(q(target, "kiosk-name")!.textContent).toBe("Lena's party");
+    expect(q(target, "kiosk-next")!.textContent).toContain("Next Song");
+    expect(q(target, "kiosk-next")!.textContent).toContain("added by Maria");
+    expect(q(target, "kiosk-votes")!.textContent).toBe("1 of 3 want to skip");
+    expect(target.textContent).toContain("Scan to add songs");
+    expect(q(target, "kiosk-link")!.textContent).toBe("h/#party=A");
+    expect(target.querySelector("#kq")).not.toBeNull();
+    expect(q(target, "kiosk-guests")!.textContent).toBe("4 here");
+    expect(target.querySelector(".pl")!.getAttribute("data-layout")).toBe("wide");
+    // The song, cover and lyrics are Now Playing's own: the layer draws none of them.
+    expect(q(target, "kiosk-title")).toBeNull();
+    expect(q(target, "kiosk-cover")).toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(onclose).toHaveBeenCalled();
+  });
+
+  it("offers the Display menu to the host only", async () => {
+    const host = vi.fn();
+    const mountWith = async (guest: boolean) => {
+      h.caps = { tauri: true, guest }; h.state = full();
+      const target = document.createElement("div"); document.body.append(target);
+      const instance = mount(PartyLayer, { target, props: { onclose: vi.fn(), intervalMs: 60_000, onOpenDisplay: host } });
+      destroy = () => unmount(instance); await settle(); return target;
+    };
+    const hostView = await mountWith(false);
+    (q(hostView, "party-display") as HTMLButtonElement).click();
+    expect(host).toHaveBeenCalledTimes(1);
+    destroy!(); document.body.innerHTML = "";
+    const guestView = await mountWith(true);
+    expect(q(guestView, "party-display")).toBeNull();
+  });
+
+  it("says who paused and draws its own backdrop only when nothing is playing", async () => {
+    const state = full() as { nowPlaying: Record<string, unknown> };
+    state.nowPlaying = { ...state.nowPlaying, paused: true, pausedBy: "Ana" };
+    const { target } = await open(state);
+    expect(q(target, "kiosk-paused-by")!.textContent).toBe("Paused by Ana");
+    expect(target.querySelector(".pl")!.classList.contains("standalone")).toBe(false);
   });
 });

@@ -11,7 +11,7 @@ vi.mock("./lib/api", () => ({
 }));
 vi.mock("./lib/party", async (original) => ({ ...(await original<object>()), partyTool: async () => ({ active: false }) }));
 import ActionMenu from "./ActionMenu.svelte";
-import PartyKiosk from "./PartyKiosk.svelte";
+import PartyLayer from "./PartyLayer.svelte";
 import ShareQrView from "./ShareQrView.svelte";
 import PhoneOutput from "./PhoneOutput.svelte";
 
@@ -43,11 +43,11 @@ describe("every overlay can be closed", () => {
 
   it("the party screen closes on Escape and on its close button", async () => {
     const onclose = vi.fn();
-    const target = render(PartyKiosk, { onclose });
+    const target = render(PartyLayer, { onclose });
     await settle();
     escape();
     expect(onclose).toHaveBeenCalledTimes(1);
-    target.querySelector<HTMLButtonElement>('[role="dialog"][aria-label="Party display"] button[aria-label="Close"]')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="Party screen"] button[aria-label="Close party screen"]')!.click();
     expect(onclose).toHaveBeenCalledTimes(2);
   });
 

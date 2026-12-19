@@ -17,7 +17,7 @@
   $effect(() => {
     const sync = () => (kioskOpen = isKioskHash(location.hash));
     // Settings opens the party screen with an event: changing the URL would push a history entry that Back mistakes for a page step.
-    const open = () => (kioskOpen = true);
+    const open = () => void openPartyScreen();
     window.addEventListener("hashchange", sync);
     window.addEventListener("burrata:open-kiosk", open);
     return () => { window.removeEventListener("hashchange", sync); window.removeEventListener("burrata:open-kiosk", open); };
@@ -233,6 +233,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import type { RadioStation, RadioTrackMetadata } from "./RadioView.svelte";
   import PlaybackQuality from "./PlaybackQuality.svelte";
   import PlayerOverflowMenu, { type OverflowItem } from "./PlayerOverflowMenu.svelte";
+  import NpDisplayMenu from "./NpDisplayMenu.svelte";
+  import { activePresetKey, allPresets, deletePreset as deleteNpPreset, findPreset, loadPartyDisplay, matchingPresetId, savePartyDisplay, parseUserPresets, renamePreset as renameNpPreset, savePreset as saveNpPreset, serializeUserPresets, type NpDisplayConfig } from "./lib/np-display";
   import OutputSelector from "./OutputSelector.svelte";
   import WebOfferBanner from "./WebOfferBanner.svelte";
   import { webDevice } from "./lib/web-device.svelte";
@@ -259,8 +261,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { FAILED_NOTICE_MS, loadSeenFailures, saveSeenFailures, unseenFailures } from "./lib/failed-download-notice";
   import { requestBatteryExemptionIfNeeded } from "./lib/android-folder";
   import ShareIndicator from "./ShareIndicator.svelte";
-  import PartyKiosk from "./PartyKiosk.svelte";
-  import { partyTool, type PartyHostState } from "./lib/party";
+  import PartyLayer from "./PartyLayer.svelte";
+  import { partyTool, errorText, type PartyHostState } from "./lib/party";
   import { isKioskHash } from "./lib/party";
   import FlexibleMatchingSettings from "./FlexibleMatchingSettings.svelte";
   import CrossfadeSettings from "./CrossfadeSettings.svelte";
@@ -1238,6 +1240,28 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   $effect(() => { try { localStorage.setItem("burrata.np-slim-keep.v1", npSlimKeep ? "1" : "0"); localStorage.setItem("burrata.np-record-label.v1", npRecordLabel); } catch {} });
   let npGridZoom = $state<GridZoom>(parseGridZoom(readNpSetting(gridZoomKey)));
   $effect(() => { try { localStorage.setItem(gridBarKey, npGridBar ? "1" : "0"); localStorage.setItem(slimSeekKey, npSlimSeek ? "1" : "0"); localStorage.setItem(snapBeatKey, npSnapBeat ? "1" : "0"); localStorage.setItem(gridZoomKey, String(npGridZoom)); } catch {} });
+  // Party screen = Now Playing + the party layer (QR, Up next, guests). Entering starts a party when none runs, shows Now Playing with the
+  // party's own remembered look, and leaving restores the look the device had before.
+  let partyPrevConfig: NpDisplayConfig | null = null;
+  async function openPartyScreen() {
+    let running: boolean | null = null;
+    try { running = Boolean((await partyTool<{ active?: boolean }>("get_party"))?.active); } catch { /* the layer says so when it cannot reach the party */ }
+    if (running === false) {
+      try { await partyTool("party_start", { startWith: "currentQueue" }); }
+      catch (failure) { setNotice(`Could not start the party: ${errorText(failure, "try again")}`); }
+    }
+    kioskOpen = true;
+  }
+  $effect(() => {
+    if (!kioskOpen) { if (partyPrevConfig) { applyNpConfig(partyPrevConfig); partyPrevConfig = null; } return; }
+    untrack(() => {
+      partyPrevConfig = npConfig;
+      applyNpConfig(loadPartyDisplay(localStorage));
+      if (playingTrack) { openPlayerPanel(null); showFullNowPlaying = true; }
+    });
+  });
+  $effect(() => { const config = npConfig; if (kioskOpen && partyPrevConfig) savePartyDisplay(localStorage, config); });
+  const partyScreenAvailable = $derived(capabilities().tauri || (capabilities().web && !capabilities().guest));
   let npRevealed = $state(false);
   let npReveal: Reveal | null = null;
   $effect(() => {
@@ -1288,6 +1312,38 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   let npSideLyrics = $state((() => { try { return parseSideBySide(localStorage.getItem(sideBySideKey)); } catch { return false; } })());
   $effect(() => { try { localStorage.setItem(sideBySideKey, npSideLyrics ? "1" : "0"); } catch {} });
+  // Display menu: one config over the separate settings above; presets are saved in the synced setting npDisplayPresets, the active one per device.
+  const npConfig = $derived<NpDisplayConfig>({ background: npBackground, movement: npMovement, style: npArtworkStyle, recordLabel: npRecordLabel, grid: npGridBar, gridPlacement: npGridPlacement, gridVertical: npGridVertical, pulse: npBeatPulse, ring: npBeatRing, sideBySide: npSideLyrics, slimKeep: npSlimKeep });
+  function applyNpConfig(patch: Partial<NpDisplayConfig>) {
+    if (patch.background !== undefined) npBackground = patch.background;
+    if (patch.movement !== undefined) npMovement = patch.movement;
+    if (patch.style !== undefined) npArtworkStyle = patch.style;
+    if (patch.recordLabel !== undefined) npRecordLabel = patch.recordLabel;
+    if (patch.grid !== undefined) npGridBar = patch.grid;
+    if (patch.gridPlacement !== undefined) npGridPlacement = patch.gridPlacement;
+    if (patch.gridVertical !== undefined) npGridVertical = patch.gridVertical;
+    if (patch.pulse !== undefined) npBeatPulse = patch.pulse;
+    if (patch.ring !== undefined) npBeatRing = patch.ring;
+    if (patch.sideBySide !== undefined) npSideLyrics = patch.sideBySide;
+    if (patch.slimKeep !== undefined) npSlimKeep = patch.slimKeep;
+  }
+  const npUserPresets = $derived(parseUserPresets(settings.npDisplayPresets));
+  let npActivePreset = $state<string | null>(readNpSetting(activePresetKey));
+  $effect(() => { try { if (npActivePreset) localStorage.setItem(activePresetKey, npActivePreset); else localStorage.removeItem(activePresetKey); } catch {} });
+  const npActiveId = $derived(matchingPresetId(npConfig, npUserPresets, npActivePreset));
+  const sideBySideCapable = $derived.by(() => sideBySideActive(true, phone, screenWidth));
+  let showDisplayMenu = $state(false);
+  let displayMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number; width: number; height: number } | null>(null);
+  function openDisplayMenu(rect?: DOMRect | null) { displayMenuAnchor = rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height } : null; showDisplayMenu = true; }
+  function applyNpPreset(id: string) { const preset = findPreset(npUserPresets, id); if (!preset) return; applyNpConfig(preset.config); npActivePreset = preset.id; }
+  async function saveNpPresets(next: ReturnType<typeof parseUserPresets>, message: string) {
+    settings = { ...settings, npDisplayPresets: serializeUserPresets(next) };
+    await saveSettingsFields(["npDisplayPresets"], message);
+  }
+  function saveCurrentNpPreset(name: string) { const { presets, saved } = saveNpPreset(npUserPresets, name, npConfig); npActivePreset = saved.id; void saveNpPresets(presets, `Preset “${saved.name}” saved`); }
+  function renameCurrentNpPreset(id: string, name: string) { void saveNpPresets(renameNpPreset(npUserPresets, id, name), "Preset renamed"); }
+  function deleteCurrentNpPreset(id: string) { if (npActivePreset === id) npActivePreset = null; void saveNpPresets(deleteNpPreset(npUserPresets, id), "Preset deleted"); }
+  function openNowPlayingSettings() { showFullNowPlaying = false; void (phone ? phoneSettings("playback") : navigate("settings").then(() => openSettingsCategory("playback"))); }
   const landscapeSeekFull = $derived(landscapeSeek !== "compact");
   $effect(() => { try { localStorage.setItem(landscapeSeekKey, landscapeSeek); } catch {} });
   let bookmarksDialogTrack = $state<Track | null>(null);
@@ -1369,6 +1425,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       items.push({ id: "previousBookmark", icon: "◂", label: "Previous bookmark", disabled: !previous, onSelect: () => { if (previous) void seekPlayer(previous.positionSeconds); } });
       items.push({ id: "nextBookmark", icon: "▸", label: "Next bookmark", disabled: !next, onSelect: () => { if (next) void seekPlayer(next.positionSeconds); } });
     }
+    if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "🎉", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
+    if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "display", icon: "◐", label: "Display…", onSelect: () => openDisplayMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (playingTrack && !liveRadioPlayback && !playingRadioStation) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;
   });
@@ -12967,15 +13025,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/key}
   </main>
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
-    {@const artworkTrack = playingTrack}
-    {@const entryId = nativeSnapshot?.entryId}
-    {@const source = artworkTrack?.artworkUrl}
-    {@const display = (source && (artworkDisplayUrls[source] ?? (!failedArtwork[source] ? source : null))) || playingFallbackCover}
-    <PartyKiosk onclose={closeKiosk} onplaypause={togglePlayback} onnext={() => void advanceQueue(1)} {paused}
-      currentArtwork={entryId && artworkTrack && display ? { entryId, trackId: artworkTrack.id, url: display } : undefined}
-      onCurrentArtworkError={url => {
-        if (artworkTrack && url === source && !url.startsWith("data:")) void recoverDisplayArtwork(artworkTrack, url);
-      }} />
+    <PartyLayer onclose={closeKiosk} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} />
   {/if}
   {#if playlistTrack}<div class="download-backdrop">
     <dialog class="download-dialog playlist-picker-dialog" use:activateDownloadDialog={closePlaylistPicker} aria-labelledby="playlist-picker-title" tabindex="-1">
@@ -13181,6 +13231,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
+  {#if showDisplayMenu && showFullNowPlaying}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onMoreSettings={openNowPlayingSettings} onClose={() => { showDisplayMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && !liveRadioPlayback && playerDuration > 0}
@@ -13201,7 +13252,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView beat={{ pulse: npBeatPulse, ring: npBeatRing, latencyMs: npBeatLatency, live: liveBpmEstimate && liveBpmEstimate.trackId === playingTrack?.id ? liveBpmEstimate : null, liveAtMs: liveBpmReceivedAt }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ pulse: npBeatPulse, ring: npBeatRing, latencyMs: npBeatLatency, live: liveBpmEstimate && liveBpmEstimate.trackId === playingTrack?.id ? liveBpmEstimate : null, liveAtMs: liveBpmReceivedAt }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}
