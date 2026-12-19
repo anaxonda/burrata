@@ -66,7 +66,9 @@ pub(crate) struct TauriCheckNotifier(pub(crate) AppHandle);
 
 impl MonochromeCheckNotifier for TauriCheckNotifier {
     fn check_needed(&self, reason: &'static str) {
-        let _ = self.0.emit(NEEDED_EVENT, serde_json::json!({ "reason": reason }));
+        let _ = self
+            .0
+            .emit(NEEDED_EVENT, serde_json::json!({ "reason": reason }));
     }
 }
 
@@ -95,7 +97,9 @@ pub(crate) fn get_monochrome_verification(
 #[tauri::command]
 pub(crate) fn open_monochrome_verification(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(CHECK_LABEL) {
-        window.show().map_err(|_| "Could not show the Monochrome check")?;
+        window
+            .show()
+            .map_err(|_| "Could not show the Monochrome check")?;
         window.set_focus().ok();
         return Ok(());
     }

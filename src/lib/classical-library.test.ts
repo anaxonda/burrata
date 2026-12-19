@@ -168,6 +168,6 @@ describe("loading the works view", () => {
     expect(peak).toBeGreaterThan(1);
     expect(snapshot.candidateCount).toBe(total);
     expect(snapshot.entries.map(entry => entry.track.id).slice(0, 3)).toEqual(["t0", "t1", "t2"]);
-    expect(snapshot.entries.at(-1)!.track.id).toBe(`t${total - 1}`);
+    expect(snapshot.entries[snapshot.entries.length - 1]!.track.id).toBe(`t${total - 1}`);
   });
 });

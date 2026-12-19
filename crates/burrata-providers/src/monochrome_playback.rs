@@ -207,31 +207,22 @@ impl MonochromePlaybackService {
             duration_seconds: requested.duration_seconds,
             quality: TargetQuality::Lossless,
         };
-        let response = match bounded(
-            deadline,
-            cancel.clone(),
-            client.resolve(&request, &auth),
-        )
-        .await?
-        {
-            Ok(response) => response,
-            Err(error) if error.needs_turnstile_refresh() => {
-                let fresh = bounded(deadline, cancel.clone(), self.auth.fresh_auth())
-                    .await?
-                    .map_err(|_| MonochromePlaybackFailure::AuthFailed)?
-                    // No new proof: keep the resolver's own refusal so the caller
-                    // can tell it needs the person's check.
-                    .ok_or(MonochromePlaybackFailure::Resolver(error))?;
-                bounded(
-                    deadline,
-                    cancel.clone(),
-                    client.resolve(&request, &fresh),
-                )
-                .await?
-                .map_err(MonochromePlaybackFailure::Resolver)?
-            }
-            Err(error) => return Err(MonochromePlaybackFailure::Resolver(error)),
-        };
+        let response =
+            match bounded(deadline, cancel.clone(), client.resolve(&request, &auth)).await? {
+                Ok(response) => response,
+                Err(error) if error.needs_turnstile_refresh() => {
+                    let fresh = bounded(deadline, cancel.clone(), self.auth.fresh_auth())
+                        .await?
+                        .map_err(|_| MonochromePlaybackFailure::AuthFailed)?
+                        // No new proof: keep the resolver's own refusal so the caller
+                        // can tell it needs the person's check.
+                        .ok_or(MonochromePlaybackFailure::Resolver(error))?;
+                    bounded(deadline, cancel.clone(), client.resolve(&request, &fresh))
+                        .await?
+                        .map_err(MonochromePlaybackFailure::Resolver)?
+                }
+                Err(error) => return Err(MonochromePlaybackFailure::Resolver(error)),
+            };
         // The caller's assessment applies the user's matching level, Flexible
         // options and alias context, as the main source pipeline does.
         let assessed = match assess_playback_resource_with(requested, &response, assess) {

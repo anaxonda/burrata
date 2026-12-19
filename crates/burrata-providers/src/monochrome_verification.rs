@@ -493,7 +493,10 @@ mod tests {
             .unwrap();
         assert!(source.current_auth().await.unwrap().is_some());
         assert!(source.current_auth().await.unwrap().is_some());
-        assert_eq!(source.endpoint().as_deref(), Some("https://api.monochrome.st"));
+        assert_eq!(
+            source.endpoint().as_deref(),
+            Some("https://api.monochrome.st")
+        );
         assert_eq!(notifier.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // The resolver refused it: proof dropped, no new proof offered.

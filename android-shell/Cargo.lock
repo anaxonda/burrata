@@ -658,9 +658,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "burrata-core",
- "burrata-keyfinder-sys",
  "burrata-providers",
  "burrata-store",
+ "burrata-tempo",
  "chrono",
  "dirs",
  "futures-util",
@@ -685,13 +685,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "burrata-keyfinder-sys"
-version = "0.1.0"
-dependencies = [
- "cmake",
-]
-
-[[package]]
 name = "burrata-provider-session"
 version = "0.1.0"
 dependencies = [
@@ -713,6 +706,7 @@ dependencies = [
  "base64 0.22.1",
  "burrata-core",
  "burrata-store",
+ "burrata-tempo",
  "chrono",
  "csv",
  "dirs",
@@ -810,6 +804,10 @@ dependencies = [
  "url",
  "uuid",
 ]
+
+[[package]]
+name = "burrata-tempo"
+version = "0.1.0"
 
 [[package]]
 name = "bytemuck"
