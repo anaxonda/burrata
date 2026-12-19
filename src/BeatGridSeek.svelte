@@ -17,11 +17,11 @@
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], zoom = 12, onZoomChange, showTitle = false, placement = "bar", slim = true, snap = false, revealed = false, top = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
     live?: LiveBpmEstimate | null; liveAtMs?: number; latencyMs?: number; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
-    bookmarks?: SeekBookmarkMarker[]; showTitle?: boolean; placement?: "bar" | "across"; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
-    /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean; /** Dock at the top edge (phone landscape, seek on top). */ top?: boolean;
+    bookmarks?: SeekBookmarkMarker[]; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
+    /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
   } = $props();
 
@@ -57,6 +57,9 @@
   const plainWaveform = $derived(waveform ? $state.snapshot(waveform) as WaveformSnapshot : null);
   const gain = $derived(waveformGain(plainWaveform));
   const across = $derived(placement === "across");
+  const full = $derived(placement === "full");
+  /** The grid floats over the view (not in the chrome under the cover). */
+  const over = $derived(across || (full && gridVertical !== "bottom"));
   // Across the artwork the lines sit over the cover and backdrop with no panel: always light lines with a soft dark shadow underneath.
   const lightUi = $derived(light && !across);
   const colors = $derived(lightUi
@@ -252,8 +255,8 @@
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bgs" class:across class:touched class:revealed class:top class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
-  {#if showTitle}<div class="g-title"><strong>{track.title}</strong>{#if track.artist}<span>{track.artist}</span>{/if}</div>{/if}
+<div class="bgs" class:across class:full class:over class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+  {#if showTitle}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
   <div class="bgs-grid" class:whole bind:this={win} role="slider" tabindex="0" aria-label={isLive ? "Live beat grid" : "Beat grid, drag to seek"} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(positionSec)} aria-valuetext={`${formatSeekTime(positionSec)} of ${formatSeekTime(duration)}`}
     aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key}>
     {#if whole}
@@ -279,15 +282,13 @@
 </div>
 
 <style>
-  .bgs { position: fixed; left: 0; right: 0; margin: 0 auto; width: min(calc(100% - 96px), 1600px); bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 61; color: #f4f2f7; font-variant-numeric: tabular-nums; transition: opacity .25s ease, transform .25s ease; --bg-ink: #f4f2f7; --bg-soft: rgba(244,242,247,.66); }
+  /* The chrome (title block, grid, slim line, times) sits right under the cover; --npg-* come from np-layout.css (one composition rule). */
+  .bgs { position: fixed; left: 0; right: 0; top: var(--npg-chrome-top, auto); margin: 0 auto; width: min(calc(100% - 96px), 1600px); bottom: auto; z-index: 61; color: #f4f2f7; font-variant-numeric: tabular-nums; transition: opacity .25s ease; --bg-ink: #f4f2f7; --bg-soft: rgba(244,242,247,.66); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
-  .bgs.top { bottom: auto; top: calc(8px + env(safe-area-inset-top, 0px)); }
-  .bgs.revealed { opacity: 0; pointer-events: none; transform: translateY(-6px); }
+  .bgs.revealed { opacity: 0; pointer-events: none; }
   @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
-  /* Phone portrait: title line + grid are centred in the space below the cover. */
-  @media (orientation: portrait) and (max-width: PHONE_MAX_WIDTH) { .bgs:not(.top) { bottom: auto; top: calc(var(--np-stage, 430px) + (100dvh - var(--np-stage, 430px)) / 2 - 36px); } }
-  /* Phone landscape: the cover fills the left half, so the grid takes the right column where the seek bar lives. */
-  @media (orientation: landscape) and (max-height: 600px) { .bgs { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + env(safe-area-inset-right, 0px)); width: auto; margin: 0; } .bgs:not(.top) { bottom: auto; top: calc(50% - 24px); } }
+  /* Phone landscape with the grid in a bar: the cover fills the left column, so the chrome takes the right column, centred vertically. */
+  @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .bgs.bar { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + env(safe-area-inset-right, 0px)); width: auto; margin: 0; top: 50%; translate: 0 -50%; } }
   .bgs-grid { position: relative; height: 64px; border-radius: 14px; overflow: hidden; cursor: grab; touch-action: pan-y; outline: none; isolation: isolate;
     background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.03)), color-mix(in srgb, var(--bg-deep) 58%, rgba(8,8,12,.4));
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.13), inset 0 1px 0 rgba(255,255,255,.18), 0 14px 34px -12px rgba(0,0,0,.5); }
@@ -303,9 +304,16 @@
   .g-nowline::before { content: ""; position: absolute; left: 50%; top: -3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--bg-accent); }
   .bgs-grid::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(8,8,12,.28) 0, transparent 8%, transparent 92%, rgba(8,8,12,.28) 100%); }
   .bgs.light .bgs-grid::after { background: linear-gradient(90deg, rgba(250,248,246,.5) 0, transparent 8%, transparent 92%, rgba(250,248,246,.5) 100%); }
-  .g-title { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); display: flex; gap: 10px; justify-content: center; align-items: baseline; font-size: 14px; white-space: nowrap; overflow: hidden; pointer-events: none; text-shadow: 0 1px 8px rgba(0,0,0,.25); }
-  .g-title strong { font-weight: 650; } .g-title span { color: var(--bg-soft); }
+  /* Title block: always visible (title, then artist and album as links), centred, one line each. */
+  .g-title { display: grid; justify-items: center; gap: 2px; margin-bottom: 10px; text-align: center; text-shadow: 0 1px 8px rgba(0,0,0,.28); min-width: 0; }
+  .g-title strong { display: block; max-width: 100%; font-size: 17px; font-weight: 650; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-sub { display: flex; gap: 8px; justify-content: center; align-items: baseline; max-width: 100%; font-size: 13.5px; color: var(--bg-soft); white-space: nowrap; min-width: 0; }
+  .g-sub > * { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .g-sub button { border: 0; background: transparent; padding: 2px 0; margin: 0; color: inherit; font: inherit; cursor: pointer; text-decoration: none; }
+  .g-sub button:hover, .g-sub button:focus-visible { color: var(--bg-ink); text-decoration: underline; text-underline-offset: .2em; }
+  .g-sub .g-sep { flex: none; opacity: .6; overflow: visible; line-height: 1.5; }
   .bgs.light .g-title { text-shadow: none; }
+  @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) { .g-title strong { font-size: 16px; } }
   .g-tip { position: absolute; top: -26px; transform: translateX(-50%); padding: 2px 7px; border-radius: 6px; background: rgba(8,8,12,.82); color: #fff; font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 3; }
   /* Whole track */
   .g-wc { display: block; position: absolute; left: 0; top: 0; }
@@ -316,14 +324,21 @@
   .g-ticks { position: absolute; left: 0; top: 50%; height: 12px; margin-top: -6px; will-change: transform; background-image: radial-gradient(circle at 50% 50%, var(--bg-accent) 0 2.6px, transparent 3.2px); background-repeat: repeat-x; background-position: 0 50%; opacity: .85; }
   .live .bgs-grid { cursor: default; }
   /* Slim seek line */
-  /* Across the artwork: no box. Waveform and lines drawn straight onto the art with a very soft shadow underneath and faded ends. */
-  .bgs.across .bgs-grid { position: fixed; left: 16px; right: 16px; bottom: 196px; background: none !important; box-shadow: none !important; border-radius: 0; overflow: visible; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
-  .bgs.across .bgs-grid::before { inset: -30px 0; opacity: 1; z-index: -1; background: radial-gradient(ellipse 50% 50% at 50% 50%, rgba(8,8,12,.3), rgba(8,8,12,.14) 60%, transparent 100%); }
-  .bgs.across .bgs-grid::before { display: none; }
-  .bgs.across .bgs-grid::after { display: none; }
-  .bgs.across .g-trackline, .bgs.across .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
-  @media (max-width: PHONE_MAX_WIDTH) and (orientation: portrait) { .bgs.across .bgs-grid { bottom: auto; top: calc(var(--np-stage, 430px) - 92px); } }
-  @media (orientation: landscape) and (max-height: 600px) { .bgs.across .bgs-grid { bottom: calc(84px + var(--np-art, 300px) * .2); left: 12px; right: 12px; } .bgs.across:not(.top) { top: auto; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); left: 14px; right: 14px; width: auto; } }
+  /* Across the artwork / Full width (top, centre): no box. Waveform and lines are drawn straight onto the view with a very soft shadow
+     underneath and faded ends. Across sits in the lower third of the cover, Full width spans the whole view at the chosen height. */
+  .bgs.over .bgs-grid { position: fixed; left: 16px; right: 16px; background: none !important; box-shadow: none !important; border-radius: 0; overflow: visible; translate: 0 -50%; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+  .bgs.over .bgs-grid::before, .bgs.over .bgs-grid::after { display: none; }
+  .bgs.over .g-trackline, .bgs.over .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
+  .bgs.across .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-y0, 0px) + var(--npg-g, 16px) + var(--npg-cover, 300px) * .8); }
+  .bgs.full.over .bgs-grid { left: 0; right: 0; }
+  .bgs.vtop .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-gtop, 40px)); }
+  .bgs.vcentre .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-y0, 0px) + var(--npg-g, 16px) + var(--npg-cover, 300px) * .5); }
+  /* Full width at the bottom: the grid sits in the chrome under the cover like the bar, edge to edge, without the box. */
+  .bgs.full:not(.over) { width: 100%; }
+  .bgs.full:not(.over) .bgs-grid { background: none !important; box-shadow: none !important; border-radius: 0; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+  .bgs.full:not(.over) .bgs-grid::before, .bgs.full:not(.over) .bgs-grid::after { display: none; }
+  .bgs.full:not(.over) .g-slimwrap, .bgs.full:not(.over) .g-times { margin-left: 48px; margin-right: 48px; }
+  @media (max-width: PHONE_MAX_WIDTH) { .bgs.full:not(.over) .g-slimwrap, .bgs.full:not(.over) .g-times { margin-left: 16px; margin-right: 16px; } }
   .g-slimwrap { margin-top: 6px; }
   .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }

@@ -2,6 +2,7 @@
 // Beat views (Pulse / Beat ring / Grid strip) screenshots over a stub playing track with BPM, beat grid, key, cover and waveform.
 //   node scripts/dev/np-beat-shots.mjs --url http://127.0.0.1:14203 --out DIR [--look a|b|c] [--cover warm|cool] [--placement artwork|screen]
 //        [--sizes 1640x900,1140x500,390x844] [--themes dark,light] [--effects pulse,ring,grid] [--strength strong] [--beat 82] [--record 1]
+//        [--place bar|across|full] [--vertical top|centre|bottom] [--eval JS]
 //        [--measure 15]   (main-thread busy % over N seconds with the effects running live, no freeze)
 // The beat is frozen (globalThis.__burrataBeatFreeze) so every shot shows the same moment: beat N plus 40 ms.
 import fs from "node:fs";
@@ -42,7 +43,7 @@ const playing = `(() => {
     : (["get_playback_snapshot", "playback_state", "migrate_native_playback"].includes(cmd) || ["get_playback_snapshot", "migrate_native_playback"].includes(a?.name)) ? snap : inv(cmd, a);
 })();`;
 const setting = (effect) => effects.includes(effect) ? (effect === "pulse" && STRENGTH === "strong" ? "subtle" : STRENGTH) : "off";
-const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR && !IDLE ? "1" : "0"}"); localStorage.setItem("burrata.np-slim-keep.v1", "1"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
+const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-grid-vertical.v1", "${arg("vertical", "bottom")}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR && !IDLE ? "1" : "0"}"); localStorage.setItem("burrata.np-slim-keep.v1", "1"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
   localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still");
   ${arg("waveform", "") ? 'localStorage.setItem("burrata.waveform-enabled.v1", "true");' : ""}
   ${MEASURE ? "" : `globalThis.__burrataBeatFreeze = ${freezeSec};`}`;
@@ -63,6 +64,7 @@ for (const theme of themes) for (const [w, h] of sizes) {
   if (HOVER && desktop) { await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 90, pointerType: "mouse" }); await sleep(500); }
   if (REVEALED) { if (desktop) await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 20, pointerType: "mouse" }); else await p.eval(`document.querySelector(".bgs .g-cur")?.click()`); await sleep(700); }
   if (arg("inject", "")) await p.eval(`(() => { const st = document.createElement("style"); st.textContent = ${JSON.stringify(arg("inject", ""))}; document.head.append(st); })()`);
+  if (arg("eval", "")) console.log("eval", await p.eval(arg("eval", "")));
   if (MEASURE) {
     await p.s("Page.bringToFront").catch(() => {}); await p.s("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {}); await sleep(500);
     await p.s("Performance.enable");

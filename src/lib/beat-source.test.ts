@@ -138,8 +138,9 @@ describe("settings parsing", () => {
     expect(parseBeatLatency(null)).toBe(0);
   });
   it("parses placement and variants with safe defaults", () => {
-    expect(parseGridPlacement("screen")).toBe("screen");
-    expect(parseGridPlacement("x")).toBe("artwork");
+    expect(parseGridPlacement("across")).toBe("across");
+    expect(parseGridPlacement("full")).toBe("full");
+    expect(parseGridPlacement("x")).toBe("bar");
     expect(parseBeatVariant("b")).toBe("b");
     expect(parseBeatVariant("z")).toBeNull();
   });

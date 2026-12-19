@@ -64,10 +64,16 @@ export const SIDE_BY_SIDE_MIN_WIDTH = 1100;
 export const parseSideBySide = (value: string | null | undefined): boolean => value === "1";
 export const sideBySideActive = (enabled: boolean, phone: boolean, width: number) => enabled && !phone && width >= SIDE_BY_SIDE_MIN_WIDTH;
 
-/** Where the grid strip sits: inside the cover frame (default) or across the whole screen (bottom third, over artwork and backdrop). */
-export type GridPlacement = "artwork" | "screen";
-export const gridPlacementKey = "burrata.np-beat-grid-placement.v1";
-export const parseGridPlacement = (value: string | null | undefined): GridPlacement => value === "screen" ? "screen" : "artwork";
+/**
+ * Where the beat grid sits: "bar" = frosted bar in the chrome under the cover (replaces the playback bar), "across" = drawn over the lower
+ * third of the artwork (no box), "full" = spans the whole view width (no box) at a vertical position.
+ */
+export type GridPlacement = "bar" | "across" | "full";
+export type GridVertical = "top" | "centre" | "bottom";
+export const gridPlacementKey = "burrata.np-grid-placement.v1";
+export const gridVerticalKey = "burrata.np-grid-vertical.v1";
+export const parseGridPlacement = (value: string | null | undefined): GridPlacement => value === "across" || value === "full" ? value : "bar";
+export const parseGridVertical = (value: string | null | undefined): GridVertical => value === "top" || value === "centre" ? value : "bottom";
 /** Manual beat-view latency offset in ms (positive = visuals later), for output devices the engine cannot measure (Bluetooth). */
 export const BEAT_LATENCY_LIMIT_MS = 200;
 export const beatLatencyKey = "burrata.np-beat-latency-ms.v1";
