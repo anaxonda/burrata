@@ -372,7 +372,7 @@
     topTrackSort = vars.sort as TrackSortField; topTrackSortDirection = vars.dir; downloadAvailability = vars.availability; topTrackMinDuration = vars.minDuration; topTrackMaxDuration = vars.maxDuration;
   }
   const releaseFilterSpec: ListFilterSpec = { id: "spotify-releases", sorts: [{ id: "sourceOrder", label: "Provider order" }, { id: "releaseDate", label: "Release date" }, { id: "title", label: "Title" }], defaultSort: "sourceOrder", defaultDir: "asc", views: ["list", "grid"], defaultView: "list" };
-  const releaseFilterView = $derived<ListFilterState>({ ...defaultState(releaseFilterSpec), sort: releaseSort, dir: releaseSortDirection, view: discographyLayout });
+  const releaseFilterView: ListFilterState = $derived({ ...defaultState(releaseFilterSpec), sort: releaseSort, dir: releaseSortDirection, view: discographyLayout });
   function setReleaseFilterView(next: ListFilterState) {
     releaseSort = next.sort as ReleaseSortField; releaseSortDirection = next.dir;
     if (next.view !== discographyLayout) setDiscographyLayout(next.view as DiscographyLayout);
