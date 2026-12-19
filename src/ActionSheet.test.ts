@@ -27,6 +27,8 @@ describe("ActionSheet", () => {
     expect(document.querySelector(".phone-sheet")).not.toBeNull();
     expect([...document.querySelectorAll(".phone-sheet [data-action]")].map(b => b.getAttribute("data-action"))).toEqual(["play", "remove"]);
     expect(document.querySelector(".phone-sheet .sheet-close")).not.toBeNull();
+    // The x is the one close control: no second "Cancel" button.
+    expect(document.querySelector(".phone-sheet .sheet-cancel")).toBeNull();
   });
   it("closes through one path: the x, Escape and a tap outside, in both layouts", async () => {
     for (const forcePhone of [false, true]) {
