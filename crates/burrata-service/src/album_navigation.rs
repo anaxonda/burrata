@@ -688,6 +688,27 @@ mod tests {
             ..Track::default()
         }
     }
+    #[test]
+    fn youtube_source_album_id_opens_the_album_without_a_search() {
+        let channel = "UC1234567890abcdefghijkl";
+        let mut request = Track {
+            provider: "youtube".into(),
+            provenance: serde_json::json!({
+                "albumBrowseId": "MPREb_abc123",
+                "albumArtistCredits": [{
+                    "name": "Main Act", "role": "", "sourceUrl": "",
+                    "artist": {"provider": "youtube-music", "id": channel}
+                }]
+            }),
+            ..track()
+        };
+        let (choice, release) = source_album_choice(&request).expect("direct album");
+        assert_eq!(choice.release.release.id, "MPREb_abc123");
+        assert_eq!(release.title, "Album");
+        assert_eq!(choice.artist.id, channel);
+        request.provenance["albumBrowseId"] = serde_json::json!("not-an-album");
+        assert!(source_album_choice(&request).is_none());
+    }
     fn ladybug_request() -> Track {
         Track {
             id: "bandcamp:03c2bf50a864ead03f7c8723e6222b66724e0d84dbcd3fc277ed6f6005e620d2".into(),
@@ -1447,6 +1468,42 @@ pub async fn resolve_exact_spotify(
     })
 }
 
+/// A YouTube Music track carries the browse id of its own album plus the
+/// album artist's channel; that is enough to open the album without searching.
+fn source_album_choice(track: &Track) -> Option<(AlbumChoice, ArtistReleaseRef)> {
+    use burrata_providers::youtube_music::{catalog, valid_playback_album_id};
+    let id = track.provenance["albumBrowseId"].as_str()?;
+    let title = track.album.as_deref()?.trim();
+    if track.provider != "youtube" || title.is_empty() || !valid_playback_album_id(id) {
+        return None;
+    }
+    let credits: Vec<burrata_providers::artists::ArtistCredit> =
+        serde_json::from_value(track.provenance["albumArtistCredits"].clone()).ok()?;
+    let artist = credits
+        .iter()
+        .filter_map(|credit| credit.artist.clone())
+        .find(|artist| {
+            artist.provider == catalog::PROVIDER && catalog::valid_artist_id(&artist.id)
+        })?;
+    let release: ArtistReleaseRef = serde_json::from_value(serde_json::json!({
+        "release": {"provider": catalog::PROVIDER, "id": id},
+        "title": title,
+        "sourceUrl": format!("https://music.youtube.com/browse/{id}"),
+        "credits": credits,
+        "tracks": [],
+    }))
+    .ok()?;
+    Some((
+        AlbumChoice {
+            release: release.clone(),
+            artist,
+            reason: "Album id provided by the source".into(),
+            evidence: AlbumMembershipEvidence::RecordingOccurrence,
+        },
+        release,
+    ))
+}
+
 pub fn cached_resolution(
     store: &burrata_store::storage::Store,
     track: &Track,
@@ -1508,6 +1565,30 @@ pub fn remember_choice(
 pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumResolution, String> {
     let membership_key = cache_key(track);
     if let Some(result) = cached_lookup(&state.store, track)? {
+        return Ok(result);
+    }
+    // The source already names its album: open it now and verify afterwards.
+    if let Some((choice, tracks_release)) = source_album_choice(track) {
+        let (store, request) = (state.store.clone(), track.clone());
+        let key = membership_key.clone();
+        let cached = AlbumResolution::Resolved {
+            destination: choice.clone(),
+        };
+        let result = AlbumResolution::Resolved {
+            destination: choice,
+        };
+        tokio::spawn(async move {
+            let verified = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                burrata_providers::youtube_music::catalog::release_tracks(&store, &tracks_release),
+            )
+            .await;
+            if let Ok(Ok(tracks)) = verified {
+                if recording_member(&request, &tracks) {
+                    let _ = cache_resolution(&store, &key, cached);
+                }
+            }
+        });
         return Ok(result);
     }
     let source_album_url = track.provenance["albumBrowseId"]

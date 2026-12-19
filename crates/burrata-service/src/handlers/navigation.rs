@@ -183,7 +183,7 @@ pub(super) fn call<'a>(
     Box::pin(async move {
         let mut v = tokio::time::timeout(
             Duration::from_secs(if name == "resolve_track_album" {
-                20
+                15
             } else {
                 60
             }),
