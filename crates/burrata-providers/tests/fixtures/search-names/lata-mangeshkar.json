@@ -1,0 +1,93 @@
+{
+ "id": "aeb71bd8-447d-4415-8ea1-2b7d664f67e1",
+ "name": "Lata Mangeshkar",
+ "sort-name": "Mangeshkar, Lata",
+ "type": "Person",
+ "country": "IN",
+ "aliases": [
+  {
+   "name": "Anandghan",
+   "locale": null,
+   "type": "Artist name",
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Lata Mangeskar",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Lata Mangeskhar",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Lata Mangheskar",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Lata Mungeshkar",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Latha Mangeshkar",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Lathamangeshkar",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "लता मंगेशकर",
+   "locale": "hi",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "लता मंगेशकर",
+   "locale": "mr",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "લતા મંગેશકર",
+   "locale": "gu",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "லதா மங்கேஷ்கர்",
+   "locale": "ta",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "లతా మంగేష్కర్",
+   "locale": "te",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  }
+ ]
+}

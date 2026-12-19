@@ -1,0 +1,44 @@
+{
+ "id": "338bbb53-5b96-447a-9444-8906844a0790",
+ "name": "فيروز",
+ "sort-name": "Fairuz",
+ "type": "Person",
+ "country": "LB",
+ "aliases": [
+  {
+   "name": "Fairouz",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Fairuz",
+   "locale": "en",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "Fayrouz",
+   "locale": null,
+   "type": null,
+   "primary": null,
+   "ended": false
+  },
+  {
+   "name": "Feyruz",
+   "locale": "tr",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  },
+  {
+   "name": "فيروز",
+   "locale": "ar",
+   "type": "Artist name",
+   "primary": true,
+   "ended": false
+  }
+ ]
+}

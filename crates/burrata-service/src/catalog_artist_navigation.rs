@@ -19,6 +19,9 @@ use std::{collections::BTreeMap, time::Duration};
 const DAY: u64 = 24 * 60 * 60;
 const REVERIFY_INTERVAL_SECONDS: u64 = 7 * DAY;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+// Anchor profile reads page MusicBrainz release groups at its 1 req/s limit.
+const ANCHOR_PROFILE_TIMEOUT: Duration = Duration::from_secs(25);
+const MAX_ALIAS_SEARCHES: usize = 4;
 const EVIDENCE_CONCURRENCY: usize = 4;
 const EVIDENCE_CACHE: &str = "artists.navigation.corroboration-evidence.v2";
 
@@ -118,9 +121,17 @@ async fn bounded<T>(
     label: &str,
     fut: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
-    tokio::time::timeout(REQUEST_TIMEOUT, fut)
+    bounded_for(REQUEST_TIMEOUT, label, fut).await
+}
+
+async fn bounded_for<T>(
+    timeout: Duration,
+    label: &str,
+    fut: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(timeout, fut)
         .await
-        .map_err(|_| format!("{label} timed out after {}s", REQUEST_TIMEOUT.as_secs()))?
+        .map_err(|_| format!("{label} timed out after {}s", timeout.as_secs()))?
 }
 
 async fn candidates(
@@ -505,8 +516,22 @@ async fn gather_provider_candidates(
         .cached_navigation_musicbrainz_aliases(&seed.artist, &seed.name)?;
     // Keep the normal search first; broaden only for a provider-backed name
     // and bound the additional search to one name per candidate provider.
-    if let Some(alias) = aliases.first() {
-        match candidates(state, provider, alias).await {
+    // Vetted MusicBrainz names in other scripts or romanisations (see
+    // burrata_providers::search_names) are searched too, a few per provider, because a catalog
+    // may list the artist only under one of them.
+    let mut searched = vec![seed.name.trim().to_lowercase()];
+    for alias in aliases
+        .iter()
+        .filter(|alias| {
+            let key = alias.trim().to_lowercase();
+            !searched.contains(&key)
+        })
+        .take(MAX_ALIAS_SEARCHES)
+        .cloned()
+        .collect::<Vec<_>>()
+    {
+        searched.push(alias.trim().to_lowercase());
+        match candidates(state, provider, &alias).await {
             Ok((more, alias_complete)) => {
                 rows.extend(more);
                 complete &= alias_complete;
@@ -1805,7 +1830,8 @@ async fn anchor_seed(state: &NavigationSources<'_>, anchor: ArtistRef) -> Result
     } else {
         let credentials =
             crate::artist_support::artist_credentials(state.connections.clone()).await?;
-        let profile = bounded(
+        let profile = bounded_for(
+            ANCHOR_PROFILE_TIMEOUT,
             "Anchor artist profile",
             state
                 .artists
