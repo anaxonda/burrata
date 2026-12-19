@@ -8354,9 +8354,11 @@ describe("saved recording navigation", () => {
       .find((item) => item.textContent?.trim() === "Choose playlists to sync…")!.click();
     await settle();
     const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Playlist file settings"]')!;
-    const select = dialog.querySelector<HTMLSelectElement>('[aria-label="Playlist for local copy"]')!;
-    select.value = "collection-full";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    {
+      const control = dialog.querySelector<HTMLButtonElement>('[aria-label^="Playlist for local copy"]')!;
+      control.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item !== control && item.textContent?.trim().startsWith("Saved Collection"))!.click();
+    }
     await settle();
     const djXml = dialog.querySelector<HTMLInputElement>('[aria-label="Include in DJ XML"]')!;
     expect(djXml.checked).toBe(false);
@@ -8396,9 +8398,11 @@ describe("saved recording navigation", () => {
     await settle();
     const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Playlist file settings"]')!;
     expect(dialog).not.toBeNull();
-    const playlist = dialog.querySelector<HTMLSelectElement>('[aria-label="Playlist for local copy"]')!;
-    playlist.value = "collection-full";
-    playlist.dispatchEvent(new Event("change", { bubbles: true }));
+    {
+      const control = dialog.querySelector<HTMLButtonElement>('[aria-label^="Playlist for local copy"]')!;
+      control.click(); await settle();
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item !== control && item.textContent?.trim().startsWith("Saved Collection"))!.click();
+    }
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("get_playlist_mirror_options", { collectionId: "collection-full" });
 
