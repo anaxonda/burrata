@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, liveBpmLabel } from "./live-bpm";
+import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate, liveBpmLabel, bpmAlternativeHint } from "./live-bpm";
 import type { LiveBpmEstimate, LiveKeyEstimate } from "./types";
 
 const owner = { generation: 8, seekSerial: 3, trackId: "song-a" };
@@ -32,9 +32,11 @@ describe("live key response ownership", () => {
 
 describe("live BPM presentation", () => {
   it("shows supported octave alternatives in ascending order without a strength percentage", () => {
-    expect(liveBpmLabel({bpm:172,relatedTempoAlternativeBpm:86})).toBe("86 / 172 BPM");
-    expect(liveBpmLabel({bpm:86,relatedTempoAlternativeBpm:172})).toBe("86 / 172 BPM");
-    expect(liveBpmLabel({bpm:84.6,relatedTempoAlternativeBpm:null})).toBe("84.6 BPM");
+    expect(liveBpmLabel({bpm:172,relatedTempoAlternativeBpm:86})).toBe("172 BPM");
+    expect(liveBpmLabel({bpm:86,relatedTempoAlternativeBpm:172,confidence:.3})).toBe("≈86 BPM");
+    expect(liveBpmLabel({bpm:84.6,relatedTempoAlternativeBpm:null})).toBe("85 BPM");
+    expect(liveBpmLabel({bpm:84.6},{precise:true})).toBe("84.6 BPM");
+    expect(bpmAlternativeHint({bpm:86,relatedTempoAlternativeBpm:172})).toContain("172 BPM");
     expect(liveBpmLabel({bpm:86,relatedTempoAlternativeBpm:NaN})).toBe("86 BPM");
     expect(liveBpmLabel({bpm:86,relatedTempoAlternativeBpm:92})).toBe("86 BPM");
   });

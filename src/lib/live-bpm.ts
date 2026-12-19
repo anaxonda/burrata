@@ -22,11 +22,24 @@ export function isCurrentLiveKeyEstimate(value: LiveKeyEstimate | null | undefin
     Number.isFinite(value.windowSeconds) && value.windowSeconds >= 8 && value.windowSeconds <= 12.01);
 }
 
-/** Only show an octave alternative supplied by the detector, never invent one. */
-export function liveBpmLabel(value: Pick<LiveBpmEstimate, "bpm" | "relatedTempoAlternativeBpm">): string {
-  const format = (bpm: number) => Number.isInteger(bpm) ? String(bpm) : bpm.toFixed(1);
+const LOW_TEMPO_CONFIDENCE = 0.5;
+
+/** The octave alternative (half/double) supplied by the detector, if any. Never invented. */
+export function bpmOctaveAlternative(value: { bpm: number; relatedTempoAlternativeBpm?: number | null }): number | null {
   const alternative = value.relatedTempoAlternativeBpm;
-  const tempos = typeof alternative === "number" && Number.isFinite(alternative) && alternative > 0 && alternative <= 400 && Math.abs(Math.max(value.bpm, alternative) / Math.min(value.bpm, alternative) - 2) < .08
-    ? [value.bpm, alternative].sort((a,b)=>a-b) : [value.bpm];
-  return `${tempos.map(format).join(" / ")} BPM`;
+  return typeof alternative === "number" && Number.isFinite(alternative) && alternative > 0 && alternative <= 400 &&
+    Math.abs(Math.max(value.bpm, alternative) / Math.min(value.bpm, alternative) - 2) < .08 ? alternative : null;
+}
+
+/** One tempo only, whole BPM in lists; "≈" prefix only when the octave choice is genuinely uncertain. */
+export function liveBpmLabel(value: { bpm: number; confidence?: number | null; relatedTempoAlternativeBpm?: number | null }, options: { precise?: boolean } = {}): string {
+  const shown = options.precise && !Number.isInteger(value.bpm) ? value.bpm.toFixed(1) : String(Math.round(value.bpm));
+  const uncertain = bpmOctaveAlternative(value) !== null && typeof value.confidence === "number" && value.confidence < LOW_TEMPO_CONFIDENCE;
+  return `${uncertain ? "≈" : ""}${shown} BPM`;
+}
+
+/** Tooltip text naming the half/double alternative, shown only in tooltip/Track info. */
+export function bpmAlternativeHint(value: { bpm: number; relatedTempoAlternativeBpm?: number | null }): string | null {
+  const alternative = bpmOctaveAlternative(value);
+  return alternative === null ? null : `Could also be felt as ${Math.round(alternative)} BPM (${alternative < value.bpm ? "half" : "double"} time)`;
 }
