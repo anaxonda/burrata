@@ -5,6 +5,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
   import { onMount, type Snippet } from "svelte";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import ListRow from "./ListRow.svelte";
   import { libraryOriginLabel, matchesLibraryCopySource } from "./lib/library";
   import ActionMenu from "./ActionMenu.svelte";
   import BookmarkEditDialog from "./BookmarkEditDialog.svelte";
@@ -102,21 +103,13 @@ import ListStatusLine from "./ListStatusLine.svelte";
   {@const note = bookmark.note.trim()}
   {@const open = expanded.includes(bookmark.id)}
   <li class="bookmark-item" title={note || undefined}>
-    <button class="bookmark-row" aria-label={`Play ${bookmark.track?.title ?? "recording"} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}
-      oncontextmenu={(event) => { if (onSaveBookmark) { event.preventDefault(); openActions(bookmark, event.currentTarget, event); } }}
-      onkeydown={(event) => { if (onSaveBookmark && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) { event.preventDefault(); openActions(bookmark, event.currentTarget); } }}>
-      <span class="bookmark-time">{formatSeekTime(bookmark.positionSeconds)}</span>
-      <span class="bookmark-name">{bookmark.name}</span>
-      {#if note && !open}<span class="bookmark-note">{note}</span>{/if}
-      {#if showTrack}<span class="bookmark-track" title={bookmark.track?.artist ?? undefined}>{trackLabel(bookmark)}</span>{/if}
-    </button>
-    {#if onSaveBookmark}
-      <button type="button" class="note-toggle" aria-label={`Actions for ${bookmark.name}`} onclick={(event) => openActions(bookmark, event.currentTarget)} aria-haspopup="menu">…</button>
-    {/if}
-    {#if note}
-      <button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}>{open ? "▴" : "▾"}</button>
-      {#if open}<p class="bookmark-note-full">{bookmark.note}</p>{/if}
-    {/if}
+    <ListRow class="bookmark-row" icon="⚑" title={bookmark.name} meta={formatSeekTime(bookmark.positionSeconds)}
+      subtitle={[showTrack ? trackLabel(bookmark) : "", note && !open ? note : ""].filter(Boolean).join(" · ")}
+      label={`Play ${bookmark.track?.title ?? "recording"} from ${bookmark.name} at ${formatSeekTime(bookmark.positionSeconds)}`} onclick={() => void onPlayBookmark(bookmark)}
+      onmenu={onSaveBookmark ? point => { menu = { bookmark, x: point.x, y: point.y }; } : undefined} menuLabel={`Actions for ${bookmark.name}`}>
+      {#snippet trailing()}{#if note}<button type="button" class="note-toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the note for ${bookmark.name}`} title={open ? "Hide note" : "Show full note"} onclick={() => toggleNote(bookmark.id)}>{open ? "▴" : "▾"}</button>{/if}{/snippet}
+    </ListRow>
+    {#if note && open}<p class="bookmark-note-full">{bookmark.note}</p>{/if}
   </li>
 {/snippet}
 
@@ -176,24 +169,13 @@ import ListStatusLine from "./ListStatusLine.svelte";
   .bookmark-group header strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .bookmark-group header span{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:12px}
   .bookmark-group header small{flex:none;margin-inline-start:auto;color:var(--muted);font-size:11px;white-space:nowrap}
-  .bookmark-item{display:flex;flex-wrap:wrap;align-items:center;gap:0 .25rem;min-width:0;border-bottom:1px solid var(--line)}
-  .bookmark-item:hover{background:color-mix(in srgb,var(--raised) 72%,transparent)}
-  .bookmark-row{display:flex;align-items:baseline;gap:.6rem;flex:1 1 0;min-width:0;min-height:32px;padding:.3rem .4rem;border:0;border-radius:0;background:transparent;color:inherit;text-align:left;white-space:nowrap;font-size:13px}
-  .bookmark-time{flex:none;min-width:3.2rem;font-variant-numeric:tabular-nums;color:var(--accent)}
-  .bookmark-name{flex:0 1 auto;min-width:0;max-width:40%;overflow:hidden;text-overflow:ellipsis}
-  .bookmark-note{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
-  .bookmark-track{flex:0 1 auto;min-width:0;max-width:45%;margin-inline-start:auto;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
-  .note-toggle{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
+  .bookmark-item{display:block;min-width:0;list-style:none}
+  .note-toggle{flex:none;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
   .note-toggle:hover{color:var(--accent)}
   /* Phone: wrap names, notes and track labels instead of truncating them; keep the note toggle a real touch target. */
   @media (max-width: PHONE_MAX_WIDTH){
-    .bookmark-row{flex-wrap:wrap;white-space:normal;align-items:baseline;min-height:44px;row-gap:2px}
-    .bookmark-name,.bookmark-note,.bookmark-track{max-width:none;flex:1 1 100%;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;margin-inline-start:0}
-    .bookmark-time{flex:0 0 auto}
-    .bookmark-name{flex:1 1 0}
-    .note-toggle{width:44px;height:44px}
     .bookmark-group header{flex-wrap:wrap}
     .bookmark-group header strong,.bookmark-group header span{white-space:normal;overflow-wrap:anywhere}
   }
-  .bookmark-note-full{flex:1 0 100%;margin:0;padding:0 .6rem .45rem 4.2rem;color:var(--muted);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+  .bookmark-note-full{margin:0;padding:0 .6rem .45rem 60px;color:var(--muted);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>

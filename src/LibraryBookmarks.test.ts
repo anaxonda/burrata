@@ -23,8 +23,8 @@ it("lists bookmarks grouped by track, filters through the backend and plays from
   expect(document.querySelectorAll(".bookmark-group")).toHaveLength(1);
   expect(document.querySelector(".bookmark-group header span")?.textContent).toBe("A, B +2 more");
   expect(document.querySelector(".bookmark-group header small")?.textContent).toBe("2 bookmarks");
-  const rows = [...document.querySelectorAll<HTMLButtonElement>(".bookmark-row")];
-  expect(rows.map(row => row.querySelector(".bookmark-time")?.textContent)).toEqual(["0:05", "2:05"]);
+  const rows = [...document.querySelectorAll<HTMLButtonElement>(".bookmark-row .phone-row-main")];
+  expect(rows.map(row => row.closest(".bookmark-row")!.querySelector(".phone-row-meta")?.textContent)).toEqual(["0:05", "2:05"]);
   expect(rows[1]!.textContent).toContain("Best part");
   rows[1]!.click();
   expect(onPlayBookmark).toHaveBeenCalledWith(items[0]);
@@ -48,7 +48,7 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   await settle();
   // Grouped by track, most recent first; positions ascend within a track.
   expect([...document.querySelectorAll(".bookmark-group header strong")].map(node => node.textContent)).toEqual(["Zebra Song", "Alpha Video"]);
-  expect([...document.querySelectorAll(".bookmark-row .bookmark-name")].map(node => node.textContent)).toEqual(["Start", "Solo", "Chorus"]);
+  expect([...document.querySelectorAll(".bookmark-row .phone-row-title")].map(node => node.textContent)).toEqual(["Start", "Solo", "Chorus"]);
   const click = async (selector: string, label: string) => {
     [...document.querySelectorAll<HTMLButtonElement>(selector)].find(button => button.textContent === label)!.click(); await settle();
   };
@@ -56,9 +56,9 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Group by"] button')].find(button => button.textContent === "None")!.click();
   await settle();
   expect(document.querySelector(".bookmark-group")).toBeNull();
-  const names = () => [...document.querySelectorAll(".bookmark-row .bookmark-name")].map(node => node.textContent);
+  const names = () => [...document.querySelectorAll(".bookmark-row .phone-row-title")].map(node => node.textContent);
   expect(names()).toEqual(["Solo", "Start", "Chorus"]);
-  expect(document.querySelector(".bookmark-row .bookmark-track")?.textContent).toBe("Zebra Song — Solo");
+  expect(document.querySelector(".bookmark-row .phone-row-subtext")?.textContent).toBe("Zebra Song — Solo");
   await click('[aria-label="Sort by"] [role="radio"]', "Position");
   expect(names()).toEqual(["Start", "Chorus", "Solo"]);
   await click('[aria-label="Sort by"] [role="radio"]', "Track title");
@@ -72,7 +72,7 @@ it("shows compact one-line rows, filters by source, sorts, switches to a flat li
   expect(chorus.querySelector(".bookmark-note-full")?.textContent).toBe("Line one\nLine two");
   await click(".fp-chip", "YouTube");
   expect(names()).toEqual(["Chorus"]);
-  document.querySelector<HTMLButtonElement>(".bookmark-row")!.click();
+  document.querySelector<HTMLButtonElement>(".bookmark-row .phone-row-main")!.click();
   expect(onPlayBookmark).toHaveBeenCalledWith(items[0]);
 });
 

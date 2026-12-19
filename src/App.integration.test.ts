@@ -14292,7 +14292,7 @@ describe("narrow phone navigation", () => {
   it("opens Library home instead of restoring its saved playlist and preserves Search", async () => {
     await mountPhone();
     await openHome("Playlists");
-    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-open")].find(button => button.textContent?.includes("Liked Songs"))!.click();
+    [...document.querySelectorAll<HTMLButtonElement>(".phone-playlist-row > .phone-row-main")].find(button => button.textContent?.includes("Liked Songs"))!.click();
     await settle();
     expect(document.querySelector(".phone-library-home")).toBeNull();
     const list = document.querySelector(".track-scroll")!;
@@ -14538,7 +14538,7 @@ describe("narrow phone navigation", () => {
     await mountPhone();
     await openHome("Playlists");
     const phoneGroup = document.querySelector('.phone-playlists-page [data-source="beatport"]')!;
-    const phoneTitles = [...phoneGroup.querySelectorAll(".phone-playlist-title")].map(row => row.textContent?.trim());
+    const phoneTitles = [...phoneGroup.querySelectorAll(".phone-row-title")].map(row => row.textContent?.trim());
     expect(phoneTitles).toEqual(["Zulu", "Alpha", "Beta"]);
     expect(phoneGroup.querySelector("summary small")?.textContent).toBe("3");
     expect((phoneGroup as HTMLDetailsElement).open).toBe(true);
@@ -14551,7 +14551,7 @@ describe("narrow phone navigation", () => {
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect(more.open).toBe(true);
-    expect([...phoneGroup.querySelectorAll(".phone-playlist-title")].map(row => row.textContent?.trim())).toEqual(["Alpha"]);
+    expect([...phoneGroup.querySelectorAll(".phone-row-title")].map(row => row.textContent?.trim())).toEqual(["Alpha"]);
   });
 
   it("shows playlist artwork on the phone Playlists page like the desktop sidebar", async () => {

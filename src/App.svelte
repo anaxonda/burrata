@@ -11705,12 +11705,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {@const favoritesName = namedCollections.find(item => item.id === playlistPreferences.favoritesPlaylistId)?.name ?? sidebarLayout.names?.favorites ?? "Liked Songs"}
       {@const sourceGroups = partitionPlaylistSourceGroups(phonePlaylistGroups.groups, signedInSidebarSources, sidebarAccountPlaylists)}
       {#snippet playlistRow(id: string, title: string, count: number | null, glyph = "")}
-        <div class="phone-playlist-row">
-          <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}>
-            <span class="phone-playlist-art" aria-hidden="true"><PlaylistArtwork coverUrl={(namedCollections.find(item => item.id === id) as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>
-            <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
-          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
-        </div>
+        {@const collection = namedCollections.find(item => item.id === id)}
+        <ListRow class="phone-playlist-row" title={`${glyph}${title}`} meta={count !== null ? String(count) : ""} onclick={() => void openPlaylist(id)} menuLabel={`More actions for ${title}`}
+          onmenu={point => { playlistActions = { collection: collection ?? { id, name: title, trackCount: 0 }, anchor: { x: point.x, y: point.y } }; }}>
+          {#snippet art()}<span class="phone-playlist-art"><PlaylistArtwork coverUrl={(collection as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>{/snippet}
+        </ListRow>
       {/snippet}
       {#snippet playlistFolders(parentId: string | null)}
         {#each organizedPhonePlaylists.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
