@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Beat views (Pulse / Beat ring / Grid strip) screenshots over a stub playing track with BPM, beat grid, key, cover and waveform.
-//   node scripts/dev/np-beat-shots.mjs --url http://127.0.0.1:14203 --out DIR [--look a|b|c] [--cover warm|cool] [--placement artwork|screen]
+//   node scripts/dev/np-beat-shots.mjs --url http://127.0.0.1:14203 --out DIR [--look a|b|c] [--cover warm|cool|bright] [--placement artwork|screen]
 //        [--sizes 1640x900,1140x500,390x844] [--themes dark,light] [--effects pulse,ring,grid] [--strength strong] [--beat 82] [--record 1]
 //        [--place bar|across|full] [--vertical top|centre|bottom] [--eval JS]
 //        [--measure 15]   (main-thread busy % over N seconds with the effects running live, no freeze)
@@ -29,6 +29,8 @@ const COVERS = {
   warm: svg(`<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b1055"/><stop offset=".55" stop-color="#d4456b"/><stop offset="1" stop-color="#ffb35c"/></linearGradient></defs><rect width="600" height="600" fill="url(#g)"/><circle cx="300" cy="360" r="130" fill="#ffd88a"/><rect y="400" width="600" height="200" fill="#1a0b2e" opacity=".85"/>`),
   cool: svg(`<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#04202e"/><stop offset=".6" stop-color="#0e6b7a"/><stop offset="1" stop-color="#7fe0d0"/></linearGradient></defs><rect width="600" height="600" fill="url(#g)"/><circle cx="200" cy="200" r="90" fill="#e9fffb" opacity=".85"/><path d="M0 460 Q150 380 300 450 T600 420 V600 H0Z" fill="#021a22" opacity=".8"/>`),
 };
+// Bright busy cover (white, yellow and cyan shapes with a few dark accents): the hard case for lines drawn over the artwork.
+COVERS.bright = svg(`<rect width="600" height="600" fill="#fdfbf4"/><circle cx="170" cy="190" r="150" fill="#ffe14d"/><rect x="300" y="60" width="240" height="240" fill="#7fe8ff"/><path d="M0 420 L300 330 L600 440 V600 H0Z" fill="#f6f6f6"/><circle cx="430" cy="470" r="80" fill="#ffffff"/><rect x="60" y="360" width="120" height="30" fill="#222" opacity=".85"/><rect x="380" y="400" width="30" height="120" fill="#e8344c" opacity=".9"/>`);
 const grid = { version: 1, firstBeatMs: FIRST_MS, beatsPerBar: 4, downbeatOffsetMs: FIRST_MS, downbeatConfidence: 0.8, beatCount: 700, sections: [{ startMs: FIRST_MS, bpm: BPM }] };
 const playing = `(() => {
   const inv = window.__TAURI__.core.invoke;

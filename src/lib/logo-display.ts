@@ -26,6 +26,24 @@ const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] 
 const chroma = ([r, g, b]: RGB) => Math.max(r, g, b) - Math.min(r, g, b);
 export const LOGO_DARK_BACKDROP = "#15161c";
 const NEUTRAL: RGB = [28, 30, 38];
+const lin = (v: number) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+const relLum = ([r, g, b]: RGB) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+/** WCAG contrast ratio of two colours. */
+export const logoContrast = (a: RGB, b: RGB) => { const [hi, lo] = [relLum(a), relLum(b)].sort((x, y) => y - x) as [number, number]; return (hi + 0.05) / (lo + 0.05); };
+/** Logo ink must stand out from its backdrop by at least this much (WCAG non-text contrast). */
+export const LOGO_MIN_CONTRAST = 3;
+const LIGHT_PLATE: RGB = [244, 244, 247];
+const DARK_PLATE: RGB = [20, 21, 27];
+/**
+ * A backdrop derived from the logo's own colour can swallow the logo (a blue logo on dark blue). When the ink does not reach
+ * LOGO_MIN_CONTRAST against it, fall back to a neutral light or dark plate, whichever contrasts better, with a trace of the logo hue.
+ */
+export function backdropWithContrast(backdrop: RGB, ink: RGB): RGB {
+  if (logoContrast(backdrop, ink) >= LOGO_MIN_CONTRAST) return backdrop;
+  const plate = logoContrast(LIGHT_PLATE, ink) >= logoContrast(DARK_PLATE, ink) ? LIGHT_PLATE : DARK_PLATE;
+  const tinted = mix(plate, ink, 0.06);
+  return logoContrast(tinted, ink) >= LOGO_MIN_CONTRAST ? tinted : plate;
+}
 
 export function analyzeLogo(sample: LogoSample, light = false): LogoDisplay {
   const { width, height, naturalWidth, naturalHeight, data } = sample;
@@ -62,6 +80,7 @@ export function analyzeLogo(sample: LogoSample, light = false): LogoDisplay {
   else if (whiteBackground) { backdrop = light ? mix(dominantRgb, [255, 255, 255], 0.82) : mix(dominantRgb, [14, 15, 20], 0.62); tile = true; }
   // Coloured logo on transparency: the logo's own colour would vanish on itself, so tint the backdrop toward the theme.
   else backdrop = light ? mix(dominantRgb, [255, 255, 255], 0.86) : mix(dominantRgb, [14, 15, 20], 0.84);
+  if (!coloredBackground && !whiteBackground && !lightOnTransparent) backdrop = backdropWithContrast(backdrop, dominantRgb);
   const layout: LogoLayout = wide || tall ? "banner" : lowRes || whiteBackground ? "small" : "plain";
   const scale = layout === "banner" ? (tall ? 0.42 : 0.84) : layout === "small" ? (lowRes ? Math.max(0.3, Math.min(0.5, shortSide / 400 * 0.5)) : 0.58) : 0.86;
   return { layout, backdrop: hex(backdrop), tile, scale, aspect: wide || tall ? "wide" : "square", lightOnTransparent, dominant: hex(dominantRgb) };

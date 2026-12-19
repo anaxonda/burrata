@@ -60,8 +60,10 @@
   const full = $derived(placement === "full");
   /** The grid floats over the view (not in the chrome under the cover). */
   const over = $derived(across || (full && gridVertical !== "bottom"));
-  // Across the artwork the lines sit over the cover and backdrop with no panel: always light lines with a soft dark shadow underneath.
-  const lightUi = $derived(light && !across);
+  // Over the artwork or the view (no box) the lines carry a soft halo and their ink follows what is underneath: a bright cover (or the pale
+  // light-theme backdrop for Full width) gets dark ink with a light halo, everything else light ink with a dark halo (contrast >= 3:1 either way).
+  const darkInk = $derived(over && (full ? light : palette.luma > 0.45));
+  const lightUi = $derived((light && !over) || darkInk);
   const colors = $derived(lightUi
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
@@ -255,7 +257,7 @@
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bgs" class:across class:full class:over class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
   {#if showTitle}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
   <div class="bgs-grid" class:whole bind:this={win} role="slider" tabindex="0" aria-label={isLive ? "Live beat grid" : "Beat grid, drag to seek"} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(positionSec)} aria-valuetext={`${formatSeekTime(positionSec)} of ${formatSeekTime(duration)}`}
     aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key}>
@@ -329,6 +331,7 @@
   .bgs.over .bgs-grid { position: fixed; left: 16px; right: 16px; background: none !important; box-shadow: none !important; border-radius: 0; overflow: visible; translate: 0 -50%; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
   .bgs.over .bgs-grid::before, .bgs.over .bgs-grid::after { display: none; }
   .bgs.over .g-trackline, .bgs.over .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
+  .bgs.over.darkink .g-trackline, .bgs.over.darkink .g-wc { filter: drop-shadow(0 0 2px rgba(255,255,255,.75)) drop-shadow(0 0 7px rgba(255,255,255,.4)); }
   .bgs.across .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-y0, 0px) + var(--npg-g, 16px) + var(--npg-cover, 300px) * .8); }
   .bgs.full.over .bgs-grid { left: 0; right: 0; }
   .bgs.vtop .bgs-grid { top: calc(var(--npg-pt, 0px) + var(--npg-gtop, 40px)); }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyzeLogo } from "./logo-display";
+import { analyzeLogo, backdropWithContrast, logoContrast, LOGO_MIN_CONTRAST } from "./logo-display";
 
 type Fill = (x: number, y: number) => [number, number, number, number];
 function sample(width: number, height: number, naturalWidth: number, naturalHeight: number, fill: Fill) {
@@ -41,5 +41,20 @@ describe("logo display", () => {
     expect(parseInt(dark.backdrop.slice(1, 3), 16)).toBeLessThan(80);
     expect(parseInt(lightTheme.backdrop.slice(1, 3), 16)).toBeGreaterThan(220);
     expect(dark.layout).toBe("plain");
+  });
+
+  it("never puts a blue logo on a dark-blue backdrop: contrast of the ink against the backdrop is at least 3:1", () => {
+    const blue: [number, number, number] = [30, 80, 200];
+    const logo = analyzeLogo(sample(48, 48, 540, 540, (x, y) => inside(x, y, 48, 48) ? [...blue, 255] : [0, 0, 0, 0]));
+    const hexToRgb = (h: string): [number, number, number] => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
+    expect(logoContrast(hexToRgb(logo.backdrop), blue)).toBeGreaterThanOrEqual(LOGO_MIN_CONTRAST);
+    // Light theme too (the light tint of a mid blue is far enough already; the rule must hold either way).
+    const lightLogo = analyzeLogo(sample(48, 48, 540, 540, (x, y) => inside(x, y, 48, 48) ? [...blue, 255] : [0, 0, 0, 0]), true);
+    expect(logoContrast(hexToRgb(lightLogo.backdrop), blue)).toBeGreaterThanOrEqual(LOGO_MIN_CONTRAST);
+  });
+  it("keeps a backdrop that already contrasts and swaps one that does not for a neutral plate", () => {
+    expect(backdropWithContrast([245, 245, 245], [20, 40, 160])).toEqual([245, 245, 245]);
+    const plate = backdropWithContrast([18, 30, 80], [30, 80, 200]);
+    expect(logoContrast(plate, [30, 80, 200])).toBeGreaterThanOrEqual(LOGO_MIN_CONTRAST);
   });
 });
