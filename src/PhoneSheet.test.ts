@@ -40,7 +40,7 @@ describe("phone album action sheet", () => {
     expect(document.querySelector(".track-controls")).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
     expect(sheet()).not.toBeNull();
-    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Download album"]);
+    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Download album", "Add album note"]);
     expect(document.querySelector(".hero-actions")).toBeNull();
   });
   it("runs queue, playlist and save actions with the album tracks and closes the sheet", async () => {
@@ -75,9 +75,8 @@ describe("phone album action sheet", () => {
     row("Select tracks").click(); await flush();
     expect(document.querySelector(".playlist-selection-actions .cancel-selection")).not.toBeNull();
   });
-  it("shows a count, the shared search field and a Sort & filter sheet", async () => {
+  it("shows the shared search field and a Sort & filter sheet", async () => {
     render(); await tick();
-    expect(document.querySelector(".phone-list-count")?.textContent).toBe("2 tracks");
     expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Search in Love & Hate");
     document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await tick();
     expect(sheet()!.querySelector("h2")?.textContent).toBe("Sort & filter");

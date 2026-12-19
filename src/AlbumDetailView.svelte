@@ -45,7 +45,8 @@
   import type { AlbumDetailMetadata, AlbumDetailSelectOption, AlbumLoudnessAnalysisStart, AlbumLoudnessAnalysisStatus } from "./lib/album-detail-view";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import type { Track } from "./lib/types";
-  import { NOTES_CHANGED_EVENT, notedTrackIds } from "./lib/notes";
+  import { NOTES_CHANGED_EVENT, notedTrackIds, noteFor } from "./lib/notes";
+  import { openNoteEditor } from "./lib/note-editor";
   import type { ArtworkLookup } from "./lib/visible-artwork";
 
   type SharedTrackListProps = Omit<ComponentProps<typeof TrackList>, "presentation">;
@@ -119,6 +120,23 @@
     if ((next.extras.availability ?? "all") !== (availabilityValue || "all")) onAvailabilityChange?.(next.extras.availability ?? "all");
     if (next.length !== albumFilter.length) { const bounds = lengthBounds(next.length); onDurationChange?.(bounds.min, bounds.max); }
   }
+  // The album note lives in the ⋯ menu; a card shows only when a note exists.
+  let albumHasNote = $state(false);
+  let albumNoteRevision = $state(0);
+  $effect(() => {
+    const refresh = () => albumNoteRevision++;
+    window.addEventListener(NOTES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTES_CHANGED_EVENT, refresh);
+  });
+  $effect(() => {
+    void albumNoteRevision;
+    const id = albumTracks[0]?.id;
+    if (!id || !albumTracks[0]?.album) { albumHasNote = false; return; }
+    let current = true;
+    void noteFor({ kind: "album", trackId: id }).then(result => { if (current) albumHasNote = Boolean(result?.note); }).catch(() => { if (current) albumHasNote = false; });
+    return () => { current = false; };
+  });
+  const editAlbumNote = () => { const id = albumTracks[0]?.id; if (id) openNoteEditor({ target: { kind: "album", label: metadata.title, args: { trackId: id } } }); };
   let notedIds = $state<Set<string> | null>(null);
   let notedRevision = $state(0);
   $effect(() => {
@@ -342,6 +360,7 @@
   {#if albumMenuOpen}
     <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={albumGroups} onClose={() => albumMenuOpen = false}>
       {#snippet extra()}
+        {#if albumTracks[0]?.album}<button type="button" class="sheet-row" data-testid="album-note-action" onclick={() => { albumMenuOpen = false; editAlbumNote(); }}><MenuIcon name="note" /><span>{albumHasNote ? "Edit album note" : "Add album note"}</span></button>{/if}
         {#if onAnalyzeLoudness}
           <p class="sheet-note">Requires local files for every track. Download or import the tracks first. Analysis measures the release without added inter-track silence.</p>
           {#if !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
@@ -355,8 +374,7 @@
     <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} trailing={mobileListActions} />
   </div>
   <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
-  {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
-  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
+  {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" showWhenEmpty={false} showEdit={false} />{/if}
   {@render notices?.()}
   {#if listProps.tracks.length}<TrackList {...listProps} isCurrentRow={listProps.isCurrentRow ?? (listProps.playingTrack ? track => track === currentTrack : undefined)} showLibraryStatus libraryMembership={ownership.ids(analysisIdentity)} orderedRows={workRows ?? listProps.orderedRows} onPlayWork={playWork} presentation="playlist" hideSelectStart={phone} {selectRequest} />{:else}<p class="empty-message" role={loading || (notedOnly && notedIds === null) ? "status" : undefined}>{loading ? loadingMessage : noteFiltered ? "No tracks on this album have a note." : emptyMessage}</p>{/if}
 </section>
