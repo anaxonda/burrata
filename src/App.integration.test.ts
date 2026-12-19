@@ -14476,6 +14476,21 @@ describe("narrow phone navigation", () => {
     expect(main.scrollTop).toBe(420);
   });
 
+  it("shows the owner's playlist folders as expandable rows on the phone Playlists page", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    const lists = [{ id: "p-in", name: "In Folder", trackCount: 2 }, { id: "p-out", name: "Loose One", trackCount: 1 }];
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_collections") return lists;
+      if (command === "get_playlist_hierarchy") return { folders: [{ id: "f1", name: "Road Trips", parentId: null, position: 0 }], playlists: [{ collectionId: "p-in", folderId: "f1", position: 0 }], orderedRootIds: [] };
+      return original(command, args);
+    });
+    await mountPhone();
+    await openHome("Playlists");
+    const folder = document.querySelector<HTMLDetailsElement>(".phone-playlists-page details.phone-source-group:not([data-source])");
+    expect(folder?.querySelector("summary")?.textContent).toContain("Road Trips");
+    expect(folder?.textContent).toContain("In Folder");
+    expect(folder?.textContent).not.toContain("Loose One");
+  });
   it("shows the same source playlist order on desktop and phone when only desktop has receipts", async () => {
     const original = mocks.call.getMockImplementation()!;
     const shared = [
