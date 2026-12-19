@@ -13,8 +13,7 @@
   import TrackList from "./TrackList.svelte";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import ActionMenu from "./ActionMenu.svelte";
-  import CollectionActions from "./CollectionActions.svelte";
-  import MenuIcon from "./MenuIcon.svelte";
+  import AlbumHeader from "./AlbumHeader.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
   import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import ArtistBanner from "./ArtistBanner.svelte";
@@ -608,29 +607,18 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if albumPage && albumQueueStatus}<p class={albumQueueStatus.loading ? "notice" : "notice error"} role={albumQueueStatus.loading ? "status" : "alert"}>{albumQueueStatus.text}</p>{/if}
   {#if albumPage}
-    <ArtistBanner class="hero album-hero" heading="h1" name={albumPage.album.title} artworkUrl={albumPage.album.artworkUrl}>
-      {#snippet details()}
-        {@const artists = albumPage?.album.artists ?? []}
-        {@const meta = [formatReleaseDate(albumPage?.album.releaseDate, ""), (albumPage?.total ?? tracks.length) ? `${albumPage?.total ?? tracks.length} ${(albumPage?.total ?? tracks.length) === 1 ? "track" : "tracks"}` : "", ownership.label(albumPage?.album.id ?? "")].filter(Boolean)}
-        {#if artists.length}<p class="album-artists">{#each artists as artist, index}{#if index > 0}{", "}{/if}{#if onArtist || onBrowseArtistProvider}<button class="album-artist-link" type="button" onclick={() => openAlbumArtist(artist)}>{artist}</button>{:else}{artist}{/if}{/each}</p>{/if}
-        {#if meta.length}<p class="album-meta-line">{meta.join(" · ")}</p>{/if}
-      {/snippet}
-      {#snippet actions()}
-        {#if albumPage}
-          {@const album = albumPage.album}
-          {@const saving = librarySaveStatus?.kind === "saving"}
-          {@const saved = librarySaveStatus?.albumId === album.id && librarySaveStatus.kind === "success"}
-          {@const canSave = Boolean(onSaveCompleteAlbum || (onSaveToLibrary && tracks.length))}
-          <CollectionActions class="album-header-actions" name={album.title} disabled={albumQueueStatus?.loading} busy={albumQueueStatus?.loading} onPlay={() => void runAlbumAction(album, "play")} onShuffle={() => void runAlbumAction(album, "shuffle")}>
-            {#if canSave}<button type="button" class="collection-save" aria-label={saved ? "Saved to library" : !onSaveCompleteAlbum && !albumTracksComplete ? "Save loaded tracks to library" : "Save album to library"} aria-pressed={saved} title={saved ? "Saved to library" : !onSaveCompleteAlbum && !albumTracksComplete ? "Save loaded tracks" : "Save to library"} disabled={saving} onclick={() => void (onSaveCompleteAlbum ? saveCompleteAlbum() : saveLoadedAlbumTracks())}><MenuIcon name="heart" /></button>{/if}
-            <button type="button" class="collection-more" aria-label="More album actions" aria-haspopup="dialog" onclick={event => {
-              event.currentTarget.focus();
-              detailAlbumMenu = { album, anchor: event.currentTarget.getBoundingClientRect() };
-            }}><MenuIcon name="more" /></button>
-          </CollectionActions>
-        {/if}
-      {/snippet}
-    </ArtistBanner>
+    {@const album = albumPage.album}
+    {@const trackTotal = albumPage.total ?? tracks.length}
+    {@const saved = librarySaveStatus?.albumId === album.id && librarySaveStatus.kind === "success"}
+    {@const partialSave = !onSaveCompleteAlbum && !albumTracksComplete}
+    <AlbumHeader class="hero" title={album.title} artists={album.artists} artworkUrl={album.artworkUrl}
+      meta={[formatReleaseDate(album.releaseDate, ""), trackTotal ? `${trackTotal} ${trackTotal === 1 ? "track" : "tracks"}` : "", ownership.label(album.id)]}
+      onArtist={onArtist || onBrowseArtistProvider ? openAlbumArtist : undefined}
+      disabled={albumQueueStatus?.loading} busy={albumQueueStatus?.loading}
+      onPlay={() => void runAlbumAction(album, "play")} onShuffle={() => void runAlbumAction(album, "shuffle")}
+      onSave={onSaveCompleteAlbum || (onSaveToLibrary && tracks.length) ? () => void (onSaveCompleteAlbum ? saveCompleteAlbum() : saveLoadedAlbumTracks()) : undefined}
+      saveLabel={partialSave ? "Save loaded tracks to library" : "Save album to library"} saveTitle={partialSave ? "Save loaded tracks" : "Save to library"} {saved} saving={librarySaveStatus?.kind === "saving"}
+      onMore={button => { button.focus(); detailAlbumMenu = { album, anchor: button.getBoundingClientRect() }; }} />
     <h2 class="album-tracks-title">Tracks <span>{visibleTracks.length}</span></h2>
     {#snippet albumTrackOptions()}
       <select aria-label="Sort tracks" bind:value={sort} onchange={cancelRestore}><option value="sourceOrder">Track number</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabelForSources(sortAvailability, "title", "Title", ["spotify"])}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabelForSources(sortAvailability, "artist", "Artist", ["spotify"])}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabelForSources(sortAvailability, "duration", "Duration", ["spotify"])}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabelForSources(sortAvailability, "album", "Album", ["spotify"])}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabelForSources(sortAvailability, "releaseDate", "Release date", ["spotify"])}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabelForSources(sortAvailability, "dateAdded", "Date added", ["spotify"])}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabelForSources(sortAvailability, "bpm", "BPM", ["spotify"])}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabelForSources(sortAvailability, "key", "Key", ["spotify"])}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabelForSources(sortAvailability, "plays", "Plays", ["spotify"])}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabelForSources(sortAvailability, "views", "Views", ["spotify"])}</option></select>
@@ -759,12 +747,6 @@
   .albums { display:flex; flex-direction:column; gap:.5rem; min-width:0; }
   .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .album-card-meta { color:var(--muted); }
-  .album-artists,.album-meta-line{margin:0;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .album-meta-line{color:var(--muted);font-size:.85rem}
-  .album-artists .album-artist-link{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:none;color:inherit;padding:0;border:0;background:none;min-height:0;text-align:start}
-  .album-artists .album-artist-link:hover{text-decoration:underline}
-  :global(.album-hero .collection-save){display:grid;place-items:center;width:44px;height:44px;padding:0;border-radius:50%}
-  :global(.album-hero .collection-save[aria-pressed="true"]){color:var(--accent)}
   .album-tracks-title { margin: 0; }
   .artist-genres{margin:.25rem 0;color:var(--muted,#a3a8ae)}
   .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}

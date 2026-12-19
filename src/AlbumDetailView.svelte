@@ -21,8 +21,7 @@
   }
   import type { ArtistReleaseRef } from "./lib/artist-types";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
-  import ArtistBanner from "./ArtistBanner.svelte";
-  import CollectionActions from "./CollectionActions.svelte";
+  import AlbumHeader from "./AlbumHeader.svelte";
   import { parseDurationBound } from "./lib/track-sort";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
@@ -294,7 +293,7 @@
     catch (failure) { if (!destroyed) localActionStatus = `${label}: ${failure instanceof Error ? failure.message : String(failure)}`; }
   }
 
-  const hasMoreActions = $derived(Boolean(metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable) || phone));
+  const hasMoreActions = $derived(Boolean(metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable) || true));
   const albumGroups = $derived(buildActionGroups("album", {
     queue: { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
@@ -309,38 +308,22 @@
   }, { hideDisabled: true, contexts: onSaveLoadedTracks && !analysisScopeComplete ? ["partial"] : [] }));
 </script>
 
-{#snippet albumActions()}
-      <CollectionActions class="hero-actions" name={metadata.title} disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}>
-        <button disabled={actionTrackCount < 1 || loading} onclick={() => void queueAlbum()}>{queueAlbumLabel}</button>
-        {#if downloadAllowed}<button class="download-album-action" type="button" aria-label={`${downloadAlbumLabel} ${metadata.title}`} disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}><MenuIcon name="download" />{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel}</button>{/if}
-        {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
-        {#if onSaveAlbum}<button disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items))}>{saveAlbumLabel}</button>{/if}
-        {#if onSaveLoadedTracks}<button class="save-album" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items))}>{saving ? "Saving to Library…" : saveLoadedTracksLabel}</button>{/if}
-        {#if hasMoreActions}<button type="button" class="more-trigger collection-more" aria-haspopup="dialog" aria-expanded={albumMenuOpen} aria-label={`More album actions for ${metadata.title}`} title="More album actions" onclick={event => openAlbumMenu(event.currentTarget)}><MenuIcon name="more" /></button>{/if}
-      </CollectionActions>
-{/snippet}
-{#snippet phoneActions()}
-      <CollectionActions name={metadata.title} disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}>
-      {#if downloadAllowed}<button type="button" class="collection-download" aria-label={`${downloadAlbumLabel} ${metadata.title}`} title={downloadAlbumLabel} disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}><MenuIcon name="download" /></button>{/if}
-      <button type="button" class="collection-more" aria-label="Album actions" aria-haspopup="dialog" onclick={event => openAlbumMenu(event.currentTarget)}><MenuIcon name="more" /></button>
-    </CollectionActions>
-{/snippet}
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
-  <ArtistBanner class="album-hero" heading="h1" name={metadata.title} label={metadata.sourceLabel || "Album"}
-    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" actions={phone ? phoneActions : undefined} oncontextmenu={openAlbumContextMenu}>
-    {#snippet details()}
-      {#if metadata.artistNames?.length}<p class="artists">{#each metadata.artistNames as artist, index}<span>{#if index > 0}<span aria-hidden="true"> · </span>{/if}{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(artist)}>{artist}</button>{:else}{artist}{/if}</span>{/each}</p>{:else if metadata.artist}<p class="artists">{#if onArtistClick}<button class="artist-credit" onclick={() => onArtistClick?.(metadata.artist!)}>{metadata.artist}</button>{:else}{metadata.artist}{/if}</p>{/if}
-      {#if metadata.year || metadata.scopeLabel}<p class="album-meta release-meta">{metadata.year ?? ""}{#if metadata.scopeLabel}<span>{metadata.year ? " · " : ""}{metadata.scopeLabel}</span>{/if}</p>{/if}
-      {#if ownership.label(analysisIdentity)}<p class="album-meta">{ownership.label(analysisIdentity)}</p>{/if}
+  <AlbumHeader title={metadata.title} artists={metadata.artistNames ?? []} onArtist={onArtistClick}
+    meta={[metadata.year, metadata.scopeLabel, ownership.label(analysisIdentity)]}
+    artworkUrl={metadata.artworkUrl} artworkFallback={musicBrainzCover(metadata.sourceUrl)} {artworkLookup} ariaLabel="Album overview" oncontextmenu={openAlbumContextMenu}
+    disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}
+    onSave={onSaveAlbum ? () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)) : undefined} saveLabel={saveAlbumLabel === "Save album" ? "Save album to library" : saveAlbumLabel} saving={saving}
+    moreLabel={`More album actions for ${metadata.title}`} moreExpanded={albumMenuOpen} onMore={openAlbumMenu}>
+    {#snippet extra()}
       {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
       {@render headerActions?.()}
-      {#if !phone}{@render albumActions()}{/if}
-      {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}{#if loudnessAnalysisProgress}<p class="album-action-status" role="status">{loudnessAnalysisProgress}</p>{/if}{#if loudnessAnalysisError}<p class="album-action-status" role="alert">{loudnessAnalysisError}</p>{/if}
-      {#if metadata.trackCountLabel}
-        <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
-      {/if}
     {/snippet}
-  </ArtistBanner>
+    {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}{#if loudnessAnalysisProgress}<p class="album-action-status" role="status">{loudnessAnalysisProgress}</p>{/if}{#if loudnessAnalysisError}<p class="album-action-status" role="alert">{loudnessAnalysisError}</p>{/if}
+    {#if metadata.trackCountLabel}
+      <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
+    {/if}
+  </AlbumHeader>
   {#if albumMenuOpen}
     <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={albumGroups} onClose={() => albumMenuOpen = false}>
       {#snippet extra()}
