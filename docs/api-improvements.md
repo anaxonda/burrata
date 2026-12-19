@@ -316,3 +316,10 @@ Set the download daemon's music directory to the existing music library before e
 - The Composers view needs the whole classical candidate set (up to 10,000 tracks) in 500-track pages. A server-side `list_library_entities` for composers/works (grouped, one small reply) would avoid shipping every track to the browser; the junco server answered `view=works` with INVALID_ARGUMENT (older daemon than this branch), so Composers cannot load there until it is updated.
 - `list_library_entities` (artists, 200 per page) took about 5 s on junco's first call after idle (13,100-track Jellyfin snapshot) and about 105 ms (the same as a trivial call) afterwards: the entity index is built lazily on first use. Build or refresh it in the background at startup and after library changes so the first Artists/Albums open is not slow.
 - 2026-12-18 (U1): `ui-shots.mjs` has fixed viewports and a stub that returns no tracks for album/playlist pages; a scene option for custom viewports and stub overrides (per-command fixtures) would let UI rounds verify sticky bars and list pages without private data.
+
+## Page history and addresses (HI, 2026-12-18)
+
+- Page addresses live in the URL hash (`#/artist/<provider>/<id>`, `#/library/album/<id>`, `#/playlist/<id>`, `#/settings/<category>`, ...). There is no tool or CLI call to resolve or open an address (`open_address` / a `navigate` UI-bridge command taking the same string); automation and the MCP cannot deep-link the running app yet.
+- Restoring a library album/artist address needs `get_library_entity` for the display fields; a lighter `get_library_entity_header` would avoid loading derived data just to open a page.
+- Release-level addresses for catalog (non-library) albums are not restorable: search release pages keep their data in an in-memory snapshot, so `#/search/...` restores the search, not the album.
+- Offline notice for the web client has no daemon-side signal besides the event stream; a `GET /v1/health` (no auth, no body) would be the cheapest probe than `/v1/web/status`.
