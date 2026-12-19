@@ -246,6 +246,8 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import DevicesAndSharing from "./DevicesAndSharing.svelte";
   import InstallApp from "./InstallApp.svelte";
   import { inAndroidApp } from "./lib/android-app";
+  import { createReachabilityMonitor, REACHABILITY_EVENT } from "./lib/server-reachability";
+  import { fetchStatus } from "./lib/http-transport";
   import { fullscreenOffer, readFullscreenEnvironment, toggleDocumentFullscreen } from "./lib/web-fullscreen";
   import { isIosDevice, isStandalone } from "./lib/install-app";
   import SettingsIcon from "./SettingsIcon.svelte";
@@ -11436,6 +11438,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const initialAddress = typeof location !== "undefined" ? location.hash : "";
   let pageHistoryInstalled = $state(false);
   // Web "Full screen" page action: browser only (the desktop and Android apps have their own), never when installed as a web app.
+  // Web client: say so when the server cannot be reached, retry with backoff, clear on reconnect.
+  let serverUnreachable = $state(false);
+  $effect(() => {
+    if (typeof window === "undefined" || capabilities().web !== true) return;
+    const monitor = createReachabilityMonitor({ probe: () => fetchStatus(), onChange: ok => { serverUnreachable = !ok; } });
+    const fromStream = (event: Event) => monitor.report((event as CustomEvent<{ reachable: boolean }>).detail?.reachable === true);
+    const offline = () => monitor.report(false), online = () => monitor.report(true);
+    window.addEventListener(REACHABILITY_EVENT, fromStream);
+    window.addEventListener("offline", offline); window.addEventListener("online", online);
+    return () => { monitor.stop(); window.removeEventListener(REACHABILITY_EVENT, fromStream); window.removeEventListener("offline", offline); window.removeEventListener("online", online); };
+  });
   let documentFullscreen = $state(false);
   $effect(() => {
     if (typeof document === "undefined") return;
@@ -11552,6 +11565,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 </script>
 
 <svelte:window onmousedown={sideButton} onmouseup={sideButton} onauxclick={sideButton} onpointermove={revealImmersivePlayer} onkeydown={keyboard} onpointerdown={dismissHistoryFiltersOutside} ondragover={preventFileDropNavigation} ondrop={preventFileDropNavigation} bind:innerWidth={screenWidth} />
+{#if serverUnreachable}
+  <div class="server-offline-notice" role="status" style="position:fixed;top:0;left:0;right:0;z-index:2000;padding:6px 12px;text-align:center;font-size:0.85rem;background:var(--surface-raised, #2b2b2b);color:var(--text, #fff);border-bottom:1px solid var(--border, #555)">{location.host} not reachable — retrying…</div>
+{/if}
 {#if startupPending}
   <div class="backup-hydration-gate" role={startupError ? "alert" : "status"}>
     {#if backupHydrationError}
