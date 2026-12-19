@@ -252,11 +252,11 @@ def check_invocation(worktree, shared_repo, memory_mib):
     ]
     environment = dict(
         os.environ,
-        CARGO_TARGET_DIR=os.environ["CARGO_TARGET_DIR"],
+        CARGO_TARGET_DIR=str(check_target_dir(worktree, shared_repo)),
         CARGO_BUILD_JOBS="1",
         CARGO_INCREMENTAL="0",
         CARGO_PROFILE_DEV_DEBUG="0",
-        TMPDIR=os.environ["TMPDIR"],
+        TMPDIR=str(shared_repo / ".cache" / "cargo-check-tmp"),
     )
     sccache = shutil.which("sccache")
     if sccache and not environment.get("RUSTC_WRAPPER"):

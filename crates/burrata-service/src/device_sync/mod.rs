@@ -2366,9 +2366,7 @@ impl DeviceSyncService {
                 .outgoing
                 .values()
                 .find(|o| {
-                    o.peer_id == peer
-                        || o.directory_id == peer
-                        || o.name.eq_ignore_ascii_case(peer)
+                    o.peer_id == peer || o.directory_id == peer || o.name.eq_ignore_ascii_case(peer)
                 })
                 .map(|o| {
                     (
