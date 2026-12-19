@@ -678,7 +678,7 @@ import { compareTrackText } from "./lib/track-sort";
     if (!artist) return "";
     const begin = artist.beginDate?.slice(0, 4);
     const years = begin ? `${begin}–${artist.endDate ? artist.endDate.slice(0, 4) : "present"}` : "";
-    const parts = [artist.artistType, artist.country ? territoryLabel(artist.country) : "", years, artist.disambiguation].filter(Boolean);
+    const parts = [artist.artistType, artist.country ? territoryLabel(artist.country) : "", years, artist.artist.provider === "discogs" ? "" : artist.disambiguation].filter(Boolean);
     return (parts.length ? parts : (profile?.genres ?? []).slice(0, 3)).join(" · ");
   });
   // "Data from" (one choice per artist, in the ⋯ menu): Automatic combines every source; a provider pins top tracks,
@@ -2347,6 +2347,8 @@ import { compareTrackText } from "./lib/track-sort";
                 <option value="auto">Automatic</option>{#each dataSourceOptions as option (option)}<option value={option}>{option === "auto" ? "Automatic" : providerLabel(option)}</option>{/each}
               </select></label>
             {/if}
+            {#if !bandcampLabel && biographyChoices.options.length > 1 && biographyChoices.selected}<label class="data-source-picker">Biography from <select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
+            {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}<label class="data-source-picker">Photo from <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
             {#if !bandcampLabel && onLoadLocalAssetsPage}<button type="button" data-testid="artist-library-action" onclick={() => void loadSection("local")}>In your library</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
@@ -2439,7 +2441,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/snippet}
       {#if profile}{@render bioSection()}{/if}
       {#if profile || topProvider === "youtube-music"}
-        <section class="top-tracks" aria-label="Artist top tracks">
+        <section class="top-tracks" aria-label="Artist top tracks" data-provider={topProvider}>
         <h2 class="overview-heading">Top tracks</h2>
         <div class="top-tracks-meta">
         {#if failedDefaultTopRef && defaultTopProvider}
@@ -2552,7 +2554,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/if}
       {#if hiddenSingleCount > 0}<p class="muted singles-hint">{hiddenSingleCount} {hiddenSingleCount === 1 ? "single" : "singles"} not shown · <button class="secondary" onclick={() => { releaseFilter = "Singles & EPs"; }}>Show singles</button></p>{/if}
       {#if loadingReleaseOrder}<p class="muted" role="status">Loading remaining releases to order albums…</p>{/if}
-      <div class="release-list" class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>{#each releaseGroups as group (group.key)}
+      <div class="release-list" data-shared={sharedDiscography} data-release-provider={releaseProvider} class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>{#each releaseGroups as group (group.key)}
         {@const release = selectedEdition(group)}
         {@const concreteEditions = group.editions.filter(item => !isReleaseGroup(item) && canUseReleasePlayback(item) && item.trackCount !== 0)}
         {@const versions = concreteEditions.some(item => item.release.provider === "musicbrainz")
