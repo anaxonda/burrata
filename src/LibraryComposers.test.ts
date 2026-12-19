@@ -74,7 +74,7 @@ it("lists one row per composer, merging spellings, with works and recordings cou
   expect(bach.textContent).toContain("3 works · 4 recordings");
   // The composer chip row is gone; the controls match the Artists tab.
   expect(target.querySelector(".composer-chips")).toBeNull();
-  for (const label of ["Filter composers", "Sort composers", "Classical recording availability", "Toggle classical sort direction"]) {
+  for (const label of ["Filter composers", "Sort and filter", "Sort by", "Library sources"]) {
     expect(target.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
   }
   const input = target.querySelector<HTMLInputElement>('[aria-label="Filter composers"]')!;
@@ -362,4 +362,14 @@ it("opens the host's shared track menu from a movement row, including right-clic
   expect(onContext).toHaveBeenCalledTimes(1);
   row.querySelector<HTMLButtonElement>(".row-more")!.click();
   expect(onContext).toHaveBeenCalledTimes(2);
+});
+
+it("sorts, filters availability and sets card options through the unified panel", async () => {
+  const { target, onStateChange } = await render();
+  const radio = (label: string) => [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Sort by"] [role="radio"]')].find(button => button.textContent?.startsWith(label))!;
+  radio("Recordings").click();
+  expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ classicalSort: "recordings" }));
+  [...target.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(button => button.textContent === "Downloaded")!.click();
+  expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ availability: "local" }));
+  expect([...target.querySelectorAll(".fp-chip")].some(button => button.textContent === "Detailed cards")).toBe(true);
 });

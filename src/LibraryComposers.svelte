@@ -12,6 +12,9 @@ import { compareTrackText } from "./lib/track-sort";
   import ListHeader from "./ListHeader.svelte";
   import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import EntityCard from "./EntityCard.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { restoreSavedOnce } from "./lib/list-filter-bridge";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import { NOTES_CHANGED_EVENT, notedTargetKeys } from "./lib/notes";
@@ -152,6 +155,22 @@ import { compareTrackText } from "./lib/track-sort";
   const pageSort = $derived(["title", "recordings"].includes(browserState.classicalSort ?? "") ? browserState.classicalSort! : "catalogue");
   const form = $derived(browserState.classicalForm ?? "");
   const forms = $derived([...new Set((composer?.works ?? []).map(work => work.form).filter((value): value is string => Boolean(value)))].sort());
+  // Sort & filter panel: the page keeps its own variables; the panel reads and writes them here.
+  const addedFromExtra = $derived(showCatalogProviderFilter ? [{ id: "addedFrom", label: "Added from", section: "source" as const, none: "", choices: [{ id: "", label: "All origins" }, ...LIBRARY_ORIGIN_OPTIONS.map(option => ({ id: option.id, label: option.label }))] }] : []);
+  const composerSpec: ListFilterSpec = $derived({ id: "library-composers", sorts: [{ id: "name", label: "Name" }, { id: "works", label: "Works" }, { id: "recordings", label: "Recordings" }], defaultSort: "name", defaultDir: "asc",
+    show: ["downloaded", "not-downloaded"], views: ["grid", "list"], defaultView: "grid", gridCards: true, extras: addedFromExtra });
+  const workSpec: ListFilterSpec = $derived({ id: "library-works", sorts: [{ id: "catalogue", label: "Catalogue number" }, { id: "title", label: "Title" }, { id: "recordings", label: "Recordings" }], defaultSort: "catalogue", defaultDir: "asc",
+    show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+  const recordingSpec: ListFilterSpec = $derived({ id: "library-recordings", show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+  const panelShow = $derived<ListFilterState["show"]>(availability === "local" ? ["downloaded"] : availability === "not-local" ? ["not-downloaded"] : []);
+  const composerView: ListFilterState = $derived({ ...defaultState(composerSpec), sort: listSort, dir: descending ? "desc" : "asc", show: panelShow, view: layout, extras: { addedFrom: origin } });
+  const workView: ListFilterState = $derived({ ...defaultState(workSpec), sort: pageSort, dir: descending ? "desc" : "asc", show: panelShow, extras: { addedFrom: origin } });
+  function setPanelView(next: ListFilterState) {
+    change({ classicalSort: next.sort, entityDescending: next.dir === "desc", availability: next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all",
+      ...(showCatalogProviderFilter && (next.extras.addedFrom ?? "") !== origin ? { entityAddedFrom: next.extras.addedFrom ?? "", classicalSource: undefined } : {}) });
+    if (next.view && next.view !== layout && composerKey === null) setLayout(next.view === "list" ? "list" : "grid");
+  }
+  $effect(() => { const spec = composerKey === null ? composerSpec : workSpec; untrack(() => restoreSavedOnce(spec, setPanelView)); });
   const visibleWorks = $derived.by(() => {
     const rows = (composer?.works ?? []).filter(work => (!form || work.form === form)
       && classicalTextMatches(browserState.query, work.title, work.catalogue, work.form, work.musicalKey));
@@ -277,22 +296,8 @@ import { compareTrackText } from "./lib/track-sort";
     oncontextmenu={event => showActions(event, action)}>⋯</button>
 {/snippet}
 
-{#snippet availabilityControls()}
-  <select aria-label="Classical recording availability" value={availability} onchange={event => change({ availability: event.currentTarget.value })}>
-    <option value="all">All recordings</option>
-    <option value="local">On this device</option>
-    <option value="not-local">Not on this device</option>
-  </select>
-  <LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
-  {#if showCatalogProviderFilter}
-    <label class="library-source-filter">Added from
-      <select aria-label="Added from" value={origin} onchange={event => change({ entityAddedFrom: event.currentTarget.value, classicalSource: undefined })}>
-        <option value="">All origins</option>
-        {#each LIBRARY_ORIGIN_OPTIONS as option (option.id)}<option value={option.id}>{option.label}</option>{/each}
-      </select>
-    </label>
-  {/if}
-  <button aria-label="Toggle classical sort direction" onclick={() => change({ entityDescending: !descending })}>{descending ? "Descending" : "Ascending"}</button>
+{#snippet sourceControls()}
+  <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
 {/snippet}
 
 {#snippet membershipStatus()}
@@ -316,7 +321,7 @@ import { compareTrackText } from "./lib/track-sort";
     <p role="alert">Could not load composers.</p>
     <button type="button" onclick={() => void load()}>Retry</button>
   {:else if membershipUnavailable && (workKey || composerKey !== null)}
-    <div class="controls">{@render availabilityControls()}</div>
+    <div class="controls">{@render sourceControls()}</div>
     {@render membershipStatus()}
   {:else if workKey}
     {#if work}
@@ -335,7 +340,7 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" trailing={mobileListActions} />
+        <ListHeader dock bind:value={recordingFilter} ariaLabel="Filter recordings" listName="recordings" spec={recordingSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleRecordings.length} noun="recording" trailing={mobileListActions} />
         <small>{count(work.recordings.length, "recording")}{work.hasComplete ? "" : " · no complete recording saved"}</small>
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
@@ -389,15 +394,8 @@ import { compareTrackText } from "./lib/track-sort";
         {/snippet}
       </ArtistBanner>
       <div class="controls">
-        {#snippet workOptions()}
-          <select aria-label="Sort works" value={pageSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
-            <option value="catalogue">Catalogue number</option>
-            <option value="title">Title</option>
-            <option value="recordings">Recordings</option>
-          </select>
-          {@render availabilityControls()}
-        {/snippet}
-        <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" options={workOptions} trailing={mobileListActions} />
+        <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter works" listName="works" spec={workSpec} bind:filter={() => workView, setPanelView} {sourceControls} resultCount={visibleWorks.length} noun="work" trailing={mobileListActions} />
+        <ListStatusLine spec={workSpec} filter={workView} shown={visibleWorks.length} onReset={setPanelView} hideCount />
       </div>
       {#if forms.length > 1}
         <div class="section-switcher form-filter" role="group" aria-label="Filter by form">
@@ -425,17 +423,9 @@ import { compareTrackText } from "./lib/track-sort";
     {/if}
   {:else}
     <div class="controls">
-      {#snippet composerOptions()}
-        <select aria-label="Sort composers" value={listSort} onchange={event => change({ classicalSort: event.currentTarget.value })}>
-          <option value="name">Name</option>
-          <option value="works">Works</option>
-          <option value="recordings">Recordings</option>
-        </select>
-        {@render availabilityControls()}
-        {#if phone}<ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />{/if}
-      {/snippet}
       {#snippet composerTrailing()}{@render mobileListActions?.()}{#if !phone}<ListGridToggle value={layout} itemLabel="composers" groupLabel="Library layout" onchange={setLayout} />{/if}{/snippet}
-      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" options={composerOptions} trailing={composerTrailing} />
+      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} ariaLabel="Filter composers" listName="composers" spec={composerSpec} bind:filter={() => composerView, setPanelView} {sourceControls} resultCount={visibleComposers.length} noun="composer" trailing={composerTrailing} />
+      <ListStatusLine spec={composerSpec} filter={composerView} shown={visibleComposers.length} onReset={setPanelView} hideCount />
     </div>
     {#if loadFailed && !membershipUnavailable}<p role="alert">Could not load composers.</p>{/if}
     {#if playbackError}<p role="alert">{playbackError}</p>{/if}
