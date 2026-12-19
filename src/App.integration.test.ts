@@ -496,6 +496,7 @@ async function startWebviewIdentify(track = savedTrack) {
 }
 
 beforeEach(() => {
+  history.replaceState(null, "", "/"); // page addresses live in the hash: start every test at home
   collections.find(item => item.id === "collection-full")!.trackCount = 131;
   document.body.innerHTML = "";
   pendingMockStartupClocks = 0;

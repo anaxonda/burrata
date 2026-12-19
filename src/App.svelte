@@ -503,7 +503,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
   import { foldHold, foldState, setAllFolds } from "./lib/playlist-fold";
-  import { armPageBack, claimPageStep, handleHostBack, installBackStack, installPageHistory, pageStep, pushLayer, syncPage } from "./lib/back-stack";
+  import { armPageBack, claimPageStep, handleHostBack, installBackStack, installPageHistory, pageStep, pushLayer, syncPage, uninstallPageHistory } from "./lib/back-stack";
   import { encodeRouteHash, ownsHash, parseRouteHash, type HashTarget } from "./lib/route-hash";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
@@ -11521,6 +11521,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (initialAddress.startsWith("#/")) void openAddress(initialAddress);
     });
   });
+  $effect(() => () => uninstallPageHistory());
   $effect(() => {
     const depth = backRoutes.length, hash = currentHash;
     if (pageHistoryInstalled) untrack(() => syncPage(depth, hash));

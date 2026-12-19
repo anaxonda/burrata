@@ -219,6 +219,13 @@ export function handleHostBack(): boolean {
 }
 if (typeof window !== "undefined") (window as unknown as { __burrataBack?: () => boolean }).__burrataBack = () => handleHostBack();
 
+/** The app is going away (or restarting): forget its handlers and entries so a new instance starts clean. */
+export function uninstallPageHistory() {
+  if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
+  stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
+  ph = null; sid = ""; believedPage = 0; programmatic = 0;
+}
+
 /** Test hook. */
 export function resetBackStackForTests() {
   if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
