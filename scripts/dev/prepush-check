@@ -501,6 +501,10 @@ def find_stale_candidates(changes, files, changed=None):
         ident_key = squash(change.ident)
         old_key = squash(old)
         for path, (lines, flat, raw, squashed) in prepared.items():
+            # A value that changed inside a test or fixture file is local to it: other tests keep
+            # their own fixtures (a provider name, a queue mode) and are not stale because of it.
+            if is_test_path(change.path) and path != change.path:
+                continue
             if (broad and old_key not in flat) or (not broad and (ident_key not in flat or old.strip('"') not in raw)):
                 continue
             if not is_test_path(path):
@@ -563,7 +567,7 @@ PLATFORM_RULES = [
     (re.compile(r"""Command::new\(\s*"(?:sh|/bin/sh|bash|/bin/bash|true|false|sleep|cat)"\s*\)"""), "spawns a Unix-only program; gate with #[cfg(unix)]"),
 ]
 PATH_SEPARATOR = re.compile(r"""(?:split|join)\(\s*(?:':'|":")\s*\)""")
-GATE = re.compile(r"""cfg\(\s*(?:unix|target_family\s*=\s*"unix"|target_os\s*=\s*"(?:linux|macos)"|any\(unix)""")
+GATE = re.compile(r"""cfg\(\s*(?:unix|target_family\s*=\s*"unix"|target_os\s*=\s*"(?:linux|macos)"|any\(unix|all\([^)]*\bunix\b)""")
 
 
 def unix_gated(lines, index):

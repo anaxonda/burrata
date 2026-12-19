@@ -180,6 +180,25 @@ class PlatformScan(unittest.TestCase):
         self.assertIn("symlink", joined)
         self.assertIn("/tmp", joined)
 
+    def test_cfg_all_test_unix_gate_suppresses(self):
+        self.assertEqual(self.findings("""\
+            #[cfg(all(test, unix))]
+            mod macos_stage_cleanup_tests {
+                #[test]
+                fn t() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::Permissions::from_mode(0o700);
+                }
+            }
+            """), [])
+        self.assertNotEqual(self.findings("""\
+            #[cfg(all(test, not(windows)))]
+            #[test]
+            fn t() {
+                let _ = std::fs::Permissions::from_mode(0o700);
+            }
+            """), [])
+
     def test_cfg_unix_gate_suppresses(self):
         self.assertEqual(self.findings("""\
             #[cfg(unix)]
@@ -354,6 +373,21 @@ class DefaultBase(unittest.TestCase):
 
 
 class StaleSameLine(unittest.TestCase):
+    def test_value_changed_in_a_test_file_stays_local_to_it(self):
+        changes = [pc.DefaultChange("crates/x/tests/fixtures/a.json", "provider", '"musicbrainz"', '"discogs"')]
+        files = {
+            "src/other.test.ts": 'const row = { provider: "musicbrainz" };\n',
+            "crates/x/tests/fixtures/a.json": 'provider: "musicbrainz"\n',
+        }
+        report = pc.find_stale_candidates(changes, files)
+        self.assertTrue(all("other.test.ts" not in r for r in report), report)
+
+    def test_value_changed_in_source_still_reaches_other_tests(self):
+        changes = [pc.DefaultChange("src/lib/defaults.ts", "provider", '"musicbrainz"', '"discogs"')]
+        files = {"src/other.test.ts": 'const row = { provider: "musicbrainz" };\n'}
+        self.assertEqual(len(pc.find_stale_candidates(changes, files)), 1)
+
+
     def test_sql_equals_one_is_not_a_match(self):
         changes = [pc.DefaultChange("src/a.rs", "AVAILABILITY_MASK_REVISION", "1", "2")]
         files = {"src/b_tests.rs": "#[test]\nfn t() {\n    // availability mask revision\n    conn.execute(\"UPDATE t SET x=1\");\n}\n"}
