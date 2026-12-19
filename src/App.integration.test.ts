@@ -10424,7 +10424,7 @@ describe("native playback frontend", () => {
     expect(written?.key.value.key).toBe("Am");
     expect(written?.bpm.positionSeconds).toBe(38);
     expect(written?.key.positionSeconds).toBe(38);
-    expect(document.querySelector(".playing-info")?.textContent).toContain("Live BPM97.4 BPM");
+    expect(document.querySelector(".playing-info")?.textContent).toContain("Live BPM97 BPM");
     expect(document.querySelector(".playing-info")?.textContent).toContain("Live keyAm · recent window");
 
     emitNative({ ...snapshot, revision: 2, status: "paused", paused: true }); await settle();
