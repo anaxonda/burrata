@@ -1986,11 +1986,19 @@ fn reconnect_delay(attempt: u8) -> Duration {
 }
 
 fn playback_position(current: &Playback) -> f64 {
-    position_from_output_samples(
-        f64::from_bits(current.base_position.load(Ordering::Relaxed)),
+    let base = f64::from_bits(current.base_position.load(Ordering::Relaxed));
+    let consumed = position_from_output_samples(
+        base,
         current.samples.load(Ordering::Relaxed),
         current.sample_rate.load(Ordering::Relaxed),
         current.channels.load(Ordering::Relaxed),
+    );
+    // A large device buffer holds audio that was consumed but is not yet
+    // audible; report what is being heard (the default buffer adds no offset).
+    crate::output_buffer::audible_position(
+        consumed,
+        base,
+        crate::output_buffer::extra_latency_seconds(),
     )
 }
 
@@ -2006,18 +2014,48 @@ fn open_device_sink(
     device_lost: Arc<AtomicBool>,
     device_error: Arc<std::sync::Mutex<Option<String>>>,
 ) -> Result<rodio::MixerDeviceSink, String> {
-    DeviceSinkBuilder::from_default_device()
-        .map_err(|error| error.to_string())?
-        .with_error_callback(move |error| {
-            if should_reconnect_for_stream_error(&error) {
-                *device_error
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.to_string());
-                device_lost.store(true, Ordering::Relaxed);
-            }
-        })
-        .open_stream()
-        .map_err(|error| error.to_string())
+    use crate::output_buffer;
+    let mode = output_buffer::mode();
+    // Only probe the sink when the mode could use the answer.
+    let sink = if mode == burrata_core::models::OutputBufferMode::Automatic {
+        output_buffer::detect_default_sink()
+    } else {
+        output_buffer::SinkKind::Local
+    };
+    let frames = output_buffer::buffer_frames(mode, sink);
+    let open = |frames: Option<u32>| {
+        let device_lost = device_lost.clone();
+        let device_error = device_error.clone();
+        let mut builder = DeviceSinkBuilder::from_default_device().map_err(|e| e.to_string())?;
+        if let Some(frames) = frames {
+            builder = builder.with_buffer_size(rodio::cpal::BufferSize::Fixed(frames));
+        }
+        builder
+            .with_error_callback(move |error| {
+                if matches!(error, rodio::cpal::StreamError::BufferUnderrun) {
+                    output_buffer::record_underrun();
+                }
+                if should_reconnect_for_stream_error(&error) {
+                    *device_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(error.to_string());
+                    device_lost.store(true, Ordering::Relaxed);
+                }
+            })
+            .open_stream()
+            .map_err(|error| error.to_string())
+    };
+    let (device, used) = match frames {
+        // A backend that rejects the large buffer must not cost the output.
+        Some(frames) => match open(Some(frames)) {
+            Ok(device) => (device, Some(frames)),
+            Err(_) => (open(None)?, None),
+        },
+        None => (open(None)?, None),
+    };
+    output_buffer::record_open(used, device.config().sample_rate().get(), sink);
+    Ok(device)
 }
 
 fn apply_activation(current: &mut Playback, activation: Activation) {

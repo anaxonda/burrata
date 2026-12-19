@@ -5,6 +5,7 @@ pub mod analysis_model;
 pub mod api_version;
 pub mod artist_credit;
 pub mod artist_ref;
+pub mod audio_format_rank;
 pub mod audio_source;
 pub mod background_work_policy;
 pub mod bandcamp_url;

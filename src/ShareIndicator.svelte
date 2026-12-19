@@ -1,6 +1,7 @@
 <script lang="ts">
   import { call, capabilities } from "./lib/api";
   import { indicatorLabel, indicatorState, type ShareStatus } from "./lib/network-share";
+  import { clampShareIndicatorCenter } from "./lib/share-indicator-layout";
   import { partyTool, type PartyHostState } from "./lib/party";
 
   /** Playback-bar status that opens Devices & Sharing. An active Party remains visible while its settings are open. */
@@ -115,7 +116,7 @@
       if (art && art.offsetParent !== null) {
         const cover = art.getBoundingClientRect();
         node.style.left = `${Math.round(cover.right - bar.left + 6)}px`;
-        node.style.top = `${Math.round(cover.top - bar.top + cover.height / 2)}px`;
+        node.style.top = `${Math.round(clampShareIndicatorCenter(cover.top - bar.top + cover.height / 2, node.offsetHeight, bar.height))}px`;
         node.style.transform = "translateY(-50%)";
         footer.style.setProperty("--share-w", `${node.offsetWidth + 6}px`);
       } else {
@@ -140,7 +141,7 @@
         }
         const clock = time.getBoundingClientRect();
         node.style.left = `${Math.round(row.left - bar.left + row.width / 2 - node.offsetWidth / 2)}px`;
-        node.style.top = `${Math.round(clock.top - bar.top + clock.height / 2)}px`;
+        node.style.top = `${Math.round(clampShareIndicatorCenter(clock.top - bar.top + clock.height / 2, node.offsetHeight, bar.height))}px`;
         node.style.transform = "translateY(-50%)";
       }
       node.style.right = "auto";
@@ -173,7 +174,8 @@
   :global(footer.player .now-playing-open > .player-track-copy) { margin-left: var(--share-w, 0px); }
   /* The desktop icon is out of the footer grid and as wide as its content. */
   :global(footer.player > .share-indicator-button) { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); z-index: 3; width: auto; max-width: max-content; justify-self: start; }
-  .share-indicator-button { --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
+  /* Never taller than 40px or touching the bar's top/bottom edge (placement clamps in besideCover): a ring that fills the bar crowds the progress line. */
+  .share-indicator-button { box-sizing: border-box; max-height: 40px; aspect-ratio: auto; --share-colour: var(--accent, #b8ec8c); display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.15rem 0.45rem; min-height: 24px; border-radius: 999px; background: transparent; color: var(--share-colour); border: 1px solid color-mix(in srgb, var(--share-colour) 50%, transparent); opacity: 0.85; }
   .share-indicator-button[data-state="off"] { --share-colour: var(--muted, #8a8a8a); border-color: transparent; opacity: 0.7; }
   .share-indicator-button[data-state="party"] { --share-colour: #e879f9; }
   .share-indicator-text { font-size: 0.75rem; }
