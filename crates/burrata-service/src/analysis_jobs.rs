@@ -2,6 +2,7 @@
 //! selected BPM/key analysis). One set is shared by the app and the daemon so
 //! a job started through a tool is visible to every surface.
 use burrata_engine::{
+    album_loudness::AlbumLoudnessJobs,
     analysis_selection::AnalysisSelectionJobs,
     analysis_stream_selection::SelectedStreamAnalysisJobs, loudness_manager::LoudnessAnalysisJobs,
     waveform_analysis::WaveformAnalysisJobs,
@@ -14,6 +15,7 @@ pub struct AnalysisJobs {
     pub waveform: Arc<WaveformAnalysisJobs>,
     pub selection: Arc<AnalysisSelectionJobs>,
     pub stream_selection: Arc<SelectedStreamAnalysisJobs>,
+    pub album: Arc<AlbumLoudnessJobs>,
 }
 
 impl AnalysisJobs {
@@ -23,6 +25,7 @@ impl AnalysisJobs {
             waveform: Arc::default(),
             selection: AnalysisSelectionJobs::new(),
             stream_selection: SelectedStreamAnalysisJobs::new(),
+            album: AlbumLoudnessJobs::new(),
         }
     }
 }

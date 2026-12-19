@@ -1979,7 +1979,7 @@ describe("saved library navigation", () => {
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("Nora Vale Borrowed Light");
   });
 
-  it("shows the shared saved album detail and analyzes its complete locally registered saved scope", async () => {
+  it("shows the shared saved album detail and measures its complete saved scope in the background", async () => {
     const originalCall = mocks.call.getMockImplementation()!;
     const entry = { id: "album:ref:spotify:library-detail", kind: "album", name: "Borrowed Light", artist: "Nora Vale", provider: "spotify", providerId: "library-detail", explicitlySaved: false, trackCount: 2, totalTracks: 2, albumCount: 0 };
     const first: Track = { ...savedTrack, id: "library-album-one", title: "First Saved Song", album: entry.name, artist: entry.artist };
@@ -1990,8 +1990,8 @@ describe("saved library navigation", () => {
     mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
       if (command === "list_library_entities") return { items: [entry], total: 1 };
       if (command === "list_library_entity_tracks") return { tracks: rows, total: rows.length };
-      if (command === "start_loudness_analysis") return "library-album-loudness";
-      if (command === "get_loudness_analysis_status") return { jobId: "library-album-loudness", status: "completed", total: 2, completed: 2, error: null, resource };
+      if (command === "measure_album_loudness") return { jobId: "library-album-loudness", state: "running", total: 2, completed: 0, results: [], summary: null };
+      if (command === "get_loudness_analysis_status") return { jobId: "library-album-loudness", state: "completed", total: 2, completed: 2, results: [], summary: { measured: 2, total: 2, complete: true, albumLufs: -12, missingTrackIds: [] } };
       return originalCall(command, args);
     });
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
@@ -2008,10 +2008,9 @@ describe("saved library navigation", () => {
 
     document.querySelector<HTMLElement>("[aria-label=\"More album actions for Borrowed Light\"]")!.click(); await settle();
     expect(document.body.textContent).toContain("Download album");
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Analyze album loudness")!.click(); await settle(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("list_track_files_for_recordings", { recordingIds: rows.map(track => track.id) });
-    expect(mocks.call).toHaveBeenCalledWith("start_loudness_analysis", { assetIds: savedAssets.map(asset => asset.id), interTrackGapsSeconds: [0] });
-    expect(document.body.textContent).toContain("Play or queue this album to use its measured album gain.");
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Measure the whole album now")!.click(); await settle(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("measure_album_loudness", { tracks: rows.map(track => expect.objectContaining({ id: track.id })) });
+    expect(document.body.textContent).toContain("Album loudness measured. Album mode now uses it.");
   });
 
   it("opens saved artists and restores artist subsections through back and forward", async () => {
@@ -8648,7 +8647,7 @@ describe("saved recording navigation", () => {
     expect(cancelButton()).toBeUndefined();
   });
 
-  it("passes album loudness identity only for direct album playback occurrences", async () => {
+  it("plays albums without any album programme identity and offers measuring from the album menu", async () => {
     previewMode = "direct";
     const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" } as const;
     const release: ArtistReleaseRef = {
@@ -8698,12 +8697,11 @@ describe("saved recording navigation", () => {
     });
     await settle(); await settle();
     document.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
-    document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="analyze"]')!.click();
-    await settle(); await settle();
-    expect(document.body.textContent).toContain("Play or queue this release to use its measured album gain.");
+    // Album gain comes from the tracks' own measurements now; no programme identity travels with playback.
+    expect(document.querySelector('dialog.album-menu [data-action="analyze"]')?.textContent).toContain("Measure the whole album now");
     document.querySelector<HTMLButtonElement>(".collection-play")!.click();
     await settle(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",loudnessAlbumResource:albumResource})});
+    expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",loudnessAlbumResource:null})});
     document.querySelector<HTMLButtonElement>('[aria-label="Play Album Context Two"]')!.click();
     await settle(); await settle();
     const starts = mocks.call.mock.calls.filter(([command]) => command === "playback_command");

@@ -34,7 +34,40 @@ export type StreamLoudnessInfo = {
   truePeakDbtp?: number | null;
   estimateOrigin?: string | null;
 };
+/** "Album loudness: N of M tracks measured" as the playback status reports it. */
+export type AlbumLoudnessProgress = { measured: number; total: number; complete: boolean };
+export type AlbumLoudnessSummary = {
+  measured: number;
+  total: number;
+  complete: boolean;
+  albumLufs?: number | null;
+  albumTruePeakDbtp?: number | null;
+  missingTrackIds: string[];
+};
+export type AlbumMeasureJob = {
+  jobId: string;
+  state: "queued" | "running" | "completed" | "cancelled" | "failed";
+  total: number;
+  completed: number;
+  results: Array<{ trackId: string; status: string; error?: string | null }>;
+  summary?: AlbumLoudnessSummary | null;
+};
+/** The few fields the host needs to find or fetch one album track's measurement. */
+export function albumTrackContext(track: import("./types").Track, albumTotal?: number | null) {
+  return {
+    id: track.id, provider: track.provider, providerId: track.providerId, artist: track.artist, title: track.title,
+    version: track.version ?? null, album: track.album ?? null, albumArtist: track.albumArtist ?? null,
+    durationSeconds: track.durationSeconds ?? null, isrc: track.isrc ?? null, assetId: track.assetId ?? null,
+    trackNumber: track.trackNumber ?? null, trackTotal: Math.max(track.trackTotal ?? 0, albumTotal ?? 0) || null,
+  };
+}
+export function albumLoudnessText(album?: AlbumLoudnessProgress | null): string {
+  if (!album || album.total < 2) return "";
+  return album.complete ? `Album loudness: all ${album.total} tracks measured` : `Album loudness: ${album.measured} of ${album.total} tracks measured`;
+}
+
 export type LoudnessPlaybackStatus = {
+  album?: AlbumLoudnessProgress | null;
   stream?: StreamLoudnessInfo | null;
   mode?: NormalizationMode;
   appliedGainDb: number;
@@ -53,6 +86,7 @@ export function loudnessMeasurementSourceLabel(source?: string | null): string {
     opusR128Album: "Opus album tag",
     streamObserved: "Measured while playing",
     streamProviderHint: "Provider estimate",
+    albumDerived: "Measured tracks of the album",
   };
   if (source && Object.prototype.hasOwnProperty.call(labels, source)) return labels[source]!;
   if (source && Object.values(labels).includes(source)) return source;

@@ -2456,6 +2456,42 @@ impl Store {
         .collect()
     }
 
+    /// Payloads of one namespace whose JSON string field `field` (a plain
+    /// identifier such as `recordingId`) is one of `values`, newest first.
+    pub fn find_analysis_cache_records_by_field(
+        &self,
+        namespace: &str,
+        field: &str,
+        values: &[String],
+    ) -> Result<Vec<serde_json::Value>> {
+        if !valid_analysis_cache_namespace(namespace)
+            || field.is_empty()
+            || field.len() > 40
+            || !field.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || values.len() > 512
+        {
+            return Err("Analysis cache namespace, field or value list is invalid".into());
+        }
+        if values.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("$.{field}");
+        let placeholders = vec!["?"; values.len()].join(",");
+        let sql = format!(
+            "SELECT payload FROM analysis_cache_records WHERE namespace=?1 AND json_extract(payload,?2) IN ({placeholders}) ORDER BY updated_at DESC"
+        );
+        let conn = self.lock_connection()?;
+        let mut statement = conn.prepare(&sql).map_err(err)?;
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&namespace, &path];
+        for value in values {
+            bound.push(value);
+        }
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(bound), |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|row| decode(row.map_err(err)?)).collect()
+    }
+
     /// Clear a durable one-time restore handoff only if the nonce still matches.
     /// Comparison and update share the connection mutex so a newer staged restore
     /// cannot be accidentally acknowledged by an older WebView request.
@@ -22929,6 +22965,7 @@ mod tests {
         assert_eq!(ids, ["job-queued", "job-running"]);
         assert_eq!(store.list_jobs().unwrap().len(), 6);
     }
+
 
     #[test]
     fn managed_publication_marker_respects_manual_provenance_replacement() {

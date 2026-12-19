@@ -115,7 +115,7 @@ const ALBUM: readonly ActionDef[] = [
   d("download", "Download album", "download", "download", { showDisabled: "Download is not available here." }),
   d("soulseek", "Search on Soulseek", "search", "download"),
   d("searchYouTube", "Search on YouTube", "video", "download"),
-  d("analyze", "Analyze album loudness", "list-check", "info"),
+  d("analyze", "Measure the whole album now", "list-check", "info"),
   d("removeFromLibrary", "Remove from Library", "trash", "remove", { destructive: true, contexts: ["library"] }),
 ];
 

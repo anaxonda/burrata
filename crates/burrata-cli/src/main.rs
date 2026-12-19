@@ -3618,6 +3618,7 @@ const PURE_READ_TOOLS: &[&str] = &[
     "get_live_bpm",
     "get_live_playback_estimates",
     "get_local_playlist_download_status",
+    "get_album_loudness",
     "get_loudness_analysis_status",
     "get_loudness_settings",
     "get_managed_provider_session_status",

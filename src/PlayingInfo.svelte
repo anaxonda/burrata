@@ -24,7 +24,7 @@ import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
   import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate } from "./lib/types";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
-  import { loudnessMeasurementSourceLabel, streamLoudnessText, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
+  import { albumLoudnessText, loudnessMeasurementSourceLabel, streamLoudnessText, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
 
   function estimateNote(track: Track, field: "bpm" | "key"): string {
     const provenance = (track.provenance ?? {}) as Record<string, unknown>;
@@ -529,6 +529,7 @@ import { playingSourceNote } from "./lib/playing-source";
 
     <PlaybackQuality {track} {asset} {streamQuality} />
     {#if loudnessStatus?.stream}<p class="stream-loudness" aria-label="Stream loudness">{streamLoudnessText(loudnessStatus.stream)}</p>{/if}
+    {#if albumLoudnessText(loudnessStatus?.album)}<p class="stream-loudness album-loudness" aria-label="Album loudness">{albumLoudnessText(loudnessStatus?.album)}</p>{/if}
     {#if availableFiles.length}<TrackFiles assets={availableFiles} {preferredAssetId} onPreferred={onPreferredFile} verifyPresence={verifyFilePresence} onLocate={onLocateFile} onRedownload={onRedownloadFile} onRemoveRecord={onRemoveFileRecord} compact />{/if}
     {#if loudnessMode !== "off" && loudnessStatus?.mode !== "off" && loudnessStatus?.status !== "off"}<section class="loudness-details" aria-label="Loudness normalization playback details">
       <strong>Loudness normalization</strong>

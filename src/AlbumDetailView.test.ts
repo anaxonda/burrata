@@ -224,7 +224,7 @@ describe("AlbumDetailView", () => {
   });
 
   it("closes More with Escape", async () => {
-    const target = render({ onAnalyzeLoudness: vi.fn(async () => ({ jobId: "job", playbackTracks: [trackA, trackB] })) });
+    const target = render();
     const trigger = target.querySelector<HTMLButtonElement>(".more-trigger")!;
     trigger.click(); await settle();
     const menu = target.querySelector<HTMLDialogElement>("dialog.album-menu")!;
@@ -233,16 +233,18 @@ describe("AlbumDetailView", () => {
     expect(target.querySelector("dialog.album-menu")).toBeNull();
   });
 
-  it("cancels an analysis job that resolves after the shared view unmounts", async () => {
-    let finishStart!: (started: { jobId: string; playbackTracks: Track[] }) => void;
-    const onAnalyzeLoudness = vi.fn(() => new Promise<{ jobId: string; playbackTracks: Track[] }>(resolve => { finishStart = resolve; }));
-    const target = render({ albumTracks: [trackA, trackB], actionTrackCount: 2, trackListProps: { tracks: [trackA, trackB] }, onAnalyzeLoudness });
+  it("measures the whole album quietly in the background and cancels a job that starts after the view unmounts", async () => {
+    let finishStart!: (started: Record<string, unknown>) => void;
+    vi.mocked(call).mockImplementation(((command: string) => command === "measure_album_loudness" ? new Promise(resolve => { finishStart = resolve; }) : Promise.resolve(null)) as never);
+    const target = render({ albumTracks: [trackA, trackB], actionTrackCount: 2, trackListProps: { tracks: [trackA, trackB] } });
     target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>("dialog.album-menu button")].find(button => button.textContent?.includes("Analyze album loudness"))!.click();
+    const menuText = target.querySelector("dialog.album-menu")!.textContent ?? "";
+    expect(menuText).not.toContain("Requires local files");
+    [...target.querySelectorAll<HTMLButtonElement>("dialog.album-menu button")].find(button => button.textContent?.includes("Measure the whole album now"))!.click();
     await settle();
-    expect(onAnalyzeLoudness).toHaveBeenCalledOnce();
+    expect(call).toHaveBeenCalledWith("measure_album_loudness", { tracks: [expect.objectContaining({ id: trackA.id, trackTotal: 2 }), expect.objectContaining({ id: trackB.id })] });
     cleanup?.(); cleanup = undefined;
-    finishStart({ jobId: "late-job", playbackTracks: [trackA, trackB] }); await settle();
+    finishStart({ jobId: "late-job", state: "queued", total: 2, completed: 0, results: [] }); await settle();
     expect(call).toHaveBeenCalledWith("cancel_loudness_analysis", { jobId: "late-job" });
   });
 

@@ -17,6 +17,8 @@ pub(super) const NAMES: &[&str] = &[
     "start_loudness_analysis",
     "get_loudness_analysis_status",
     "cancel_loudness_analysis",
+    "get_album_loudness",
+    "measure_album_loudness",
     "start_waveform_analysis",
     "get_waveform_analysis",
     "cancel_waveform_analysis",
@@ -65,6 +67,58 @@ fn stream_media_args(a: &Value) -> Result<StreamMediaArgs, CommandError> {
         duration,
         variant,
     ))
+}
+
+fn album_tracks(
+    ctx: &ServiceCtx,
+    a: &Value,
+) -> Result<Vec<burrata_core::models::Track>, CommandError> {
+    let items = a
+        .get("tracks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CommandError::invalid_argument("tracks must be a list of album tracks"))?;
+    if items.len() > burrata_engine::album_loudness::MAX_ALBUM_TRACKS {
+        return Err(CommandError::invalid_argument("Too many album tracks"));
+    }
+    let mut contexts = items
+        .iter()
+        .map(|item| {
+            serde_json::from_value::<burrata_engine::album_loudness::AlbumTrackContext>(
+                item.clone(),
+            )
+            .map_err(|_| CommandError::invalid_argument("Invalid album track"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // A saved track whose file is on this host is measured from that file.
+    let unresolved = contexts
+        .iter()
+        .filter(|context| context.asset_id.as_deref().is_none_or(str::is_empty))
+        .map(|context| context.id.clone())
+        .collect::<Vec<_>>();
+    if !unresolved.is_empty() {
+        let groups = ctx
+            .store
+            .list_track_files_for_recordings(&unresolved)
+            .map_err(CommandError::failed)?;
+        for context in contexts
+            .iter_mut()
+            .filter(|context| context.asset_id.as_deref().is_none_or(str::is_empty))
+        {
+            context.asset_id = groups
+                .iter()
+                .find(|group| group.track_id == context.id)
+                .and_then(|group| group.files.first())
+                .map(|file| file.id.clone());
+        }
+    }
+    contexts
+        .into_iter()
+        .map(|context| {
+            context
+                .into_track(&ctx.store)
+                .map_err(CommandError::invalid_argument)
+        })
+        .collect()
 }
 
 fn jobs(ctx: &ServiceCtx) -> Result<Arc<AnalysisJobs>, CommandError> {
@@ -345,11 +399,45 @@ pub(super) fn call<'a>(
             }
             "get_loudness_analysis_status" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
-                encode(&jobs(ctx)?.loudness.status(&job_id).map_err(failed)?)
+                let jobs = jobs(ctx)?;
+                // An album measurement job is read here too, so one poll works for both.
+                if let Some(job) = jobs.album.get(&job_id) {
+                    return encode(&job);
+                }
+                encode(&jobs.loudness.status(&job_id).map_err(failed)?)
+            }
+            "get_album_loudness" => {
+                let tracks = album_tracks(ctx, &a)?;
+                let members = tracks
+                    .iter()
+                    .map(burrata_engine::album_loudness::AlbumMemberRef::from_track)
+                    .collect::<Vec<_>>();
+                let expected = tracks
+                    .iter()
+                    .filter_map(|track| track.track_total)
+                    .max()
+                    .unwrap_or(0) as usize;
+                let summary =
+                    burrata_engine::album_loudness::summarize(&ctx.store, &members, expected);
+                burrata_engine::album_loudness::remember(&ctx.store, &members, &summary);
+                encode(&json!({ "album": summary }))
+            }
+            "measure_album_loudness" => {
+                let tracks = album_tracks(ctx, &a)?;
+                let jobs = jobs(ctx)?;
+                let local_tools = tool_paths(ctx).ok();
+                let job = jobs
+                    .album
+                    .start(ctx.store.clone(), ctx.acquisition.clone(), tracks, local_tools)
+                    .map_err(failed)?;
+                encode(&job)
             }
             "cancel_loudness_analysis" => {
                 let job_id = str_arg(&a, "jobId", 300)?;
                 let jobs = jobs(ctx)?;
+                if let Some(cancelled) = jobs.album.cancel(&job_id) {
+                    return Ok(json!({"cancelled": cancelled}));
+                }
                 let status = jobs.loudness.status(&job_id).map_err(failed)?;
                 if matches!(status.status.as_str(), "completed" | "failed" | "cancelled") {
                     // Already over: cancelling again changes nothing.

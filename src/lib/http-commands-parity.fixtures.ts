@@ -160,6 +160,8 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   set_preferred_track_file: { trackId: "t1", assetId: "a1" },
   set_radio_playlist_option: { stationId: "s1", enabled: true, collectionId: null },
   set_remote_playlist_write_sync_enabled: { provider: "spotify", enabled: true },
+  get_album_loudness: { tracks: [{ id: "t1" }, { id: "t2" }] },
+  measure_album_loudness: { tracks: [{ id: "t1" }, { id: "t2" }] },
   start_loudness_analysis: { assetIds: ["a1"], interTrackGapsSeconds: null },
   start_local_waveform_analysis: { assetId: "a1", expectedHash: "h", binCount: 400 },
   start_selected_asset_analysis: { assetIds: ["a1", "a2"], fields: new Set(["bpm", "key"]) },

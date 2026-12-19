@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-album-loudness"
+description = "Enables the get_album_loudness command without any pre-configured scope."
+commands.allow = ["get_album_loudness"]
+
+[[permission]]
+identifier = "deny-get-album-loudness"
+description = "Denies the get_album_loudness command without any pre-configured scope."
+commands.deny = ["get_album_loudness"]

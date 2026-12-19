@@ -5384,6 +5384,7 @@ mod tests {
             reason: None,
             source_resource_key: Some("mono-resource".into()),
             stream: None,
+            album: None,
         };
         let stereo = LoudnessStatus {
             applied_gain_db: -4.33,
@@ -5411,6 +5412,7 @@ mod tests {
             reason: None,
             source_resource_key: Some("queued-mono-resource".into()),
             stream: None,
+            album: None,
         };
         let old_plan = crate::loudness_manager::NativeNormalizationGainPlan::mono(
             source.clone(),
@@ -5511,6 +5513,7 @@ mod tests {
             reason: None,
             source_resource_key: Some("reconnect-resource".into()),
             stream: None,
+            album: None,
         };
         let plan = crate::loudness_manager::NativeNormalizationGainPlan::fixed(status);
         let mut reconnect = Reconnect {

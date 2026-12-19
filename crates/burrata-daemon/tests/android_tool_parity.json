@@ -424,6 +424,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_album_loudness": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_app_status": {
       "reason": "",
       "status": "supported"
@@ -1089,6 +1093,10 @@
       "status": "supported"
     },
     "match_artist_playback_sources": {
+      "reason": "",
+      "status": "supported"
+    },
+    "measure_album_loudness": {
       "reason": "",
       "status": "supported"
     },
