@@ -1243,6 +1243,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // Party screen = Now Playing + the party layer (QR, Up next, guests). Entering starts a party when none runs, shows Now Playing with the
   // party's own remembered look, and leaving restores the look the device had before.
   let partyPrevConfig: NpDisplayConfig | null = null;
+  // Now Playing menu: lyrics translation on/off. On a phone the lyrics tab is opened first (the panel only exists there).
+  async function toggleLyricsTranslation() {
+    if (phone && !inlineLyrics) { selectPhonePanel("lyrics"); await tick(); await new Promise(resolve => setTimeout(resolve, 150)); }
+    window.dispatchEvent(new CustomEvent("burrata:toggle-lyrics-translation"));
+  }
   async function openPartyScreen() {
     let running: boolean | null = null;
     try { running = Boolean((await partyTool<{ active?: boolean }>("get_party"))?.active); } catch { /* the layer says so when it cannot reach the party */ }
@@ -1426,6 +1431,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       items.push({ id: "nextBookmark", icon: "▸", label: "Next bookmark", disabled: !next, onSelect: () => { if (next) void seekPlayer(next.positionSeconds); } });
     }
     if (showFullNowPlaying && playingTrack && partyScreenAvailable) items.push({ id: "partyScreen", icon: "🎉", label: kioskOpen ? "Close party screen" : "Party screen", pressed: kioskOpen, onSelect: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } });
+    if (showFullNowPlaying && playingTrack) items.push({ id: "translation", icon: "文", label: "Translate lyrics", onSelect: () => { void toggleLyricsTranslation(); } });
     if (showFullNowPlaying && playingTrack && !capabilities().guest) items.push({ id: "display", icon: "◐", label: "Display…", onSelect: () => openDisplayMenu(document.querySelector(".player-overflow-trigger")?.getBoundingClientRect() ?? null) });
     if (playingTrack && !liveRadioPlayback && !playingRadioStation) items.push({ id: "addBookmark", icon: "🔖", label: "Add bookmark", onSelect: () => { void addPlayingBookmark(playerPosition); } });
     return items;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import MenuIcon from "./MenuIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
-  import { tick, untrack, onDestroy } from "svelte";
+  import { tick, untrack, onDestroy, onMount } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
   import LanguagePicker from "./LanguagePicker.svelte";
   import { lyricsTiming } from "./lib/lyrics-timing.svelte";
@@ -444,6 +444,16 @@
     clearTimeout(timingNoticeTimer);timingNoticeTimer=setTimeout(()=>timingNotice="",3500);
   }
   function resetTiming() { anchorOffset = null;setTimingOffset(0);syncMessage = ""; timingFromLine=false;timingNotice="";clearTimeout(timingNoticeTimer); }
+  /** The translation toggle: header button here, and "Translate lyrics" in the Now Playing menu (window event). */
+  function toggleTranslation() {
+    showTranslation = !showTranslation;
+    if (showTranslation && !translation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
+  }
+  onMount(() => {
+    const onToggle = () => { if (!transcriptOpen && (lyrics?.status === "synced" || lyrics?.status === "unsynced")) toggleTranslation(); };
+    window.addEventListener("burrata:toggle-lyrics-translation", onToggle);
+    return () => window.removeEventListener("burrata:toggle-lyrics-translation", onToggle);
+  });
   async function translateLoadedLyrics(useFallback=false) {
     const document = lyrics;
     if (!translationEnabled || !translationCredentialPresent || !translateLyrics) { translationFailed=true; translationMessage = "Configure lyric translation in Settings → Connections."; return; }
@@ -491,10 +501,7 @@
     {#if open}
       {#if lyricsSearchItems.length}<button type="button" aria-label="Search lyrics" aria-expanded={lyricsSearchOpen} title="Search lyrics" onclick={()=>void toggleLyricsSearch()}>⌕</button>{/if}
       {#if !transcriptOpen && (lyrics?.status === "synced" || lyrics?.status === "unsynced")}
-        <span class="lyrics-translation-controls"><button type="button" class:enabled={showTranslation} aria-busy={translating} aria-label="Show translation" aria-pressed={showTranslation} title={showTranslation ? "Hide translation" : "Show translation"} onclick={() => {
-          showTranslation = !showTranslation;
-          if (showTranslation && !translation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
-        }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 5 4 8 8 10M13 5c-1 5-4 8-9 11M13 21l4-10 4 10M14.5 18h5"/></svg></button></span>
+        <span class="lyrics-translation-controls"><button type="button" class:enabled={showTranslation} aria-busy={translating} aria-label="Show translation" aria-pressed={showTranslation} title={showTranslation ? "Hide translation" : "Show translation"} onclick={toggleTranslation}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 5 4 8 8 10M13 5c-1 5-4 8-9 11M13 21l4-10 4 10M14.5 18h5"/></svg></button></span>
       {/if}
       <details use:dismissDetails class="lyrics-menu" bind:this={optionsMenu}><summary class="dropdown-trigger" aria-label="Lyrics options" title="Lyrics options"><MenuIcon name="more" /></summary><div class="lyrics-menu-content dropdown-menu">
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
@@ -636,6 +643,9 @@
   .fullscreen .lyrics-scroll p{font-size:clamp(18px,2.5vw,32px)}
   .lyrics-actions{display:flex;align-items:center;gap:.5rem;flex-shrink:0}.lyrics-actions .lyrics-translation-controls{padding:0}
 .lyrics-heading{display:flex;align-items:start;justify-content:space-between;gap:1rem}
+  /* The toolbar (search, translation, options) stays in view while the lyrics scroll or auto-scroll: sticky to the top of whatever scrolls. */
+  .lyrics-panel:not(.fullscreen) .lyrics-heading{position:sticky;top:0;z-index:4;margin:0 -.45rem;padding:.2rem .45rem;background:color-mix(in srgb,var(--surface,#18221d) 82%,transparent);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:10px}
+  .lyrics-panel:not(.fullscreen) .lyrics-heading .lyrics-translation-controls{padding-top:0}
   h2{font-size:24px;margin:0 0 8px}.lyrics-status{margin:.15rem 0 .8rem;color:#b5beb8;font-size:.83rem;line-height:1.45}
   
   .lyrics-open{flex:none}.lyrics-scroll{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain;scroll-behavior:smooth;padding:.25rem .45rem}
