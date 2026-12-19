@@ -97,6 +97,7 @@ pub mod download_verification;
 pub mod managed_youtube;
 pub mod monochrome_playback;
 pub mod monochrome_verification;
+pub mod library_copy;
 pub mod musicbrainz_apple_disc;
 pub mod musicbrainz_video_link;
 pub mod playback_sources;

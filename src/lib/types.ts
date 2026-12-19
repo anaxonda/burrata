@@ -163,7 +163,7 @@ export interface NativePlaybackSnapshot {
   shuffle: boolean;
   repeat: "off" | "all" | "one" | string;
   playerMessage: string;
-  quality: { musicVideoDurationSeconds?: number; matching?: Preview["matching"]; formatId?: string; mimeType?: string; formatHasVideo?: boolean; expectedContentLength?: number; assetId?: string; codec?: string; bitrateKbps?: number; sampleRate?: number; channels?: number; bitDepth?: number; bitrateOrigin?: string; sourceKind?: string; label?: string; approximateExcerpt?: ApproximateExcerptProvenance };
+  quality: { musicVideoDurationSeconds?: number; matching?: Preview["matching"]; formatId?: string; mimeType?: string; formatHasVideo?: boolean; expectedContentLength?: number; assetId?: string; codec?: string; bitrateKbps?: number; sampleRate?: number; channels?: number; bitDepth?: number; bitrateOrigin?: string; sourceKind?: string; label?: string; approximateExcerpt?: ApproximateExcerptProvenance; libraryCopy?: LibraryCopyInfo };
   chapter?: { title: string; startSeconds: number; endSeconds?: number } | null;
   radioNowPlaying?: { id?: string; title: string; artist: string; stationName: string; occurrenceId?: string | null; track?: Track | null; metadata?: Record<string, unknown> | null } | null;
   radioHistory?: { id: string; track: Track; playedAt: string; stationName: string }[];
@@ -405,6 +405,8 @@ export interface Settings {
   monochromeLosslessEnabled?: boolean;
   backgroundSourcePreparation?: boolean;
   albumYoutubeMusicLinking?: boolean;
+  preferLibraryCopy?: boolean;
+  libraryCopyQuality?: "any" | "preferLossless" | "losslessOnly";
   downloadFallbackEnabled?: boolean;
   downloadFallbackSources?: string[];
   downloadFallbackAllowLossy?: boolean;
@@ -453,3 +455,16 @@ export interface ChartMembership {
   rank: number | null;
   fetchedAt: string;
 }
+
+/** The owner's own copy playing in place of a stream or video (playback quality.libraryCopy). */
+export type LibraryCopyInfo = {
+  kind: "local" | "jellyfin" | "subsonic";
+  provider?: string;
+  trackId?: string;
+  originalTrackId?: string;
+  evidence?: "isrc" | "mbid" | "exactPolicy";
+  codec?: string | null;
+  lossless?: boolean | null;
+  text?: string;
+  canPlayOriginal?: boolean;
+};

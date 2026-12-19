@@ -56,7 +56,7 @@ fn store_settings_blocking(store: &Store) -> Result<Settings, String> {
     store.playback_settings()
 }
 
-fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
+pub(crate) fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
     let is_multithread_runtime = tokio::runtime::Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     if is_multithread_runtime {
@@ -3059,6 +3059,21 @@ pub async fn resolve_inner(
     attempt_limit: usize,
     bypass_local: bool,
 ) -> Result<ResolvedSource, String> {
+    if selected.is_none() {
+        if let Ok(settings) = store_settings_blocking(store) {
+            if crate::library_copy::eligible(track, &settings, failed, bypass_local)
+                && user_chosen_candidate(store, track).is_none()
+            {
+                if let Some(source) = crate::library_copy::resolve_preferred_copy(
+                    store, acquisition, track, &settings, cancel.clone(), trace, deadline,
+                )
+                .await
+                {
+                    return Ok(source);
+                }
+            }
+        }
+    }
     let eligible = saved_source_eligible(track, &selected, bypass_local);
     let user_chosen = if eligible {
         user_chosen_candidate(store, track)

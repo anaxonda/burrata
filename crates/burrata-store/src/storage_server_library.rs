@@ -76,6 +76,36 @@ pub(super) fn has_visible_catalog(conn: &Connection) -> Result<bool> {
 }
 
 impl Store {
+    /// Candidate copies of one recording on the connected personal media
+    /// servers (visible catalogs only): same ISRC, or a title that starts with
+    /// the requested title. The caller applies the strict identity policy.
+    pub fn server_library_copies(&self, title: &str, isrc: Option<&str>) -> Result<Vec<Track>> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT l.metadata FROM catalog_listings l
+                 WHERE l.provider IN ('jellyfin','subsonic') AND {VISIBLE_TRACK}
+                   AND (instr(lower(json_extract(l.metadata,'$.title')), lower(?1)) = 1
+                        OR (?2 IS NOT NULL AND upper(replace(COALESCE(json_extract(l.metadata,'$.isrc'),''),'-',''))=?2))
+                 LIMIT 50"
+            ))
+            .map_err(err)?;
+        let rows = stmt
+            .query_map(params![title, isrc], |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        let mut tracks = Vec::new();
+        for row in rows {
+            if let Ok(track) = decode::<Track>(row.map_err(err)?) {
+                tracks.push(track);
+            }
+        }
+        Ok(tracks)
+    }
+
     pub fn has_saved_server_track(&self, id: &str) -> Result<bool> {
         self.lock_connection()?
             .query_row(

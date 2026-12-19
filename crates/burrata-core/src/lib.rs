@@ -20,6 +20,7 @@ pub mod file_identity;
 pub mod import_evidence;
 pub mod imports;
 pub mod legacy_discogs_credit;
+pub mod library_copy;
 pub mod local_source;
 pub mod match_observation;
 pub mod match_policy;

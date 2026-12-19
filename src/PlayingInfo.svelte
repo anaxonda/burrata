@@ -22,7 +22,7 @@
 import { trackSource } from "./lib/source-link";
 import { playingSourceNote } from "./lib/playing-source";
   import MenuIcon from "./MenuIcon.svelte";
-  import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate } from "./lib/types";
+  import type { Track, Candidate, LocalAsset, LiveBpmEstimate, LiveKeyEstimate, LibraryCopyInfo } from "./lib/types";
   import type { TrackLibrarySummary } from "./lib/track-library-summary";
   import { loudnessMeasurementSourceLabel, streamLoudnessText, type LoudnessAnalysisJobStatus, type LoudnessPlaybackStatus } from "./lib/loudness-normalization";
 
@@ -60,6 +60,8 @@ import { playingSourceNote } from "./lib/playing-source";
     onUpgrade = onDownload,
     asset = null,
     streamQuality = null,
+    libraryCopy = null,
+    onPlayOriginal,
     availableFiles = [],
     verifyFilePresence = false,
     onLocateFile,
@@ -118,6 +120,8 @@ import { playingSourceNote } from "./lib/playing-source";
     onUpgrade?: () => void;
     asset?: LocalAsset | null;
     streamQuality?: { codec?: string; bitrateKbps?: number; bitrateOrigin?: string; sampleRate?: number; channels?: number; bitDepth?: number; live?: boolean } | null;
+    libraryCopy?: LibraryCopyInfo | null;
+    onPlayOriginal?: () => void;
     availableFiles?: LocalAsset[];
     verifyFilePresence?: boolean;
     onLocateFile?: (assetId: string) => void;
@@ -568,6 +572,7 @@ import { playingSourceNote } from "./lib/playing-source";
       {#if track.label}<div><dt>Label</dt><dd>{track.label}</dd></div>{/if}
       {#if track.releaseDate}<div><dt>Released</dt><dd>{track.releaseDate}</dd></div>{/if}
       {#if track.durationSeconds}<div><dt>Duration</dt><dd>{Math.floor(track.durationSeconds / 60)}:{String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}</dd></div>{/if}
+      {#if libraryCopy?.text}<div><dt>Playing</dt><dd data-testid="library-copy-note">{libraryCopy.text.replace(/^Playing /, "")}{#if onPlayOriginal && libraryCopy.canPlayOriginal !== false} <button type="button" class="playlist-membership-link" data-testid="play-original-instead" onclick={onPlayOriginal}>{track.provider === "youtube" ? "Play the video instead" : "Play the original instead"}</button>{/if}</dd></div>{/if}
       {#if playingSource}<div><dt>Playing</dt><dd data-testid="playing-source-note">{playingSource.replace(/^Playing from /, "")}</dd></div>{/if}
       {#if candidate?.provider === "monochrome" && candidate.formats[0]}
         <div><dt>Audio source</dt><dd>Monochrome · {candidate.formats[0].extension.toUpperCase()}{candidate.formats[0].lossless ? " (lossless)" : ""}</dd></div>
