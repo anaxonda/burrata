@@ -45,6 +45,7 @@ it("shows the featured Tiny Desk artist on a legacy playlist row and offers arti
   await tick();
   const link = document.querySelector<HTMLButtonElement>(".recording .artist-link")!;
   expect(link.textContent).toBe("Will Liverman");
+  expect(link.classList.contains("entity-link")).toBe(true);
   expect(document.querySelector(".right-cards .credit-name")?.textContent).toBe("Will Liverman");
   expect(document.body.textContent).toContain("Featured artist from the video title");
   expect(document.body.textContent).not.toContain("Artist unknown");

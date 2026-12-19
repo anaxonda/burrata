@@ -1130,3 +1130,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Ambient Now Playing backdrop on phones: the footer and the left column let the blurred cover show through. */
 .app-shell.phone.phone-np:has(.np-backdrop) > footer.player { background: transparent; }
 .app-shell.phone.phone-np:has(.np-backdrop) .now-playing-view { background: transparent; }
+
+/* One ⋯ per page: hero pages (album, playlist) keep Back in the toolbar; page options live in the hero's ⋯ menu ("Page options…"). */
+.app-shell.phone .album-filter-bar .mobile-list-options,
+.app-shell.phone .remote-detail-tools .mobile-list-options { display: none; }

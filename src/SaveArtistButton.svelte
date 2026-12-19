@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HeartIcon from './HeartIcon.svelte';
   import { call as invoke } from './lib/api';
   import type { LibraryEntity } from './lib/library';
   let { name, provider, providerId, sourceUrl, artworkUrl, call = invoke }: {
@@ -34,6 +35,18 @@
     finally { if (current === id) busy = false; }
   }
 </script>
-<button type="button" disabled={busy} onclick={() => void toggle()}>{busy ? 'Saving…' : saved ? 'Remove artist save' : 'Save artist'}</button>
-{#if saved}<small>Saved to Library</small>{/if}
+<button type="button" class="save-artist" disabled={busy} onclick={() => void toggle()}>
+  <span class="save-icon" aria-hidden="true"><HeartIcon filled={saved} /></span><span class="save-label">{busy ? 'Saving…' : saved ? 'Remove artist save' : 'Save artist'}</span>
+</button>
+{#if saved}<small class="save-note">Saved to Library</small>{/if}
 {#if error}<p role="alert">{error}</p>{/if}
+
+<style>
+  .save-icon { display: none; }
+  /* Narrow pane: Save becomes an icon button so Play, Shuffle, Save and the one more-actions button share a row. */
+  @container artist-pane (max-width: 620px) {
+    .save-artist { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+    .save-icon { display: grid; }
+    .save-label, .save-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
+</style>

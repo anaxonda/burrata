@@ -478,6 +478,8 @@ describe("PlayingInfo compact metadata", () => {
     const link = target.querySelector<HTMLButtonElement>(".album-link")!;
     expect(link.textContent).toBe(album);
     expect(link.closest(".hero-copy")).not.toBeNull();
+    expect(link.classList.contains("entity-link")).toBe(true);
+    expect(target.querySelector(".hero-copy .artist-link")?.classList.contains("entity-link")).toBe(true);
     link.click();
     expect(onAlbum).toHaveBeenCalledOnce();
   });

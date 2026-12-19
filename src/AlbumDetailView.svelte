@@ -40,6 +40,7 @@
   import ListStatusLine from "./ListStatusLine.svelte";
   import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import MenuIcon from "./MenuIcon.svelte";
+  import { requestPageOptions } from "./lib/page-options";
   import PhoneSheet from "./PhoneSheet.svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import { buildActionGroups } from "./lib/track-actions";
@@ -358,6 +359,7 @@
     <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={albumGroups} onClose={() => albumMenuOpen = false}>
       {#snippet extra()}
         {#if albumTracks[0]?.album}<button type="button" class="sheet-row" data-testid="album-note-action" onclick={() => { albumMenuOpen = false; editAlbumNote(); }}><MenuIcon name="note" /><span>{albumHasNote ? "Edit album note" : "Add album note"}</span></button>{/if}
+        {#if mobileListActions}<button type="button" class="sheet-row" data-testid="album-page-options" onclick={() => { albumMenuOpen = false; requestPageOptions(); }}><MenuIcon name="more" /><span>Page options…</span></button>{/if}
         {#if !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
         {#if loudnessAnalysisState === "running"}<button type="button" class="sheet-row" onclick={() => void cancelAlbumLoudnessAnalysis()}><MenuIcon name="close" /><span>Cancel measuring</span></button>{/if}
         {@render moreActions?.()}

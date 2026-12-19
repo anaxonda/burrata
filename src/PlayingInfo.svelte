@@ -435,8 +435,8 @@ import { playingSourceNote } from "./lib/playing-source";
         {#if !activeChapter && classical?.movement && classical.workTitle}<p class="track-version">{classical.workTitle}</p>{/if}
         {#if !activeChapter && displayVersion}<p class="track-version">{displayVersion}</p>{/if}
         {#if musicVideoVersion}<p class="track-version">{musicVideoVersion}</p>{/if}
-      {#if track.artist}<button class="artist-link" onclick={onArtist}>{track.artist}</button>{:else}<p class="unknown-artist">Artist unknown</p>{/if}
-        {#if displayAlbum(track.album)}{#if onAlbum}<button class="album album-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
+      {#if track.artist}<button class="artist-link entity-link" onclick={onArtist}>{track.artist}</button>{:else}<p class="unknown-artist">Artist unknown</p>{/if}
+        {#if displayAlbum(track.album)}{#if onAlbum}<button class="album album-link entity-link" onclick={onAlbum}>{displayAlbum(track.album)}</button>{:else}<p class="album">{displayAlbum(track.album)}</p>{/if}{/if}
       {#if activeChapter}<p class="chapter"><span>From</span><strong>{track.playbackRange?.parentTitle || track.title}</strong></p>{/if}
       </div>
     </div>
@@ -550,7 +550,7 @@ import { playingSourceNote } from "./lib/playing-source";
     <dl>
       {#if classical}
         {#each classical.credits as credit (`${credit.artist.id}:${credit.role}`)}
-          <div><dt>{credit.role}</dt><dd>{#if onArtistRef}<button class="artist-link" onclick={() => onArtistRef(credit.artist)}>{credit.name}</button>{:else}{credit.name}{/if}</dd></div>
+          <div><dt>{credit.role}</dt><dd>{#if onArtistRef}<button class="artist-link entity-link" onclick={() => onArtistRef(credit.artist)}>{credit.name}</button>{:else}{credit.name}{/if}</dd></div>
         {/each}
         {#if classical.movement}<div><dt>Original title</dt><dd>{track.title}</dd></div>{/if}
       {/if}
@@ -628,7 +628,7 @@ import { playingSourceNote } from "./lib/playing-source";
   .unknown-artist { margin:2px 0; color:var(--muted); font-size:13px; }
   .track-version { margin: 0 0 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
   .chapter { display:grid; gap:3px; margin:9px 0 0; font-size:11px; }.chapter span { color:var(--muted); }.chapter strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; }
-  .album-link{display:block;width:100%;min-width:0;max-width:100%;overflow:visible;overflow-wrap:anywhere;white-space:normal;text-overflow:clip;background:transparent;border:0;padding:0;text-align:left;text-decoration:underline;cursor:pointer}
+  .album-link{display:block;width:100%;min-width:0;max-width:100%;overflow:visible;overflow-wrap:anywhere;white-space:normal;text-overflow:clip;text-align:left;color:var(--accent);font-size:13px}
   .album { margin: 5px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
   .downloaded-badge { display:flex;align-items:center;gap:6px;align-self:flex-start;margin:14px 0 0;padding:5px 9px;border:1px solid color-mix(in srgb,var(--accent) 55%,var(--line));border-radius:999px;color:var(--accent);font-size:11px;font-weight:650; }
   .downloaded-badge span { display:grid;place-items:center;width:16px;height:16px;border-radius:50%;background:color-mix(in srgb,var(--accent) 20%,transparent);font-size:11px; }

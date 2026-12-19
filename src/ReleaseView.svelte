@@ -10,14 +10,16 @@
   import type { Track } from "./lib/types";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
   import TrackList from "./TrackList.svelte";
+  import OtherEditions from "./OtherEditions.svelte";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
   let {
-    release, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
+    release, getReleaseEditions, onOpenEdition, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
     onDownload = () => {}, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onPlayAlbum, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onArtist, onReleaseArtist, onContext, onPlaylist, onAddSelectedToPlaylist, onFavorite,
     playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
   }: {
     release: ArtistReleaseRef & { artworkUrl?: string | null };
+    getReleaseEditions?: ComponentProps<typeof OtherEditions>["getReleaseEditions"]; onOpenEdition?: (edition: ArtistReleaseRef) => void;
     tracks?: Track[]; loading?: boolean; error?: string;
     onPlay?: (track: Track, tracks: Track[], index: number) => void;
     onQueue?: (tracks: Track[], mode: "next" | "append") => void; onQueueAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void; onDownload?: (track: Track) => void; onDownloadAlbum?: (tracks: Track[], onReceipt?: (receipt: unknown) => void | Promise<void>) => unknown | Promise<unknown>; onSearchAlbumSoulseek?: () => unknown | Promise<unknown>; onSearchAlbumYouTube?: () => void; soulseekSearchAvailable?: boolean; onPlayAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveToLibrary?: (tracks: Track[]) => Promise<void>;
@@ -213,9 +215,10 @@
     {minDuration} {maxDuration} onDurationChange={(minimum, maximum) => { minDuration = minimum; maxDuration = maximum; }}
     visibleTrackCount={visibleTracks.length} actionStatus=""
     loadingMessage="Loading release tracks…" emptyMessage={tracks.length ? "No tracks match this filter." : "No track details available for this release."}
-    {notices}
+    {notices} {headerActions}
   />
 </section>
+{#snippet headerActions()}{#if onOpenEdition}<OtherEditions {release} {getReleaseEditions} onOpen={onOpenEdition} />{/if}{/snippet}
 <style>
   .release-view{display:flex;flex-direction:column;min-width:0;min-height:0;height:100%;overflow:auto;border-radius:12px}.release-view .error{color:#ff9b9b}.release-view .muted{color:var(--muted,#a3a8ae)}
 </style>

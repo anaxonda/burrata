@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
-import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { mount, tick, unmount, createRawSnippet } from "../node_modules/svelte/src/index-client.js";
 import { openAlbumMenu, menuButton } from "./album-menu-test-helper";
 // @ts-expect-error Use the browser store runtime with the Svelte test mount.
 import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
@@ -70,6 +70,44 @@ describe("ArtistPage", () => {
       label: "Fixture label", credits: [{ name: credit, role: "artist credit", sourceUrl }],
     };
   }
+
+  const marker = (id: string) => createRawSnippet(() => ({ render: () => `<div class="mobile-list-prelude" data-testid="${id}"><button class="mobile-list-back">←</button></div>` }));
+
+  it("phone: one ⋯ in the hero row, Back only in the top bar, no Back or ⋯ inside the discography toolbar", async () => {
+    const ref = artist("hero-artist", "Hero Artist");
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref), mobilePrelude: marker("full"), mobileBack: marker("back-only") });
+    await settle();
+    expect(target.querySelector('[data-testid="back-only"]')).not.toBeNull();
+    expect(target.querySelector('[data-testid="full"]')).toBeNull();
+    expect(target.querySelectorAll(".mobile-list-back").length).toBe(1);
+    expect(target.querySelector(".artist-list-controls .mobile-list-back")).toBeNull();
+    expect(target.querySelectorAll(".artist-provider-menu").length).toBe(1);
+    expect(target.querySelector(".artist-actions .artist-provider-menu")).not.toBeNull();
+    expect(target.querySelector('[data-testid="artist-page-options"]')?.textContent).toBe("Page options…");
+  });
+
+  it("name-only page: an unresolved artist shows a quiet Find this artist action", async () => {
+    vi.useFakeTimers();
+    const findNameOnlyArtist = vi.fn(async () => ({ status: "none" as const }));
+    const ref = artist("thin-artist", "Ruby Waters");
+    const target = render({ initialArtistRef: null, artistName: "Ruby Waters", activeTrack: { title: "6 Feet Under" }, findNameOnlyArtist,
+      searchArtists: async () => ({ query: "", page: 1, pageSize: 25, hasMore: false, results: [ref], warnings: [] }),
+      getArtistProfile: async () => profile(ref), onUpgradeArtist: vi.fn() });
+    await settle(); await vi.advanceTimersByTimeAsync(2000); await settle();
+    expect(findNameOnlyArtist).toHaveBeenCalledWith("Ruby Waters", "6 Feet Under", expect.anything());
+    expect(target.querySelector(".find-artist-action")?.textContent).toBe("Find this artist");
+  });
+
+  it("name-only page: one verified candidate upgrades the page in place", async () => {
+    vi.useFakeTimers();
+    const resolved = { status: "resolved" as const, artist: { provider: "youtube-music" as const, id: "UCx" }, linked: [], name: "Ruby Waters" };
+    const onUpgradeArtist = vi.fn();
+    const ref = artist("thin-artist", "Ruby Waters");
+    render({ initialArtistRef: null, artistName: "Ruby Waters", activeTrack: { title: "6 Feet Under" }, findNameOnlyArtist: async () => resolved, onUpgradeArtist,
+      searchArtists: async () => ({ query: "", page: 1, pageSize: 25, hasMore: false, results: [ref], warnings: [] }), getArtistProfile: async () => profile(ref) });
+    await settle(); await vi.advanceTimersByTimeAsync(2000); await settle();
+    expect(onUpgradeArtist).toHaveBeenCalledWith(resolved);
+  });
 
   it("offers the artist note in the ⋯ menu and shows no separate Add button", async () => {
     const ref = artist("note-artist", "Note Artist");
