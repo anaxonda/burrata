@@ -50,7 +50,7 @@ export const parseBeatStrength = (value: string | null | undefined): BeatStrengt
 /** Pulse sizes the later views must respect: small, never a flash (scale fraction, extra glow opacity). Reduce-motion forces 0. */
 export function pulseLimits(strength: BeatStrength, reduceMotion: boolean): { scale: number; opacity: number } {
   if (reduceMotion || strength === "off") return { scale: 0, opacity: 0 };
-  return strength === "strong" ? { scale: 0.04, opacity: 0.18 } : { scale: 0.015, opacity: 0.08 };
+  return strength === "strong" ? { scale: 0.028, opacity: 0.15 } : { scale: 0.012, opacity: 0.07 };
 }
 /** Only true flashes (WCAG 2.3.1: large, bright, over a big area) are capped; small beat pulses follow the beat at any tempo. */
 export const MAX_FLASHES_PER_SECOND = 3;
@@ -63,3 +63,18 @@ export const sideBySideKey = "burrata.np-side-lyrics.v1";
 export const SIDE_BY_SIDE_MIN_WIDTH = 1100;
 export const parseSideBySide = (value: string | null | undefined): boolean => value === "1";
 export const sideBySideActive = (enabled: boolean, phone: boolean, width: number) => enabled && !phone && width >= SIDE_BY_SIDE_MIN_WIDTH;
+
+/** Where the grid strip sits: inside the cover frame (default) or across the whole screen (bottom third, over artwork and backdrop). */
+export type GridPlacement = "artwork" | "screen";
+export const gridPlacementKey = "burrata.np-beat-grid-placement.v1";
+export const parseGridPlacement = (value: string | null | undefined): GridPlacement => value === "screen" ? "screen" : "artwork";
+/** Manual beat-view latency offset in ms (positive = visuals later), for output devices the engine cannot measure (Bluetooth). */
+export const BEAT_LATENCY_LIMIT_MS = 200;
+export const beatLatencyKey = "burrata.np-beat-latency-ms.v1";
+export function parseBeatLatency(value: string | number | null | undefined): number {
+  const n = typeof value === "number" ? value : Number.parseFloat(value ?? "");
+  return Number.isFinite(n) ? Math.round(Math.max(-BEAT_LATENCY_LIMIT_MS, Math.min(BEAT_LATENCY_LIMIT_MS, n))) : 0;
+}
+/** Design variants kept switchable for review (localStorage only, no settings row): ring a|b|c, strip a|b|c. */
+export const beatVariantKey = (kind: "ring" | "grid") => `burrata.np-beat-${kind}-variant.v1`;
+export const parseBeatVariant = (value: string | null | undefined): "a" | "b" | "c" | null => value === "a" || value === "b" || value === "c" ? value : null;

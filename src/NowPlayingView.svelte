@@ -8,6 +8,10 @@
   import { dismissDetails } from "./lib/dismiss";
   import { onMount } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
+  import BeatViews from "./BeatViews.svelte";
+  import type { BeatStrength, GridPlacement } from "./lib/np-appearance";
+  import type { WaveformSnapshot } from "./lib/waveform-data";
+  import type { LiveBpmEstimate } from "./lib/types";
   import { highResArtworkSources } from "./lib/artwork-url";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
@@ -22,9 +26,11 @@
   import type { ArtistProfile, ArtistRef } from "./lib/artist-types";
   import { recordPlayState, driftSeconds, type BackgroundMovement } from "./lib/np-appearance";
   import { touchGestures, type TouchGestureOptions } from "./lib/touch-gestures";
-  let { ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
+  let { ambientBackground = true, artworkStyle = "square", playing = false, spinSeconds = 1.8, backgroundMovement = "drift", sideBySide = false, beat = null, onChooseSource, artworkGestures, notesPlaylistId = null, notesPosition = null, notesOccurrenceId = null, musicVideoVersion, fallbackArtworkUrl = null, showFullArtwork = false, onShowFullArtworkChange, track, setTrack = track, artworkTrack = setTrack, lyricsTrack = track, contextLookupConfigured = false, contextLookupRevision = 0, absolutePosition = 0, loadLyrics, findLyrics, chooseLyrics, saveLyrics, exportLyrics, translationLanguage, changeTranslationLanguage, syncLyrics, syncScope, translationEnabled = false, translationCredentialPresent = false, translateLyrics, onSeek, nextTrack = null, title, displayArtist, titleMode = "full", onTitleModeChange, artworkUrl, sourceArtworkUrl, detectedArtworkUrl = null, artworkMode = "set", onArtworkModeChange, bottom = 100, context = "Now playing", loadArtist, loadRecording, onRecordingRelease, onClose, onArtist, onArtistRef, onArtistName, onAlbum, onQueue, panelOpen = false, immersive = false, onToggleImmersive, onArtworkTap, onFavorite }: {
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
+    /** Beat effects (Pulse / Beat ring / Grid strip) over the cover; null or all Off draws nothing. */
+    beat?: { pulse: BeatStrength; ring: BeatStrength; grid: BeatStrength; placement: GridPlacement; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number; waveform: WaveformSnapshot | null; ringVariant?: "a" | "b" | "c"; gridVariant?: "a" | "b" | "c" } | null;
     artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
@@ -169,7 +175,7 @@
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
       {/if}
     </div>
-    <div class="np-overlay-slot" data-np-overlay></div>
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off" || beat.grid !== "off")}<BeatViews {track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} grid={beat.grid} placement={beat.placement} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} waveform={beat.waveform} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} ringVariant={beat.ringVariant} gridVariant={beat.gridVariant} />{/if}</div>
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}

@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+// @ts-expect-error Exercise Svelte's browser runtime in jsdom.
+import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error Svelte internal client runtime has no public declarations
+vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
+import BeatViews from "./BeatViews.svelte";
+
+class RO { observe() {} disconnect() {} unobserve() {} }
+(globalThis as any).ResizeObserver = RO;
+const track = { id: "t", title: "x", artist: "y", key: "Am", provenance: { bpmAnalysis: { bpm: 120, confidence: 0.9, beatGrid: { firstBeatMs: 0, beatsPerBar: 4, downbeatOffsetMs: 0, sections: [{ startMs: 0, bpm: 120 }] } } } } as any;
+let destroy: (() => void) | undefined;
+let raf: ReturnType<typeof vi.spyOn> | undefined;
+afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; raf?.mockRestore(); });
+async function render(props: Record<string, unknown>) {
+  raf = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(() => 1 as never);
+  const target = document.createElement("div"); document.body.append(target);
+  const instance = mount(BeatViews, { target, props: { track, ...props } as never });
+  destroy = () => unmount(instance);
+  for (let i = 0; i < 6; i++) await Promise.resolve(); await tick();
+  return target;
+}
+
+describe("BeatViews", () => {
+  it("draws nothing at all when every effect is Off", async () => {
+    const t = await render({ playing: true });
+    expect(t.querySelector(".bv-seg, .bv-glow, .bv-strip")).toBeNull();
+  });
+  it("reduce motion turns every effect off", async () => {
+    const t = await render({ playing: true, pulse: "strong", ring: "strong", grid: "strong", reducedMotion: true });
+    expect(t.querySelector(".bv-seg, .bv-glow, .bv-strip")).toBeNull();
+  });
+  it("shows the ring segments (one per beat of the bar) and the strip with BPM and Camelot key", async () => {
+    const t = await render({ playing: false, ring: "subtle", grid: "subtle" });
+    expect(t.querySelectorAll(".bv-seg").length).toBe(4);
+    expect(t.querySelector(".bv-head")?.textContent).toContain("120 BPM");
+    expect(t.querySelector(".bv-key")?.textContent).toBe("8A");
+  });
+  it("runs the animation loop only while playing and visible", async () => {
+    await render({ playing: true, pulse: "subtle" });
+    const running = (raf!.mock.calls.length);
+    destroy?.(); raf!.mockClear();
+    await render({ playing: false, pulse: "subtle" });
+    const paused = raf!.mock.calls.length; // at most the single settled frame
+    destroy?.(); raf!.mockClear();
+    await render({ playing: true, pageHidden: true, pulse: "subtle" });
+    expect(running).toBeGreaterThanOrEqual(1);
+    expect(paused).toBeLessThanOrEqual(2);
+    expect(raf!.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+  it("has no grid strip for tracks without an analysed grid (live sources keep pulse and ring)", async () => {
+    const t = await render({ track: { ...track, provenance: {} }, playing: true, grid: "strong", ring: "strong", live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.7 }, liveAtMs: 0 });
+    expect(t.querySelector(".bv-strip")).toBeNull();
+    expect(t.querySelectorAll(".bv-seg").length).toBe(4);
+  });
+});

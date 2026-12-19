@@ -1,0 +1,199 @@
+/**
+ * One beat source for every beat view: "grid" (analysed track, engine playback clock) or "live" (streams and radio, live
+ * tempo estimate with beat phase). Pure maths: no DOM, no timers, so every rule is unit-tested.
+ *
+ * Latency convention: `latencyMs` is how much LATER the visuals should land (output latency of the device plus the user's
+ * offset). A beat at grid time T is heard at T + latency, so the grid is evaluated at (position - latency).
+ */
+import type { LiveBpmEstimate } from "./types";
+import { pulseEveryBeats, type BeatStrength } from "./np-appearance";
+
+export interface BeatGrid {
+  bpm: number;
+  confidence: number;
+  firstBeatMs: number;
+  beatsPerBar: number;
+  /** Absolute time of the first downbeat (null: unknown, bar 1 starts at the first beat). */
+  downbeatOffsetMs: number | null;
+  downbeatConfidence: number;
+  beatCount: number;
+  sections: { startMs: number; bpm: number }[];
+}
+
+export interface LiveBeat {
+  bpm: number;
+  confidence: number;
+  /** Wall-clock (performance.now) time of the most recent beat, already corrected by lastBeatAgoMs. */
+  lastBeatAtMs: number;
+  beatsPerBar: number;
+}
+
+export type BeatModel = { source: "grid"; grid: BeatGrid; cum: number[] } | { source: "live"; live: LiveBeat };
+
+export interface BeatSource {
+  source: "grid" | "live";
+  bpm: number;
+  /** 0..1 inside the current beat (0 = on the beat). */
+  phase: number;
+  beatsPerBar: number;
+  confidence: number;
+  /** Integer beat number (grid: 0 at the first beat; live: arbitrary). */
+  beat: number;
+  /** 0-based beat inside the bar; live sources count from an arbitrary beat. */
+  beatInBar: number;
+  /** 1-based bar number; null when the bar structure is unknown (live) or before the first downbeat. */
+  bar: number | null;
+  downbeat: boolean;
+  periodMs: number;
+  msSinceBeat: number;
+}
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const validBpm = (v: unknown): v is number => finite(v) && v >= 40 && v <= 260;
+
+export function parseBeatGrid(provenance: unknown): BeatGrid | null {
+  const analysis = (provenance as { bpmAnalysis?: Record<string, unknown> } | null | undefined)?.bpmAnalysis;
+  const raw = analysis?.beatGrid as Record<string, unknown> | undefined;
+  if (!analysis || !raw || analysis.status === "unavailable") return null;
+  if (!validBpm(analysis.bpm) || !finite(raw.firstBeatMs) || raw.firstBeatMs < 0) return null;
+  const perBar = finite(raw.beatsPerBar) && raw.beatsPerBar >= 2 && raw.beatsPerBar <= 12 ? Math.round(raw.beatsPerBar) : 4;
+  const sections = (Array.isArray(raw.sections) ? raw.sections : [])
+    .filter((s): s is { startMs: number; bpm: number } => Boolean(s) && finite((s as any).startMs) && validBpm((s as any).bpm))
+    .map(s => ({ startMs: s.startMs, bpm: s.bpm }))
+    .sort((a, b) => a.startMs - b.startMs);
+  if (!sections.length) sections.push({ startMs: raw.firstBeatMs, bpm: analysis.bpm });
+  return {
+    bpm: analysis.bpm,
+    confidence: finite(analysis.confidence) ? Math.max(0, Math.min(1, analysis.confidence)) : 0.6,
+    firstBeatMs: raw.firstBeatMs,
+    beatsPerBar: perBar,
+    downbeatOffsetMs: finite(raw.downbeatOffsetMs) ? raw.downbeatOffsetMs : null,
+    downbeatConfidence: finite(raw.downbeatConfidence) ? Math.max(0, Math.min(1, raw.downbeatConfidence)) : 0,
+    beatCount: finite(raw.beatCount) ? raw.beatCount : 0,
+    sections,
+  };
+}
+
+/** Cumulative beat count at the start of every section (beat 0 = first beat). */
+function cumulative(grid: BeatGrid): number[] {
+  const s = grid.sections;
+  const cum = [0];
+  cum[0] = (s[0]!.startMs - grid.firstBeatMs) * s[0]!.bpm / 60000;
+  for (let i = 1; i < s.length; i++) cum[i] = cum[i - 1]! + (s[i]!.startMs - s[i - 1]!.startMs) * s[i - 1]!.bpm / 60000;
+  return cum;
+}
+
+function sectionAt(grid: BeatGrid, tMs: number): number {
+  let i = 0;
+  while (i + 1 < grid.sections.length && grid.sections[i + 1]!.startMs <= tMs) i++;
+  return i;
+}
+
+/** Continuous beat position at time tMs (integer = on a beat). Extrapolates before the first section. */
+export function gridBeatPosition(grid: BeatGrid, tMs: number, cum: number[] = cumulative(grid)): number {
+  const i = sectionAt(grid, tMs);
+  return cum[i]! + (tMs - grid.sections[i]!.startMs) * grid.sections[i]!.bpm / 60000;
+}
+
+/** Time of beat number n (inverse of gridBeatPosition). */
+export function gridBeatTimeMs(grid: BeatGrid, n: number, cum: number[] = cumulative(grid)): number {
+  let i = 0;
+  while (i + 1 < grid.sections.length && cum[i + 1]! <= n) i++;
+  return grid.sections[i]!.startMs + (n - cum[i]!) * 60000 / grid.sections[i]!.bpm;
+}
+
+/** Beat index of the first downbeat (0 when unknown). */
+export function gridDownbeatBeat(grid: BeatGrid, cum: number[] = cumulative(grid)): number {
+  return grid.downbeatOffsetMs == null ? 0 : Math.round(gridBeatPosition(grid, grid.downbeatOffsetMs, cum));
+}
+
+export function liveBeatFrom(estimate: LiveBpmEstimate | null | undefined, receivedAtMs: number, beatsPerBar = 4): LiveBeat | null {
+  if (!estimate || !validBpm(estimate.bpm) || !finite(estimate.lastBeatAgoMs) || estimate.lastBeatAgoMs < 0) return null;
+  const phaseConfidence = finite(estimate.beatPhaseConfidence) ? Math.max(0, Math.min(1, estimate.beatPhaseConfidence)) : 0.5;
+  const confidence = Math.min(finite(estimate.confidence) ? estimate.confidence : 0, phaseConfidence);
+  return { bpm: estimate.bpm, confidence, lastBeatAtMs: receivedAtMs - estimate.lastBeatAgoMs, beatsPerBar };
+}
+
+/** Grid for analysed tracks, otherwise the live estimate; null when neither can drive a beat view. */
+export function resolveBeatModel(input: { provenance?: unknown; live?: LiveBeat | null }): BeatModel | null {
+  const grid = parseBeatGrid(input.provenance);
+  if (grid) return { source: "grid", grid, cum: cumulative(grid) };
+  return input.live ? { source: "live", live: input.live } : null;
+}
+
+const mod = (n: number, m: number) => ((n % m) + m) % m;
+
+/** Beat state now. `positionSec` is the engine playback clock (grid), `nowMs` a monotonic wall clock (live). */
+export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs: number }, latencyMs: number): BeatSource {
+  if (model.source === "grid") {
+    const g = model.grid;
+    const t = clock.positionSec * 1000 - latencyMs;
+    const b = gridBeatPosition(g, t, model.cum);
+    const beat = Math.floor(b + 1e-9);
+    const phase = Math.max(0, Math.min(0.999999, b - beat));
+    const local = g.sections[sectionAt(g, t)]!.bpm;
+    const fromDown = beat - gridDownbeatBeat(g, model.cum);
+    const beatInBar = mod(fromDown, g.beatsPerBar);
+    const period = 60000 / local;
+    return { source: "grid", bpm: local, phase, beatsPerBar: g.beatsPerBar, confidence: g.confidence, beat, beatInBar,
+      bar: fromDown >= 0 ? Math.floor(fromDown / g.beatsPerBar) + 1 : null, downbeat: beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
+  }
+  const l = model.live;
+  const period = 60000 / l.bpm;
+  const since = clock.nowMs - latencyMs - l.lastBeatAtMs;
+  const n = Math.floor(since / period);
+  const phase = mod(since / period, 1);
+  const beatInBar = mod(n, l.beatsPerBar);
+  return { source: "live", bpm: l.bpm, phase, beatsPerBar: l.beatsPerBar, confidence: l.confidence, beat: n, beatInBar, bar: null,
+    downbeat: beatInBar === 0, periodMs: period, msSinceBeat: phase * period };
+}
+
+/** Low confidence fades the effects: below 0.3 nothing, below 0.55 at most Subtle. */
+export function effectiveStrength(strength: BeatStrength, confidence: number): BeatStrength {
+  if (strength === "off" || !(confidence >= 0.3)) return "off";
+  if (confidence < 0.55) return "subtle";
+  return strength;
+}
+
+/** Every-other-beat rule: Subtle above ~180 BPM pulses only on even beats of the bar, Strong follows every beat. */
+export function shouldPulse(src: Pick<BeatSource, "beatInBar" | "bpm">, strength: BeatStrength): boolean {
+  if (strength === "off") return false;
+  return src.beatInBar % pulseEveryBeats(strength, src.bpm) === 0;
+}
+
+/** Soft envelope after a beat: ~30 ms ease-in, then ease-out over 150-240 ms (shorter at very fast tempos). Never a flash. */
+export function beatEnvelope(msSinceBeat: number, periodMs: number): number {
+  const attack = 30, decay = Math.max(120, Math.min(240, periodMs * 0.8));
+  if (msSinceBeat < 0) return 0;
+  if (msSinceBeat < attack) { const u = msSinceBeat / attack; return u * u * (3 - 2 * u); }
+  const u = Math.min(1, (msSinceBeat - attack) / decay);
+  return (1 - u) * (1 - u);
+}
+
+/** Downbeat only slightly stronger than the other beats. */
+export const pulseWeight = (downbeat: boolean) => (downbeat ? 1 : 0.72);
+
+/** Phrase swell: a slow 0..1 hump over the first bar of every 8th (Strong) or 16th (Subtle) bar. Gentle, never a flash. */
+export function phraseSwell(src: Pick<BeatSource, "bar" | "beatInBar" | "phase" | "beatsPerBar">, strength: BeatStrength): number {
+  if (strength === "off" || src.bar == null) return 0;
+  const every = strength === "strong" ? 8 : 16;
+  if ((src.bar - 1) % every !== 0) return 0;
+  const x = (src.beatInBar + src.phase) / src.beatsPerBar;
+  return Math.sin(Math.PI * x) ** 2;
+}
+
+/** Playback clock extrapolated between engine position updates; small drifts are blended in, jumps (seeks) snap. */
+export class PositionClock {
+  private anchorSec = 0;
+  private anchorAt = 0;
+  private playing = false;
+  update(positionSec: number, nowMs: number, playing: boolean) {
+    const predicted = this.at(nowMs);
+    const diff = positionSec - predicted;
+    if (!playing || !this.playing || Math.abs(diff) > 0.25) this.anchorSec = positionSec;
+    else this.anchorSec = predicted + diff * 0.2;
+    this.anchorAt = nowMs;
+    this.playing = playing;
+  }
+  at(nowMs: number): number { return this.playing ? this.anchorSec + (nowMs - this.anchorAt) / 1000 : this.anchorSec; }
+}

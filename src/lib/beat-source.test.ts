@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { beatEnvelope, beatSource, effectiveStrength, gridBeatPosition, gridBeatTimeMs, liveBeatFrom, parseBeatGrid, phraseSwell, PositionClock, pulseWeight, resolveBeatModel, shouldPulse } from "./beat-source";
+import { parseBeatLatency, parseGridPlacement, parseBeatVariant, pulseLimits, BEAT_LATENCY_LIMIT_MS } from "./np-appearance";
+
+const prov = (over: Record<string, unknown> = {}, bpm = 120) => ({ bpmAnalysis: { bpm, confidence: 0.9, beatGrid: { firstBeatMs: 500, beatsPerBar: 4, downbeatOffsetMs: 500, downbeatConfidence: 0.7, beatCount: 100, sections: [{ startMs: 500, bpm }], ...over } } });
+const grid = (over = {}, bpm = 120) => resolveBeatModel({ provenance: prov(over, bpm) })!;
+const at = (m: ReturnType<typeof grid>, sec: number, latency = 0) => beatSource(m, { positionSec: sec, nowMs: 0 }, latency);
+
+describe("parseBeatGrid", () => {
+  it("reads the analysed grid and rejects bad data", () => {
+    expect(parseBeatGrid(prov())?.beatsPerBar).toBe(4);
+    expect(parseBeatGrid({})).toBeNull();
+    expect(parseBeatGrid({ bpmAnalysis: { status: "unavailable", bpm: 120, beatGrid: { firstBeatMs: 0 } } })).toBeNull();
+    expect(parseBeatGrid(prov({ firstBeatMs: -5 }))).toBeNull();
+    expect(parseBeatGrid(prov({ beatsPerBar: 99 }))?.beatsPerBar).toBe(4);
+    expect(parseBeatGrid(prov({ sections: [] }))?.sections).toEqual([{ startMs: 500, bpm: 120 }]);
+  });
+});
+
+describe("grid phase", () => {
+  it("is 0 on a beat and half-way between beats (120 BPM = 500 ms)", () => {
+    const m = grid();
+    expect(at(m, 0.5).phase).toBeCloseTo(0, 5);
+    expect(at(m, 0.75).phase).toBeCloseTo(0.5, 5);
+    expect(at(m, 0.75).msSinceBeat).toBeCloseTo(250, 3);
+    expect(at(m, 1.0).beat).toBe(1);
+  });
+  it("counts beats in the bar from the downbeat and bars from 1", () => {
+    const m = grid();
+    const s = at(m, 0.5 + 4 * 0.5 + 0.1); // beat 4 = downbeat of bar 2
+    expect(s.beatInBar).toBe(0); expect(s.downbeat).toBe(true); expect(s.bar).toBe(2);
+    expect(at(m, 0.5 + 0.5 * 6 + 0.01).beatInBar).toBe(2);
+  });
+  it("honours a downbeat that is not the first beat", () => {
+    const m = grid({ downbeatOffsetMs: 1500 }); // beat 2 is the downbeat
+    expect(at(m, 1.55).beatInBar).toBe(0); expect(at(m, 1.55).bar).toBe(1);
+    expect(at(m, 0.55).bar).toBeNull(); // before the first downbeat
+  });
+  it("follows tempo sections piecewise and round-trips beat times", () => {
+    const g = parseBeatGrid(prov({ sections: [{ startMs: 500, bpm: 120 }, { startMs: 4500, bpm: 60 }] }))!;
+    expect(gridBeatPosition(g, 4500)).toBeCloseTo(8, 6);
+    expect(gridBeatPosition(g, 6500)).toBeCloseTo(10, 6);
+    for (const n of [0, 3, 8, 9, 12]) expect(gridBeatPosition(g, gridBeatTimeMs(g, n))).toBeCloseTo(n, 6);
+    const m = resolveBeatModel({ provenance: prov({ sections: [{ startMs: 500, bpm: 120 }, { startMs: 4500, bpm: 60 }] }) })!;
+    expect(at(m, 5.5).bpm).toBe(60);
+  });
+  it("shifts by the latency offset: later visuals read an earlier position", () => {
+    const m = grid();
+    expect(at(m, 1.0, 100).msSinceBeat).toBeCloseTo(400, 3);
+    expect(at(m, 1.0, -100).msSinceBeat).toBeCloseTo(100, 3);
+  });
+  it("extrapolates before the first beat without NaN", () => {
+    const s = at(grid(), 0.1);
+    expect(Number.isFinite(s.phase)).toBe(true); expect(s.phase).toBeGreaterThanOrEqual(0); expect(s.phase).toBeLessThan(1);
+  });
+});
+
+describe("live phase", () => {
+  const est = { generation: 1, seekSerial: 0, trackId: "t", bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.6 };
+  it("predicts the next beat from the last beat time and period", () => {
+    const live = liveBeatFrom(est, 10_000)!; // last beat at 9900
+    const m = resolveBeatModel({ live })!;
+    const s = (now: number, lat = 0) => beatSource(m, { positionSec: 0, nowMs: now }, lat);
+    expect(m.source).toBe("live");
+    expect(s(9900).phase).toBeCloseTo(0, 6);
+    expect(s(10_150).phase).toBeCloseTo(0.5, 6);
+    expect(s(10_400).beat).toBe(1);
+    expect(s(10_150, 50).msSinceBeat).toBeCloseTo(200, 3);
+    expect(s(10_000).confidence).toBe(0.6);
+    expect(s(10_000).bar).toBeNull();
+  });
+  it("needs a beat phase and a sane tempo", () => {
+    expect(liveBeatFrom({ ...est, lastBeatAgoMs: null }, 0)).toBeNull();
+    expect(liveBeatFrom({ ...est, bpm: 10 }, 0)).toBeNull();
+  });
+  it("prefers the grid when the track is analysed", () => {
+    expect(resolveBeatModel({ provenance: prov(), live: liveBeatFrom(est, 0) })!.source).toBe("grid");
+    expect(resolveBeatModel({})).toBeNull();
+  });
+});
+
+describe("strength and rules", () => {
+  it("fades effects at low confidence", () => {
+    expect(effectiveStrength("strong", 0.9)).toBe("strong");
+    expect(effectiveStrength("strong", 0.45)).toBe("subtle");
+    expect(effectiveStrength("strong", 0.2)).toBe("off");
+    expect(effectiveStrength("off", 1)).toBe("off");
+    expect(effectiveStrength("subtle", NaN)).toBe("off");
+  });
+  it("pulses every other beat on Subtle above 180 BPM, every beat otherwise", () => {
+    expect(shouldPulse({ beatInBar: 1, bpm: 200 }, "subtle")).toBe(false);
+    expect(shouldPulse({ beatInBar: 2, bpm: 200 }, "subtle")).toBe(true);
+    expect(shouldPulse({ beatInBar: 1, bpm: 200 }, "strong")).toBe(true);
+    expect(shouldPulse({ beatInBar: 1, bpm: 170 }, "subtle")).toBe(true);
+    expect(shouldPulse({ beatInBar: 0, bpm: 120 }, "off")).toBe(false);
+  });
+  it("keeps the pulse small and soft, the downbeat only slightly stronger", () => {
+    expect(pulseLimits("strong", false).scale).toBeLessThanOrEqual(0.03);
+    expect(pulseLimits("strong", true)).toEqual({ scale: 0, opacity: 0 });
+    expect(beatEnvelope(-5, 500)).toBe(0);
+    expect(beatEnvelope(30, 500)).toBeCloseTo(1, 6);
+    expect(beatEnvelope(30 + 240, 500)).toBeCloseTo(0, 6);
+    expect(beatEnvelope(10, 500)).toBeLessThan(0.4); // eased attack, no hard edge
+    expect(pulseWeight(true)).toBeGreaterThan(pulseWeight(false));
+    expect(pulseWeight(true) / pulseWeight(false)).toBeLessThan(1.5);
+    // decay never exceeds 240 ms and shrinks at fast tempos
+    expect(beatEnvelope(30 + 120, 150)).toBe(0);
+  });
+  it("swells over the first bar of every 8th bar (Strong) or 16th (Subtle)", () => {
+    const s = (bar: number, beatInBar = 2, phase = 0) => phraseSwell({ bar, beatInBar, phase, beatsPerBar: 4 }, "strong");
+    expect(s(1)).toBeCloseTo(1, 6); expect(s(2)).toBe(0); expect(s(9)).toBeGreaterThan(0.9); expect(s(1, 0)).toBeCloseTo(0, 6);
+    expect(phraseSwell({ bar: 9, beatInBar: 2, phase: 0, beatsPerBar: 4 }, "subtle")).toBe(0);
+    expect(phraseSwell({ bar: 17, beatInBar: 2, phase: 0, beatsPerBar: 4 }, "subtle")).toBeCloseTo(1, 6);
+    expect(phraseSwell({ bar: null, beatInBar: 2, phase: 0, beatsPerBar: 4 }, "strong")).toBe(0);
+  });
+});
+
+describe("PositionClock", () => {
+  it("extrapolates while playing, snaps on seeks, blends small drift, freezes on pause", () => {
+    const c = new PositionClock();
+    c.update(10, 1000, true);
+    expect(c.at(1500)).toBeCloseTo(10.5, 6);
+    c.update(10.52, 1500, true); // 20 ms ahead: blended
+    expect(c.at(1500)).toBeCloseTo(10.504, 3);
+    c.update(60, 2000, true); // seek
+    expect(c.at(2000)).toBe(60);
+    c.update(61, 3000, false);
+    expect(c.at(9000)).toBe(61);
+  });
+});
+
+describe("settings parsing", () => {
+  it("clamps the latency offset to +-200 ms and ignores junk", () => {
+    expect(parseBeatLatency("350")).toBe(BEAT_LATENCY_LIMIT_MS);
+    expect(parseBeatLatency("-999")).toBe(-BEAT_LATENCY_LIMIT_MS);
+    expect(parseBeatLatency("42.4")).toBe(42);
+    expect(parseBeatLatency("abc")).toBe(0);
+    expect(parseBeatLatency(null)).toBe(0);
+  });
+  it("parses placement and variants with safe defaults", () => {
+    expect(parseGridPlacement("screen")).toBe("screen");
+    expect(parseGridPlacement("x")).toBe("artwork");
+    expect(parseBeatVariant("b")).toBe("b");
+    expect(parseBeatVariant("z")).toBeNull();
+  });
+});
