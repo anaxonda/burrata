@@ -289,6 +289,8 @@
   .artwork-stage:has(.bv) { overflow: visible; }
   /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
   :global(.app-shell.phone) .artwork-stage, :global(.app-shell.np-gridbar) .artwork-stage { overflow: visible; }
+  /* A big dark shadow is clipped flat by the Now Playing view's bottom edge (olive seam on pastel backdrops): keep it inside the gap. */
+  :global(.app-shell.light) .hero-art:not(.record) { box-shadow: 0 2px 20px rgba(60, 30, 70, .2); }
   :global(.app-shell.phone) .artwork-stage :global(.artwork-ambient), :global(.app-shell.light) .artwork-stage :global(.artwork-ambient) { display: none; }
   /* Light theme backdrop: oversize the blurred crop so its faded edges stay off-screen (no grey bands), and use a pale cover-tinted base instead of the dark one. */
   :global(.app-shell.light) .np-backdrop { background: color-mix(in srgb, var(--base, #d8d4d8) 22%, #fff); }

@@ -13442,7 +13442,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   :global(.app-shell.np-idle) { cursor: none; }
   /* Beat grid instead of the playback bar: the normal bar fades out and comes back on reveal (pointer at the bottom edge, focus, tap on the time). */
   :global(.app-shell.np-gridbar) footer.player, :global(.app-shell.np-gridbar .phone-player-tabs) { transition: opacity .25s ease, transform .25s ease; }
-  :global(.app-shell.np-gridbar:not(.np-reveal)) footer.player:not(:focus-within), :global(.app-shell.np-gridbar:not(.np-reveal) .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
+  :global(.app-shell.np-gridbar:not(.np-reveal)) footer.player, :global(.app-shell.np-gridbar:not(.np-reveal) .phone-player-tabs) { opacity: 0; transform: translateY(8px); pointer-events: none; }
   /* Phone portrait, grid shown: the footer keeps only a compact title + artist line just above the grid (tap still opens track info). */
   .np-slim-keep { position: fixed; left: var(--np-slim-inset); right: var(--np-slim-inset); bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 62; color: #f4f2f7; animation: np-slim-in .25s ease; }
   :global(.app-shell.light) .np-slim-keep { color: #1c1a22; }

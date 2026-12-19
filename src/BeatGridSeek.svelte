@@ -317,10 +317,11 @@
   .live .bgs-grid { cursor: default; }
   /* Slim seek line */
   /* Across the artwork: no box. Waveform and lines drawn straight onto the art with a very soft shadow underneath and faded ends. */
-  .bgs.across .bgs-grid { position: fixed; left: 16px; right: 16px; bottom: 196px; background: none; box-shadow: none; border-radius: 0; overflow: visible; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+  .bgs.across .bgs-grid { position: fixed; left: 16px; right: 16px; bottom: 196px; background: none !important; box-shadow: none !important; border-radius: 0; overflow: visible; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
   .bgs.across .bgs-grid::before { inset: -30px 0; opacity: 1; z-index: -1; background: radial-gradient(ellipse 50% 50% at 50% 50%, rgba(8,8,12,.3), rgba(8,8,12,.14) 60%, transparent 100%); }
+  .bgs.across .bgs-grid::before { display: none; }
   .bgs.across .bgs-grid::after { display: none; }
-  .bgs.across .g-trackline, .bgs.across .g-wc { filter: drop-shadow(0 0 3px rgba(0,0,0,.55)); }
+  .bgs.across .g-trackline, .bgs.across .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
   @media (max-width: 700px) and (orientation: portrait) { .bgs.across .bgs-grid { bottom: auto; top: calc(var(--np-stage, 430px) - 92px); } }
   @media (orientation: landscape) and (max-height: 600px) { .bgs.across .bgs-grid { bottom: 24%; left: 12px; right: calc(100% - var(--np-left, 50%) + 12px); } }
   .g-slimwrap { margin-top: 6px; }
