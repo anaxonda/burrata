@@ -1,6 +1,134 @@
 [
-  { "name": "library", "steps": [{ "wait": 800 }] },
-  { "name": "albums", "steps": [{ "clickText": ["button", "Albums"], "wait": 1200 }] },
-  { "name": "settings", "steps": [{ "click": ".header-settings, .phone-tab[aria-label='Settings']", "wait": 1200 }] },
-  { "name": "history-menu", "steps": [{ "clickText": ["button", "Artists"], "wait": 900 }, { "clickText": ["button", "Albums"], "wait": 900 }, { "contextmenu": "button[aria-label='Go back']", "wait": 600 }] }
+ {
+  "name": "library",
+  "steps": [
+   {
+    "wait": 800
+   }
+  ]
+ },
+ {
+  "name": "albums",
+  "steps": [
+   {
+    "clickText": [
+     "button",
+     "Albums"
+    ],
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "settings",
+  "steps": [
+   {
+    "click": ".header-settings, .phone-tab[aria-label='Settings']",
+    "wait": 1200
+   }
+  ]
+ },
+ {
+  "name": "history-menu",
+  "steps": [
+   {
+    "clickText": [
+     "button",
+     "Artists"
+    ],
+    "wait": 900
+   },
+   {
+    "clickText": [
+     "button",
+     "Albums"
+    ],
+    "wait": 900
+   },
+   {
+    "contextmenu": "button[aria-label='Go back']",
+    "wait": 600
+   }
+  ]
+ },
+ {
+  "name": "artist-overview",
+  "steps": [
+   {
+    "wait": 4000
+   },
+   {
+    "clickText": [
+     "button",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
+    "wait": 3500
+   }
+  ]
+ },
+ {
+  "name": "artist-discography",
+  "steps": [
+   {
+    "wait": 4000
+   },
+   {
+    "clickText": [
+     "button",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
+    "wait": 3500
+   },
+   {
+    "clickText": [
+     "button",
+     "Discography"
+    ],
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "artist-relationships",
+  "steps": [
+   {
+    "wait": 4000
+   },
+   {
+    "clickText": [
+     "button",
+     "Tracks"
+    ],
+    "wait": 1500
+   },
+   {
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
+    "wait": 3500
+   },
+   {
+    "eval": "(() => { const el = document.querySelector('.overview-relationships'); (el ?? document.querySelector('.artist-page'))?.scrollIntoView({block:'start'}); return !!el; })()",
+    "wait": 800
+   }
+  ]
+ }
 ]

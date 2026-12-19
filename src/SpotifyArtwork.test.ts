@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import RemotePlaylists from "./RemotePlaylists.svelte";
 import SearchPanel from "./SearchPanel.svelte";
-import SpotifyArtist from "./SpotifyArtist.svelte";
 import { safeArtworkUrl, safeArtworkUrls } from "./lib/artwork-url";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
 
@@ -33,34 +32,6 @@ describe("Spotify artwork visibility", () => {
     expect(safeArtworkUrls(["https://a.example/1", "https://a.example/1", "https://b.example/2"], 2)).toEqual([
       "https://a.example/1", "https://b.example/2",
     ]);
-  });
-
-  it("falls back to artwork for the same Spotify artist, then to a placeholder", async () => {
-    const id = "spotify-artist-art";
-    const artistArt = "https://i.scdn.co/image/artist-art";
-    const searchArt = "https://i.scdn.co/image/artist-search-art";
-    const releaseArt = "https://i.scdn.co/image/release-art";
-    const album = { id: "release-id", title: "Release", url: "https://open.spotify.com/album/release-id", artworkUrl: releaseArt, artists: ["Fixture Artist"] };
-    const call = vi.fn(async (command: string) => {
-      if (command === "browse_remote_artist") return { artist: { id, name: "Fixture Artist", url: `https://open.spotify.com/artist/${id}`, artworkUrl: artistArt, genres: [] }, albums: [album] };
-      if (command === "browse_remote_artist_tracks") return { provider: "spotify", artistId: id, tracks: [], total: 0 };
-      throw new Error(`Unexpected command ${command}`);
-    });
-    const target = mountComponent(SpotifyArtist, {
-      artistId: id,
-      call,
-      searchArtistFallback: { id, title: "Fixture Artist", url: null, artworkUrl: searchArt },
-    });
-    await settle();
-    const image = target.querySelector<HTMLImageElement>(".hero img")!;
-    expect(image.src).toBe(artistArt);
-    image.dispatchEvent(new Event("error")); await settle();
-    const searchImage = target.querySelector<HTMLImageElement>(".hero img")!;
-    expect(searchImage.src).toBe(searchArt);
-    searchImage.dispatchEvent(new Event("error")); await settle();
-    expect(target.querySelector(".hero img")).toBeNull();
-    expect(target.querySelector(".hero .placeholder")).not.toBeNull();
-    expect(target.querySelector<HTMLImageElement>(".album-card .card-art img")?.src).toBe(releaseArt);
   });
 
   it("renders artwork on Spotify profile search choices", async () => {

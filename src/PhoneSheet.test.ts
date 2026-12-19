@@ -38,15 +38,15 @@ describe("phone album action sheet", () => {
     render(); await tick();
     expect(document.querySelector(".hero-actions")).toBeNull();
     expect(document.querySelector(".track-controls")).toBeNull();
-    document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
     expect(sheet()).not.toBeNull();
-    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Download album"]);
+    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Download album", "Add album note"]);
     expect(document.querySelector(".hero-actions")).toBeNull();
   });
   it("runs queue, playlist and save actions with the album tracks and closes the sheet", async () => {
     const calls = render(); await tick();
     for (const [label, key] of [["Add to queue", "queue"], ["Add to playlist…", "playlist"], ["Save to Library", "save"]] as const) {
-      document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
+      document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
       row(label).click(); await flush();
       expect(calls[key], label).toHaveLength(1);
       expect(sheet()).toBeNull();
@@ -54,7 +54,7 @@ describe("phone album action sheet", () => {
   });
   it("offers Save loaded tracks only for a partial album", async () => {
     const calls = render({ analysisScopeComplete: false }); await tick();
-    document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
     expect(rows()).toContain("Save all tracks");
     row("Save all tracks").click(); await flush();
     expect(calls.saveAll).toHaveLength(1);
@@ -62,7 +62,7 @@ describe("phone album action sheet", () => {
   });
   it("runs Download album directly with the album tracks and closes the sheet", async () => {
     const calls = render(); await tick();
-    document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
     row("Download album").click(); await flush();
     expect(calls.download).toHaveLength(1);
     expect(calls.download[0]).toHaveLength(2);
@@ -71,13 +71,12 @@ describe("phone album action sheet", () => {
   it("moves Select into the sheet and starts selecting", async () => {
     render(); await tick();
     expect(document.querySelector('[aria-label="Select tracks"]')).toBeNull();
-    document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
     row("Select tracks").click(); await flush();
     expect(document.querySelector(".playlist-selection-actions .cancel-selection")).not.toBeNull();
   });
-  it("shows a count, the shared search field and a Sort & filter sheet", async () => {
+  it("shows the shared search field and a Sort & filter sheet", async () => {
     render(); await tick();
-    expect(document.querySelector(".list-count")?.textContent).toBe("2 tracks");
     expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Search in Love & Hate");
     document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await tick();
     expect(sheet()!.querySelector("h2")?.textContent).toBe("Sort & filter");

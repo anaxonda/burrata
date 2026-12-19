@@ -15,6 +15,8 @@ vi.mock("svelte", async () => {
 import * as phoneLayout from "./lib/phone.svelte";
 import ArtistPage from "./ArtistPage.svelte";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
+import { call } from "./lib/api";
+vi.mock("./lib/api", async (original) => ({ ...(await original<typeof import("./lib/api")>()), call: vi.fn(async () => undefined) }));
 
 const artist = (id: string, name = id): ArtistSearchResult => ({
   artist: { provider: "musicbrainz", id }, name, sourceUrl: `https://musicbrainz.org/artist/${id}`,
@@ -37,6 +39,10 @@ function profile(result: ArtistSearchResult, page = emptyReleasePage(result.arti
 let destroy: (() => void) | undefined;
 let snapshotInstance: {captureNavigationSnapshot:(key:string)=>string;restoreNavigationSnapshot:(key:string)=>Promise<void>};
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ""; vi.restoreAllMocks(); vi.useRealTimers(); });
+const topProviderOf = (t: ParentNode) => t.querySelector('[aria-label="Artist top tracks"]')?.getAttribute("data-provider");
+const dataSourceSelect = (t: ParentNode) => t.querySelector<HTMLSelectElement>('select[aria-label="Data source"]');
+const pressedChip = (t: ParentNode, group: string) => t.querySelector(`[aria-label="${group}"] .fp-chip[aria-pressed="true"]`)?.textContent;
+const pickChip = (t: ParentNode, group: string, label: string) => [...t.querySelectorAll<HTMLButtonElement>(`[aria-label="${group}"] .fp-chip`)].find(b => b.textContent === label)!.click();
 async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); await tick(); }
 function render(props: Record<string, unknown>) {
   const target = document.createElement("div"); document.body.append(target);
@@ -245,7 +251,8 @@ describe("ArtistPage", () => {
     });
     await settle();
     const rows = [...target.querySelectorAll(".release-card")];
-    expect(rows).toHaveLength(2);
+    // The unrelated edition credits another artist, so it moves to "Appears on".
+    expect(rows).toHaveLength(1);
     const joined = rows.find(row => row.querySelector('[aria-label="Album sources"]'))!;
     expect(joined.querySelectorAll('[aria-label="Album sources"] [role="img"]')).toHaveLength(3);
     const urls = JSON.parse(joined.querySelector("[data-release-editions]")!.getAttribute("data-release-editions")!);
@@ -524,11 +531,11 @@ describe("ArtistPage", () => {
     control.focus();
     expect(target.querySelector(".artist-heading h2")?.textContent).toBe(ref.name);
     expect(target.querySelectorAll(".release-card")).toHaveLength(1);
-    expect(target.querySelector(".linked-provider-icons")).toBeNull();
+    const rowsBefore = target.querySelectorAll(".artist-provider-menu .provider-menu-row").length;
 
     await vi.advanceTimersByTimeAsync(8100);
     await settle();
-    expect(target.querySelector('.linked-provider-icons a[title$="(X)"]')).not.toBeNull();
+    expect(target.querySelectorAll(".artist-provider-menu .provider-menu-row").length).toBeGreaterThan(rowsBefore);
     expect(target.querySelectorAll(".release-card")).toHaveLength(1);
     expect(target.querySelector(".release-card")?.textContent).toContain("2 versions");
     expect(document.activeElement).toBe(control);
@@ -539,7 +546,7 @@ describe("ArtistPage", () => {
     await vi.advanceTimersByTimeAsync(2000);
     await settle();
     expect(youtubeAttempts).toBe(2);
-    expect(target.querySelector('.linked-provider-icons a[title$="(R1)"]')).not.toBeNull();
+    expect(target.querySelectorAll(".artist-provider-menu .provider-menu-row").length).toBeGreaterThan(rowsBefore);
     expect(target.querySelectorAll(".release-card")).toHaveLength(2);
     expect(scroller.scrollTop).toBe(50);
     expect(target.textContent).not.toContain("HTTP 403");
@@ -557,7 +564,7 @@ describe("ArtistPage", () => {
     await settle();
     const menu = target.querySelector<HTMLDetailsElement>(".artist-provider-menu")!;
     const rows = [...menu.querySelectorAll<HTMLElement>(".provider-menu-row")];
-    expect(menu.querySelector(".provider-menu-heading")?.textContent).toBe("Linked sources");
+    expect(menu.querySelector(".provider-menu-heading")?.textContent).toBe("Open in…");
     // (a) rows carry provider names; in-app providers first, external-only (Bandcamp) last
     expect(rows.map(row => row.querySelector(".provider-menu-main")?.textContent?.trim())).toEqual(["MusicBrainz", "Spotify", "Bandcamp"]);
     expect(menu.textContent).not.toContain("Open source profile");
@@ -644,18 +651,18 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-list")?.textContent).toContain("Alpha Album");
     const applied = await instance.applyDiscographyOptions({ type: "singles", sort: "title", shared: false });
     await settle();
-    expect(applied).toMatchObject({ type: "Singles", sort: "title", shared: false, source: "musicbrainz" });
-    expect(target.querySelector<HTMLSelectElement>('select[aria-label="Release type"]')!.value).toBe("Singles");
-    expect(target.querySelector<HTMLSelectElement>('select[aria-label="Sort releases"]')!.value).toBe("title");
-    expect(target.querySelector('button[aria-label="Shared discography"]')?.getAttribute("aria-pressed")).toBe("false");
-    expect(target.querySelector<HTMLSelectElement>('select[aria-label="Source provider"]')!.value).toBe("musicbrainz");
+    expect(applied).toMatchObject({ type: "Singles & EPs", sort: "title", shared: false, source: "musicbrainz" });
+    expect(pressedChip(target, "Release type")).toBe("Singles & EPs");
+    expect(target.querySelector('[aria-label="Discography filters"] [data-sort][aria-checked="true"]')?.getAttribute("data-sort")).toBe("title");
+    expect(target.querySelector(".release-list")?.getAttribute("data-shared")).toBe("false");
+    expect(target.querySelector(".release-list")?.getAttribute("data-release-provider")).toBe("musicbrainz");
     expect(target.querySelector(".release-list")?.textContent).toContain("Beta Single");
     expect(target.querySelector(".release-list")?.textContent).not.toContain("Alpha Album");
     await expect(instance.applyDiscographyOptions({ source: "nonexistent-provider" })).rejects.toThrow("Unknown discography source");
     await expect(instance.applyDiscographyOptions({ type: "lps" })).rejects.toThrow("Unknown release type");
     await instance.applyDiscographyOptions({ type: "all", source: "all" });
     await settle();
-    expect(target.querySelector('button[aria-label="Shared discography"]')?.getAttribute("aria-pressed")).toBe("true");
+    expect(target.querySelector(".release-list")?.getAttribute("data-shared")).toBe("true");
     expect(target.querySelector(".release-list")?.textContent).toContain("Alpha Album");
   });
 
@@ -897,34 +904,19 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".tabs button.active")?.textContent).toBe("Discography");
     expect(target.textContent).toContain("Time (The Revelator)");
   });
-  it("sorts and duration-filters the loaded artist top tracks", async () => {
-    const ref = artist("top-sort", "Top Sort Artist");
-    const topTracks = [
-      { id: "long", provider: "lastfm", providerId: "long", sourceUrl: "", artist: "Top Sort Artist", title: "Alpha", durationSeconds: 120, favorite: false, provenance: {} },
-      { id: "short", provider: "lastfm", providerId: "short", sourceUrl: "", artist: "Top Sort Artist", title: "Beta", durationSeconds: 30, favorite: false, provenance: {} },
-      { id: "mid", provider: "lastfm", providerId: "mid", sourceUrl: "", artist: "Top Sort Artist", title: "Gamma", durationSeconds: 60, favorite: false, provenance: {} },
-    ];
+  it("shows five top tracks in Overview with Show all opening the Tracks tab", async () => {
+    const ref = artist("top-five", "Top Five Artist");
+    const topTracks = ["A", "B", "C", "D", "E", "F", "G"].map(title => ({ id: title, provider: "lastfm", providerId: title, sourceUrl: "", artist: "Top Five Artist", title, durationSeconds: 100, favorite: false, provenance: {} }));
     const result = profile(ref);
     result.topTracks = topTracks;
     const target = render({ initialArtistRef: ref.artist, initialSection: "overview", getArtistProfile: async () => result });
     await settle();
-    const topTracksSection = target.querySelector('[aria-label="Artist top tracks"]')!;
-    const tabs = target.querySelector('[aria-label="Artist sections"]')!;
-    const controls = target.querySelector(".artist-list-controls.sticky-toolbar");
-    expect(tabs.classList.contains("sticky-toolbar")).toBe(false);
-    expect(tabs.nextElementSibling).toBe(controls);
-    expect(controls?.querySelector('[aria-label="Filter artist top tracks"]')).toBeTruthy();
-    expect(controls?.nextElementSibling).toBe(topTracksSection);
-    expect(topTracksSection.querySelector(".track-list-viewport.external-scroll")).not.toBeNull();
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort artist top tracks"]')!;
-    sort.value = "duration"; sort.dispatchEvent(new Event("change", { bubbles: true }));
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum artist top track duration"]')!;
-    minimum.value = "60"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
+    expect([...target.querySelectorAll('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["A", "B", "C", "D", "E"]);
+    expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(button => button.textContent)).toEqual(["Overview", "Discography", "Tracks"]);
+    [...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artist top tracks"] .show-all')].find(button => button.textContent === "Show all")!.click();
     await settle();
-    expect([...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["Gamma", "Alpha"]);
-    expect(topTracksSection.querySelector(".loaded-track-count")?.textContent).toBe("2 of 3 tracks");
+    expect(target.querySelector(".tabs button.active")?.textContent).toBe("Tracks");
   });
-
   it("defaults the shared artist Top Tracks selector to the loaded YouTube Music shelf", async () => {
     const ref = artist("top-source-mb", "Top Source Artist");
     const youtube = { provider: "youtube-music" as const, id: "UCaaaaaaaaaaaaaaaaaaaaaa" };
@@ -945,9 +937,9 @@ describe("ArtistPage", () => {
     });
     await settle();
 
-    const source = target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')!;
-    expect(source.value).toBe("youtube-music");
-    expect([...source.options].map(option => option.textContent)).toEqual(["YouTube Music", "Spotify", "Last.fm"]);
+    const source = dataSourceSelect(target)!;
+    expect(topProviderOf(target)).toBe("youtube-music");
+    expect([...source.options].map(option => option.textContent)).toEqual(expect.arrayContaining(["Automatic", "Spotify", "YouTube Music"]));
     expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).toContain("YouTube Music track");
     expect(target.querySelector('[aria-label="Artist top tracks"]')?.textContent).not.toContain("Last.fm track");
     expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null]]);
@@ -999,7 +991,7 @@ describe("ArtistPage", () => {
     await settle();
 
     expect(titles().map(button => button.textContent?.trim())).toEqual(["First track", "Second track"]);
-    expect(continuation()?.textContent).toBe("Load more top tracks");
+    expect(continuation()).toBeUndefined();
     expect(getArtistTopTracks.mock.calls).toEqual([[ref.artist, null], [ref.artist, "page-two"], [ref.artist, "page-two"]]);
   });
 
@@ -1016,7 +1008,7 @@ describe("ArtistPage", () => {
     await settle();
 
     expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null], [spotify, null]]);
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("spotify");
+    expect(topProviderOf(target)).toBe("spotify");
     expect(target.querySelector('.top-tracks .track-title')?.textContent?.trim()).toBe("Fallback track");
     expect([...target.querySelectorAll(".top-tracks button")].some(button => button.textContent === "Retry YouTube Music")).toBe(false);
   });
@@ -1042,7 +1034,7 @@ describe("ArtistPage", () => {
     await settle();
 
     expect(getArtistTopTracks.mock.calls).toEqual([[youtube, null], [spotify, null], [youtube, null]]);
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("youtube-music");
+    expect(topProviderOf(target)).toBe("youtube-music");
     expect(target.querySelector(".top-tracks .track-title")?.textContent?.trim()).toBe("youtube-music");
   });
 
@@ -1091,13 +1083,14 @@ describe("ArtistPage", () => {
       getArtistReleases, getArtistTopTracks,
     });
     await settle();
-    const shelf = target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')!;
-    expect(shelf.value).toBe("spotify");
-    expect([...shelf.options].map(option => option.value)).toEqual(["spotify", "youtube-music", "lastfm"]);
+    const shelf = dataSourceSelect(target)!;
+    expect(topProviderOf(target)).toBe("spotify");
+    expect([...shelf.options].map(option => option.value)).toEqual(expect.arrayContaining(["auto", "spotify", "youtube-music"]));
     shelf.value = "youtube-music";
     shelf.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     expect(getArtistTopTracks.mock.calls).toEqual([[spotify, null], [linked[1], null]]);
+    shelf.value = "auto"; shelf.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     const openTab = (label: string) => [...target.querySelectorAll<HTMLButtonElement>(".tabs button")]
       .find(button => button.textContent?.trim() === label)!.click();
     openTab("Discography");
@@ -1106,13 +1099,15 @@ describe("ArtistPage", () => {
       expect(getArtistReleases).toHaveBeenCalledWith(ref, null);
       expect(target.querySelector(".release-list")?.textContent).toContain(`Title from ${ref.provider}`);
     }
-    target.querySelector<HTMLButtonElement>('[aria-label="Shared discography"]')!.click();
+    dataSourceSelect(target)!.value = "spotify";
+    dataSourceSelect(target)!.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     expect(target.querySelector(".release-list")?.textContent).toContain("Title from spotify");
     expect(target.querySelector(".release-list")?.textContent).not.toContain("Title from youtube-music");
     openTab("Overview");
     await settle();
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]')?.value).toBe("youtube-music");
+    // One "Data from" choice per artist pins top tracks and the discography together.
+    expect(topProviderOf(target)).toBe("spotify");
   });
 
   it("keeps Spotify top tracks first when supplemental YouTube Music and MusicBrainz refs arrive", async () => {
@@ -1135,9 +1130,9 @@ describe("ArtistPage", () => {
     });
     await settle();
 
-    const select = target.querySelector<HTMLSelectElement>('[aria-label="Top tracks source"]');
-    expect(select?.value).toBe("spotify");
-    expect([...(select?.options ?? [])].map(option => option.value)).toEqual(["spotify", "youtube-music", "lastfm"]);
+    const select = dataSourceSelect(target);
+    expect(topProviderOf(target)).toBe("spotify");
+    expect([...(select?.options ?? [])].map(option => option.value)).toEqual(expect.arrayContaining(["auto", "spotify", "youtube-music"]));
     expect(target.querySelector(".top-tracks .track-title")?.textContent?.trim()).toBe("Spotify Origin Track");
     expect(getArtistTopTracks.mock.calls).toEqual([[spotify, null]]);
   });
@@ -1158,7 +1153,8 @@ describe("ArtistPage", () => {
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ names: ["Exact Local Artist", "Exact Local Alias"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all" }));
     expect(target.querySelectorAll('[aria-label="Local artist recordings"] .track-title')).toHaveLength(1);
     // The tab is "In library" with a plain track count and a source filter, not the technical matching text.
-    expect([...target.querySelectorAll(".section-switcher button")].map(b => b.textContent)).toContain("In library");
+    // The menu-only In library section shows as a temporary fourth tab while it is open.
+    expect([...target.querySelectorAll(".section-switcher button")].map(b => b.textContent)).toEqual(["Overview", "Discography", "Tracks", "In library"]);
     expect(target.textContent).toContain("2 tracks");
     expect(target.textContent).not.toContain("exact artist-credit");
     expect(loadPage).toHaveBeenLastCalledWith(expect.objectContaining({ provider: "all" }));
@@ -1202,7 +1198,7 @@ describe("ArtistPage", () => {
     });
     await settle();
 
-    target.querySelector<HTMLButtonElement>('[aria-label="Artist sections"] button:nth-child(5)')!.click();
+    target.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
     await settle();
     expect(loadPage).toHaveBeenCalledTimes(1);
     expect(pending[0].request).toEqual(expect.objectContaining({ names: ["Exact Local Artist"], offset: 0 }));
@@ -1311,15 +1307,15 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])),
     });
     await settle();
-    const toggle = target.querySelector<HTMLButtonElement>('[aria-label="Shared discography"]')!;
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    const toggle = target.querySelector(".release-list")!;
+    expect(toggle.getAttribute("data-shared")).toBe("false");
     const filter = target.querySelector<HTMLInputElement>('[aria-label="Search discography"]')!;
     filter.value = "No matches";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Clear filters")!.click();
     await settle();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("data-shared")).toBe("false");
     expect(target.querySelector(".release-list")?.textContent).toContain("A Saved Album");
   });
 
@@ -1705,8 +1701,7 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [albumB, albumAReissue, albumA])) });
     await settle();
     expect([...target.querySelectorAll(".release-info strong")].map((node) => node.textContent)).toEqual(["Later Record", "Early Record"]);
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')!.value = "oldest";
-    target.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')!.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] .fp-dir')!.click(); await settle();
     expect([...target.querySelectorAll(".release-info strong")].map((node) => node.textContent)).toEqual(["Early Record", "Later Record"]);
     expect(target.querySelector(".catalog-count")?.textContent).toContain("2 albums · 3 editions loaded");
   });
@@ -1821,10 +1816,10 @@ describe("ArtistPage", () => {
       expect(target.querySelector(".release-list.discography-grid")).toBeNull();
       target.querySelector<HTMLButtonElement>('[aria-label="Discography filters"] [aria-label="Sort and filter"]')!.click();
       await settle();
-      target.querySelector<HTMLButtonElement>('[aria-label="View albums as a grid"]')!.click();
+      [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "Grid")!.click();
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).not.toBeNull();
-      target.querySelector<HTMLButtonElement>('[aria-label="View albums as a list"]')!.click();
+      [...target.querySelectorAll<HTMLButtonElement>('[aria-label="View"] [role="radio"]')].find(b => b.textContent === "List")!.click();
       await settle();
       expect(target.querySelector(".release-list.discography-grid")).toBeNull();
     } finally { layout.mockRestore(); }
@@ -2692,7 +2687,7 @@ describe("artist discography ordering", () => {
    const bio=target.querySelector<HTMLElement>('.artist-biography')!;
    expect(bio.textContent).toContain("Wikipedia text");
    expect(bio.querySelector<HTMLAnchorElement>('a.wikipedia-link')?.href).toBe("https://en.wikipedia.org/wiki/Herb_Alpert");
-   const select=bio.querySelector<HTMLSelectElement>('select[aria-label="Biography source"]')!;
+   const select=target.querySelector<HTMLSelectElement>('select[aria-label="Biography source"]')!;
    expect(Array.from(select.options).map(option=>option.textContent)).toEqual(["Wikipedia (via MusicBrainz)","Last.fm"]);
    select.value="lastfm"; select.dispatchEvent(new Event("change",{bubbles:true}));
    await settle();
@@ -2756,7 +2751,7 @@ describe("artist discography ordering", () => {
     });
     const onArtistNavigate = vi.fn();
     const target = render({
-      initialArtistRef: ref.artist, initialSection: "collaborations", onArtistNavigate,
+      initialArtistRef: ref.artist, initialSection: "overview", onArtistNavigate,
       getArtistProfile: async () => profile(ref),
       getArtistCollaborations: async (source: ArtistRef) => ({ artist: source, nextCursor: null, warnings: [],
         sourceCoverage: [{ provider: "musicbrainz", status: "available", detail: "Artist relationships loaded." },
@@ -2767,32 +2762,19 @@ describe("artist discography ordering", () => {
           rel("discogs", "77", "One Shot", "Group member of", "Active relationship")] }),
     });
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === "Collaborations")?.click();
     await settle();
     const text = target.textContent ?? "";
     expect(text).not.toContain("Relationship direction");
     expect(text).not.toContain("Date unknown");
-    expect(text).not.toContain("Source ↗");
-    expect([...target.querySelectorAll(".rel-group h3")].map(h => h.textContent)).toEqual(["Member of", "Founded", "Real name / Legal identity"]);
-    const oneShot = [...target.querySelectorAll(".rel-entry")].filter(e => e.textContent?.includes("One Shot"));
+    expect([...target.querySelectorAll(".rel-overview-group h3")].map(h => h.textContent)).toEqual(["Part of", "Projects & duos"]);
+    // Aliases ("is person") are not relationships; the same person from MusicBrainz and Discogs appears once.
+    expect(text).not.toContain("Sérigne");
+    const oneShot = [...target.querySelectorAll(".rel-chips li")].filter(e => e.textContent?.includes("One Shot"));
     expect(oneShot).toHaveLength(1);
-    expect(oneShot[0].querySelectorAll(".rel-badge")).toHaveLength(2);
-    expect(target.querySelector(".rel-status")?.textContent).toContain("MusicBrainz");
-    const search = target.querySelector<HTMLInputElement>('[aria-label="Filter artist collaborations"]')!;
-    expect(search.closest(".sticky-toolbar")?.previousElementSibling?.matches(".tabs")).toBe(true);
-    search.value = "serigne";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    expect(target.querySelectorAll(".rel-entry")).toHaveLength(1);
-    expect(target.querySelector(".rel-entry")?.textContent).toContain("Sérigne");
-    search.value = "no-result";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    expect(target.textContent).toContain("No loaded collaborations match this search.");
-    search.value = "";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await settle();
-    target.querySelector<HTMLButtonElement>(".rel-name")!.click();
+    expect(oneShot[0].querySelector(".rel-hint")?.textContent).toContain("Discogs");
+    expect(oneShot[0].querySelector(".rel-hint")?.textContent).toContain("MusicBrainz");
+    expect([...target.querySelectorAll('[aria-label="Artist sections"] button')].map(b => b.textContent)).not.toContain("Collaborations");
+    target.querySelector<HTMLButtonElement>("button.rel-chip")?.click();
     expect(onArtistNavigate).toHaveBeenCalled();
   });
 
@@ -2815,4 +2797,101 @@ it("plays and shuffles the loaded artist tracks without changing the displayed o
   expect(onPlayTrack).toHaveBeenLastCalledWith(items[1], [...items].reverse(), 0);
   buttons[0]!.click();
   expect(onPlayTrack).toHaveBeenLastCalledWith(items[0], items, 0);
+});
+
+describe("ArtistPage compact layout (Overview · Discography · Tracks)", () => {
+  const relItem = (name: string, role: string, url: string, extra: Record<string, unknown> = {}) => ({
+    credits: [{ name: "Fixture Artist", role: "artist", sourceUrl: "" }, { name, role, artist: { provider: "musicbrainz", id: name.toLowerCase().replace(/\W/g, "") }, sourceUrl: url }], description: "", sourceUrl: url, ...extra,
+  });
+  it("shows a compact header: one summary line, aliases, one action row, and provider links only in the menu", async () => {
+    const ref: ArtistSearchResult = { ...artist("hdr", "Fixture Artist"), artistType: "Group", country: "GB", beginDate: "1990-01-01", endDate: null };
+    const target = render({ initialArtistRef: ref.artist, initialSection: "overview", onPlayTrack: vi.fn(),
+      getArtistProfile: async () => ({ ...profile(ref), aliases: ["The Fixtures", "Fix Art"], links: [{ label: "Home", url: "https://example.com" }] }) });
+    await settle();
+    expect(target.querySelector(".artist-summary")?.textContent).toContain("Group");
+    expect(target.querySelector(".artist-summary")?.textContent).toContain("1990–present");
+    expect(target.querySelector(".artist-aka")?.textContent).toBe("Also known as The Fixtures · Fix Art");
+    expect(target.querySelector(".linked-provider-icons")).toBeNull();
+    const actions = target.querySelector(".artist-actions")!;
+    expect(actions.querySelector('[aria-label^="Play"]')).not.toBeNull();
+    expect(actions.querySelector("details.artist-provider-menu summary")).not.toBeNull();
+  });
+  it("orders Overview as biography, top tracks, latest release, albums, relationships and keeps empty parts out", async () => {
+    const ref = artist("ovw", "Fixture Artist");
+    const old = release("old", "Old Album", "https://musicbrainz.org/release/old", "Album"); old.year = 2001;
+    const fresh = release("new", "New Album", "https://musicbrainz.org/release/new", "Album"); fresh.year = 2022;
+    const single = release("single", "New Single", "https://musicbrainz.org/release/single", "Single"); single.year = 2024;
+    const members = Array.from({ length: 8 }, (_, index) => relItem(`Member ${index}`, "member", `https://musicbrainz.org/artist/m${index}`));
+    const target = render({ initialArtistRef: ref.artist, initialSection: "overview", onArtistNavigate: vi.fn(),
+      getArtistProfile: async () => ({ ...profile(ref, emptyReleasePage(ref.artist.id, [old, fresh, single])), biography: "Bio text." }),
+      getArtistCollaborations: async (source: ArtistRef) => ({ artist: source, nextCursor: null, warnings: [], sourceCoverage: [], items: members }) });
+    await settle(); await settle();
+    const order = ["Artist biography", "Latest release", "Albums", "Relationships"].map(label => target.querySelector(`[aria-label="${label}"]`));
+    expect(order.every(Boolean)).toBe(true);
+    for (let index = 1; index < order.length; index++) expect(order[index - 1]!.compareDocumentPosition(order[index]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(target.querySelector('[aria-label="Latest release"]')?.textContent).toContain("New Single");
+    expect([...target.querySelectorAll('[aria-label="Albums"] .overview-album-title')].map(node => node.textContent)).toEqual(["New Album", "Old Album"]);
+    expect(target.querySelector('[aria-label="In your library"]')).toBeNull();
+    expect(target.querySelectorAll('[data-relationship-group="members"] .rel-chips li')).toHaveLength(6);
+    [...target.querySelectorAll<HTMLButtonElement>('[data-relationship-group="members"] .show-all')].find(button => button.textContent?.startsWith("Show all"))!.click();
+    await settle();
+    expect(target.querySelectorAll('[data-relationship-group="members"] .rel-chips li')).toHaveLength(8);
+  });
+  it("filters the discography by release type from the shared panel", async () => {
+    const ref = artist("types", "Big Thief");
+    const album = release("a", "Studio Album", "https://musicbrainz.org/release/a", "Album");
+    const live = { ...release("l", "On Stage", "https://musicbrainz.org/release/l", "Album"), secondaryTypes: ["Live"] };
+    const comp = { ...release("c", "Greatest Bits", "https://musicbrainz.org/release/c", "Album"), secondaryTypes: ["Compilation"] };
+    const other = { ...release("o", "Their Record", "https://musicbrainz.org/release/o", "Album"), credits: [{ name: "Someone Else", role: "artist", artist: { provider: "musicbrainz" as const, id: "else" }, sourceUrl: "x" }] };
+    const target = render({ initialArtistRef: ref.artist, initialSection: "releases", getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album, live, comp, other])) });
+    await settle();
+    const titles = () => [...target.querySelectorAll(".release-list .release-card")].map(card => card.textContent ?? "");
+    expect(titles()).toHaveLength(1); expect(titles()[0]).toContain("Studio Album");
+    for (const [kind, title] of [["Live", "On Stage"], ["Compilations", "Greatest Bits"], ["Appears on", "Their Record"]] as const) {
+      pickChip(target, "Release type", kind); await settle();
+      expect(titles()).toHaveLength(1); expect(titles()[0]).toContain(title);
+    }
+  });
+});
+
+describe("ArtistPage Discogs biography release links", () => {
+  it("opens a referenced release in-app, shows a muted placeholder until resolved and retries resolution once", async () => {
+    const ref: ArtistSearchResult = { artist: { provider: "discogs", id: "70857" }, name: "Beck", sourceUrl: "https://www.discogs.com/artist/70857" };
+    const onOpenDiscogsRelease = vi.fn();
+    const calls = vi.mocked(call);
+    calls.mockImplementation(async (command: string) => { if (command === "resolve_artist_biography_entities") return {}; return undefined as never; });
+    vi.useFakeTimers();
+    const target = render({ initialArtistRef: ref.artist, onOpenDiscogsRelease,
+      getArtistProfile: async () => ({ ...profile(ref), biography: "Debut [r15703] and master [m2] by [l7].", biographySource: "Discogs", sourceCoverage: [{ provider: "discogs", status: "available", detail: "", sourceUrl: "https://www.discogs.com/artist/70857" }] }) });
+    await settle();
+    const links = [...target.querySelectorAll<HTMLAnchorElement>(".artist-biography a")];
+    expect(links.map(link => link.textContent)).toEqual(["release", "release", "Label on Discogs"]);
+    expect(links[0]!.classList.contains("unresolved")).toBe(true);
+    links[0]!.click();
+    expect(onOpenDiscogsRelease).toHaveBeenCalledWith({ kind: "release", id: "15703" }, "");
+    links[2]!.click();
+    expect(onOpenDiscogsRelease).toHaveBeenCalledTimes(1);
+    const resolveCalls = () => calls.mock.calls.filter(([command]) => command === "resolve_artist_biography_entities").length;
+    expect(resolveCalls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5100); await settle();
+    expect(resolveCalls()).toBe(2);
+    await vi.advanceTimersByTimeAsync(20_000); await settle();
+    expect(resolveCalls()).toBe(2);
+  });
+});
+
+describe("ArtistPage provider-only page", () => {
+  it("offers Find on <provider> in the menu without the linked-source manager", async () => {
+    const ref: ArtistSearchResult = { artist: { provider: "spotify", id: "0123456789012345678901" }, name: "Solo Spotify", sourceUrl: "https://open.spotify.com/artist/0123456789012345678901" };
+    const onBrowseArtistProvider = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, artistProviderOnly: true, onBrowseArtistProvider,
+      artistSearchProviders: [{ id: "spotify", name: "Spotify" }, { id: "musicbrainz", name: "MusicBrainz" }],
+      getArtistProfile: async () => profile(ref) });
+    await settle();
+    const buttons = [...target.querySelectorAll<HTMLButtonElement>(".artist-provider-menu button")].filter(button => button.textContent?.startsWith("Find on"));
+    expect(buttons.map(button => button.textContent)).toEqual(["Find on MusicBrainz"]);
+    expect(target.querySelector(".artist-source-options")).toBeNull();
+    buttons[0]!.click();
+    expect(onBrowseArtistProvider).toHaveBeenCalledWith("Solo Spotify", "musicbrainz");
+  });
 });

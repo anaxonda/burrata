@@ -47,7 +47,7 @@ describe("artist biographies", () => {
     expect(biographySegments(text, "Discogs", {a104680: "Lani Hall", r5: "Wrap Your Arms", l7: "A&M (2)"})).toEqual([
       { text: "Married to " },
       { text: "Lani Hall", url: "https://www.discogs.com/artist/104680", artist: { provider: "discogs", id: "104680" } },
-      { text: " (1973), see " }, { text: "Wrap Your Arms", url: "https://www.discogs.com/release/5" },
+      { text: " (1973), see " }, { text: "Wrap Your Arms", url: "https://www.discogs.com/release/5", release: { kind: "release", id: "5" } },
       { text: " and " }, { text: "A&M", url: "https://www.discogs.com/label/7" },
       { text: " and " }, { text: "Artist on Discogs", url: "https://www.discogs.com/artist/9", artist: { provider: "discogs", id: "9" }, unnamed: true }, { text: "." }
     ]);
@@ -61,9 +61,9 @@ describe("artist biographies", () => {
     const text = "[m=1161996] and [M=3830298], see [r=15703], by [a=808].";
     const links = biographySegments(text, "Discogs", { m1161996: "Lamomali", m3830298: "Totem" }).filter(segment => segment.url);
     expect(links).toEqual([
-      { text: "Lamomali", url: "https://www.discogs.com/master/1161996" },
-      { text: "Totem", url: "https://www.discogs.com/master/3830298" },
-      { text: "Release on Discogs", url: "https://www.discogs.com/release/15703" },
+      { text: "Lamomali", url: "https://www.discogs.com/master/1161996", release: { kind: "master", id: "1161996" } },
+      { text: "Totem", url: "https://www.discogs.com/master/3830298", release: { kind: "master", id: "3830298" } },
+      { text: "release", url: "https://www.discogs.com/release/15703", release: { kind: "release", id: "15703" }, unnamed: true },
       { text: "808", url: "https://www.discogs.com/search/?q=808&type=artist", artistName: "808" },
     ]);
   });
@@ -96,5 +96,15 @@ describe("artist biographies", () => {
     expect(biographyLinkAction(ref, { artist: true })).toEqual({ kind: "artist", artist: ref.artist });
     expect(biographyLinkAction(ref, {})).toEqual({ kind: "url", url: ref.url });
     expect(biographyLinkAction({ text: "plain" }, { artist: true, artistName: true })).toBeNull();
+  });
+
+  it("routes release and master references in-app, keeps labels external, and falls back to a neutral word", () => {
+    const [, release, , label] = biographySegments("see [r9] and [l7].", "Discogs");
+    expect(release).toMatchObject({ text: "release", unnamed: true, release: { kind: "release", id: "9" } });
+    expect(biographyLinkAction(release!, { release: true })).toEqual({ kind: "release", release: { kind: "release", id: "9" } });
+    expect(biographyLinkAction(release!, {})).toEqual({ kind: "url", url: "https://www.discogs.com/release/9" });
+    expect(label).toMatchObject({ url: "https://www.discogs.com/label/7" });
+    expect(label!.release).toBeUndefined();
+    expect(biographyLinkAction(label!, { release: true })).toEqual({ kind: "url", url: "https://www.discogs.com/label/7" });
   });
 });

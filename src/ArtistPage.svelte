@@ -14,12 +14,13 @@ import { compareTrackText } from "./lib/track-sort";
   import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { biographyLinkAction, biographySegments, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
-  import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
-  import { groupRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
+  import { biographyResolutionId, hasUnresolvedDiscogsRefs, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
+  import { groupRelationships, overviewRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { matchesListFilter } from "./lib/list-filter";
+  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { libraryOriginLabel, normalizeLibraryTrackProviderFilter } from "./lib/library";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
@@ -39,6 +40,7 @@ import { compareTrackText } from "./lib/track-sort";
   import ArtistHistory from "./ArtistHistory.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import ArtistBanner from "./ArtistBanner.svelte";
+  import { safeArtworkUrls } from "./lib/artwork-url";
   import { editionDiscoveryControl } from "./lib/edition-discovery";
   import { currentAlbumIndex, albumPlaybackProviderRank, attachEditionFallbacks, fillAlbumTrackDurations, hasAlbumTrackDuration, matchingAlbumTrackIndex } from "./lib/album-playback-edition";
   import { linkedAlbumEditionProofs, sharedAlbumArtwork, splitAlbumEdition } from "./lib/shared-discography";
@@ -91,7 +93,7 @@ import { compareTrackText } from "./lib/track-sort";
     onCancelBandcampReads,
     bandcampPlaybackEnabled = true,
     getArtistTopTracks,
-    onOpenArtistProvider,
+    onOpenArtistProvider, onOpenDiscogsRelease, onOpenAlbumPage,
     onShowMergedArtist,
     getArtistReleases,
     enrichReleaseIdentity,
@@ -185,9 +187,16 @@ import { compareTrackText } from "./lib/track-sort";
     const id = biographyResolution;
     if (!id) return;
     let current = true;
-    void resolveBiographyEntities(id, discogsArtistId => call<BiographyEntities>("resolve_artist_biography_entities", {discogsArtistId}), () => current)
-      .then(names => {if (names && current) resolvedBiography = {id, names};});
-    return () => {current = false;};
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (again: boolean) => void resolveBiographyEntities(id, discogsArtistId => call<BiographyEntities>("resolve_artist_biography_entities", {discogsArtistId}), () => current)
+      .then(names => {
+        if (names && current) resolvedBiography = {id, names};
+        // One quiet second try when names are still missing (a transient provider miss).
+        const text = untrack(() => shownProfile?.biography ?? "");
+        if (again && current && hasUnresolvedDiscogsRefs(text, mergeBiographyEntities(untrack(() => shownProfile?.biographyEntities), names))) retry = setTimeout(() => attempt(false), 5000);
+      });
+    attempt(true);
+    return () => {current = false; if (retry) clearTimeout(retry);};
   });
   let primaryReleaseUnavailable = $state(false);
   let profileTrackMatchFailed = $state(false);
@@ -353,7 +362,7 @@ import { compareTrackText } from "./lib/track-sort";
     discographyLayout = layout;
     saveDiscographyLayout(layout);
   }
-  let releaseFilter = $state<"Albums" | "EPs" | "Singles" | "All">("Albums");
+  let releaseFilter = $state<"Albums" | "Singles & EPs" | "Live" | "Compilations" | "Appears on" | "All">("Albums");
   let releaseQuery = $state("");
   let releaseProvider = $state("All sources");
   const sharedDiscography = $derived(releaseProvider === "All sources");
@@ -673,6 +682,39 @@ import { compareTrackText } from "./lib/track-sort";
     ...combinedReleaseItems.map(item => item.release.provider),
     ...supplementalArtists.map(artist => artist.provider),
   ])]);
+  // One header line: type, country, years (or the disambiguation / top genres when the source has none).
+  const artistSummary = $derived.by(() => {
+    const artist = selectedArtist;
+    if (!artist) return "";
+    const begin = artist.beginDate?.slice(0, 4);
+    const years = begin ? `${begin}–${artist.endDate ? artist.endDate.slice(0, 4) : "present"}` : "";
+    const parts = [artist.artistType, artist.country ? territoryLabel(artist.country) : "", years, artist.artist.provider === "discogs" ? "" : artist.disambiguation].filter(Boolean);
+    return (parts.length ? parts : (profile?.genres ?? []).slice(0, 3)).join(" · ");
+  });
+  // "Data from" (one choice per artist, in the ⋯ menu): Automatic combines every source; a provider pins top tracks,
+  // discography, biography and photo to it wherever it has data.
+  let dataSource = $state("auto");
+  const dataSourceOptions = $derived.by(() => {
+    const present = new Set<string>([...topOptions, ...releaseProviders, ...biographyChoices.options.map(option => option.source), ...imageChoices.options.map(option => option.source)]);
+    return ["spotify", "youtube-music", "musicbrainz", "discogs"].filter(provider => present.has(provider));
+  });
+  function setDataSource(value: string) {
+    dataSource = value;
+    if (value === "auto") {
+      topChoice = null;
+      releaseProvider = artistProviderOnly && selectedArtist ? selectedArtist.artist.provider : "All sources";
+      if (sourceKey) { saveArtistSourceChoice(sourceKey, "biography", null); saveArtistSourceChoice(sourceKey, "image", null); sourceChoiceVersion++; }
+      return;
+    }
+    if (topOptions.includes(value as TopProvider)) topChoice = value as TopProvider;
+    if ((releaseProviders as string[]).includes(value)) releaseProvider = value;
+    if (sourceKey) {
+      if (biographyChoices.options.some(option => option.source === value)) saveArtistSourceChoice(sourceKey, "biography", value);
+      if (imageChoices.options.some(option => option.source === value)) saveArtistSourceChoice(sourceKey, "image", value);
+      sourceChoiceVersion++;
+    }
+  }
+  $effect(() => { void sourceKey; untrack(() => { dataSource = "auto"; }); });
   $effect(() => {
     if (section !== "releases") return;
     for (const artist of supplementalArtists) {
@@ -704,7 +746,7 @@ import { compareTrackText } from "./lib/track-sort";
    * is not one of the options the page offers, so callers can report failure.
    */
   export async function applyDiscographyOptions(options: { type?: "albums" | "eps" | "singles" | "all"; source?: string; shared?: boolean; sort?: "newest" | "oldest" | "title" }) {
-    const types = { albums: "Albums", eps: "EPs", singles: "Singles", all: "All" } as const;
+    const types = { albums: "Albums", eps: "Singles & EPs", singles: "Singles & EPs", all: "All" } as const;
     if (options.type !== undefined && !Object.keys(types).includes(options.type)) throw new Error("Unknown release type");
     if (options.sort !== undefined && !["newest", "oldest", "title"].includes(options.sort)) throw new Error("Unknown sort");
     // The Discography section must be open, loaded and settled for the opened artist.
@@ -1133,12 +1175,35 @@ import { compareTrackText } from "./lib/track-sort";
     return task;
   }
 
+  /** A release the artist is not credited on (a compilation or someone else's record they appear on). */
+  function appearsOn(release: ArtistReleaseRef): boolean {
+    const self = selectedArtist;
+    // Only when every credit names a known artist and none is this one; unresolved credits never hide a release.
+    if (!self || !release.credits.length || !release.credits.every(credit => credit.artist)) return false;
+    const names = new Set([self.name, ...(profile?.aliases ?? []), ...(self.nameAliases ?? []).map(alias => alias.name)].map(normalizeName));
+    return !release.credits.some(credit => (credit.artist && [self.artist, ...supplementalArtists].some(linked => linked.provider === credit.artist!.provider && linked.id === credit.artist!.id)) || names.has(normalizeName(credit.name)));
+  }
   function matchesReleaseFilter(release: ArtistReleaseRef): boolean {
     if (releaseFilter === "All") return true;
+    if (releaseFilter === "Appears on") return appearsOn(release);
+    if (appearsOn(release)) return false;
     const type = release.primaryType?.toLocaleLowerCase();
     const format = release.format?.toLocaleLowerCase() ?? "";
-    const expected = releaseFilter === "Albums" ? "album" : releaseFilter === "EPs" ? "ep" : "single";
-    return type === expected || (!type && (format === expected || format.includes(expected)));
+    const secondary = (release.secondaryTypes ?? []).map(value => value.toLocaleLowerCase());
+    if (releaseFilter === "Live") return secondary.includes("live");
+    if (releaseFilter === "Compilations") return secondary.includes("compilation");
+    if (releaseFilter === "Singles & EPs") return ["single", "ep"].includes(type ?? "") || (!type && (format === "single" || format === "ep" || format.includes("single")));
+    return !secondary.includes("live") && !secondary.includes("compilation") && (type ? type === "album" : !(format === "single" || format === "ep" || format.includes("single")));
+  }
+  const RELEASE_KINDS = [["Albums", "Albums"], ["Singles & EPs", "Singles & EPs"], ["Live", "Live"], ["Compilations", "Compilations"], ["Appears on", "Appears on"], ["All", "All"]] as const;
+  // The shared Sort & filter panel for the discography: release type, sort and list/grid view.
+  const releaseSpec: ListFilterSpec = { id: "artist-releases", sorts: [{ id: "release", label: "Release date" }, { id: "title", label: "Title" }], defaultSort: "release", defaultDir: "desc", views: ["list", "grid"], defaultView: "list",
+    extras: [{ id: "kind", label: "Release type", section: "type", none: "Albums", choices: RELEASE_KINDS.map(([id, label]) => ({ id, label })) }] };
+  const releaseFilterView: ListFilterState = $derived({ ...defaultState(releaseSpec), sort: releaseSort === "title" ? "title" : "release", dir: releaseSort === "newest" ? "desc" : "asc", view: discographyLayout, extras: { kind: releaseFilter } });
+  function setReleaseFilterView(next: ListFilterState) {
+    releaseSort = next.sort === "title" ? "title" : next.dir === "asc" ? "oldest" : "newest";
+    releaseFilter = (next.extras.kind || "Albums") as typeof releaseFilter;
+    if (next.view !== discographyLayout) setDiscographyLayout(next.view as DiscographyLayout);
   }
 
   const hiddenSingleCount = $derived(releaseFilter !== "Albums" ? 0 : new Set(combinedReleaseItems
@@ -1185,6 +1250,38 @@ import { compareTrackText } from "./lib/track-sort";
     ? releaseGroups.find(group => group.editions.some(edition => edition.sourceUrl === expandedEditionUrl))?.key ?? ""
     : "");
 
+  const OVERVIEW_TOP_COUNT = 5;
+  const REL_GROUP_LIMIT = 6;
+  const latestRelease = $derived.by(() => {
+    let best: { date: string; key: string; items: ArtistReleaseRef[] } | null = null;
+    for (const group of verifiedReleaseGroups.groups) {
+      const date = group.items.map(item => item.releaseDate ?? (item.year ? String(item.year) : "")).filter(Boolean).sort().reverse()[0] ?? "";
+      if (date && (!best || date > best.date)) best = { date, key: group.key, items: group.items };
+    }
+    return best ? { key: best.key, editions: best.items } : null;
+  });
+  const overviewAlbums = $derived(releaseGroups.slice(0, 12));
+  // Overview "Relationships": the same data as the former Collaborations tab, loaded quietly and folded to Members / Part of / Projects & duos.
+  const overviewRelations = $derived(overviewRelationships(collaborations?.items ?? [], selectedArtist?.name ?? ""));
+  let relationsExpanded = $state<Set<string>>(new Set());
+  let collaborationsRequested = "";
+  $effect(() => {
+    if (section !== "overview" || !selectedArtist || !profile || collaborations || !getArtistCollaborations) return;
+    const artist = selectedArtist.artist, key = artistCatalogKey(artist), generation = requestGeneration;
+    if (collaborationsRequested === key) return;
+    collaborationsRequested = key;
+    untrack(() => { void getArtistCollaborations(artist).then(result => { if (generation === requestGeneration && !collaborations) collaborations = result; }).catch(() => {}); });
+  });
+  async function moreCollaborationsIfNeeded() { if (collaborations?.nextCursor) await moreCollaborations(); }
+  let overviewLibraryTotal = $state(0);
+  let libraryChecked = "";
+  $effect(() => {
+    if (section !== "overview" || !selectedArtist || !profile || !onLoadLocalAssetsPage) return;
+    const key = artistCatalogKey(selectedArtist.artist);
+    if (libraryChecked === key) return;
+    libraryChecked = key; overviewLibraryTotal = 0;
+    untrack(() => { void onLoadLocalAssetsPage({ ...localArtistPageRequest(0), limit: 1, query: "", availability: "all" }).then(page => { if (libraryChecked === key) overviewLibraryTotal = page.total; }).catch(() => {}); });
+  });
   const releaseIdentityKey = ({release}: ArtistReleaseRef) => `${release.provider}:${release.id}`;
   const editionPairKey = (a: ArtistReleaseRef, b: ArtistReleaseRef) => [a.sourceUrl, b.sourceUrl].sort().join("\0");
   const editionOptions = $derived({ allowUnspecifiedReleaseType: groupUnspecifiedReleaseTypes });
@@ -1862,8 +1959,10 @@ import { compareTrackText } from "./lib/track-sort";
   }
 
   function openBiographyLink(segment: BiographySegment) {
-    const action = biographyLinkAction(segment, { artist: true, artistName: true });
-    if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.text, sourceUrl: artistCatalogUrl(action.artist) });
+    const action = biographyLinkAction(segment, { artist: true, artistName: true, release: Boolean(onOpenDiscogsRelease) });
+    if (action?.kind === "release" && onOpenDiscogsRelease) onOpenDiscogsRelease(action.release, segment.unnamed ? "" : segment.text);
+    else if (action?.kind === "release") void call("open_external_url", { url: segment.url ?? `https://www.discogs.com/${action.release.kind}/${action.release.id}` });
+    else if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.text, sourceUrl: artistCatalogUrl(action.artist) });
     else if (action?.kind === "artistName") { query = action.name; void runSearch(true, true); }
     else if (action?.kind === "url") void call("open_external_url", { url: action.url });
   }
@@ -1962,7 +2061,9 @@ import { compareTrackText } from "./lib/track-sort";
     releaseEditionPages = {}; loadingReleaseEditions = {}; releaseEditionErrors = {};
   }
 
-  async function loadSection(next: typeof section) {
+  async function loadSection(requested: typeof section) {
+    // The old Collaborations tab is the Overview "Relationships" section now.
+    const next = requested === "collaborations" ? "overview" : requested;
     onSectionChange?.(next);
     section = next;
     if (next !== "local") localArtistRequestGeneration++;
@@ -1987,10 +2088,6 @@ import { compareTrackText } from "./lib/track-sort";
           ? initial.promise
           : getArtistTracks(artist, undefined, query || undefined));
         if (generation === requestGeneration) tracks = result;
-      }
-      if (next === "collaborations" && (!collaborations || (!collaborations.items.length && collaborations.warnings.length))) {
-        const result = await getArtistCollaborations(selectedArtist.artist);
-        if (generation === requestGeneration) collaborations = result;
       }
       if (generation !== requestGeneration) return;
       if (next === "releases" && !supplementalArtists.length) await completeReleaseOrder(generation);
@@ -2237,8 +2334,8 @@ import { compareTrackText } from "./lib/track-sort";
     {@const display = artistDisplayName(selectedArtist, profile?.aliases, navigator.language)}
     <ArtistBanner class="artist-heading" originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl}>
       {#snippet details()}
-        {#if imageChoices.options.length > 1 && imageChoices.selected}<label class="source-picker">Photo <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
-        {#if selectedArtist?.artist.provider !== "discogs" && selectedArtist?.disambiguation}<p class="muted">{selectedArtist.disambiguation}</p>{/if}
+        {#if artistSummary}<p class="artist-summary">{artistSummary}</p>{/if}
+        {#if profile?.aliases.length}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
       {/snippet}
       {#snippet actions()}
         {#if !bandcampLabel && onPlayTrack}
@@ -2249,25 +2346,24 @@ import { compareTrackText } from "./lib/track-sort";
           {#if !bandcampLabel && (selectedArtist.artist.provider !== "bandcamp" || profile)}
             <SaveArtistButton name={selectedArtist.name} provider={selectedArtist.artist.provider} providerId={selectedArtist.artist.id} sourceUrl={selectedArtist.sourceUrl} artworkUrl={shownProfile?.imageUrl} />
           {/if}
-          {#if linkedArtistSources.length}
-            <div class="linked-provider-icons" aria-label="Linked providers">
-              {#each linkedArtistSources as { artist, evidence } (artistCatalogKey(artist))}
-                {@const tooltip = evidenceTooltip(providerLabel(artist.provider), evidence)}
-                <a href={artistCatalogUrl(artist)} title={tooltip} aria-label={tooltip} target="_blank" rel="noreferrer">
-                  <ProviderLogo provider={artist.provider === "youtube-music" ? "youtube" : artist.provider} size={16} />
-                </a>
-              {/each}
-            </div>
-          {/if}
           <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content">
             {#if bandcampTrackOrigin && !bandcampTrackOrigin.label}
               <p class="provider-menu-heading">Track source</p>
               <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗</a>
             {/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
+            {#if !bandcampLabel && dataSourceOptions.length > 1}
+              <label class="data-source-picker">Data from <select aria-label="Data source" value={dataSource} onchange={(event) => setDataSource(event.currentTarget.value)}>
+                <option value="auto">Automatic</option>{#each dataSourceOptions as option (option)}<option value={option}>{option === "auto" ? "Automatic" : providerLabel(option)}</option>{/each}
+              </select></label>
+            {/if}
+            {#if !bandcampLabel && biographyChoices.options.length > 1 && biographyChoices.selected}<label class="data-source-picker">Biography from <select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
+            {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}<label class="data-source-picker">Photo from <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
+            {#if !bandcampLabel}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
+            {#if !bandcampLabel && onLoadLocalAssetsPage}<button type="button" data-testid="artist-library-action" onclick={() => void loadSection("local")}>In your library</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if providerMenuRows.length}
-              <p class="provider-menu-heading">Linked sources</p>
+              <p class="provider-menu-heading">Open in…</p>
               {#each providerMenuRows as { ref, inApp, url } (artistCatalogKey(ref))}
                 {@const name = providerLabel(ref.provider)}
                 <div class="provider-menu-row">
@@ -2283,6 +2379,10 @@ import { compareTrackText } from "./lib/track-sort";
                   <a class="provider-menu-external" href={url} target="_blank" rel="noreferrer" aria-label={`Open ${name} website`} title={`Open ${name} website`}>↗</a>
                 </div>
               {/each}
+            {/if}
+            {#if !bandcampLabel && artistProviderOnly}
+              {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
+              {@render findOn()}
             {/if}
             {#if !bandcampLabel && !artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
@@ -2306,13 +2406,7 @@ import { compareTrackText } from "./lib/track-sort";
                     {/each}
                   {/if}
                 {/each}
-                {#if onBrowseArtistProvider}
-                  {#each artistSearchProviders as provider (provider.id)}
-                    {#if provider.id !== selectedArtist.artist.provider}
-                      <button onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
-                    {/if}
-                  {/each}
-                {/if}
+                {@render findOn()}
               </details>
             {/if}
           </div></details>
@@ -2320,7 +2414,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/snippet}
     </ArtistBanner>
     <nav class="tabs section-switcher" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ["collaborations", "Collaborations"], ["local", "In library"], ["history", "History"]] as item}
+      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(section === "local" ? [["local", "In library"]] : section === "history" ? [["history", "History"]] : [])] as item}
         {#if !bandcampLabel || item[0] === "releases"}
           <button class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
         {/if}
@@ -2329,12 +2423,21 @@ import { compareTrackText } from "./lib/track-sort";
     {#if section === "overview"}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
+      {#snippet overviewAlbum(group: { key: string; editions: ArtistReleaseRef[] }, wide: boolean)}
+        {@const edition = selectedEdition(group)}
+        {@const cover = safeArtworkUrls([...(edition.artworkUrls ?? []), musicBrainzCover(edition.sourceUrl)])[0]}
+        <button type="button" class="overview-album" class:wide onclick={() => { if (!releaseGroups.some(item => item.key === group.key)) releaseFilter = "All"; void loadSection("releases").then(() => toggleRelease(group)); }}>
+          <span class="overview-cover">{#if cover}<img src={cover} alt="" loading="lazy" onerror={event => event.currentTarget.remove()} />{:else}<span aria-hidden="true">♫</span>{/if}</span>
+          <span class="overview-album-title">{splitAlbumEdition(edition.title).title}</span>
+          <small>{[edition.releaseDate?.slice(0, 4) ?? edition.year, edition.primaryType].filter(Boolean).join(" · ")}</small>
+        </button>
+      {/snippet}
       {#snippet bioSection()}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<label class="source-picker"><select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
-            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url}
-              target={segment.artist || segment.artistName ? undefined : "_blank"} rel="noopener noreferrer"
+            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
+              target={segment.artist || segment.artistName || (segment.release && onOpenDiscogsRelease) ? undefined : "_blank"} rel="noopener noreferrer"
               onclick={(event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); openBiographyLink(segment); }}
               onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</a>{:else}{segment.text}{/if}{/each}</p>
           {#if bioExpanded || bioClipped}
@@ -2346,37 +2449,9 @@ import { compareTrackText } from "./lib/track-sort";
       {/snippet}
       {#if profile}{@render bioSection()}{/if}
       {#if profile || topProvider === "youtube-music"}
-        {#if topTracks.length}
-          {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}
-          {#snippet topOptions()}
-            <label>Sort loaded tracks<select aria-label="Sort artist top tracks" bind:value={topTrackSort}>
-              <option value="sourceOrder">{topProvider === "lastfm" ? "Last.fm popularity" : "Source order"}</option>
-              <option value="title" disabled={!topAvailability.title}>{trackSortOptionLabelForSources(topAvailability, "title", "Title", topSortSources)}</option>
-              <option value="artist" disabled={!topAvailability.artist}>{trackSortOptionLabelForSources(topAvailability, "artist", "Artist", topSortSources)}</option>
-              <option value="album" disabled={!topAvailability.album}>{trackSortOptionLabelForSources(topAvailability, "album", "Album", topSortSources)}</option>
-              <option value="duration" disabled={!topAvailability.duration}>{trackSortOptionLabelForSources(topAvailability, "duration", "Duration", topSortSources)}</option>
-              <option value="releaseDate" disabled={!topAvailability.releaseDate}>{trackSortOptionLabelForSources(topAvailability, "releaseDate", "Release date", topSortSources)}</option>
-              <option value="dateAdded" disabled={!topAvailability.dateAdded}>{trackSortOptionLabelForSources(topAvailability, "dateAdded", "Date added", topSortSources)}</option>
-              <option value="bpm" disabled={!topAvailability.bpm}>{trackSortOptionLabelForSources(topAvailability, "bpm", "BPM", topSortSources)}</option>
-              <option value="key" disabled={!topAvailability.key}>{trackSortOptionLabelForSources(topAvailability, "key", "Key", topSortSources)}</option>
-              <option value="plays" disabled={!topAvailability.plays}>{trackSortOptionLabelForSources(topAvailability, "plays", "Plays", topSortSources)}</option>
-              <option value="views" disabled={!topAvailability.views}>{trackSortOptionLabelForSources(topAvailability, "views", "Views", topSortSources)}</option>
-            </select></label>
-            <label>Direction<select aria-label="Artist top track sort direction" bind:value={topTrackDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-            <TrackDurationFilter expanded showClear={false} bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum artist top track duration" maxLabel="Maximum artist top track duration" /><TrackDownloadFilter bind:value={topDownloadAvailability} />
-          {/snippet}
-          <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Artist top tracks controls">
-            <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter artist top tracks" trailing={mobileListActions} listName="top tracks" options={topOptions}
-      activeCount={Number(topDownloadAvailability !== "all") + Number(parseDurationBound(topTrackMinDuration) !== null || parseDurationBound(topTrackMaxDuration) !== null)}
-      onClear={() => { topDownloadAvailability = "all"; topTrackMinDuration = ""; topTrackMaxDuration = ""; }} />
-          </div>
-        {/if}
-        <section class="top-tracks" aria-label="Artist top tracks">
-        <h2 class="sr-only">Top tracks</h2>
+        <section class="top-tracks" aria-label="Artist top tracks" data-provider={topProvider}>
+        <h2 class="overview-heading">Top tracks</h2>
         <div class="top-tracks-meta">
-        {#if topOptions.length > 1}<label class="top-tracks-source">Source <select aria-label="Top tracks source" value={topProvider} onchange={(event) => topChoice = event.currentTarget.value as TopProvider}>
-          {#each topOptions as provider}<option value={provider}>{providerLabel(provider)}</option>{/each}
-        </select></label>{/if}
         {#if failedDefaultTopRef && defaultTopProvider}
           <button type="button" onclick={() => {
             const retryRef = failedDefaultTopRef;
@@ -2385,10 +2460,9 @@ import { compareTrackText } from "./lib/track-sort";
             void loadTopPage(retryRef);
           }}>Retry {providerLabel(defaultTopProvider)}</button>
         {/if}
-        {#if topTracks.length}<ListCount class="loaded-track-count" shown={visibleTopTracks.length} total={topTracks.length} />{/if}
         </div>
         {#if topTracks.length}
-          {#if visibleTopTracks.length}<TrackList showPlayCounts {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
+          {#if visibleTopTracks.length}<TrackList showPlayCounts {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleTopTracks.slice(0, OVERVIEW_TOP_COUNT)} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.slice(0, OVERVIEW_TOP_COUNT).map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={(track, _list, index) => onPlayTrack?.(track, visibleTopTracks, index)} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{#if topTracks.length > OVERVIEW_TOP_COUNT || activeTopPage?.nextCursor}<button type="button" class="show-all" onclick={() => void loadSection("tracks")}>Show all</button>{/if}{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
         {:else if !activeTopPage?.loading && !activeTopPage?.error && !autoTopPagePending && (!activeTopRef || activeTopPage)}
           {#if topProvider === "lastfm" && lastfmCoverage?.status === "not configured"}
             <p class="muted">Connect Last.fm in Settings to load top tracks.</p>
@@ -2409,10 +2483,44 @@ import { compareTrackText } from "./lib/track-sort";
           {@const cursor = activeTopPage.nextCursor}
           {#if activeTopPage.error}
             <p class="muted">{activeTopPage.error === "Unavailable right now" || !activeTopPage.error ? "Unavailable right now" : `Unavailable right now: ${activeTopPage.error}`} · <button onclick={() => void loadTopPage(ref, cursor)}>Retry</button></p>
-          {:else}
-            <button use:autoPage={{key:`${artistCatalogKey(ref)}:${cursor}`,enabled:!restoringNavigationSnapshot,onMore:()=>loadTopPage(ref,cursor)}} onclick={() => void loadTopPage(ref, cursor)}>Load more top tracks</button>
           {/if}
         {/if}
+        </section>
+      {/if}
+      {#if profile && latestRelease}
+        <section class="overview-latest" aria-label="Latest release">
+          <h2 class="overview-heading">Latest release</h2>
+          {@render overviewAlbum(latestRelease, true)}
+        </section>
+      {/if}
+      {#if profile && overviewAlbums.length}
+        <section class="overview-albums" aria-label="Albums">
+          <div class="overview-heading-row"><h2 class="overview-heading">Albums</h2><button type="button" class="show-all" onclick={() => void loadSection("releases")}>Show all</button></div>
+          <div class="album-strip">{#each overviewAlbums as group (group.key)}{@render overviewAlbum(group, false)}{/each}</div>
+        </section>
+      {/if}
+      {#if profile && overviewRelations.length}
+        <section class="overview-relationships" aria-label="Relationships">
+          <h2 class="overview-heading">Relationships</h2>
+          {#each overviewRelations as group (group.key)}
+            {@const expanded = relationsExpanded.has(group.key)}
+            <div class="rel-overview-group" data-relationship-group={group.key}>
+              <h3>{group.label}</h3>
+              <ul class="rel-chips">{#each (expanded ? group.entries : group.entries.slice(0, REL_GROUP_LIMIT)) as entry (entry.name + entry.sources.map(source => source.provider).join())}
+                <li class:former={entry.former}>
+                  {#if entry.artist && entry.artist.id !== selectedArtist?.artist.id && onArtistNavigate}<button type="button" class="rel-chip" onclick={() => void onArtistNavigate?.(entry.artist!, entry.name)}><span class="rel-avatar" aria-hidden="true">{entry.name.slice(0, 1).toUpperCase()}</span><span class="rel-name">{entry.name}</span></button>
+                  {:else}<span class="rel-chip"><span class="rel-avatar" aria-hidden="true">{entry.name.slice(0, 1).toUpperCase()}</span><span class="rel-name">{entry.name}</span></span>{/if}
+                  <small class="rel-hint">{[entry.dates, entry.former && !entry.dates ? "former" : null, entry.sources.map(source => relationshipProviderName(source.provider)).join(" · ")].filter(Boolean).join(" · ")}</small>
+                </li>{/each}</ul>
+              {#if group.entries.length > REL_GROUP_LIMIT && !expanded}<button type="button" class="show-all" onclick={() => { relationsExpanded = new Set([...relationsExpanded, group.key]); void moreCollaborationsIfNeeded(); }}>Show all {group.entries.length}</button>{/if}
+            </div>
+          {/each}
+        </section>
+      {/if}
+      {#if profile && overviewLibraryTotal > 0 && onLoadLocalAssetsPage}
+        <section class="overview-library" aria-label="In your library">
+          <h2 class="overview-heading">In your library</h2>
+          <button type="button" class="show-all" onclick={() => void loadSection("local")}>{overviewLibraryTotal} {overviewLibraryTotal === 1 ? "track" : "tracks"} · Open</button>
         </section>
       {/if}
       {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
@@ -2429,21 +2537,7 @@ import { compareTrackText } from "./lib/track-sort";
         </details>
       {:else}<p class="muted">Loading artist profile…</p>{/if}
     {:else if section === "releases"}
-      {#snippet releaseOptions()}
-        <select bind:value={releaseFilter} aria-label="Release type"><option>Albums</option><option>EPs</option><option>Singles</option><option>All</option></select>
-        <button class="secondary shared-discography-toggle" type="button" aria-label="Shared discography" aria-pressed={sharedDiscography} disabled={!selectedArtist} onclick={() => {
-          if (!selectedArtist) return;
-          if (sharedDiscography) releaseProvider = selectedArtist.artist.provider;
-          else {
-            releaseProvider = "All sources";
-            if (artistProviderOnly) void onShowMergedArtist?.();
-          }
-        }}>Shared discography · {sharedDiscography ? "On" : "Off"}</button>
-        {#if !sharedDiscography}
-          <select bind:value={releaseProvider} aria-label="Source provider">{#each releaseProviders as provider (provider)}<option value={provider}>{providerLabel(provider)}</option>{/each}</select>
-        {/if}
-        <select bind:value={releaseSort} aria-label="Sort releases"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title A–Z</option></select>
-        <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
+      {#snippet releaseSourceStatus()}
         {#if releaseCoverage.length || primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
         <details class="catalog-provider-details">
           <summary class="secondary" aria-label="Catalog source status" title="Catalog source status"><MenuIcon name="more" /></summary>
@@ -2458,7 +2552,7 @@ import { compareTrackText } from "./lib/track-sort";
         </details>
         {/if}
       {/snippet}
-      <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Discography filters"><ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" trailing={mobileListActions} listName="releases and loaded tracks" options={releaseOptions} /></div>
+      <div class="catalog-controls artist-list-controls sticky-toolbar" aria-label="Discography filters"><ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" trailing={mobileListActions} listName="releases and loaded tracks" spec={releaseSpec} bind:filter={() => releaseFilterView, setReleaseFilterView} sourceControls={releaseCoverage.length || primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases ? releaseSourceStatus : undefined} resultCount={releaseGroups.length} noun="release" /></div>
       {@const releaseNoun = releaseFilter === "Albums" ? "album" : "release"}
       {@const hasGroupIndex = combinedReleaseItems.some(isReleaseGroup)}
       {@const loadedEditionCount = releaseGroups.reduce((count, group) => count + group.editions.filter(edition => !isReleaseGroup(edition)).length, 0)}
@@ -2466,9 +2560,9 @@ import { compareTrackText } from "./lib/track-sort";
       {:else if combinedReleaseItems.length}
         <p class="muted catalog-count">{`${releaseGroups.length} ${releaseNoun}${releaseGroups.length === 1 ? "" : "s"}${hasGroupIndex || loadedEditionCount <= releaseGroups.length ? " loaded" : ""}${loadedEditionCount > releaseGroups.length ? ` · ${loadedEditionCount} editions loaded` : ""}`}</p>
       {/if}
-      {#if hiddenSingleCount > 0}<p class="muted singles-hint">{hiddenSingleCount} {hiddenSingleCount === 1 ? "single" : "singles"} not shown · <button class="secondary" onclick={() => { releaseFilter = "Singles"; }}>Show singles</button></p>{/if}
+      {#if hiddenSingleCount > 0}<p class="muted singles-hint">{hiddenSingleCount} {hiddenSingleCount === 1 ? "single" : "singles"} not shown · <button class="secondary" onclick={() => { releaseFilter = "Singles & EPs"; }}>Show singles</button></p>{/if}
       {#if loadingReleaseOrder}<p class="muted" role="status">Loading remaining releases to order albums…</p>{/if}
-      <div class="release-list" class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>{#each releaseGroups as group (group.key)}
+      <div class="release-list" data-shared={sharedDiscography} data-release-provider={releaseProvider} class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>{#each releaseGroups as group (group.key)}
         {@const release = selectedEdition(group)}
         {@const concreteEditions = group.editions.filter(item => !isReleaseGroup(item) && canUseReleasePlayback(item) && item.trackCount !== 0)}
         {@const versions = concreteEditions.some(item => item.release.provider === "musicbrainz")
@@ -2504,7 +2598,8 @@ import { compareTrackText } from "./lib/track-sort";
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
-          onTracks={() => void toggleRelease(group)}>
+          onTracks={() => void toggleRelease(group)}
+          onTitle={onOpenAlbumPage && release.release.provider === "spotify" ? () => void onOpenAlbumPage(release) : undefined}>
           {#snippet metadata()}
             {#if selectedArtist}<AlbumNoteBadge artist={selectedArtist.name} album={displayTitle} />{/if}
             {#if sharedRow}
@@ -2631,30 +2726,6 @@ import { compareTrackText } from "./lib/track-sort";
       {#if tracks && !visibleSourceTracks.length}<p class="muted">{tracks.items.length ? "No loaded tracks match these filters." : catalogTrackQuery ? "No catalog tracks match this title." : "No tracks have been returned by this source."}</p>{/if}
       {#if tracks?.nextCursor}<button class="secondary" use:autoPage={{key:`${tracks?.nextCursor}:${tracks?.items.length}`,enabled:!busy,onMore:moreTracks}} onclick={() => void moreTracks()} disabled={busy}>Load more tracks</button>{/if}
       {#if tracks?.warnings.length}<p class="muted">Some recordings are unavailable.</p>{/if}
-    {:else if section === "collaborations"}
-      <div class="artist-list-controls sticky-toolbar">
-        <ListHeader dock bind:value={collaborationQuery} ariaLabel="Filter artist collaborations" listName="collaborations" trailing={mobileListActions} />
-      </div>
-      {#if relationshipChips.length}<ul class="rel-status" aria-label="Relationship sources">{#each relationshipChips as chip (chip.provider)}<li class:warn={!chip.ok}>{#if chip.url}<a href={chip.url} target="_blank" rel="noreferrer">{chip.label}</a>{:else}{chip.label}{/if}</li>{/each}</ul>{/if}
-      {#each visibleRelationshipGroups as group (group.key)}
-        <section class="rel-group" data-relationship-group={group.key}>
-          <h3>{group.label}</h3>
-          <ul class="rel-entries">{#each group.entries as entry (entry.name + entry.sources.map(s => s.provider).join())}
-            <li class="rel-entry">
-              {#if entry.artist && entry.artist.id !== selectedArtist?.artist.id && onArtistNavigate}<button class="rel-name" onclick={() => void onArtistNavigate?.(entry.artist!, entry.name)}>{entry.name}</button>{:else}<span class="rel-name">{entry.name}</span>{/if}
-              {#each entry.attributes as attribute (attribute)}<small class="rel-attr">{attribute}</small>{/each}
-              {#if entry.dates}<small class="rel-dates">{entry.dates}</small>{/if}
-              {#each entry.sources as source (source.provider)}<a class="rel-badge" href={source.url} target="_blank" rel="noreferrer" title={`Open on ${relationshipProviderName(source.provider)}`}>{relationshipProviderName(source.provider)}</a>{/each}
-            </li>{/each}</ul>
-        </section>
-      {/each}
-      {#if collaborations?.nextCursor}<button class="secondary" use:autoPage={{key:`${pagingGeneration}:${collaborations.items.length}`,enabled:!busy && !restoringNavigationSnapshot && !collaborationQuery.trim(),onMore:moreCollaborations}} onclick={() => void moreCollaborations()} disabled={busy}>Load more collaborations</button>{/if}
-      {#if collaborations?.warnings.length}<p class="muted">Some relationships are unavailable.</p>{/if}
-      {#if collaborations && !collaborations.items.length && !collaborations.nextCursor}
-        <p class="muted">No relationships are listed by the available sources.</p>
-      {:else if relationshipGroups.length && !visibleRelationshipGroups.length}
-        <p class="muted">No loaded collaborations match this search.</p>
-      {/if}
     {:else if section === "history"}
       <ArtistHistory {mobileListActions} artistKey={selectedArtist ? `${selectedArtist.artist.provider}:${selectedArtist.artist.id}` : ""} refs={[...(selectedArtist ? [selectedArtist.artist] : []), ...supplementalArtists, ...linkedArtistRefs]} names={localArtistNames()} {showProviderCounts} onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} {onQueueTracks} onAddToPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {:else}
@@ -2715,12 +2786,51 @@ import { compareTrackText } from "./lib/track-sort";
   {/if}
 </section>
 
+{#snippet findOn()}
+  {#if onBrowseArtistProvider && selectedArtist}
+    {#each artistSearchProviders as provider (provider.id)}
+      {#if provider.id !== selectedArtist.artist.provider}
+        <button aria-label={`Find ${selectedArtist.name} on ${provider.name}`} onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
+      {/if}
+    {/each}
+  {/if}
+{/snippet}
+
 <style>
   .top-tracks-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 2px 0 6px; font-size: 12px; }
   .top-tracks-source { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
   .top-tracks-source select { width: auto; max-width: 12rem; min-height: 28px; }
   .top-tracks-meta :global(.loaded-track-count) { color: var(--muted); margin-left: auto; }
   .album-provider-icons { display:inline-flex; align-items:center; gap:.35rem; margin-inline-end:.4rem; }
+  /* Compact artist header: small round picture, one summary line, one action row. */
+  :global(.artist-banner.artist-heading) { min-height: 0; align-items: center; padding: 10px 14px; gap: 12px; }
+  :global(.artist-banner.artist-heading .portrait) { width: 64px; border-radius: 50%; box-shadow: none; }
+  :global(.artist-banner.artist-heading .artist-name) { font-size: clamp(20px, 2.4vw, 28px); margin: 0; }
+  .artist-summary, .artist-aka { margin: 0; color: var(--muted); font-size: .82rem; }
+  .artist-aka { font-size: .76rem; }
+  .artist-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Phone: the header may not grow past the old one, so aliases wait for the wide layout. */
+  @media (max-width: PHONE_MAX_WIDTH) { .artist-aka { display: none; } }
+  .data-source-picker { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .3rem .6rem; font-size: .85rem; }
+  .bio a.unresolved { color: var(--muted); }
+  .overview-heading { margin: .9rem 0 .35rem; font-size: 1.05rem; }
+  .overview-heading-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+  .show-all { background: transparent; border: 0; color: var(--accent); padding: .25rem .1rem; min-height: 0; font-size: .85rem; }
+  .album-strip { display: flex; gap: .6rem; overflow-x: auto; padding-bottom: .3rem; scroll-snap-type: x proximity; }
+  .overview-album { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: none; width: 112px; padding: 0; background: transparent; border: 0; text-align: start; color: inherit; scroll-snap-align: start; }
+  .overview-album.wide { flex-direction: row; align-items: center; width: auto; gap: .6rem; }
+  .overview-cover { display: grid; place-items: center; width: 112px; aspect-ratio: 1; overflow: hidden; border-radius: 6px; background: var(--surface); color: var(--muted); }
+  .overview-album.wide .overview-cover { width: 72px; }
+  .overview-cover img { width: 100%; height: 100%; object-fit: cover; }
+  .overview-album-title { font-size: .85rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .overview-album small, .rel-hint { color: var(--muted); font-size: .72rem; }
+  .rel-overview-group h3 { margin: .5rem 0 .25rem; font-size: .8rem; color: var(--muted); font-weight: 600; }
+  .rel-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
+  .rel-chips li { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
+  .rel-chips li.former { opacity: .62; }
+  .rel-chip { display: inline-flex; align-items: center; gap: .4rem; padding: 0; background: transparent; border: 0; color: inherit; min-height: 0; text-align: start; }
+  button.rel-chip:hover .rel-name { text-decoration: underline; }
+  .rel-avatar { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); font-size: .72rem; flex: none; }
   .linked-provider-icons { display:flex; flex-wrap:nowrap; gap:.35rem; }
   .linked-provider-icons a { display:grid; place-items:center; width:1.65rem; height:1.65rem; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; }
   .linked-provider-icons a :global(.provider-logo) { pointer-events:none; }
