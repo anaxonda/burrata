@@ -22,11 +22,11 @@ describe("sharing indicator in the desktop playback bar", () => {
     expect(indicator).not.toContain('".device-chip, .player-transport"');
   });
 
-  it("reserves width for mobile sharing in the title row without another grid row or a floating button", () => {
+  it("shows mobile sharing as a small inline marker beside the cover, positioned by the indicator, with no taller row", () => {
     expect(app).toMatch(/<div class="now-playing">[\s\S]*?\{#if phone\}\{@render playbackShareIndicator\(\)\}\{\/if\}/);
-    expect(css).toContain("node.parentElement !== footer");
-    expect(phoneLayout).toMatch(/footer\.player > \.now-playing > \.share-indicator-button \{[^}]*grid-column: 2; grid-row: 1; flex: none; min-width: 44px; min-height: 44px/);
-    expect(phoneLayout).not.toMatch(/footer\.player > \.share-indicator-button[^}]*position: absolute/);
+    expect(css).toContain('classList.contains("now-playing")');
+    expect(phoneLayout).toMatch(/footer\.player \.share-indicator-button \{[^}]*position: absolute;[^}]*min-height: 0; height: 16px;[^}]*border: 0/);
+    expect(phoneLayout).not.toMatch(/share-indicator-button \{[^}]*min-height: 44px/);
   });
 
   it("keeps compact sidebar controls large enough to tap", () => {

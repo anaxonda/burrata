@@ -2382,6 +2382,32 @@ describe("directory browser navigation and playback", () => {
     expect(document.querySelector(".player-track-artist")?.textContent).toBe(playing.artist);
   });
 
+  it("turns a stuck Finding album notice into a retryable error after the timeout", async () => {
+    const { albumLookupTimeout } = await import("./lib/album-navigation");
+    const previous = albumLookupTimeout.ms; albumLookupTimeout.ms = 60;
+    const track: Track = { ...savedTrack, id: "astro-track", provider: "youtube", title: "Pegasu", artist: "Donato Dozzy", album: "Astro", provenance: {} };
+    let lookups = 0;
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "search_source" && (args?.sourceIds as string[] | undefined)?.includes("library")) return { sourceId: "library", complete: true, results: [{ id: track.id, kind: "track", sourceId: "library", title: track.title, track }], nextCursor: null };
+      if (command === "get_cached_track_album") { lookups++; return new Promise(() => {}); }
+      return originalCall(command, args);
+    });
+    try {
+      const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
+      document.querySelector<HTMLButtonElement>('nav [aria-label="Search"]')!.click();
+      await settle();
+      await searchDiscovery("Pegasu", ["My library"]);
+      const link = document.querySelector<HTMLButtonElement>('[aria-label="Open album Astro"]')!;
+      link.click();
+      await waitFor(() => expect(document.querySelector(".banner.notice")?.textContent).toContain("Couldn't find the album"));
+      expect(link.getAttribute("aria-busy")).not.toBe("true");
+      const before = lookups;
+      [...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].find(button => button.textContent?.trim() === "Retry")!.click();
+      await waitFor(() => expect(lookups).toBeGreaterThan(before));
+    } finally { albumLookupTimeout.ms = previous; mocks.call.mockImplementation(originalCall); }
+  });
+
   it("restores catalog artist discography controls through the App history binding",async()=>{
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>(".artist-link")!.click();await settle();
@@ -12449,6 +12475,16 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".player-track-artist")?.textContent).toContain(title.startsWith("<") ? "Rafael, Luch" : `Chapter: ${title}`);
   });
 
+  it("makes the playbar artist names separate links on a wide layout, and keeps the bar one info target", async () => {
+    const track = { ...savedTrack, title: "Gotta Be Cool", artist: "Rafael, Luch" };
+    mountNative(makeNativeSnapshot({ revision: 4, generation: 9, status: "playing", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false, position: 10, duration: 200 }));
+    await settle();
+    const links = [...document.querySelectorAll<HTMLButtonElement>(".player-track-artist .playbar-link")];
+    expect(links.map(link => link.textContent)).toEqual(["Rafael", "Luch"]);
+    expect(links.map(link => link.getAttribute("aria-label"))).toEqual(["Go to artist Rafael", "Go to artist Luch"]);
+    expect(document.querySelector(".now-playing-open button.np-info-open")?.getAttribute("aria-label")).toBe("Show playing track information");
+  });
+
   it("starts with Current display for a source with an existing detection opt-in", async () => {
     const track = { ...savedTrack, title: "Full set", artist: "Set performer" };
     const artwork = "https://example.test/detected-cover.jpg";
@@ -14336,6 +14372,20 @@ describe("narrow phone navigation", () => {
     expect(dialog.textContent).toContain("New playlist");
     expect(document.querySelector('[aria-label="Queue options"]')).toBeNull();
   });
+  it("shows a compact Forward button beside Back on phone pages only when the Forward option is on", async () => {
+    const { setChromePref } = await import("./lib/chrome-prefs.svelte");
+    setChromePref("forward", false);
+    await mountPhone();
+    await openHome("Tracks");
+    expect(document.querySelector('main [aria-label="Go forward"]')).toBeNull();
+    setChromePref("forward", true);
+    await settle();
+    const forward = document.querySelector<HTMLButtonElement>('main [aria-label="Go forward"]')!;
+    expect(forward).not.toBeNull();
+    expect(forward.disabled).toBe(true);
+    expect(forward.previousElementSibling?.getAttribute("aria-label")).toBe("Go back");
+    setChromePref("forward", false);
+  });
   it("chooses tabs from Settings, orders them, limits them to five and keeps them on the device", async () => {
     localStorage.removeItem("burrata.phone.tabs");
     await mountPhone();
@@ -14437,6 +14487,21 @@ describe("narrow phone navigation", () => {
     expect(main.scrollTop).toBe(420);
   });
 
+  it("shows the owner's playlist folders as expandable rows on the phone Playlists page", async () => {
+    const original = mocks.call.getMockImplementation()!;
+    const lists = [{ id: "p-in", name: "In Folder", trackCount: 2 }, { id: "p-out", name: "Loose One", trackCount: 1 }];
+    mocks.call.mockImplementation(async (command, args) => {
+      if (command === "list_collections") return lists;
+      if (command === "get_playlist_hierarchy") return { folders: [{ id: "f1", name: "Road Trips", parentId: null, position: 0 }], playlists: [{ collectionId: "p-in", folderId: "f1", position: 0 }], orderedRootIds: [] };
+      return original(command, args);
+    });
+    await mountPhone();
+    await openHome("Playlists");
+    const folder = document.querySelector<HTMLDetailsElement>(".phone-playlists-page details.phone-source-group:not([data-source])");
+    expect(folder?.querySelector("summary")?.textContent).toContain("Road Trips");
+    expect(folder?.textContent).toContain("In Folder");
+    expect(folder?.textContent).not.toContain("Loose One");
+  });
   it("shows the same source playlist order on desktop and phone when only desktop has receipts", async () => {
     const original = mocks.call.getMockImplementation()!;
     const shared = [

@@ -14,3 +14,7 @@ describe("phone hit areas are at least 44 px", () => {
     expect(info).toMatch(/summary::after \{ content:""; position:absolute; inset:-4px; \}/);
   });
 });
+
+it("keeps the List/Grid switch a plain two-button group on a phone (not a faded scroller)", () => {
+  expect(phone).toMatch(/\.app-shell\.phone \.layout-toggle\.section-switcher \{[^}]*overflow: visible;[^}]*mask-image: none/);
+});

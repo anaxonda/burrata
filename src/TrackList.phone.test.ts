@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 vi.mock("./lib/phone.svelte", async (original) => ({ ...(await original<typeof import("./lib/phone.svelte")>()), isPhone: () => true }));
 import TrackList from "./TrackList.svelte";
+import { installBackStack, handleHostBack, resetBackStackForTests } from "./lib/back-stack";
 
 const tracks = [
   { id: "t1", provider: "fixture", providerId: "1", title: "Pale Blue Eyes", artist: "The Velvet Underground", album: "VU", durationSeconds: 200 },
@@ -89,5 +90,77 @@ describe("phone multi-select", () => {
       await tick();
       expect(target.querySelector(".selection-bar")).toBeNull();
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("split long press (default on)", () => {
+  function pressAt(row: HTMLElement, x: number) {
+    row.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 56, right: 300, bottom: 56, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    const down = new Event("pointerdown", { bubbles: true }) as Event & Record<string, unknown>;
+    Object.assign(down, { pointerType: "touch", pointerId: 1, clientX: x, clientY: 10 });
+    row.dispatchEvent(down);
+    vi.advanceTimersByTime(700);
+    const up = new Event("pointerup", { bubbles: true }) as Event & Record<string, unknown>;
+    Object.assign(up, { pointerType: "touch", pointerId: 1, clientX: x, clientY: 10 });
+    row.dispatchEvent(up);
+    vi.advanceTimersByTime(500);
+  }
+  it("is on unless the user explicitly turned it off", async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) });
+    const { rowGesturePrefs } = await import("./lib/row-gesture-prefs.svelte");
+    localStorage.removeItem("burrata.row-gestures.v1"); rowGesturePrefs.reload();
+    expect(rowGesturePrefs.splitLongPress).toBe(true);
+    localStorage.setItem("burrata.row-gestures.v1", JSON.stringify({ swipeRight: "next", splitLongPress: false }));
+    rowGesturePrefs.reload();
+    expect(rowGesturePrefs.splitLongPress).toBe(false);
+    localStorage.removeItem("burrata.row-gestures.v1"); rowGesturePrefs.reload();
+    vi.unstubAllGlobals();
+  });
+  it("in a parent-controlled list (playlist page) the left selects and the right third opens the menu", async () => {
+    vi.useFakeTimers();
+    try {
+      const onRowSelect = vi.fn(), onContext = vi.fn();
+      const target = render({ onPlay: vi.fn(), onQueue: vi.fn(), onRowSelect, onContext, selectionMode: false });
+      await tick();
+      pressAt(target.querySelector<HTMLElement>("li[data-track-index='0']")!, 40);
+      expect(onRowSelect).toHaveBeenCalledTimes(1);
+      expect(onRowSelect.mock.calls[0]![1].ctrlKey).toBe(true);
+      expect(onContext).not.toHaveBeenCalled();
+      pressAt(target.querySelector<HTMLElement>("li[data-track-index='1']")!, 260);
+      expect(onContext).toHaveBeenCalledTimes(1);
+      expect(onRowSelect).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("phone row columns", () => {
+  it("moves plays into the subtitle and drops the empty duration slot", async () => {
+    const withPlays = tracks.map((track, index) => ({ ...track, provenance: { playCount: 48_000_000 - index } })) as never[];
+    const target = render({ tracks: withPlays, onPlay: vi.fn(), showPlayCounts: true });
+    await tick();
+    expect(target.querySelector(".play-count")).toBeNull();
+    expect(target.querySelector(".duration-slot")).toBeNull();
+    expect(target.querySelector("li .track-subtitle .plays-inline")?.textContent).toMatch(/48M plays/);
+  });
+});
+
+describe("Back leaves selection mode before the page", () => {
+  afterEach(() => resetBackStackForTests());
+  it("host Back clears a parent-controlled selection and does not step a page", async () => {
+    const goBack = vi.fn(), onCancelSelection = vi.fn();
+    installBackStack({ canGoBack: () => true, goBack });
+    render({ onPlay: vi.fn(), selectionMode: true, onCancelSelection, selectedTrackIds: ["t1"] });
+    await tick();
+    expect(handleHostBack()).toBe(true);
+    expect(onCancelSelection).toHaveBeenCalledTimes(1);
+    expect(goBack).not.toHaveBeenCalled();
+  });
+  it("Escape also leaves a parent-controlled selection", async () => {
+    const onCancelSelection = vi.fn();
+    render({ onPlay: vi.fn(), selectionMode: true, onCancelSelection, selectedTrackIds: ["t1"] });
+    await tick();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(onCancelSelection).toHaveBeenCalledTimes(1);
   });
 });

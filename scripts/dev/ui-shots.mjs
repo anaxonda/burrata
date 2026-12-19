@@ -21,6 +21,7 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const VIEWPORTS = [
   { name: "1365", width: 1365, height: 800, mobile: false },
+  { name: "1640", width: 1640, height: 900, mobile: false },
   { name: "760", width: 760, height: 800, mobile: false },
   { name: "390", width: 390, height: 844, mobile: true },
   { name: "844x390", width: 844, height: 390, mobile: true },
@@ -38,6 +39,10 @@ const stub = (themeName) => `(() => {
     { id: "c2", name: "Road trip", trackCount: 32, durationSeconds: 7300 },
   ];
   const albums = ["Glass Harbour","Static Garden","Low Tide","Copper Rain","Paper Moons","Night Drive"].map((name, i) => ({ id: "album:" + i, kind: "album", name, artist: ["Aurora Vale","Hollow Pines"][i % 2], trackCount: 8 + i, artworkUrl: null }));
+  // Long-title fixtures (overlap regression): the grid must clamp these inside their cards.
+  albums.unshift({ id: "album:l1", kind: "album", name: "\u25B6 N'Djila Wa Mudujimu | Lady Aicha & Pisko Crane's Original Fulu Miziki of Kinshasa | Nyege Nyege Tapes", artist: "Lady Aicha & Pisko Crane's Original Fulu Miziki of Kinshasa", trackCount: 9, artworkUrl: null },
+    { id: "album:l2", kind: "album", name: "Greatest Hits", artist: "Luisito Ayala Y La Puerto Rican Power", trackCount: 12, artworkUrl: null },
+    { id: "album:l3", kind: "album", name: "Single", artist: "Sof\u00EDa Reyes, Jason Derulo, De La Ghetto, Nicky Jam", trackCount: 1, artworkUrl: null });
   const artists = ["Aurora Vale","Hollow Pines","Copper Lane","Silver Fen"].map((name, i) => ({ id: "artist:" + i, kind: "artist", name, trackCount: 20 - i * 3, albumCount: 3 + i, artworkUrl: null }));
   window.__unknown = [];
   const handle = (cmd, args) => {
@@ -51,7 +56,7 @@ const stub = (themeName) => `(() => {
       case "check_library_files": return { missing: [], warnings: [], checked: 0 };
       case "list_collections": return collections;
       case "list_tracks_page": { const o = args?.offset ?? 0, l = args?.limit ?? 200; return { tracks: tracks.slice(o, o + l), total: tracks.length, offset: o, limit: l }; }
-      case "list_library_entities": case "ui_list_library_entities": return { entities: args?.kind === "artist" ? artists : albums, items: args?.kind === "artist" ? artists : albums, total: 6, offset: 0, limit: 100 };
+      case "list_library_entities": case "ui_list_library_entities": return { entities: args?.kind === "artist" ? artists : albums, items: args?.kind === "artist" ? artists : albums, total: (args?.kind === "artist" ? artists : albums).length, offset: 0, limit: 100 };
       case "get_release_setup": return { setupComplete: true, musicDirectory: "/music", radioRecognition: true, mcpCommand: [], browser: { browsers: [] }, toolPaths: [] };
       case "get_playback_snapshot": case "playback_state": return { queue: [], queueTotal: 0, queueEntryIds: [], index: null, paused: true, position: 0, volume: 0.8, repeat: "off", shuffle: false, offset: 0, limit: 0 };
       case "list_radio_stations": return [{ id: "r1", name: "Radio Paradise", country: "United States", streamUrl: "http://x", faviconUrl: null }, { id: "r2", name: "The North 103.3", country: "United States", streamUrl: "http://y", faviconUrl: null }];

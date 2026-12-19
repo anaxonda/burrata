@@ -127,6 +127,19 @@ describe("dragToDismiss", () => {
     expect(clicked).toHaveBeenCalledTimes(1);
     expect(sheet.style.getPropertyValue("--sheet-y")).toBe("");
   });
+
+  it("a tap that drifted past the slop (so the click is retargeted) still counts through onTap", () => {
+    const sheet = document.createElement("div"); sheet.className = "sheet";
+    const handle = document.createElement("div"); sheet.append(handle); document.body.append(sheet);
+    handle.setPointerCapture = vi.fn();
+    const dismiss = vi.fn(), tap = vi.fn();
+    dragToDismiss(handle, { onDismiss: dismiss, sheetSelector: ".sheet", onTap: tap });
+    pointer("pointerdown", handle, 10, 10); pointer("pointermove", handle, 10, 22); pointer("pointerup", handle, 10, 22);
+    expect(tap).toHaveBeenCalledTimes(1);
+    expect(dismiss).not.toHaveBeenCalled();
+    pointer("pointerdown", handle, 10, 10); pointer("pointermove", handle, 10, 70); pointer("pointerup", handle, 10, 70);
+    expect(tap).toHaveBeenCalledTimes(1);
+  });
 });
 
 function touch(type: string, target: Element, y: number, x = 100) {

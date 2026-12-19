@@ -40,6 +40,13 @@ const pickSort = (root: ParentNode, scope: string, id: string) => sortRow(root, 
 const sortChecked = (root: ParentNode, scope: string) => root.querySelector<HTMLElement>(`${scope} [data-sort][aria-checked="true"]`)?.getAttribute("data-sort");
 const pickChip = (root: ParentNode, scope: string, label: string) => [...root.querySelectorAll<HTMLButtonElement>(`${scope} .fp-chip`)].find(button => button.textContent === label)!.click();
 const bpmEnabled = (root: ParentNode, scope: string) => sortRow(root, scope, "bpm")?.getAttribute("aria-disabled") !== "true";
+async function openAlbumMenu(target: HTMLElement) {
+  target.querySelector<HTMLButtonElement>('[aria-label="More album actions"]')!.click();
+  await settle();
+}
+function menuItem(label: string) {
+  return [...document.body.querySelectorAll<HTMLElement>("button, a")].find(b => b.textContent?.trim() === label)!;
+}
 
 describe("SpotifyArtist pagination", () => {
   it("shows reported track counts on release cards without loading their tracks", async () => {
@@ -168,7 +175,8 @@ describe("SpotifyArtist pagination", () => {
     const call = vi.fn(async (_command: string) => ({ album: release, tracks: [first, second], total: 2 }));
     const target = render(call, onPlay, release.id, { initialAlbumId: release.id, onQueueSelected });
     await settle();
-    target.querySelector<HTMLButtonElement>('[aria-label="Queue album Open Record"]')!.click();
+    await openAlbumMenu(target);
+    menuItem("Queue album").click();
     await settle();
     expect(onQueueSelected).toHaveBeenCalledExactlyOnceWith([first, second]);
     expect(call.mock.calls.filter(([command]) => command === "browse_remote_album_tracks")).toHaveLength(1);
@@ -201,10 +209,12 @@ describe("SpotifyArtist pagination", () => {
     });
     const target = render(call, undefined, "whole-album", { initialAlbumId: "whole-album", onSaveCompleteAlbum: save, onSaveToLibrary: partial, onAddAlbumToPlaylist: playlist });
     await settle();
-    const saveButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Save album')!;
+    const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save album to library"]')!;
     expect(saveButton).toBeTruthy();
-    expect([...target.querySelectorAll('button')].some(b => b.textContent === 'Add to playlist')).toBe(true);
-    expect([...target.querySelectorAll('button')].some(b => b.textContent === 'Save loaded tracks')).toBe(true);
+    await openAlbumMenu(target);
+    expect(menuItem("Add to playlist")).toBeTruthy();
+    expect(menuItem("Save loaded tracks")).toBeTruthy();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await settle();
     saveButton.click(); await settle();
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'whole-album', totalTracks: 2 }), [first, second], 2);
     expect(partial).not.toHaveBeenCalled();
@@ -218,7 +228,7 @@ describe("SpotifyArtist pagination", () => {
     const call = vi.fn(async () => ({ album: release, tracks: [first], total: 3, nextCursor: "same-cursor" }));
     const target = render(call, undefined, release.id, { initialAlbumId: release.id, onSaveCompleteAlbum: save });
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Save album')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Save album to library"]')!.click(); await settle();
     expect(save).not.toHaveBeenCalled();
     expect(target.querySelector('[role="alert"]')?.textContent).toContain('repeated or invalid tracks page');
   });
@@ -263,7 +273,7 @@ describe("SpotifyArtist pagination", () => {
     pickChip(target, ".compact-track-filter-bar", "3–10 min"); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save loaded tracks to library"]')!;
-    expect(saveButton.textContent).toBe("Save loaded tracks");
+    expect(saveButton.title).toBe("Save loaded tracks");
     saveButton.click(); await settle();
     expect(save).toHaveBeenCalledOnce();
     expect(save).toHaveBeenCalledWith([first, second]);
@@ -669,7 +679,7 @@ describe("SpotifyArtist pagination", () => {
     [...target.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Load more tracks"))!.click(); await settle();
     const rows = () => [...target.querySelectorAll(".shared-track-list > li:not(.virtual-spacer)")].map(row => row.textContent);
     expect(rows()[0]).toContain("Fast"); expect(rows()[1]).toContain("Slow"); expect(rows()[2]).toContain("Unknown");
-    expect(target.textContent).toContain("collected tracks (3 of 3)");
+    expect(target.textContent).not.toContain("Sorting and duration filters apply");
     pickChip(target, ".compact-track-filter-bar", "Under 3 min");
     await settle(); expect(rows()).toHaveLength(2); expect(rows().join(" ")).not.toContain("Unknown");
   });

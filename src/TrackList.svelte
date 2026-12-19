@@ -397,8 +397,8 @@
     catch (failure) { if (request === queueSelectedRequest) queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
   }
   $effect(() => {
-    if (!showSelection || controlledSelectionMode !== undefined) return;
-    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) cancelPlaylistSelection(); };
+    if (!showSelection) return;
+    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { if (controlledSelectionMode === undefined) cancelPlaylistSelection(); else onCancelSelection?.(); } };
     window.addEventListener("keydown", leave);
     return () => window.removeEventListener("keydown", leave);
   });
@@ -528,6 +528,9 @@
 
   // One selection model for wide and phone: long press (phone) and Shift/Ctrl+click (desktop) both enter selection mode.
   const selectable = $derived(!queueOnly && controlledSelectionMode === undefined && Boolean(onAddSelectedToPlaylist || (isPhone() && (onPlay || onQueue))));
+  // Long-press selects wherever selection exists: the list's own mode, or a parent-controlled mode that handles Ctrl-click row selection.
+  const controlledLongSelect = $derived(!queueOnly && controlledSelectionMode !== undefined && Boolean(onRowSelect));
+  const longSelectable = $derived(selectable || controlledLongSelect);
   function startSelection(track: Track, index: number) { selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); }
   function toggleRowSelection(track: Track, index: number) {
     togglePlaylistSelection(selectionKey(track, index));
@@ -574,8 +577,9 @@
   });
   // Back (gesture or Android button) leaves selection mode before it leaves the page.
   $effect(() => {
-    if (!(isPhone() && showSelection && controlledSelectionMode === undefined)) return;
-    return pushLayer(() => cancelPlaylistSelection());
+    if (!(isPhone() && showSelection)) return;
+    // Controlled mode (the page owns the selection): ask the page to clear it, same as the bar's Cancel.
+    return pushLayer(() => { if (controlledSelectionMode === undefined) cancelPlaylistSelection(); else onCancelSelection?.(); });
   });
 
   let splitHint = $state("");
@@ -588,12 +592,13 @@
     const left = onSwipeRemove ? () => void onSwipeRemove(track, index) : swipe(rowGesturePrefs.swipeLeft);
     return {
       onLongPress: ({ x, y, rect: rowBox }: { x: number; y: number; rect: DOMRect }) => {
-        const split = rowGesturePrefs.splitLongPress && selectable && !showSelection;
+        const split = rowGesturePrefs.splitLongPress && longSelectable && !showSelection;
         const target = rowBox ? longPressTarget(x, rowBox, split) : "select";
         if (split) {
           navigator.vibrate?.(12);
           if (!rowGesturePrefs.splitHintSeen) { splitHint = "Long press the left of a row to select it, the right third for its menu."; rowGesturePrefs.set({ splitHintSeen: true }); setTimeout(() => splitHint = "", 4000); }
         }
+        if (controlledLongSelect && target === "select") { onRowSelect?.(track, new MouseEvent("click", { ctrlKey: true }), index); return; }
         if (selectable && target === "select") { if (showSelection) toggleRowSelection(track, index); else startSelection(track, index); return; }
         openActions(track, index, new MouseEvent("contextmenu", { clientX: x, clientY: y, cancelable: true }));
       },
@@ -780,6 +785,7 @@
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
           {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
+          {#if phoneLayout && showPlayCounts}{@const phonePlays = trackPlayCount(track)}{#if phonePlays !== null}<span class="plays-inline" title={`${phonePlays.toLocaleString("en-US")} plays`}>{artistName || albumName || rowMeta ? " · " : ""}{formatPlayCount(phonePlays)}</span>{/if}{/if}
           {#if !queueOnly}<SetTracks {track} />{/if}
         </div>
         {/if}
@@ -788,8 +794,8 @@
       {#if phoneLayout && onPlay && jellyfinMatch}{@render playJellyfin(jellyfinMatch)}{/if}
       {#if showLibraryStatus && (libraryMembership ?? ownedIds).has(track.id)}<span class="library-saved-status" aria-label="In library" title={`${track.title} is in your library`}>In library</span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
-      {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{:else}<span class="play-count play-count-empty" aria-hidden="true"></span>{/if}{/if}
-      {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{:else if listHasDuration}<span class="duration-slot" aria-hidden="true">–</span>{/if}
+      {#if showPlayCounts && !phoneLayout}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{:else}<span class="play-count play-count-empty" aria-hidden="true"></span>{/if}{/if}
+      {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{:else if listHasDuration && !phoneLayout}<span class="duration-slot" aria-hidden="true">–</span>{/if}
       <div class="row-actions">
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}

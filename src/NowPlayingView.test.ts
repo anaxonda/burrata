@@ -200,3 +200,10 @@ it("routes horizontal artwork swipes and dismisses on a downward swipe", async (
   swipe(-90, 3); swipe(90, 0); swipe(1, 100); swipe(1, -100); swipe(0, 20);
   for (const handler of Object.values(artworkGestures)) expect(handler).toHaveBeenCalledOnce();
 });
+
+it("a tap on the artwork stage calls onArtworkTap (phone full-screen artwork exit)", async () => {
+  const onArtworkTap = vi.fn();
+  setup({ onArtworkTap }); await tick();
+  document.querySelector<HTMLElement>(".artwork-stage")!.click();
+  expect(onArtworkTap).toHaveBeenCalledTimes(1);
+});

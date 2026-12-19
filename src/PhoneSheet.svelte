@@ -15,6 +15,8 @@
     const delta = event.clientY - dragFrom;
     if (Math.abs(delta) < 8) tall = !tall; else tall = delta < 0;
   }
+  // A sheet with the x and the default "Cancel" label needs no second close button; a custom label (e.g. "Done") stays.
+  const showClose = $derived(!closeX || closeLabel !== "Cancel");
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
 
@@ -27,9 +29,9 @@
     {#if closeX}<button type="button" class="sheet-close" aria-label="Close" onclick={onClose}>×</button>{/if}
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
-  {#if footer}<div class="phone-sheet-footer">
+  {#if footer && (onClear || showClose)}<div class="phone-sheet-footer">
     {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
-    <button type="button" class="sheet-cancel" onclick={onClose}>{closeLabel}</button>
+    {#if showClose}<button type="button" class="sheet-cancel" onclick={onClose}>{closeLabel}</button>{/if}
   </div>{/if}
 </dialog>
 
@@ -55,7 +57,10 @@
   }
   .phone-sheet-list :global(.sheet-row:active) { background: color-mix(in srgb, var(--text) 10%, transparent); }
   .phone-sheet-list :global(.sheet-row:disabled) { opacity: .5; }
-  .phone-sheet-list :global(.sheet-row > svg) { flex: none; color: var(--muted); }
+  /* One fixed 28px icon column for every row (outline icons, the filled heart and artwork alike). */
+  .phone-sheet-list :global(.sheet-row > svg) { flex: none; box-sizing: content-box; width: 20px; height: 20px; padding-inline: 4px; color: var(--muted); }
+  .phone-sheet-list :global(.sheet-row > .entry-image) { flex: none; box-sizing: border-box; width: 28px; height: 28px; }
+  .phone-sheet-list :global(.sheet-row > svg.filled) { color: color-mix(in srgb, var(--danger) 60%, #f1768d); }
   .phone-sheet-list :global(.sheet-row > .sheet-chevron) { margin-inline-start: auto; color: var(--muted); }
   .phone-sheet-list :global(label.sheet-row) { justify-content: space-between; }
   .phone-sheet-list :global(.sheet-note) { margin: 0; padding: 4px; color: var(--muted); font-size: 13px; }

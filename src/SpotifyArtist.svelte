@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import { autoPage } from "./lib/auto-page";
@@ -14,6 +15,7 @@
   import TrackList from "./TrackList.svelte";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import ActionMenu from "./ActionMenu.svelte";
+  import AlbumHeader from "./AlbumHeader.svelte";
   import ListGridToggle from "./ListGridToggle.svelte";
   import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import ArtistBanner from "./ArtistBanner.svelte";
@@ -89,7 +91,7 @@
   let failedArtistArtwork = $state<string[]>([]);
   let librarySaveStatus = $state<{ albumId: string; kind: "saving" | "success" | "error"; text: string } | null>(null);
   let librarySaveGeneration = 0;
-  type AlbumAction = "queue" | "download" | "play" | "playlist";
+  type AlbumAction = "queue" | "download" | "play" | "playlist" | "shuffle";
   let albumQueueStatus = $state<{ albumId: string; action: AlbumAction; loading: boolean; text: string } | null>(null);
   let albumQueueGeneration = 0;
   let inlineAlbum = $state<{ id: string; tracks: Track[]; loading: boolean; error: string } | null>(null);
@@ -168,7 +170,8 @@
     if (!failedArtistArtwork.includes(url)) failedArtistArtwork = [...failedArtistArtwork, url].slice(-8);
   }
   function formatReleaseDate(value?: string | null, fallback?: string | null) {
-    if (!value) return fallback || "Release";
+    if (!value) return fallback ?? "Release";
+    if (/^\d{4}-01-01$/.test(value.trim())) return value.trim().slice(0, 4); // providers pad year-only dates to Jan 1
     const parts = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?/.exec(value.trim());
     if (!parts) return value;
     const year = Number(parts[1]);
@@ -433,6 +436,11 @@
       if (!collected.length) throw new Error("This album has no playable tracks.");
       loadedOwnershipAlbums[album.id] = collected;
       if (action === "play") onPlay(collected[0], collected, 0);
+      else if (action === "shuffle") {
+        const order = [...collected];
+        for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+        onPlay(order[0]!, order, 0);
+      }
       else if (action === "playlist") await onAddAlbumToPlaylist?.(collected, album.title);
       else if (action === "queue") await onQueueSelected?.(collected);
       else await onDownloadAlbum?.(collected);
@@ -624,35 +632,24 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if albumPage && albumQueueStatus}<p class={albumQueueStatus.loading ? "notice" : "notice error"} role={albumQueueStatus.loading ? "status" : "alert"}>{albumQueueStatus.text}</p>{/if}
   {#if albumPage}
-    <ArtistBanner class="hero" heading="h1" name={albumPage.album.title} label={albumPage.album.albumType ?? "Album"} artworkUrl={albumPage.album.artworkUrl}>
-      {#snippet details()}
-        {@const date = formatReleaseDate(albumPage?.album.releaseDate)}
-        {@const artists = albumPage?.album.artists ?? []}
-        <p>{date}{#if date && artists.length}{" · "}{/if}{#each artists as artist, index}{#if index > 0}{", "}{/if}{#if onArtist || onBrowseArtistProvider}<button class="album-artist-link" type="button" onclick={() => openAlbumArtist(artist)}>{artist}</button>{:else}{artist}{/if}{/each}</p>
-      {/snippet}
-      {#snippet actions()}
-        {#if albumPage && ownership.label(albumPage.album.id)}<small>{ownership.label(albumPage.album.id)}</small>{/if}
-        {#if onSearchAlbumYouTube || onDownloadAlbum || onSearchAlbumSoulseek}
-          <button type="button" aria-label="More album actions" onclick={event => {
-            if (!albumPage) return;
-            event.currentTarget.focus();
-            detailAlbumMenu = { album: albumPage.album, anchor: event.currentTarget.getBoundingClientRect() };
-          }}>⋯</button>
-        {/if}
-        {#if albumPage && onQueueSelected}
-          <button type="button" aria-label={`Queue album ${albumPage.album.title}`} disabled={albumQueueStatus?.loading} onclick={() => { if (albumPage) void runAlbumAction(albumPage.album, "queue"); }}>
-            {albumQueueStatus?.loading && albumQueueStatus.action === "queue" && albumQueueStatus.albumId === albumPage.album.id ? "Loading tracks…" : "Queue album"}
-          </button>
-        {/if}
-      {/snippet}
-    </ArtistBanner>
-    {#if onAddAlbumToPlaylist || onSaveCompleteAlbum || onSaveToLibrary}<div class="album-library-actions">{#if onAddAlbumToPlaylist && tracks.length}<button type="button" aria-label="Add album to playlist" onclick={() => void onAddAlbumToPlaylist?.([...tracks], albumPage!.album.title)}>Add to playlist</button>{/if}{#if onSaveCompleteAlbum}<button disabled={librarySaveStatus?.kind === "saving"} onclick={() => void saveCompleteAlbum()}>Save album</button>{/if}{#if onSaveToLibrary && tracks.length}<button class="save-album-to-library" type="button" aria-label={!onSaveCompleteAlbum && albumTracksComplete ? "Save album to library" : "Save loaded tracks to library"} disabled={librarySaveStatus?.kind === "saving"} onclick={() => void saveLoadedAlbumTracks()}>{librarySaveStatus?.kind === "saving" ? "Saving…" : !onSaveCompleteAlbum && albumTracksComplete ? "Save album" : "Save loaded tracks"}</button>{/if}</div>{/if}
+    {@const album = albumPage.album}
+    {@const trackTotal = albumPage.total ?? tracks.length}
+    {@const saved = librarySaveStatus?.albumId === album.id && librarySaveStatus.kind === "success"}
+    {@const partialSave = !onSaveCompleteAlbum && !albumTracksComplete}
+    <AlbumHeader class="hero" title={album.title} artists={album.artists} artworkUrl={album.artworkUrl}
+      meta={[formatReleaseDate(album.releaseDate, ""), trackTotal ? `${trackTotal} ${trackTotal === 1 ? "track" : "tracks"}` : "", ownership.label(album.id)]}
+      onArtist={onArtist || onBrowseArtistProvider ? openAlbumArtist : undefined}
+      disabled={albumQueueStatus?.loading} busy={albumQueueStatus?.loading}
+      onPlay={() => void runAlbumAction(album, "play")} onShuffle={() => void runAlbumAction(album, "shuffle")}
+      onSave={onSaveCompleteAlbum || (onSaveToLibrary && tracks.length) ? () => void (onSaveCompleteAlbum ? saveCompleteAlbum() : saveLoadedAlbumTracks()) : undefined}
+      saveLabel={partialSave ? "Save loaded tracks to library" : "Save album to library"} saveTitle={partialSave ? "Save loaded tracks" : "Save to library"} {saved} saving={librarySaveStatus?.kind === "saving"}
+      onMore={button => { button.focus(); detailAlbumMenu = { album, anchor: button.getBoundingClientRect() }; }} />
     <h2 class="album-tracks-title">Tracks <span>{visibleTracks.length}</span></h2>
     <div class="track-controls sticky-toolbar compact-track-filter-bar">
       <ListHeader dock bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} spec={albumFilterSpec} bind:filter={() => albumFilterView, setAlbumFilterView} resultCount={visibleTracks.length} trailing={mobileListActions} />
     </div>
     <ListStatusLine spec={albumFilterSpec} filter={albumFilterView} shown={visibleTracks.length} total={tracks.length} onReset={setAlbumFilterView} />
-    <p class="collection-scope">Sorting and duration filters apply to collected tracks ({tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""}).{#if trackCursor} Load more to include additional tracks.{/if}</p>
+    {#if trackCursor}<p class="collection-scope">{tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""} tracks loaded. Load more to include additional tracks.</p>{/if}
     {#if librarySaveStatus?.albumId === albumPage.album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}
     <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(albumPage.album.id)} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} isCurrentRow={playingTrack ? (_, index) => visibleTrackOccurrences[index]?.sourceIndex === currentTrackIndex : undefined} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
     {#if trackCursor}<button use:autoPage={{key:`${trackCursor}:${tracks.length}`,enabled:!busy && !restoring && !error,onMore:() => moreTracks()}} disabled={busy} onclick={() => { cancelRestore(); void moreTracks(); }}>Load more tracks</button>{/if}
@@ -692,7 +689,7 @@
       <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" spec={releaseFilterSpec} bind:filter={() => releaseFilterView, setReleaseFilterView} sourceControls={onShowSharedDiscography ? releaseTools : undefined} resultCount={visibleAlbums.length} noun="release" />
     </div>
     <p class="artist-results-count">{albums.length} loaded releases</p>
-    <div class="albums" class:discography-grid={discographyLayout === "grid"}>
+    <div class="albums" class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
       {#each visibleAlbums as album (album.id)}
         {@const disclosure = inlineAlbum?.id === album.id ? inlineAlbum : null}
         {@const action = albumQueueStatus?.albumId === album.id ? albumQueueStatus : null}
@@ -708,7 +705,7 @@
             soulseek: onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")) : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album.title, album.artists) : undefined,
           }}
-          layout={discographyLayout} artwork={[album.artworkUrl]} expanded={Boolean(disclosure)} loading={Boolean(disclosure?.loading || action?.loading)}
+          layout={discographyLayout} quietMeta={album.releaseDate?.slice(0, 4) ?? ""} artwork={[album.artworkUrl]} expanded={Boolean(disclosure)} loading={Boolean(disclosure?.loading || action?.loading)}
           playDisabled={Boolean(albumQueueStatus?.loading)} onPlay={() => void runAlbumAction(album, "play")}
           onTitle={() => { cancelRestore(); void openAlbum(album); }} onTracks={() => toggleInlineAlbum(album)}>
           {#snippet metadata()}
@@ -739,10 +736,12 @@
 {#if detailAlbumMenu}
   {@const { album, anchor } = detailAlbumMenu}
   <ActionMenu label={`Actions for ${album.title}`} title={album.title} anchorRect={anchor} onClose={() => detailAlbumMenu = null}>
-    {#if onQueueSelected}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { detailAlbumMenu = null; void runAlbumAction(album, "queue"); }}>Queue album</button>{/if}
-    {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { detailAlbumMenu = null; void runAlbumAction(album, "download"); }}>Download album</button>{/if}
-    {#if onSearchAlbumSoulseek}<button type="button" onclick={() => { detailAlbumMenu = null; onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")); }}>Search album on Soulseek</button>{/if}
-    {#if onSearchAlbumYouTube}<button type="button" onclick={() => { detailAlbumMenu = null; onSearchAlbumYouTube?.(album.title, album.artists); }}>Search YouTube</button>{/if}
+    {#if onQueueSelected}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { void runAlbumAction(album, "queue"); detailAlbumMenu = null; }}>Queue album</button>{/if}
+    {#if onAddAlbumToPlaylist && tracks.length}<button type="button" onclick={() => { void onAddAlbumToPlaylist?.([...tracks], album.title); detailAlbumMenu = null; }}>Add to playlist</button>{/if}
+    {#if onSaveCompleteAlbum && onSaveToLibrary && tracks.length && !albumTracksComplete}<button type="button" disabled={librarySaveStatus?.kind === "saving"} onclick={() => { void saveLoadedAlbumTracks(); detailAlbumMenu = null; }}>Save loaded tracks</button>{/if}
+    {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => { void runAlbumAction(album, "download"); detailAlbumMenu = null; }}>Download album</button>{/if}
+    {#if onSearchAlbumSoulseek}<button type="button" onclick={() => { onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")); detailAlbumMenu = null; }}>Search album on Soulseek</button>{/if}
+    {#if onSearchAlbumYouTube}<button type="button" onclick={() => { onSearchAlbumYouTube?.(album.title, album.artists); detailAlbumMenu = null; }}>Search YouTube</button>{/if}
     <a class="source-link" href={album.url} target="_blank" rel="noreferrer" onclick={() => detailAlbumMenu = null}>Open album source</a>
   </ActionMenu>
 {/if}
@@ -752,9 +751,8 @@
   :global(.app-shell.phone) .spotify-artist { --artist-inline-inset: var(--phone-grid-inset); }
   .artist-results-count { margin: 0; color: var(--muted, #a3a8ae); font-size: .8rem; }
   .albums { display:flex; flex-direction:column; gap:.5rem; min-width:0; }
-  .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
+  .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); align-items:start; }
   .album-card-meta { color:var(--muted); }
-  .album-library-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .album-tracks-title { margin: 0; }
   .artist-genres{margin:.25rem 0;color:var(--muted,#a3a8ae)}
   .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { collectionPlay } from "./lib/collection-play.svelte";
+  import { isPhone } from "./lib/phone.svelte";
 
   let { name, disabled = false, busy = false, playTitle, onPlay, onShuffle, class: className = "", children }: {
     name: string; disabled?: boolean; busy?: boolean; playTitle?: string; class?: string;
@@ -18,7 +19,8 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    if (visible) return;
+    // On a phone the header Play button is never pinned into the top bar: it scrolls away with the header.
+    if (visible || isPhone()) return;
     collectionPlay.current = { owner, label: name, disabled: disabled || busy, play: onPlay };
     return () => { if (collectionPlay.current?.owner === owner) collectionPlay.current = null; };
   });

@@ -149,7 +149,8 @@
 }
 .app-shell.phone .library-browser, .app-shell.phone .spotify-artist, .app-shell.phone .album-search { padding-inline: var(--phone-grid-inset); }
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) > * { min-width: 0; max-width: 100%; }
-.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card { padding: 8px; gap: 8px; }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card:not(.quiet) { padding: 8px; gap: 8px; }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card.quiet .album-title { display: block; white-space: normal; overflow: visible; }
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .card-art { aspect-ratio: 1; }
 /* Title and one secondary line, each ellipsised. */
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) :is(.album-title, .album-artist, .album-card-meta, .entity-card > strong, .entity-card > small) {
@@ -164,8 +165,9 @@
   transform: translateX(var(--swipe-x)); /* unset = none: a resting row has no transform at all */ transition: transform 220ms var(--snap-ease);
   -webkit-tap-highlight-color: transparent; user-select: none; -webkit-touch-callout: none;
 }
-/* Keep the row box in sync with the playlist and search virtualizers. */
-.app-shell.phone .track-list-viewport.playlist li[data-track-index] { height: 56px; }
+/* A row that is not virtualized grows with its content (extra status line, wrapped badge): a fixed height let the next row draw over it.
+   Virtualized lists pin the row to the window maths' height further down (.virtualized rule). */
+.app-shell.phone .track-list-viewport.playlist:not(.virtualized) li[data-track-index] { height: auto; min-height: 56px; }
 .app-shell.phone .track-list-viewport li[data-swipe] { transition: none; }
 .app-shell.phone .track-list-viewport li[data-swipe="right"] { box-shadow: inset 6px 0 0 var(--accent); }
 .app-shell.phone .track-list-viewport li[data-swipe="left"] { box-shadow: inset -6px 0 0 var(--accent); }
@@ -579,6 +581,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; padding: env(safe-area-inset-top, 0px) 8px 0; background: var(--base); z-index: 4; }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
 .app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: env(safe-area-inset-top, 0px); }
+.app-shell.phone .mobile-list-forward { order: -1; }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools).sticky-toolbar { padding-block-start: env(safe-area-inset-top, 0px); }
 .app-shell.phone .phone-playlist-row { display: flex; align-items: stretch; min-width: 0; border-bottom: 1px solid var(--line); }
@@ -934,15 +937,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .waveform-seek-frame .bookmark-marker::after,
 .app-shell.phone .seek-control .bookmark-marker::after { content: ""; position: absolute; inset: -14px -17px; }
 
-/* Share the existing title row with the artwork and playback controls. Only the title gives up width. */
-.app-shell.phone:not(.phone-np) > footer.player > .now-playing:has(> .share-indicator-button:not([data-state="off"])) {
-  grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px;
+/* The share marker is a small inline glyph right of the cover art (accent when sharing, party colour for a party), not a circled button.
+   Placement comes from ShareIndicator (besideCover); the hit area is extended with a pseudo-element so the row gets no taller. */
+.app-shell.phone > footer.player .share-indicator-button {
+  position: absolute; z-index: 3; flex: none; width: auto; min-width: 0; min-height: 0; height: 16px; padding: 0 2px; gap: 2px;
+  border: 0; border-radius: 4px; background: transparent; opacity: 1; line-height: 1;
 }
-.app-shell.phone > footer.player > .now-playing > .share-indicator-button {
-  grid-column: 2; grid-row: 1; flex: none; min-width: 44px; min-height: 44px;
-  justify-content: center; padding: 0 6px;
-}
-.app-shell.phone > footer.player > .now-playing > .share-indicator-button[data-state="off"] { display: none; }
+.app-shell.phone > footer.player .share-indicator-button svg { width: 16px; height: 16px; }
+.app-shell.phone > footer.player .share-indicator-button::after { content: ""; position: absolute; inset: -14px -10px; }
+.app-shell.phone > footer.player .share-indicator-button .share-indicator-text { font-size: 11px; }
+.app-shell.phone > footer.player .share-indicator-button[data-state="off"] { display: none; }
 
 /* Landscape: the More menu opens upward from the bottom-right corner and may use nearly the whole height
    (the portrait rule subtracts the tall artwork stage, which left a 40px sliver with nothing readable in it). */
@@ -1055,3 +1059,47 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone > main > header { min-height: 40px; max-height: 44px; }
   .app-shell.phone .settings > h2 { margin-block: 4px; font-size: 15px; }
 }
+
+/* Full-screen artwork on a phone: nothing but the cover; Back or a tap returns to Now Playing. */
+.app-shell.phone.phone-art-full .phone-np-handle { display: none; }
+.app-shell.phone.phone-art-full .now-playing-view { bottom: 0 !important; }
+.app-shell.phone.phone-art-full .now-playing-view .artwork-stage { padding: 0; height: 100dvh; display: grid; place-items: center; }
+
+/* Portrait rows: heart + more; the download action lives in the menu (landscape has room for it). */
+@media (orientation: portrait) {
+  .app-shell.phone .track-list-viewport li .row-actions .row-download { display: none; }
+}
+/* Inline play count ("48M plays") rides the subtitle in muted small text instead of taking a column. */
+.app-shell.phone .track-list-viewport li .track-subtitle > .plays-inline { flex: none; color: var(--muted); font-size: 12px; }
+/* Virtualized phone rows are exactly the height the window maths assumes (a taller row made the spacers drift and rows overlap). */
+.app-shell.phone .track-list-viewport.virtualized .shared-track-list > li:not(.virtual-spacer) {
+  box-sizing: border-box; height: var(--track-row-height, 56px); max-height: var(--track-row-height, 56px); padding-block: 0; overflow: hidden;
+}
+/* Artist Top tracks meta: one compact row (small Source chip, muted count). */
+.app-shell.phone .top-tracks-meta { flex-wrap: nowrap; gap: 8px; margin: 0 0 2px; min-height: 0; }
+.app-shell.phone .top-tracks-source { flex: 0 1 auto; min-width: 0; font-size: 12px; }
+.app-shell.phone .top-tracks-source select { min-height: 32px; padding-block: 2px; font-size: 12px; max-width: 9rem; }
+.app-shell.phone .top-tracks-meta .loaded-track-count { flex: none; white-space: nowrap; margin-left: auto; }
+
+/* Compact playlist / album header: small cover, title and count, Play and Shuffle as small buttons in one row. */
+.app-shell.phone .phone-playlist-intro .playlist-scroll-header { padding: 8px 12px; gap: 10px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 72px; width: 72px; height: 72px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-name { font-size: 18px; line-height: 1.2; margin: 0; }
+.app-shell.phone .phone-playlist-intro .playlist-summary { margin: 0; font-size: 12px; }
+.app-shell.phone .phone-playlist-intro .playlist-kind { display: none; }
+.app-shell.phone .artist-banner.album-hero .portrait { width: 72px; }
+.app-shell.phone .collection-actions { flex-wrap: nowrap; gap: 6px; }
+.app-shell.phone .collection-actions .collection-play,
+.app-shell.phone .collection-actions .collection-shuffle { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+.app-shell.phone .collection-actions .collection-play svg { width: 20px; height: 20px; }
+.app-shell.phone .collection-actions .collection-shuffle svg { width: 18px; height: 18px; }
+
+/* The List / Grid switch reuses the section-switcher look but must not become a scrolling, faded chip row on a phone (Grid ended up clipped and untappable). */
+.app-shell.phone .layout-toggle.section-switcher {
+  display: inline-flex; flex: none; flex-wrap: nowrap; overflow: visible; padding: 0; gap: 6px; scroll-snap-type: none;
+  -webkit-mask-image: none; mask-image: none;
+}
+.app-shell.phone .layout-toggle.section-switcher > button { flex: 1 1 auto; min-width: 44px; padding-inline: 14px; scroll-snap-align: none; }
+/* Artist header: small round image, compact action row (never taller than before). */
+.app-shell.phone .artist-banner.artist-heading .portrait { width: 72px; }
+.app-shell.phone .artist-banner.artist-heading .artist-name { font-size: 20px; line-height: 1.2; }

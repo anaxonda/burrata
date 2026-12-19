@@ -20,6 +20,10 @@ beforeEach(() => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 });
 afterEach(() => { cleanup?.(); cleanup = undefined; document.body.innerHTML = ""; vi.clearAllMocks(); });
+async function menuAction(target: HTMLElement, action: string) {
+  target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+  document.querySelector<HTMLButtonElement>(`dialog.album-menu [data-action="${action}"]`)!.click(); await settle();
+}
 async function settle() { for (let index = 0; index < 8; index++) await Promise.resolve(); await tick(); }
 function render(props: Record<string, unknown> = {}) {
   const target = document.createElement("div"); document.body.append(target);
@@ -156,17 +160,15 @@ describe("AlbumDetailView", () => {
     expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
     expect(onDownloadAlbum).not.toHaveBeenCalled();
 
-    target.querySelector<HTMLButtonElement>(".download-album-action")!.click();
-    await settle();
+    await menuAction(target, "download");
     expect(onDownloadAlbum).toHaveBeenCalledExactlyOnceWith([trackA]);
   });
 
   it.each([true, false])("shows only an eligible Soulseek search for an album with no download (available %s)", async available => {
     const target = render({ onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: available });
     await settle();
-    expect(target.querySelector(".download-album-action")).toBeNull();
-    expect(Boolean(target.querySelector(".more-trigger"))).toBe(available);
-    if (available) { target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle(); }
+    target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+    expect(document.querySelector('dialog.album-menu [data-action="download"]')).toBeNull();
     expect(Boolean(target.querySelector('[aria-label="Search album Example Album on Soulseek"]'))).toBe(available);
   });
 
@@ -189,8 +191,8 @@ describe("AlbumDetailView", () => {
     const target = render({ actionTrackCount: 2, resolveAlbumTracks, onPlayAlbum, onQueueAlbum, onDownloadAlbum });
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-label="Play Example Album"]')!.click(); await settle();
-    target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary):not(.collection-shuffle)")!.click(); await settle();
-    target.querySelector<HTMLButtonElement>(".download-album-action")!.click(); await settle();
+    await menuAction(target, "queue");
+    await menuAction(target, "download");
     expect(resolveAlbumTracks).toHaveBeenCalledTimes(3);
     expect(onPlayAlbum).toHaveBeenCalledWith([trackB, trackA], null);
     expect(onQueueAlbum).toHaveBeenCalledWith([trackB, trackA], null);
@@ -201,7 +203,7 @@ describe("AlbumDetailView", () => {
     const resolveAlbumTracks = vi.fn(async () => { throw new Error("The saved album changed while loading."); });
     const onPlayAlbum = vi.fn();
     const target = render({ actionTrackCount: 2, resolveAlbumTracks, onPlayAlbum });
-    target.querySelector<HTMLButtonElement>(".hero-actions .primary")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".album-header-actions .primary")!.click(); await settle();
     expect(onPlayAlbum).not.toHaveBeenCalled();
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Could not play album: The saved album changed while loading.");
   });
@@ -214,7 +216,7 @@ describe("AlbumDetailView", () => {
     const instance = mount(AlbumDetailViewHarness, { target }) as unknown as { updateAlbum(next: { identity: string; tracks: Track[]; resolve: () => Promise<Track[]>; onPlay: (tracks: Track[]) => void }): void };
     cleanup = () => unmount(instance as never);
     instance.updateAlbum({ identity: "album:old", tracks: [trackA], resolve: resolveOldAlbum, onPlay: onPlayOld }); await settle();
-    target.querySelector<HTMLButtonElement>(".hero-actions .primary")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".album-header-actions .primary")!.click(); await settle();
     instance.updateAlbum({ identity: "album:new", tracks: [trackB], resolve: async () => [trackB], onPlay: vi.fn() }); await settle();
     finishRead([trackA, trackB]); await settle();
     expect(onPlayOld).not.toHaveBeenCalled();
@@ -262,7 +264,8 @@ describe("AlbumDetailView", () => {
       const target = render({ albumTracks: tracks, trackListProps: { tracks }, onDownloadAlbum });
       await vi.waitFor(() => expect(target.querySelector(".lidarr-badge")?.textContent).toBe("Wanted in Lidarr"));
       expect(http.callTool).toHaveBeenCalledWith("lidarr_album_status", { releaseGroupId: group });
-      const option = target.querySelector<HTMLButtonElement>(".download-album-action")!;
+      target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+      const option = document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="download"]')!;
       expect(option.textContent?.trim()).toBe("Download on the server");
       option.click(); await settle();
       const started = http.callTool.mock.calls.find(([tool]) => tool === "download_album")!;

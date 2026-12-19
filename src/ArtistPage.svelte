@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
 import { compareTrackText } from "./lib/track-sort";
   import { isPhone } from "./lib/phone.svelte";
   import CollectionActions from "./CollectionActions.svelte";
@@ -157,7 +158,7 @@ import { compareTrackText } from "./lib/track-sort";
 
   $effect(() => {
     const element = bioElement;
-    if (!phone || !element || bioExpanded) return;
+    if (!element || bioExpanded) return;
     // Recheck even when a new source fills the same four lines.
     bioText;
     const measure = () => { bioClipped = element.scrollHeight > element.clientHeight; };
@@ -2325,6 +2326,22 @@ import { compareTrackText } from "./lib/track-sort";
     {#if section === "overview"}
       {@const lastfmCoverage = profile?.sourceCoverage?.find(coverage => coverage.provider === "lastfm")}
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
+      {#snippet bioSection()}
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<label class="source-picker"><select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
+          <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
+            style:overflow={bioExpanded ? "visible" : "clip"}
+            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url}
+              target={segment.artist || segment.artistName ? undefined : "_blank"} rel="noopener noreferrer"
+              onclick={(event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); openBiographyLink(segment); }}
+              onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</a>{:else}{segment.text}{/if}{/each}</p>
+          {#if bioExpanded || bioClipped}
+            <button type="button" aria-expanded={bioExpanded} onclick={() => bioExpanded = !bioExpanded}>
+              {bioExpanded ? "Less" : "More"}
+            </button>
+          {/if}
+        </section>{/if}
+      {/snippet}
+      {#if profile}{@render bioSection()}{/if}
       {#if profile || topProvider === "youtube-music"}
         {#if topTracks.length}
           {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}
@@ -2397,19 +2414,6 @@ import { compareTrackText } from "./lib/track-sort";
       {/if}
       {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
       {#if profile}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<label class="source-picker"><select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
-          <p class="bio" bind:this={bioElement} class:preview={phone && !bioExpanded}
-            style:overflow={phone ? (bioExpanded ? "visible" : "clip") : undefined}
-            style:max-height={phone ? "none" : undefined}>{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url}
-              target={segment.artist || segment.artistName ? undefined : "_blank"} rel="noopener noreferrer"
-              onclick={(event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); openBiographyLink(segment); }}
-              onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</a>{:else}{segment.text}{/if}{/each}</p>
-          {#if phone && (bioExpanded || bioClipped)}
-            <button type="button" aria-expanded={bioExpanded} onclick={() => bioExpanded = !bioExpanded}>
-              {bioExpanded ? "Less" : "More"}
-            </button>
-          {/if}
-        </section>{/if}
 
         {@const externalLinks = profile.links.filter(link => !linkedCatalogArtist(link))}
         <details class="artist-details"><summary>Artist details</summary>
@@ -2461,7 +2465,7 @@ import { compareTrackText } from "./lib/track-sort";
       {/if}
       {#if hiddenSingleCount > 0}<p class="muted singles-hint">{hiddenSingleCount} {hiddenSingleCount === 1 ? "single" : "singles"} not shown · <button class="secondary" onclick={() => { releaseFilter = "Singles"; }}>Show singles</button></p>{/if}
       {#if loadingReleaseOrder}<p class="muted" role="status">Loading remaining releases to order albums…</p>{/if}
-      <div class="release-list" class:discography-grid={discographyLayout === "grid"}>{#each releaseGroups as group (group.key)}
+      <div class="release-list" class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>{#each releaseGroups as group (group.key)}
         {@const release = selectedEdition(group)}
         {@const concreteEditions = group.editions.filter(item => !isReleaseGroup(item) && canUseReleasePlayback(item) && item.trackCount !== 0)}
         {@const versions = concreteEditions.some(item => item.release.provider === "musicbrainz")
@@ -2493,7 +2497,7 @@ import { compareTrackText } from "./lib/track-sort";
             download: onDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, run: () => void downloadRelease(release, playbackEditions), disabled: !getReleaseTracks || albumLoading || Boolean(albumActionState[release.sourceUrl]?.busy) || !playbackEditions.length } : undefined,
             soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { ariaLabel: `Search album ${release.title} on Soulseek`, run: () => void searchReleaseSoulseek(release), disabled: Boolean(albumActionState[release.sourceUrl]?.busy) } : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(release) : undefined,
-          }} ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} title={displayTitle}
+          }} ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} quietMeta={String(releaseDate ?? "").match(/\d{4}/)?.[0] ?? ""} title={displayTitle}
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
@@ -2740,15 +2744,15 @@ import { compareTrackText } from "./lib/track-sort";
   input:not([type=checkbox]){background:var(--input,#22262b);border:1px solid var(--border,#383d43);color:inherit;border-radius:7px;padding:.65rem}
   .back{background:transparent;color:var(--text);border:1px solid var(--line);align-self:start}
   .results,.release-list{overflow-anchor:none;display:flex;flex-direction:column;gap:.5rem;min-width:0}.artist-result{width:100%;min-width:0;text-align:left;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);padding:.8rem;border-radius:8px;overflow-wrap:anywhere}.artist-result span{min-width:0;overflow-wrap:anywhere}.artist-result span:first-child{display:flex;flex-direction:column;gap:.2rem}.artist-result .source{text-align:right}
-  .bio.preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; }
+  .bio.preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
   .artist-provider-action{display:block;margin-top:.5rem}.spotify-link-note{font-size:.8em;opacity:.8;align-self:flex-start}.notice{padding:.65rem .8rem;border-left:3px solid var(--accent,#67c3a5);background:var(--input,#22262b);border-radius:4px}.error{border-color:var(--danger)}.error-actions{display:flex;gap:.5rem;margin-top:.5rem;align-items:center}.artist-details{margin:1.25rem 0}.artist-details>summary{cursor:pointer;color:var(--muted);font-size:13px}.artist-details[open]>summary{margin-bottom:.75rem}.artist-details .links{margin-top:.75rem}.top-tracks h2{font-size:20px;margin:0 0 .5rem}.overview-grid{display:grid;align-items:start;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.75rem}.overview-grid article,.review{padding:.8rem;border:1px solid var(--border,#383d43);border-radius:8px}.bio{white-space:pre-wrap;max-height:20rem;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.bio a{color:var(--accent)}.artist-biography{margin-bottom:1.25rem}.source-picker{display:inline-flex;gap:.35rem;align-items:center;margin-left:.6rem;font-size:12px;font-weight:400;color:var(--muted)}.source-picker select{font-size:12px;background:var(--input,#22262b);color:inherit;border:1px solid var(--border,#383d43);border-radius:4px;padding:.1rem .25rem}.wikipedia-link{margin-left:.6rem;font-size:12px;font-weight:400;color:var(--accent)}.links{display:flex;gap:.75rem;flex-wrap:wrap}.review{display:flex;flex-direction:column;gap:.6rem}.field{display:flex;gap:.65rem;align-items:flex-start;padding:.5rem;border:1px solid var(--border,#383d43);border-radius:6px}.field>span{display:flex;flex-direction:column;gap:.2rem}.candidate{justify-content:space-between;padding:.5rem 0}
   .artist-provider-menu{position:relative}.artist-provider-menu summary{box-sizing:border-box;display:grid;place-items:center;min-width:34px;min-height:34px;cursor:pointer;list-style:none;background:var(--surface,#202328);border:1px solid var(--border,#383d43);border-radius:6px;padding:0 .4rem;font-size:1.2rem}.artist-provider-menu summary::-webkit-details-marker{display:none}.release-menu-content{position:absolute;z-index:5;right:0;top:100%;display:flex;flex-direction:column;gap:.25rem;min-width:10rem;padding:.4rem;background:var(--input,#22262b);border:1px solid var(--border,#383d43);border-radius:6px;box-shadow:0 4px 12px #0008}.artist-provider-menu .release-menu-content{gap:.1rem;min-width:13rem}.artist-provider-menu .release-menu-content>button,.artist-provider-menu .artist-source-options>summary,.provider-menu-main,.provider-menu-external{box-sizing:border-box;display:flex;align-items:center;gap:.5rem;padding:.43rem .58rem;font:inherit;font-size:.8rem;line-height:1.2;text-align:left;color:inherit;text-decoration:none;background:transparent;border:0;border-radius:6px;cursor:pointer;list-style:none}.artist-source-options>summary::-webkit-details-marker{display:none}.provider-menu-heading{margin:.1rem .58rem .2rem;font-size:.7rem;color:var(--muted,inherit);opacity:.8}.provider-menu-row{display:flex;align-items:stretch;gap:.1rem}.provider-menu-main{flex:1;min-width:0}.provider-menu-external{justify-content:center;flex:none}.artist-provider-menu .release-menu-content>button:hover,.artist-source-options>summary:hover,.provider-menu-main:hover,.provider-menu-external:hover{background:var(--raised,#30363a)}.artist-provider-menu .release-menu-content>button:focus-visible,.artist-source-options>summary:focus-visible,.provider-menu-main:focus-visible,.provider-menu-external:focus-visible{outline:2px solid var(--accent,currentColor);outline-offset:-2px}.provider-menu-divider{width:100%;margin:.25rem 0;border:0;border-top:1px solid var(--border,#383d43)}.album-load-status{margin:0}
   .rel-status{list-style:none;padding:0;margin:.25rem 0 .75rem;display:flex;flex-wrap:wrap;gap:.4rem}.rel-status li{font-size:12px;padding:.15rem .55rem;border:1px solid var(--border,#383d43);border-radius:999px;color:var(--muted)}.rel-status li.warn{border-color:var(--danger,#d66);color:inherit}.rel-status a{color:inherit;text-decoration:none}
   .rel-group{margin:0 0 1rem;min-width:0}.rel-group h3{font-size:14px;margin:0 0 .45rem;color:var(--muted);font-weight:600}.rel-entries{list-style:none;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:.45rem}.rel-entry{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.4rem;max-width:100%;padding:.35rem .6rem;border:1px solid var(--border,#383d43);border-radius:8px;background:var(--input,#22262b);overflow-wrap:anywhere}.rel-name{font-weight:600;background:none;border:0;padding:0;color:inherit;text-align:left;cursor:pointer}button.rel-name:hover{color:var(--accent,#67c3a5);text-decoration:underline}.rel-attr,.rel-dates{color:var(--muted);font-size:12px}.rel-badge{font-size:10px;padding:0 .4rem;border-radius:999px;border:1px solid var(--border,#383d43);color:var(--muted);text-decoration:none}.rel-badge:hover{color:var(--accent,#67c3a5)}
-  .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
+  .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); align-items:start; }
   .edition-select { display:flex; flex-direction:column; align-items:stretch; gap:.2rem; }
   .edition-credit-note { color:var(--muted); font-size:.78rem; line-height:1.4; }
-  .album-card-meta { color:var(--muted); }
+  .album-card-meta { color:var(--muted); display:block; max-width:100%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .catalog-provider-details { position:relative; }
   .catalog-provider-details > button { margin-top: .35rem; }
   .release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}

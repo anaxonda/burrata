@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   /** The profile a tap on an artist family opens: explicitly saved first, then the one with the most saved tracks. */
   function bestArtistProfile<T extends { explicitlySaved?: boolean; trackCount?: number }>(profiles: T[]): T {
     return [...profiles].sort((a, b) => Number(Boolean(b.explicitlySaved)) - Number(Boolean(a.explicitlySaved)) || (b.trackCount ?? 0) - (a.trackCount ?? 0))[0]!;
@@ -589,8 +590,9 @@
     <div class="controls"><CollectionActions name={browserState.entity?.name ?? 'saved tracks'} playTitle="Play saved tracks" disabled={!total || Boolean(trackActionPending)} busy={trackActionPending === 'play'} onPlay={() => void runTrackAction('play')} onShuffle={() => void runTrackAction('shuffle')} /><button disabled={!total || Boolean(trackActionPending)} onclick={() => void runTrackAction('queue')}>Queue saved tracks</button><small>{tracks.length} of {total} saved tracks loaded</small></div>
     <TrackList showProviderCounts={showProviderCounts && browserState.entity?.kind === "artist"} presentation="playlist" position={(_, index) => index + 1} {tracks} {onPlay} {onDownload} {onFavorite} {onPlaylist} {onArtist} {onAlbum} {onContext} {onAddSelectedToPlaylist} onQueue={track => onQueue([track], 'append')} onQueueSelected={items => onQueue(items, 'append')} onNext={track => onQueue([track], 'next')} {playingTrack} {bufferingTrack} {bufferingTrackId} {playbackFailed} {paused} listLabel="Saved tracks" selectionContext={`library:${browserState.entity?.id}`} />
   {:else}
-    <small>{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>
-    <div class="entity-grid" class:album-grid={!artistListView && entityLayout === 'grid'} class:entity-list={entityLayout === 'list'}>{#each entityGroups as group (group.key)}
+    <!-- TODO(W7): this count moves into the Sort & filter status line; kept for screen readers only. -->
+    <small class="sr-only">{items.length} of {total} {combinationListView ? 'credited combinations' : artistListView ? 'artists' : 'albums'} · {countLabel(entityGroups.length, 'card')}</small>
+    <div class="entity-grid" style:--grid-card-min={`${gridCardPrefs.minWidth}px`} class:album-grid={!artistListView && entityLayout === 'grid'} class:entity-list={entityLayout === 'list'}>{#each entityGroups as group (group.key)}
       {@const entry = group.entries[0]}
       {#if letterStarts.get(group.key)}<h3 class="phone-letter-head" data-letter={letterStarts.get(group.key)}>{letterStarts.get(group.key)}</h3>{/if}
       {#if entry.kind === 'album'}
@@ -599,7 +601,7 @@
         {@const openAlbum = expandedAlbum?.groupKey === group.key && expandedAlbum.editionId === edition.id ? expandedAlbum : null}
         {@const action = listedAlbumAction?.groupKey === group.key ? listedAlbumAction : null}
         {@const cannotAct = (knownSavedCount(edition) ?? 0) === 0 || Boolean(listedAlbumAction?.busy)}
-        <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout}
+        <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout} quietMeta={edition.releaseDate?.slice(0, 4) ?? ''} sourceBadge={edition.provider && edition.provider !== 'local' ? artistSourceLabel(edition.provider) : ''}
           actions={{
             play: { run: () => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0)), disabled: cannotAct },
             next: { run: () => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'next')), disabled: cannotAct },
@@ -708,7 +710,7 @@
     min-width: 0;
   }
   .library-filter-bar :global(.layout-toggle button) { min-width: 44px; min-height: 44px; }
-  .entity-grid.album-grid { grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); }
+  .entity-grid.album-grid { grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); }
   .album-card-meta,.album-status { color:var(--muted); }
   .family-open { all:unset; box-sizing:border-box; display:grid; gap:inherit; width:100%; cursor:pointer; }
   .family-open>strong,.family-open>small { min-width:0; overflow-wrap:anywhere; }
@@ -722,4 +724,8 @@
   .entity-list .entity-card>strong,.entity-list .entity-card>small{width:auto}
   .entity-list .entity-card>strong{min-width:0;flex-basis:9rem;white-space:normal;overflow-wrap:anywhere}
   .entity-list .entity-card>small{min-width:0;white-space:normal}
+  /* Grid cards: nothing leaves the card; titles clamp to 2 lines, artist and meta lines to 1. */
+  .entity-grid:not(.entity-list) .entity-card{overflow:hidden}
+  .entity-grid:not(.entity-list) .entity-card>strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+  .entity-grid:not(.entity-list) .entity-card>small,.entity-grid:not(.entity-list) .album-card-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

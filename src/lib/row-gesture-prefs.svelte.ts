@@ -5,7 +5,7 @@ export const SWIPE_ACTIONS: readonly { id: SwipeAction; label: string }[] = [
 ];
 const KEY = "burrata.row-gestures.v1";
 type Stored = { swipeRight: SwipeAction; swipeLeft: SwipeAction; splitLongPress: boolean; splitHintSeen: boolean };
-const DEFAULTS: Stored = { swipeRight: "next", swipeLeft: "queue", splitLongPress: false, splitHintSeen: false };
+const DEFAULTS: Stored = { swipeRight: "next", swipeLeft: "queue", splitLongPress: true, splitHintSeen: false };
 
 function load(): Stored {
   try {
@@ -15,7 +15,7 @@ function load(): Stored {
     return {
       swipeRight: valid(parsed.swipeRight) ? parsed.swipeRight : DEFAULTS.swipeRight,
       swipeLeft: valid(parsed.swipeLeft) ? parsed.swipeLeft : DEFAULTS.swipeLeft,
-      splitLongPress: parsed.splitLongPress === true,
+      splitLongPress: parsed.splitLongPress !== false, // default on; only an explicit stored false keeps it off
       splitHintSeen: parsed.splitHintSeen === true,
     };
   } catch { return { ...DEFAULTS }; }

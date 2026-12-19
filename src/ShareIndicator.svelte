@@ -107,8 +107,8 @@
    * and the track text is moved over by the icon's width (`--share-w` on the bar). */
   function besideCover(node: HTMLElement) {
     const footer = node.closest<HTMLElement>("footer.player");
-    // The phone indicator lives in the title row and needs no measured positioning.
-    if (!footer || node.parentElement !== footer) return;
+    // The indicator is a direct child of the bar (desktop) or of its .now-playing row (phone); the footer is the positioned ancestor.
+    if (!footer || (node.parentElement !== footer && !node.parentElement?.classList.contains("now-playing"))) return;
     const place = () => {
       const art = footer.querySelector<HTMLElement>(".now-playing-open .mini-art");
       const bar = footer.getBoundingClientRect();

@@ -195,11 +195,11 @@
   import { visibleLyricsTrack as makeVisibleLyricsTrack, lyricsTrackWithPlaybackDuration } from "./lib/lyrics-request";
   import { autoplayTrackWithLibraryMetadata, createAutoplayMetadataLookup } from "./lib/autoplay-track-metadata";
   import { showSpotifyLinkNote, soleExactArtistMatch } from "./lib/artist-fallback";
-  import { ALBUM_LOOKUP_PENDING, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
+  import { ALBUM_LOOKUP_PENDING, albumLookupTimeout, albumHint, albumLookupArtist, directCatalogAlbumTarget, freshSpotifyAlbumContext, normalizeArtistLookup, trackAlbumTarget, youtubeMusicArtist, exactYouTubeMusicTrack, type TrackAlbumTarget } from "./lib/album-navigation";
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
-  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
+  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
   import { playbackOperationTrace, type PlaybackOperationTrace, type PlayFromView } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
@@ -311,7 +311,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let renamePlaylistName=$state(""),renamingPlaylist=$state(false),importTargetCollectionId=$state<string|null>(null);
   let selectionAnchorId=$state<string|null>(null);
 
-  import { OPEN_CREDIT_ARTIST, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist } from "./lib/track-display";
+  import { OPEN_CREDIT_ARTIST, artistCreditNames, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist, fallbackArtistLabel } from "./lib/track-display";
   import { youtubeOutcomeMessage, youtubeProgressLabel, youtubeSupportNeedsAttention, updateYoutubeSupport, type YoutubeSupportStatus, type YoutubeUpdateProgress } from "./lib/youtube-support";
   import { failureNeedsYtDlpUpdate, failureOffersAnotherSource, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
@@ -491,6 +491,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { SET_TRACKS, NO_SET_ENTRIES, isSetLike, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
+  import { foldHold, foldState, setAllFolds } from "./lib/playlist-fold";
   import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
   import AddRadioStationDialog from "./AddRadioStationDialog.svelte";
   import { PlaybackQueue, savePlaybackQueue, loadPlaybackQueue } from "./lib/playback-queue";
@@ -673,7 +674,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     rowDownloadFeedback = $state<Record<string, string>>({}),
     downloadRequest = 0;
   type NoticeExpiry = "transient" | "persistent";
-  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "artistLookup" | "queueUndo" | "bookmarkAdded" | null;
+  type NoticeOwner = "playbackSkip" | "albumMissing" | "albumLookup" | "albumTimeout" | "artistLookup" | "queueUndo" | "bookmarkAdded" | null;
   let noticeState = $state<{message: string; expiry: NoticeExpiry; owner: NoticeOwner}>({message: "", expiry: "transient", owner: null});
   const notice = $derived(noticeState.message);
   let albumMissingSearch = $state("");
@@ -1247,7 +1248,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("previous", { id: "previous", icon: "⏮", label: "Previous recording", onSelect: () => { void advanceQueue(-1); } });
     add("repeat", { id: "repeat", icon: "↻", label: `Repeat: ${repeatMode}`, pressed: repeatMode !== "off", keepOpen: true, onSelect: cycleRepeat });
     if (!liveRadioPlayback) add("waveform", { id: "waveform", icon: "〰", label: "Waveform seek bar", pressed: waveformEnabled, disabled: !playingTrack, keepOpen: true, onSelect: toggleWaveformSeek });
-    add("fullscreen", { id: "fullscreen", icon: "⤢", label: "Full-screen Now Playing", pressed: showFullNowPlaying, disabled: !playingTrack, onSelect: () => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; } });
+    add("fullscreen", phone && showFullNowPlaying
+      // Now Playing is already full screen on a phone: this action enters the immersive artwork view instead of closing it.
+      ? { id: "fullscreen", icon: "⤢", label: immersedNowPlaying ? "Exit full-screen artwork" : "Full-screen artwork", pressed: immersedNowPlaying, disabled: !playingTrack, onSelect: () => { openPlayerPanel(null); void toggleImmersiveNowPlaying(); } }
+      : { id: "fullscreen", icon: "⤢", label: "Full-screen Now Playing", pressed: showFullNowPlaying, disabled: !playingTrack, onSelect: () => { const open = !showFullNowPlaying; openPlayerPanel(null); showFullNowPlaying = open; } });
     add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
@@ -1523,7 +1527,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   type AlbumLookup = { status: "resolved" | "ambiguous" | "unavailable"; destination?: AlbumChoice; choices?: AlbumChoice[]; reason?: string; sourceAlbumUrl?: string | null };
   let albumNavigationChoices = $state<AlbumChoice[]>([]);
   let albumChoiceTrack = $state<Track | null>(null);
+  let albumLookupTimer: ReturnType<typeof setTimeout> | null = null;
+  let albumLookupRetry: (() => void) | null = null;
+  const clearAlbumLookupTimer = () => { if (albumLookupTimer) { clearTimeout(albumLookupTimer); albumLookupTimer = null; } };
   function cancelAlbumLookup() {
+    clearAlbumLookupTimer();
+    albumLookupRetry = null;
+    if (noticeState.owner === "albumTimeout") setNotice("");
     if (activeAlbumRead) void call("cancel_remote_read", { requestId: activeAlbumRead }).catch(() => {});
     activeAlbumRead = null;
     albumLookupTrackId = "";
@@ -1610,6 +1620,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const anchor = rowLink ? trigger.getBoundingClientRect() : null;
     albumLookupTrackId = track.id;
     if (!rowLink && target.kind !== "catalog") setNotice("Finding album…", "persistent", "albumLookup");
+    if (target.kind !== "catalog") {
+      // A lookup that never answers must not leave the spinner up: after the timeout it becomes a retryable error.
+      albumLookupTimer = setTimeout(() => {
+        albumLookupTimer = null;
+        if (request !== trackAlbumLookupRequest) return;
+        cancelAlbumLookup();
+        trackAlbumLookupRequest++;
+        albumLookupRetry = () => void openTrackAlbum(track, { allowExternal, preferLocal });
+        setNotice("Couldn't find the album", "persistent", "albumTimeout");
+      }, albumLookupTimeout.ms);
+    }
 
     async function showAlbumResult(result: AlbumLookup | null) {
       if (!result) return false;
@@ -1727,6 +1748,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       if (stillOnSourceRoute()) setNotice(`Couldn't find this album. ${safePreviewError(failure)}`);
     } finally {
       if (request === trackAlbumLookupRequest) {
+        clearAlbumLookupTimer();
         activeAlbumRead = null;
         albumLookupTrackId = "";
         if (noticeState.owner === "albumLookup") setNotice("");
@@ -1760,8 +1782,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           const wasFullscreen = await call<boolean>("set_now_playing_fullscreen", { fullscreen: true });
           if (!wasFullscreen) restoreFullscreen = async () => { await call("set_now_playing_fullscreen", { fullscreen: false }); };
         } else if (!document.fullscreenElement) {
-          await document.documentElement.requestFullscreen();
-          restoreFullscreen = async () => { if (document.fullscreenElement) await document.exitFullscreen(); };
+          // Phone: the Fullscreen API hides the system bars where the shell supports it; otherwise the in-app immersive view still applies.
+          try { await document.documentElement.requestFullscreen(); restoreFullscreen = async () => { if (document.fullscreenElement) await document.exitFullscreen(); }; }
+          catch (failure) { if (!phone) throw failure; }
         }
         immersedNowPlaying = true;
         playerRevealed = false;
@@ -5258,7 +5281,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const full = {
       title: alternative ? activeRecordingMatch.resolvedRecording.title
         : playingTrack?.title ?? preview?.title ?? "Nothing playing",
-      artist: alternative ? alternativePlayingArtist : (playingTrack?.artist || (playingTrack ? "Artist unknown" : "Select a recording")),
+      artist: alternative ? alternativePlayingArtist : (playingTrack?.artist || (playingTrack ? fallbackArtistLabel(playingTrack) ?? "Artist unknown" : "Select a recording")),
     };
     return displayPlaybackText(playbackDisplay.title, full, showSetTitleChoice, activeDisplayDetection,
       identifiedPlayingChapter ?? (activeChapter ? { title: activeChapter.title } : null));
@@ -9182,6 +9205,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (action === "remove") { for (const item of picked) await removePlaylistRecordingOccurrences(item); return; }
     for (const item of picked.filter(row => !row.favorite)) await favorite(item);
   }
+  let playlistFoldMenu = $state<DOMRect | null>(null);
+  let playlistsPageEl = $state<HTMLElement | null>(null);
+  function openPlaylistFoldMenu(rect: DOMRect) { playlistFoldMenu = rect; }
   function cancelListSelection() {
     if (view === "collections") { selectedLocalOccurrences = []; localPlaylistSelectionMode = false; localOccurrenceAnchor = null; }
     else { checked = []; batchSelectionMode = false; mergeConfirmed = false; }
@@ -10919,6 +10945,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (phone) closePhonePlayer(); else showFullNowPlaying = false;
     void discoverArtist(unbound ? { ...track, artist: displayArtist, provider: "unknown", providerId: "" } : track, { resolveFromRecording: true });
   }
+  function openPlayingArtistNamed(name: string) {
+    const track = expandedPlayingTrack ?? playingTrack;
+    if (!track) return;
+    showFullNowPlaying = false;
+    void discoverArtist(performerNameTrack(track, name), { resolveFromRecording: true });
+  }
   const playingAlbumTarget = $derived.by(() => {
     const track = playbackActionTrack ?? playingTrack;
     return track && activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(track) ? track : null;
@@ -11298,6 +11330,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   backLayer(() => showDownloads, () => openPlayerPanel(null));
   // One layer for Now Playing: Back closes the panel and the player together (closePhonePlayer resets the panel).
   backLayer(() => showFullNowPlaying, closePhonePlayer);
+  // Full-screen artwork sits above Now Playing: Back (or a tap on the artwork) returns to Now Playing.
+  backLayer(() => showFullNowPlaying && immersedNowPlaying, () => void toggleImmersiveNowPlaying());
   // A second layer above it for an open Queue / Lyrics / Track info panel: Back returns to the cover view first.
   backLayer(() => showFullNowPlaying && phonePanel !== null, () => selectPhonePanel(null));
   $effect(() => {
@@ -11394,6 +11428,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <span>{notice}</span>
           {#if noticeState.owner === "playbackSkip" && skipNoticeNeedsYtDlp}<button type="button" disabled={ytUpdateBusy} onclick={() => void updateYoutubeSupportAndRetry(retrySkippedTrack)}>{ytUpdateLabel}</button>{/if}
           {#if noticeState.owner === "playbackSkip" && skippedFailureYouTubeQuery}<button type="button" onclick={() => void openRegularYouTubeSearch(skippedFailureYouTubeQuery)}>Choose a source</button>{/if}
+          {#if noticeState.owner === "albumTimeout" && albumLookupRetry}<button type="button" onclick={() => { const retry = albumLookupRetry; setNotice(""); retry?.(); }}>Retry</button>{/if}
           {#if noticeState.owner === "albumMissing" && albumMissingSearch}<button type="button" onclick={() => void searchInsteadOfAlbum()}>Search instead</button>{/if}
           {#if noticeState.owner === "bookmarkAdded" && lastAddedBookmark}<button type="button" onclick={() => void undoAddedBookmark()}>Undo</button><button type="button" onclick={addNoteToAddedBookmark}>Add note</button>{/if}
           {#if noticeState.owner === "queueUndo" && queueUndoToken}<button type="button" onclick={() => void undoQueueReplacement()}>Undo</button>{/if}
@@ -11432,7 +11467,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
-<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
+<div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-art-full={phone && immersedNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
   {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
@@ -11445,6 +11480,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet mobileListBack()}
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+      {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
     {/snippet}
     {#snippet mobileListOptions()}
       {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>{/if}
@@ -11681,8 +11717,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
       {#snippet playlistFolders(parentId: string | null)}
         {#each organizedPhonePlaylists.folders.filter(folder => (folder.parentId ?? null) === parentId) as folder (folder.id)}
-          <details class="phone-source-group" open>
-            <summary>{folder.name}</summary>
+          <details class="phone-source-group" open data-fold={`folder:${folder.id}`} use:foldState={`folder:${folder.id}`}>
+            <summary use:foldHold={openPlaylistFoldMenu}>{folder.name}</summary>
             {#each (organizedPhonePlaylists.folderEntries.get(folder.id) ?? []).filter(item => shows(item.name) || shows(folder.name)) as item (item.id)}
               {@render playlistRow(item.id, item.name, item.trackCount)}
             {/each}
@@ -11690,13 +11726,21 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </details>
         {/each}
       {/snippet}
-      <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
+      <section class="phone-page-list phone-playlists-page" aria-label="Playlists" bind:this={playlistsPageEl}>
         <header class="phone-playlists-header">
           <h1 class="sr-only">Playlists</h1>
-          <button type="button" class="icon-button" aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+          <button type="button" class="icon-button" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+          {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
           <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" />
           <button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>
+          <button type="button" class="icon-button" aria-label="Playlists actions" title="Playlists actions" aria-haspopup="menu" onclick={event => openPlaylistFoldMenu(event.currentTarget.getBoundingClientRect())}>⋯</button>
         </header>
+        {#if playlistFoldMenu}
+          <ActionMenu label="Playlists actions" role="menu" anchorRect={playlistFoldMenu} onClose={() => playlistFoldMenu = null}>
+            <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, false); playlistFoldMenu = null; }}>Collapse all</button>
+            <button type="button" role="menuitem" onclick={() => { setAllFolds(playlistsPageEl, true); playlistFoldMenu = null; }}>Expand all</button>
+          </ActionMenu>
+        {/if}
         {#if shows(favoritesName)}{@render playlistRow("favorites", favoritesName, null, "♥ ")}{/if}
         {#if shows(sidebarLayout.names?.history ?? "History")}{@render playlistRow("history", sidebarLayout.names?.history ?? "History", null)}{/if}
         {#each phonePlaylistGroups.personal.filter(item => shows(item.name)) as item (item.id)}{@render playlistRow(item.id, item.name, item.trackCount)}{/each}
@@ -11706,8 +11750,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={() => void createNewPlaylist()} />
         {@render playlistFolders(null)}
         {#snippet phoneSourceGroup(group: (typeof phonePlaylistGroups.groups)[number])}
-          <details class="phone-source-group" data-source={group.id} open={group.count > 0}>
-            <summary>{group.label}{#if group.count}<small>{group.count}</small>{/if}</summary>
+          <details class="phone-source-group" data-source={group.id} open={group.count > 0} data-fold={`source:${group.id}`} use:foldState={`source:${group.id}`}>
+            <summary use:foldHold={openPlaylistFoldMenu}>{group.label}{#if group.count}<small>{group.count}</small>{/if}</summary>
             {#each group.rows as { id, imported, collection } (id)}
               {@const title = imported?.title ?? collection?.name ?? ""}
               {#if shows(title)}{@render playlistRow(id, title, collection?.trackCount ?? 0)}{/if}
@@ -11723,8 +11767,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/snippet}
         {#each sourceGroups.visible as group (group.id)}{@render phoneSourceGroup(group)}{/each}
         {#if sourceGroups.more.length}
-          <details class="phone-source-group phone-more-sources" open={Boolean(needle)}>
-            <summary>More sources<small>{sourceGroups.more.length}</small></summary>
+          <details class="phone-source-group phone-more-sources" open={Boolean(needle)} data-fold="more-sources" use:foldState={"more-sources"}>
+            <summary use:foldHold={openPlaylistFoldMenu}>More sources<small>{sourceGroups.more.length}</small></summary>
             {#each sourceGroups.more as group (group.id)}{@render phoneSourceGroup(group)}{/each}
           </details>
         {/if}
@@ -12856,7 +12900,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     <NowPlayingView artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying ? 0 : playerHeight}
-      immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()}
+      immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}
       panelOpen={showQueue || showPlayingInfo} nextTrack={queueTracks[queueIndex - queueOffset + 1] ?? (repeatMode === "all" && queueOffset === 0 ? queueTracks[0] : null) ?? null} context={playingRadioStationName || "Now playing"}
       loadRecording={recordingInformation.load} onChooseSource={(t: Track) => void openRegularYouTubeSearch(youtubeSearchText(t.title, t.artist, t.version))} onRecordingRelease={(release,artist) => void browseRecordingRelease(release,artist)} loadArtist={loadNowPlayingArtist} onArtistRef={(artist) => {showFullNowPlaying=false;void discoverArtistRef(artist);}} onArtistName={(name) => {showFullNowPlaying=false;void openSharedArtistByName(name);}} onClose={() => { if (immersedNowPlaying) void toggleImmersiveNowPlaying(); else showFullNowPlaying = false; }}
       onArtist={openPlayingArtist}
@@ -12882,7 +12926,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if phonePanel === "lyrics"}{@render playerLyrics(true)}{:else}{@render playerPanel()}{/if}
     </PhonePlayerTabs>
   {/if}
-  {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view" }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
+  {#if phoneNowPlaying && !phonePanel}<div class="phone-sheet-handle phone-np-handle" use:dragToDismiss={{ onDismiss: closePhonePlayer, sheetSelector: ".now-playing-view", onTap: closePhonePlayer }}><button type="button" aria-label="Close Now Playing" onclick={closePhonePlayer}><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button></div>{/if}
   {#if phone && pinPage}
     {@const page = pinPage}
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
@@ -12983,11 +13027,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
         {@render playingHeart()}
       {:else}
-      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) openPhonePlayer(); else openPlayerPanel("info"); }}>
-      {@render miniArt()}
+      <!-- A group, not a button: on wide layouts the title and artists inside are their own links. -->
+      <div class="now-playing-open click-info" role="group" aria-label="Playing track" class:disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { if (!playingTrack) return; infoTrack = null; if (phone) openPhonePlayer(); else openPlayerPanel("info"); }}>
+      <button type="button" class="np-info-open" aria-label="Show playing track information" disabled={!playingTrack}>{@render miniArt()}</button>
       <div class="player-track-copy">
-        <strong class="player-track-title">{playerDisplayText.title}</strong>
+        {#if !phone && playingTrack && playingAlbumTarget && !liveRadioPlayback}
+          <strong class="player-track-title"><button type="button" class="playbar-link" title={`Open album: ${playingAlbumTarget.album}`} onclick={event => { event.stopPropagation(); openPlayingAlbum(); }}>{playerDisplayText.title}</button></strong>
+        {:else}<strong class="player-track-title">{playerDisplayText.title}</strong>{/if}
+        {#if !phone && playingTrack && playerArtistLine.text && (!liveRadioPlayback || currentRadioSong?.artist)}
+          {@const names = [...new Map(artistCreditNames(playerArtistLine.full).map(name => [name.toLowerCase(), name])).values()]}
+          <small class="player-track-artist">{#if names.length > 1 && !playerArtistLine.truncated}{#each names as name, index (index)}{#if index > 0}<span aria-hidden="true">{", "}</span>{/if}<button type="button" class="playbar-link" aria-label={`Go to artist ${name}`} onclick={event => { event.stopPropagation(); openPlayingArtistNamed(name); }}>{name}</button>{/each}{:else}<button type="button" class="playbar-link" aria-label={`Go to artist ${playerArtistLine.full}`} title={playerArtistLine.truncated ? playerArtistLine.full : undefined} onclick={event => { event.stopPropagation(); openPlayingArtist(); }}>{playerArtistLine.text}</button>{/if}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
+        {:else}
         <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
+        {/if}
         {#if musicVideoVersion}<small class="player-source">{musicVideoVersion}</small>{/if}
         <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         <small class="player-status" role={liveRadioPlayback ? undefined : "status"} title={previewStatus}>
@@ -12995,13 +13047,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <span class="radio-status-copy sr-only">{playingRadioStationName}</span>
           {:else if liveRadioPlayback}
             <span class="radio-live-meta"><span class="time">{time(playerPosition)}</span><span class="radio-live-label">Live radio</span></span>
-            <span class="radio-status-copy" title={playingRadioStationName} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`}>{playingRadioStationName}</span>
+            {#if phone}<span class="radio-status-copy" title={playingRadioStationName} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`}>{playingRadioStationName}</span>{:else}<button type="button" class="radio-status-copy playbar-link" title={`Open station: ${playingRadioStationName}`} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`} onclick={event => { event.stopPropagation(); openPlayingRadioStation(); }}>{playingRadioStationName}</button>{/if}
           {:else}{playerStatusMessage}{/if}
         </small>
         {#if playingTrack}<PlaybackQuality compact track={playingTrack} asset={nativeSnapshot?.quality?.sourceKind === "localAsset" || preview?.kind === "local" || Boolean(playingTrack?.localPath) ? trackAsset(playingTrack) : null} streamQuality={(preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, live: Boolean(playingRadioStation) } : undefined} />{/if}
         {#if playerAudioSource && !playingRadioStation}<small class="player-source" title={preview?.kind === "local" ? playingTrack?.localPath ?? playerAudioSource : playerAudioSource}>{playerAudioSource}</small>{/if}
       </div>
-      </button>
+      </div>
       {/if}
       {#if phone}{@render playbackShareIndicator()}{/if}
       {#if playingRadioStation && playingTrack}<StationInfo compact track={playingTrack} stationName={playingRadioStation.name} stationUrl={playingRadioStation.homepageUrl ?? playingRadioStation.sourceUrl} streamUrl={playingRadioStation.streamUrl} />{/if}
