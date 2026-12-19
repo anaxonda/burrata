@@ -157,7 +157,7 @@ import { compareTrackText } from "./lib/track-sort";
 
   $effect(() => {
     const element = bioElement;
-    if (!phone || !element || bioExpanded) return;
+    if (!element || bioExpanded) return;
     // Recheck even when a new source fills the same four lines.
     bioText;
     const measure = () => { bioClipped = element.scrollHeight > element.clientHeight; };
@@ -2327,20 +2327,20 @@ import { compareTrackText } from "./lib/track-sort";
       {@const topSortSources = topProvider === "lastfm" ? ["lastfm-top-tracks"] : [topProvider === "youtube-music" ? "youtube" : "spotify"]}
       {#snippet bioSection()}
         {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<label class="source-picker"><select aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
-          <p class="bio" bind:this={bioElement} class:preview={phone && !bioExpanded}
-            style:overflow={phone ? (bioExpanded ? "visible" : "clip") : undefined}
-            style:max-height={phone ? "none" : undefined}>{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url}
+          <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
+            style:overflow={bioExpanded ? "visible" : "clip"}
+            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url}
               target={segment.artist || segment.artistName ? undefined : "_blank"} rel="noopener noreferrer"
               onclick={(event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); openBiographyLink(segment); }}
               onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</a>{:else}{segment.text}{/if}{/each}</p>
-          {#if phone && (bioExpanded || bioClipped)}
+          {#if bioExpanded || bioClipped}
             <button type="button" aria-expanded={bioExpanded} onclick={() => bioExpanded = !bioExpanded}>
               {bioExpanded ? "Less" : "More"}
             </button>
           {/if}
         </section>{/if}
       {/snippet}
-      {#if profile && phone}{@render bioSection()}{/if}
+      {#if profile}{@render bioSection()}{/if}
       {#if profile || topProvider === "youtube-music"}
         {#if topTracks.length}
           {@const topAvailability = trackSortAvailabilityForSources(topTracks, topSortSources)}
@@ -2413,7 +2413,6 @@ import { compareTrackText } from "./lib/track-sort";
       {/if}
       {#if selectedArtist?.name}<NoteCard kind="artist" label={selectedArtist.name} args={{ artist: selectedArtist.name, ...(selectedArtist.artist.provider === "musicbrainz" ? { musicbrainzId: selectedArtist.artist.id } : {}) }} heading="Artist note" addLabel="Add artist note" showWhenEmpty={false} showEdit={false} />{/if}
       {#if profile}
-        {#if !phone}{@render bioSection()}{/if}
 
         {@const externalLinks = profile.links.filter(link => !linkedCatalogArtist(link))}
         <details class="artist-details"><summary>Artist details</summary>
