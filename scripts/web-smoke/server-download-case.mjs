@@ -32,11 +32,11 @@ export async function serverDownloadCase({ B, check, say, sleep, W, shot, daemon
     await B.eval("location.reload()"); await sleep(1500);
     await B.waitFor(`document.body.innerText.includes("Wanted One")`, "wanted tracks in the library");
 
-    // Track row -> Download options -> the server -> download.
+    // Track row -> Download… -> the server -> download.
     await B.eval(`(()=>{const li=[...document.querySelectorAll('li[data-track-index]')].find(e=>e.textContent.includes('Wanted One'));li.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:200,clientY:200}));return true})()`);
     await sleep(500);
-    await B.waitFor(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim().startsWith('Download options'))`, "Download options in the row menu");
-    await B.eval(`[...document.querySelectorAll('button')].find(b=>b.textContent.trim().startsWith('Download options')).click()`);
+    await B.waitFor(`!!document.querySelector('[data-action="download"]')`, "Download in the row menu");
+    await B.eval(`document.querySelector('[data-action="download"]').click()`);
     await B.waitFor(`!!document.querySelector('dialog.download-sheet') && document.querySelectorAll('dialog.download-sheet .candidate').length>0`, "slskd candidates in the download dialog");
     check("dialog says the download goes to the server", await B.eval(`/server/i.test(document.querySelector('dialog.download-sheet .download-destination-note')?.textContent||'')`));
     check("dialog offers 'Download on the server'", await B.eval(`[...document.querySelectorAll('dialog.download-sheet footer button')].some(b=>b.textContent.trim()==='Download on the server')`));
