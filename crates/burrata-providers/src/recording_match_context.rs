@@ -19,6 +19,7 @@ pub struct AssessmentContext {
     primary_credit_override: Option<Vec<String>>,
     occurrence_titles: Option<(Track, crate::lyrics_aliases::PlaybackRecordingTitles)>,
     artist_profiles: ArtistProfileLookupMemo,
+    search_identity: Option<(String, Arc<(Vec<String>, Vec<String>)>)>,
     verified_artist_aliases:
         HashMap<(String, String), crate::artist_credit_aliases::VerifiedPlaybackArtistAliases>,
 }
@@ -39,6 +40,72 @@ impl ArtistProfileLookupMemo {
             .or_insert_with(|| load().into())
             .clone()
     }
+}
+
+/// (artist, title) pairs a candidate presents, plus its combined title text.
+fn candidate_name_pairs(candidate: &Candidate) -> (Vec<(String, String)>, Vec<String>) {
+    let mut artists = Vec::new();
+    let mut titles = Vec::new();
+    if let Some(metadata) = candidate.source_metadata.as_ref() {
+        for key in ["artist", "catalogArtist"] {
+            if let Some(value) = metadata[key].as_str() {
+                artists.push(value.trim_end().trim_end_matches(" - Topic").to_owned());
+            }
+        }
+        for key in ["track", "catalogTitle", "title"] {
+            if let Some(value) = metadata[key].as_str() {
+                titles.push(value.to_owned());
+            }
+        }
+    }
+    let mut pairs = Vec::new();
+    for artist in &artists {
+        for title in &titles {
+            pairs.push((artist.clone(), title.clone()));
+        }
+    }
+    (pairs, vec![candidate.title.clone()])
+}
+
+/// Replace only the string-equality step: when the candidate's own artist and title (or its
+/// "Artist - Title" text) equal a verified name and title variant of the requested track, the
+/// request is rewritten to that spelling and assessed by the unchanged evaluator, so duration,
+/// version and identity gates all still apply. Cache only, no network.
+fn search_name_variant_request(
+    store: &Store,
+    track: &Track,
+    candidate: &Candidate,
+    context: &mut AssessmentContext,
+) -> Option<Track> {
+    if !crate::lyrics_aliases::safe_playback_title(&track.title) {
+        return None;
+    }
+    let identity = context.search_identity(store, track);
+    let (artists, titles) = &*identity;
+    if artists.len() < 2 && titles.len() < 2 {
+        return None;
+    }
+    let (pairs, combined) = candidate_name_pairs(candidate);
+    let (artist, title) = pairs
+        .iter()
+        .find(|(artist, title)| crate::search_names::pair_matches(artists, titles, artist, title))
+        .cloned()
+        .or_else(|| {
+            combined
+                .iter()
+                .find_map(|text| crate::search_names::combined_text_pair(artists, titles, text))
+        })?;
+    // Nothing to gain when the candidate already uses the requested spelling.
+    if crate::matching::normalize_single_artist_name(&artist)
+        == crate::matching::normalize_single_artist_name(&track.artist)
+        && crate::matching::normalize(&title) == crate::matching::normalize(&track.title)
+    {
+        return None;
+    }
+    let mut variant = track.clone();
+    variant.artist = artist;
+    variant.title = title;
+    Some(variant)
 }
 
 /// Return an artist rendering from the authority appropriate to this stage.
@@ -216,6 +283,18 @@ impl AssessmentContext {
         self.primary_credit_override = Some(credits);
         self
     }
+    fn search_identity(&mut self, store: &Store, track: &Track) -> Arc<(Vec<String>, Vec<String>)> {
+        let key = format!("{}\0{}\0{}", track.id, track.artist, track.title);
+        if let Some((cached, identity)) = &self.search_identity {
+            if *cached == key {
+                return identity.clone();
+            }
+        }
+        let identity = Arc::new(crate::search_names::cached_scoring_identity(store, track));
+        self.search_identity = Some((key, identity.clone()));
+        identity
+    }
+
     fn artist_profiles_for_name(&mut self, store: &Store, name: &str) -> Arc<[Value]> {
         self.artist_profiles.get_or_load(name, || {
             store
@@ -1077,6 +1156,137 @@ mod tests {
             &mut AssessmentContext::default(),
         );
         assert_eq!(manual.action, MatchAction::Reject);
+    }
+
+    #[test]
+    fn verified_cross_script_names_and_titles_replace_only_the_string_equality_step() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::test_support::open_store(&directory.path().join("xs.sqlite")).unwrap();
+        // (requested artist, title, verified artist names, verified titles,
+        //  candidate artist, candidate title, lookalike artist)
+        let cases = [
+            (
+                "Yong Pil Cho",
+                "Red Dragonfly",
+                ["조용필", "Yong Pil Cho"],
+                ["고추잠자리", "Red Dragonfly"],
+                "조용필",
+                "고추잠자리",
+                "조용팔",
+            ),
+            (
+                "Hikaru Utada",
+                "First Love",
+                ["宇多田ヒカル", "Hikaru Utada"],
+                ["ファースト・ラヴ", "First Love"],
+                "宇多田ヒカル",
+                "ファースト・ラヴ",
+                "宇多田ヒカリ",
+            ),
+            (
+                "Faye Wong",
+                "Eyes on Me",
+                ["王菲", "Faye Wong"],
+                ["容易受傷的女人", "Eyes on Me"],
+                "王菲",
+                "容易受傷的女人",
+                "王非",
+            ),
+            (
+                "Alla Pugacheva",
+                "Million Roses",
+                ["Алла Пугачёва", "Alla Pugacheva"],
+                ["Миллион алых роз", "Million Roses"],
+                "Алла Пугачёва",
+                "Миллион алых роз",
+                "Алла Пугатева",
+            ),
+            (
+                "Aliki Vougiouklaki",
+                "Athina",
+                ["Αλίκη Βουγιουκλάκη", "Aliki Vougiouklaki"],
+                ["Αθήνα", "Athina"],
+                "Αλίκη Βουγιουκλάκη",
+                "Αθήνα",
+                "Αλίκη Βουγιουκλάκου",
+            ),
+        ];
+        for (artist, title, names, titles, cand_artist, cand_title, lookalike) in cases {
+            let requested = Track {
+                id: "spotify:xs".into(),
+                provider: "spotify".into(),
+                provider_id: "xs".into(),
+                artist: artist.into(),
+                title: title.into(),
+                duration_seconds: Some(327.0),
+                ..Track::default()
+            };
+            let candidate = |artist: &str, title: &str, duration: f64| Candidate {
+                provider: "youtube".into(),
+                id: "youtube:xs".into(),
+                title: format!("{artist} - {title}"),
+                duration_seconds: Some(duration),
+                source_metadata: Some(json!({"provider":"youtube","artist":artist,"track":title})),
+                ..Candidate::default()
+            };
+            let identity = |ctx: &mut AssessmentContext| {
+                ctx.search_identity = Some((
+                    format!(
+                        "{}\0{}\0{}",
+                        requested.id, requested.artist, requested.title
+                    ),
+                    Arc::new((
+                        names.iter().map(|s| s.to_string()).collect(),
+                        titles.iter().map(|s| s.to_string()).collect(),
+                    )),
+                ));
+            };
+            let run = |candidate: &Candidate, with_identity: bool| {
+                let mut ctx = AssessmentContext::default();
+                if with_identity {
+                    identity(&mut ctx);
+                }
+                assess_with_aliases_and_context(
+                    &store,
+                    &requested,
+                    candidate,
+                    MatchLevel::Balanced,
+                    MatchStage::Search,
+                    &[],
+                    &[],
+                    None,
+                    &[],
+                    &mut ctx,
+                )
+            };
+            let good = candidate(cand_artist, cand_title, 327.0);
+            let without = run(&good, false);
+            let with = run(&good, true);
+            assert!(
+                priority(&with) < priority(&without),
+                "{artist}: {with:#?} vs {without:#?}"
+            );
+            assert_eq!(with.dimensions.artists, Comparison::Agree, "{artist}");
+            // Same names, wrong runtime: the duration gate still applies.
+            assert_ne!(
+                run(&candidate(cand_artist, cand_title, 400.0), true).action,
+                MatchAction::Accept,
+                "{artist}"
+            );
+            // Lookalike artist or a different title never gains from the variants.
+            let bad = candidate(lookalike, cand_title, 327.0);
+            assert_eq!(
+                priority(&run(&bad, true)),
+                priority(&run(&bad, false)),
+                "{artist} lookalike"
+            );
+            let other = candidate(cand_artist, "완전히 다른 노래", 327.0);
+            assert_eq!(
+                priority(&run(&other, true)),
+                priority(&run(&other, false)),
+                "{artist} other title"
+            );
+        }
     }
 
     #[test]
@@ -2240,6 +2450,27 @@ fn assess_with_aliases_and_context_impl(
         if priority(&next) < priority(&best) {
             best = next;
             best_request = variant.clone();
+        }
+    }
+    if let Some(variant) = search_name_variant_request(store, track, candidate, context) {
+        let mut next = recording_match::assess_with_options(
+            &variant,
+            candidate,
+            level,
+            stage,
+            &context.flexible_options,
+        );
+        // Names equal under a verified variant are lexical evidence only; they never create
+        // an exact recording identity.
+        if level == MatchLevel::Exact
+            && next.proof_strength != recording_match::ProofStrength::RecordingIdentifier
+            && next.action == MatchAction::Accept
+        {
+            next.action = MatchAction::Inspect;
+        }
+        if priority(&next) < priority(&best) {
+            best = next;
+            best_request = variant;
         }
     }
     if track.provider == "catalog"

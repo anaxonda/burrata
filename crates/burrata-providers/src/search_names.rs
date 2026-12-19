@@ -137,6 +137,39 @@ pub(crate) fn verified_artist_ids(store: &Store, track: &Track) -> Vec<String> {
     ids
 }
 
+/// The MusicBrainz artist named by the track's own single artist credit (a catalog track or an
+/// album the track came from). The ID is a locator: it is `Verified` only when the track itself
+/// is a MusicBrainz catalog row; otherwise the credited name must equal the profile name or an
+/// alias (`ByName`), so a wrong ID contributes nothing.
+pub(crate) fn requested_artist(track: &Track) -> Option<(String, bool)> {
+    let ids = crate::artist_alias_discovery::requested_musicbrainz_artist_ids(track);
+    let [id] = ids.as_slice() else {
+        return None;
+    };
+    let verified = track.provider == "catalog"
+        && track.provenance["catalogProvider"].as_str() == Some("musicbrainz");
+    Some((id.clone(), verified))
+}
+
+/// Names from a requested-artist profile under the identity rule above.
+pub(crate) fn requested_artist_names(
+    track: &Track,
+    credited: &str,
+    profile: &Value,
+) -> Vec<SearchName> {
+    match requested_artist(track) {
+        Some((id, verified)) if profile["id"].as_str() == Some(id.as_str()) => {
+            let identity = if verified {
+                Identity::Verified
+            } else {
+                Identity::ByName(credited)
+            };
+            musicbrainz_artist_names(credited, profile, identity)
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Every known name for the track's artist, from cache only (no network). The credited name is
 /// first. Multi-artist credits only gain names through verified playback credit renderings.
 pub fn cached_track_artist_names(store: &Store, track: &Track, credited: &str) -> Vec<SearchName> {
@@ -145,6 +178,13 @@ pub fn cached_track_artist_names(store: &Store, track: &Track, credited: &str) -
     for id in verified_artist_ids(store, track) {
         if let Some(profile) = cached_profile(store, &id) {
             for name in musicbrainz_artist_names(credited, &profile, Identity::Verified) {
+                push(&mut names, &name.name, name.source);
+            }
+        }
+    }
+    if let Some((id, _)) = requested_artist(track) {
+        if let Some(profile) = cached_profile(store, &id) {
+            for name in requested_artist_names(track, credited, &profile) {
                 push(&mut names, &name.name, name.source);
             }
         }
@@ -215,18 +255,45 @@ pub fn pair_matches(
         })
 }
 
-/// Same as [`pair_matches`] for a single "Artist - Title" string (YouTube / Soulseek names).
+/// The (artist, title) halves of a single "Artist - Title" string when they equal a verified
+/// artist name and title in either order (YouTube / Soulseek names).
+pub fn combined_text_pair(
+    artists: &[String],
+    titles: &[String],
+    text: &str,
+) -> Option<(String, String)> {
+    for separator in [" - ", " \u{2013} ", " \u{2014} ", " \u{2012} "] {
+        for (at, _) in text.match_indices(separator) {
+            let (left, right) = (text[..at].trim(), text[at + separator.len()..].trim());
+            if pair_matches(artists, titles, left, right) {
+                return Some((left.to_owned(), right.to_owned()));
+            }
+            if pair_matches(artists, titles, right, left) {
+                return Some((right.to_owned(), left.to_owned()));
+            }
+        }
+    }
+    None
+}
+
+/// Same as [`pair_matches`] for a single "Artist - Title" string.
 pub fn combined_text_matches(artists: &[String], titles: &[String], text: &str) -> bool {
-    ["\u{20}-\u{20}", " \u{2013} ", " \u{2014} ", " \u{2012} "]
-        .iter()
-        .flat_map(|separator| {
-            text.match_indices(separator)
-                .map(move |(at, _)| (text[..at].trim(), text[at + separator.len()..].trim()))
-        })
-        .any(|(artist, title)| {
-            pair_matches(artists, titles, artist, title)
-                || pair_matches(artists, titles, title, artist)
-        })
+    combined_text_pair(artists, titles, text).is_some()
+}
+
+/// Verified artist names and title variants for scoring, cache only (no network): the track's
+/// own spelling first.
+pub fn cached_scoring_identity(store: &Store, track: &Track) -> (Vec<String>, Vec<String>) {
+    let artists = name_strings(&cached_track_artist_names(store, track, &track.artist));
+    let mut titles = vec![track.title.clone()];
+    if track.provenance["manualFields"]["title"] != true {
+        for title in crate::lyrics_aliases::cached_playback_titles(store, track).titles() {
+            if !titles.contains(title) {
+                titles.push(title.clone());
+            }
+        }
+    }
+    (artists, titles)
 }
 
 #[cfg(test)]
@@ -430,5 +497,34 @@ mod tests {
             &titles,
             "Various - 고추잠자리"
         ));
+    }
+
+    #[test]
+    fn requested_artist_credit_gives_aliases_only_under_its_identity_rule() {
+        let cho = fixture(include_str!(
+            "../tests/fixtures/search-names/cho-yong-pil.json"
+        ));
+        let id = cho["id"].as_str().unwrap();
+        let mut track = Track::default();
+        track.artist = "Cho Yong Pil".into();
+        track.provenance = serde_json::json!({"artistCredits":[
+            {"artist":{"provider":"musicbrainz","id":id}}]});
+        // Not an MB catalog row: the credited name must be an exact profile name or alias.
+        assert!(strings(&requested_artist_names(&track, "Cho Yong Pil", &cho)).contains(&"赵容弼"));
+        assert_eq!(
+            strings(&requested_artist_names(&track, "Yong Pil Cho", &cho)),
+            vec!["Yong Pil Cho"]
+        );
+        // A catalog row from MusicBrainz itself is verified by its own credit.
+        track.provider = "catalog".into();
+        track.provenance["catalogProvider"] = "musicbrainz".into();
+        assert!(strings(&requested_artist_names(&track, "Yong Pil Cho", &cho)).contains(&"조용필"));
+        // A profile that is not the credited ID contributes nothing; two credits are ignored.
+        let other = serde_json::json!({"id":"00000000-0000-4000-8000-000000000001","name":"X"});
+        assert!(requested_artist_names(&track, "Cho Yong Pil", &other).is_empty());
+        track.provenance["artistCredits"] = serde_json::json!([
+            {"artist":{"provider":"musicbrainz","id":id}},
+            {"artist":{"provider":"musicbrainz","id":"00000000-0000-4000-8000-000000000001"}}]);
+        assert!(requested_artist(&track).is_none());
     }
 }

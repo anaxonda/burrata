@@ -609,6 +609,33 @@ pub async fn variants(
     for title in cached_playback_titles(store, track).titles() {
         add(&mut titles, title, 4);
     }
+    // The track's own MusicBrainz artist credit (album or catalog row): one bounded, cached
+    // alias fetch, so aliases do not depend on earlier discovery.
+    if let Some((id, _)) = crate::search_names::requested_artist(track) {
+        let profile = match crate::search_names::cached_profile(store, &id) {
+            Some(profile) => Some(profile),
+            None => tokio::time::timeout(
+                Duration::from_secs(2),
+                service.json_for_metadata(
+                    "musicbrainz",
+                    &format!("artist/{id}?inc=aliases"),
+                    "lyrics.alias-artist.musicbrainz.v1",
+                    &id,
+                    None,
+                ),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok),
+        };
+        if let Some(profile) = profile {
+            for name in
+                crate::search_names::requested_artist_names(track, &request.artist_name, &profile)
+            {
+                add(&mut artists, &name.name, 8);
+            }
+        }
+    }
     if let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track) {
         if let Ok(Ok(raw)) = tokio::time::timeout(
             Duration::from_secs(3),
