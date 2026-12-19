@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   // The Downloads page: a normal track list. Every row is a track with its download status. Search, filters and
   // sort live in the shared ListHeader; multi-select uses the shared SelectionBar. The list reads `download_jobs`
   // (the same tool the web and phone clients use), so what it shows is what the host recorded.
@@ -240,7 +241,7 @@
       <div class="download-row-actions">
         {#if canRetry(job)}<button type="button" onclick={() => void each([job], "retry_download")}>Retry</button>{:else if canCancel(job)}<button type="button" onclick={() => void each([job], "cancel_download")}>Cancel</button>{/if}
         {#if importFailed(job)}<button type="button" onclick={() => void retryImport({ jobId: job.id })}>Retry import</button>{/if}
-        {#if rowGroups(job).length}<button type="button" class="download-row-more" aria-haspopup="dialog" aria-label={`Actions for ${downloadTitle(job)}`} title="More actions" onclick={event => openMenu(job, event)}>⋯</button>{/if}
+        {#if rowGroups(job).length}<button type="button" class="download-row-more" aria-haspopup="dialog" aria-label={`Actions for ${downloadTitle(job)}`} title="More actions" onclick={event => openMenu(job, event)}><MenuIcon name="more" /></button>{/if}
       </div>
     </li>
   {/snippet}

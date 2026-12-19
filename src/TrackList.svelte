@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { downloadLink } from "./lib/download-link.svelte";
   import { isPhone } from "./lib/phone.svelte";
   import { confirmDialog } from "./lib/confirm.svelte";
@@ -796,7 +797,7 @@
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}
         {#if onDownload}<button class="icon-action row-download" aria-label={`Download ${track.title}`} title="Download" onclick={() => onDownload?.(track)}>↓</button>{/if}
         {#if onContext || onNext || onQueue || onPlaylist || onArtist || onInfo || onFavorite || onDownload || onSelect || onAddSelectedToPlaylist || trackSource(track)}
-          <button class="more-trigger row-more" aria-label={`Actions for ${track.title}`} aria-haspopup="dialog" title="Track actions" onclick={(event) => openActions(track, index, event)}>⋯</button>
+          <button class="more-trigger row-more" aria-label={`Actions for ${track.title}`} aria-haspopup="dialog" title="Track actions" onclick={(event) => openActions(track, index, event)}><MenuIcon name="more" /></button>
         {/if}
       </div>
     </li>

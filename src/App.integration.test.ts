@@ -6742,7 +6742,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click();
     await settle(); await settle();
     const readsBeforeStart = mocks.call.mock.calls.filter(([command]) => command === "get_track_library_summary").length;
 
@@ -8348,7 +8348,7 @@ describe("saved recording navigation", () => {
 
     document.querySelector<HTMLButtonElement>('[aria-label="Library"]')!.click();
     await settle();
-    document.querySelector<HTMLElement>('.library-tools summary[aria-label="Library options"]')!.click();
+    document.querySelector<HTMLElement>('.library-tools summary[aria-label="Page options"]')!.click();
     const mirroringLink = [...document.querySelectorAll<HTMLButtonElement>(".library-tools button")]
       .find((item) => item.textContent?.includes("M3U mirroring is off"))!;
     expect(mirroringLink).toBeDefined();
@@ -10183,7 +10183,7 @@ describe("native playback frontend", () => {
     expect(document.querySelectorAll('.waveform rect')).toHaveLength(1200);
     expect(document.querySelector('.waveform-status')?.textContent).toContain("Full audio waveform");
     expect(mocks.call).toHaveBeenCalledWith("get_local_waveform_analysis",expect.objectContaining({assetId:asset.id,expectedHash:hash}));
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click();
     await settle();await settle();
     const keyLabel=[...document.querySelectorAll("dt")].find(node=>node.textContent==="Key");
     expect(keyLabel?.nextElementSibling?.textContent).toContain("Am");
@@ -10345,7 +10345,7 @@ describe("native playback frontend", () => {
     });
     mountNative(makeNativeSnapshot({ generation: 36, seekSerial: 0, status: "playing", paused: false, track, trackId: track.id, queue: [track], currentIndex: 0 }));
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click(); await settle();
     expect(document.querySelector(".playing-info")?.textContent).toContain("Live keyAm · recent window");
     expect(document.querySelector(".playing-info")?.textContent).toContain("KeyC");
     expect(document.querySelector(".playing-info")?.textContent).not.toContain("84.6 BPM");
@@ -10374,7 +10374,7 @@ describe("native playback frontend", () => {
     const snapshot = makeNativeSnapshot({ generation: 56, seekSerial: 0, status: "playing", paused: false, track, trackId: track.id,
       candidate: youtubeCandidate(track), queue: [track], currentIndex: 0, position: 38 });
     mountNative(snapshot); await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click(); await settle();
     for (let attempt = 0; attempt < 20 && !document.querySelector(".playing-info")?.textContent?.includes("Last measured"); attempt += 1) await settle();
     const written = [...cache.values()][0] as { durationSeconds: number; bpm: { value: { bpm: number }; measuredAt: string; positionSeconds: number }; key: { value: { key: string }; measuredAt: string; positionSeconds: number } } | undefined;
     expect(written?.durationSeconds).toBe(240);
@@ -10420,7 +10420,7 @@ describe("native playback frontend", () => {
     const snapshot = makeNativeSnapshot({ generation: 57, seekSerial: 0, status: "playing", paused: false, track, trackId: track.id,
       candidate, queue: [track], currentIndex: 0, position: 48 });
     mountNative(snapshot); await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click(); await settle();
     for (let attempt = 0; attempt < 10 && !document.querySelector(".playing-info")?.textContent?.includes("Last BPM101.2 BPM"); attempt += 1) await settle();
     expect(document.querySelector(".playing-info")?.textContent).toContain("Last BPM101.2 BPM");
     expect(document.querySelector(".playing-info")?.textContent).toContain("Last keyDm");
@@ -10627,7 +10627,7 @@ describe("native playback frontend", () => {
       quality: { sourceKind: "http", codec: "opus", bitrateKbps: 160 } });
     mountNative(initial);
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click();
     await settle();
     expect(document.querySelector('[aria-label="Library and listening activity"]')).not.toBeNull();
     expect(summaryReads).toBe(1);
@@ -10668,7 +10668,7 @@ describe("native playback frontend", () => {
     mountNative(makeNativeSnapshot({ revision: 1, generation: 52, status: "playing", paused: false,
       trackId: savedTrack.id, track: savedTrack, queue: [savedTrack], currentIndex: 0 }));
     await settle();
-    document.querySelector<HTMLButtonElement>('[aria-label="Show track details"]')!.click();
+    document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click();
     await settle();
 
     const membershipLinks = [...document.querySelectorAll<HTMLButtonElement>(".playlist-membership-link")];

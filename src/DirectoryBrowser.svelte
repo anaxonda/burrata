@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import type { SortDirection, TrackSortField } from "./lib/track-sort";
   import { grantAndroidMusicFolder, androidFolderPickerAvailable } from "./lib/android-folder";
   import { parseDurationBound } from "./lib/track-sort";
@@ -561,7 +562,7 @@
         {/each}
       </nav>
       <div class="phone-folder-menu-wrap">
-        <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}>⋯</button>
+        <button type="button" class="phone-folder-more" aria-label="Folder actions" aria-haspopup="menu" aria-expanded={folderMenuOpen} onclick={() => folderMenuOpen = !folderMenuOpen}><MenuIcon name="more" /></button>
         {#if folderMenuOpen}
           <PhoneSheet label="Folder actions" title="Folder actions" onClose={() => folderMenuOpen = false}>
             <div class="sheet-group">

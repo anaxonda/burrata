@@ -1253,7 +1253,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     add("heart", { id: "heart", icon: "♡", label: playbackActionTrack?.favorite ? "Remove playing track from favorites" : "Add playing track to favorites", pressed: playbackActionTrack?.favorite ?? false, disabled: !playbackActionTrack || Boolean(liveRadioPlayback && !currentRadioSong), keepOpen: true, onSelect: () => { const track = playbackActionTrack; if (track) void favorite(track); } });
     add("queue", { id: "queue", icon: "☰", label: "Queue and chapters", pressed: showQueue, onSelect: () => openPlayerPanel(showQueue ? null : "queue") });
     add("lyrics", { id: "lyrics", icon: "🎤", label: "Fullscreen lyrics", disabled: !playingTrack, onSelect: () => { showFullscreenLyrics = true; } });
-    add("info", { id: "info", icon: "ⓘ", label: "Track details", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
+    add("info", { id: "info", icon: "ⓘ", label: "Track info", disabled: !playingTrack, onSelect: () => openPlayerPanel("info") });
     if (webDevice.active && webDevice.allowed.saveToDevice && !inAndroidApp() && playingTrack && !playingRadioStation) { const id = playingTrack.id; items.push({ id: "downloadHere", icon: "↓", label: "Download to this device", onSelect: () => { void webDevice.downloadTrack(id); } }); }
     if (playingTrack && !liveRadioPlayback && !playingRadioStation && playingBookmarks.length) {
       const here = playerPosition;
@@ -11445,7 +11445,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
     {/snippet}
     {#snippet mobileListOptions()}
-      {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>{/if}
+      {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>{/if}
     {/snippet}
     {#snippet mobileListActions()}
       {@render mobileListBack()}
@@ -11523,7 +11523,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           onclick={() => void createNewPlaylist()}><span class="header-new-playlist-label">＋ New playlist</span><span class="header-new-playlist-compact" aria-hidden="true">♫＋</span></button
         >{/if}
         {#if view === "library" && !phone}
-          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
+          <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Page options" title="Page options">Page options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
               <button onclick={() => { settingsCategory = "library"; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
@@ -11545,7 +11545,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>
       {/if}
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
-        <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>
+        <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}><MenuIcon name="more" /></button>
       {/if}
       {#if !phone}<div class="header-search-slot" data-testid="header-search-slot">
         <!-- A page's bar can read its own page state for one flush after that page goes away: contain that, and start fresh for the next owner. -->
@@ -11674,7 +11674,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <button type="button" class="phone-playlist-open" onclick={() => void openPlaylist(id)}>
             <span class="phone-playlist-art" aria-hidden="true"><PlaylistArtwork coverUrl={(namedCollections.find(item => item.id === id) as { artworkUrl?: string | null } | undefined)?.artworkUrl} urls={phonePlaylistArtwork[id] ?? []} fallback={id === "favorites" ? "♥" : id === "history" ? "◷" : "♫"} /></span>
             <span class="phone-playlist-title">{glyph}{title}</span>{#if count !== null}<small>{count}</small>{/if}</button>
-          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}>⋯</button>
+          <button type="button" class="phone-playlist-more" aria-label={`More actions for ${title}`} aria-haspopup="dialog" onclick={event => { const collection = namedCollections.find(item => item.id === id) ?? { id, name: title, trackCount: 0 }; const box = event.currentTarget.getBoundingClientRect(); playlistActions = { collection, anchor: { x: box.right, y: box.bottom } }; }}><MenuIcon name="more" /></button>
         </div>
       {/snippet}
       {#snippet playlistFolders(parentId: string | null)}
@@ -11738,7 +11738,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#each radioStations.filter(station => matchesListFilter(phoneRadioFilter, station.name, radioSecondary(station), station.country)) as station (station.id)}
           <PhoneListRow title={station.name} subtitle={radioSecondary(station)} active={playingRadioStationId === station.id} onclick={() => selectRadioStation(station)} oncontextmenu={(event) => { event.preventDefault(); radioActions = { station, anchor: { x: event.clientX, y: event.clientY } }; }}>
             {#snippet art()}<StationLogo stationId={station.id} favicon={station.faviconUrl} name={station.name} />{/snippet}
-            {#snippet trailing()}<button type="button" class="phone-row-menu" aria-label={`More actions for ${station.name}`} aria-haspopup="menu" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); radioActions = { station, anchor: { x: rect.right, y: rect.bottom } }; }}>⋯</button>{/snippet}
+            {#snippet trailing()}<button type="button" class="phone-row-menu" aria-label={`More actions for ${station.name}`} aria-haspopup="menu" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); radioActions = { station, anchor: { x: rect.right, y: rect.bottom } }; }}><MenuIcon name="more" /></button>{/snippet}
           </PhoneListRow>
         {/each}
       </section>
@@ -12185,7 +12185,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <span class="playlist-action-scope">All {savedCount} saved tracks · filters ignored</span>
           <button onclick={openPlaylistImport}>Import tracks</button>
           {#if renamingPlaylist}<input aria-label="Playlist name" bind:value={renamePlaylistName} onkeydown={(event)=>{if(event.key==="Enter")void renameCurrentPlaylist();if(event.key==="Escape")renamingPlaylist=false;}} /><button onclick={()=>void renameCurrentPlaylist()}>Save name</button>{/if}
-          {#if currentPlaylistCreator}<button disabled={Boolean(busy)} onclick={()=>void refreshLinkedPlaylist(collectionId)}>Refresh</button>{#if (currentPlaylistCreator.provider === "spotify" || currentPlaylistCreator.provider === "youtube") && currentPlaylistCreator.canEdit}<LazyView loader={loadPlaylistSync} label="playlist sync" componentProps={{call,bindingId:currentPlaylistCreator.bindingId,enabled:remotePlaylistWriteSyncEnabled[currentPlaylistCreator.provider as "spotify" | "youtube"],onApplied:()=>refreshLinkedPlaylist(collectionId)}} />{/if}{/if}<button class="playlist-context-trigger" aria-label={`More actions for ${pageHeading}`} title="More actions" aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}>⋯</button>{/if}
+          {#if currentPlaylistCreator}<button disabled={Boolean(busy)} onclick={()=>void refreshLinkedPlaylist(collectionId)}>Refresh</button>{#if (currentPlaylistCreator.provider === "spotify" || currentPlaylistCreator.provider === "youtube") && currentPlaylistCreator.canEdit}<LazyView loader={loadPlaylistSync} label="playlist sync" componentProps={{call,bindingId:currentPlaylistCreator.bindingId,enabled:remotePlaylistWriteSyncEnabled[currentPlaylistCreator.provider as "spotify" | "youtube"],onApplied:()=>refreshLinkedPlaylist(collectionId)}} />{/if}{/if}<button class="playlist-context-trigger" aria-label={`More actions for ${pageHeading}`} title="More actions" aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button>{/if}
       </div>
       {/snippet}
       {#if !playlistHeroVisible}{@render mainTrackActions()}{/if}
@@ -12212,7 +12212,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                   >{/each}</select
               >{/if}
             {#if activeBrowserImport || chart}
-              <button class="playlist-context-trigger" aria-label={`More actions for ${pageHeading}`} title="More actions" aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}>⋯</button>
+              <button class="playlist-context-trigger" aria-label={`More actions for ${pageHeading}`} title="More actions" aria-haspopup="dialog" onclick={openCurrentPlaylistMenu}><MenuIcon name="more" /></button>
             {/if}
           </div>
         </div>
@@ -13083,7 +13083,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </label>{/snippet}
         {#if webDevice.active?.player.output && !webDevice.active.guest && !phoneNowPlaying}<div class="player-output-volume"><OutputSelector output={webDevice.active.player.output} variant="bar" />{@render volumeControl()}</div>{:else}{@render volumeControl()}{/if}{/if}
       {#if !phoneNowPlaying && barShows("lyrics")}<button class="icon-button" bind:this={lyricsButton} title="Fullscreen lyrics" aria-label="Open fullscreen lyrics" disabled={!playingTrack} onclick={()=>showFullscreenLyrics=true}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></button>{/if}
-      {#if !phoneNowPlaying && barShows("info")}<button class="icon-button" title="Track details" aria-label="Show track details" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
+      {#if !phoneNowPlaying && barShows("info")}<button class="icon-button" title="Track info" aria-label="Show track info" onclick={() => openPlayerPanel("info")} disabled={!playingTrack}>ⓘ</button>{/if}
       {#if phoneNowPlaying}
         <PhoneOutput output={webDevice.active?.guest ? undefined : webDevice.active?.player.output}
           browser={capabilities().web} />

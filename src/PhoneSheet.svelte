@@ -22,7 +22,7 @@
   onclick={event => { if (event.target === event.currentTarget) onClose(); }}>
   {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} onpointerdown={dragStart} onpointerup={dragEnd} onkeydown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tall = !tall; } }}></button>{/if}
   <header class="phone-sheet-title">
-    {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>‹</button>{/if}
+    {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>←</button>{/if}
     <h2>{title}{#if subtitle}<small>{subtitle}</small>{/if}</h2>
     {#if closeX}<button type="button" class="sheet-close" aria-label="Close" onclick={onClose}>×</button>{/if}
   </header>

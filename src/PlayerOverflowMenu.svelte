@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import type { Snippet } from "svelte";
   import ActionSheet from "./ActionSheet.svelte";
   import type { ActionEntry, ActionGroup } from "./lib/track-actions";
@@ -40,7 +41,7 @@
 
 <div class="player-overflow">
   <button bind:this={trigger} type="button" class="player-overflow-trigger" aria-label={label} title={label}
-    aria-haspopup="dialog" aria-expanded={open} onclick={toggle}>⋯</button>
+    aria-haspopup="dialog" aria-expanded={open} onclick={toggle}><MenuIcon name="more" /></button>
   {#if open}
     <ActionSheet class="player-overflow-menu" {label} title={label} closeLabel="Close playback controls" {anchorRect} {groups} onClose={close}>
       {#snippet extra()}

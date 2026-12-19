@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import ListCount from "./ListCount.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
@@ -638,7 +639,7 @@
             if (!albumPage) return;
             event.currentTarget.focus();
             detailAlbumMenu = { album: albumPage.album, anchor: event.currentTarget.getBoundingClientRect() };
-          }}>⋯</button>
+          }}><MenuIcon name="more" /></button>
         {/if}
         {#if albumPage && onQueueSelected}
           <button type="button" aria-label={`Queue album ${albumPage.album.title}`} disabled={albumQueueStatus?.loading} onclick={() => { if (albumPage) void runAlbumAction(albumPage.album, "queue"); }}>

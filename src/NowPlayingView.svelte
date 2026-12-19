@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   const releaseCoverCache = new Map<string, { url: string; expires: number }>();
 </script>
 
@@ -141,7 +142,7 @@
         {#if context !== "Now playing"}<div><small>PLAYING FROM</small><strong>{context}</strong></div>{/if}
         {#if onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
           <details use:dismissDetails class="artwork-menu" bind:this={artworkMenu}>
-            <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display">⋯</summary>
+            <summary class="dropdown-trigger" aria-label="Fullscreen display options" title="Title and artwork display"><MenuIcon name="more" /></summary>
             <div class="artwork-choice dropdown-menu" role="group" aria-label="Fullscreen display">
               <PlaybackDisplayChoices {titleMode} {artworkMode} allowSideBySide
                 onTitleModeChange={onTitleModeChange ? mode => { onTitleModeChange?.(mode); closeDisplayMenu(); } : undefined}

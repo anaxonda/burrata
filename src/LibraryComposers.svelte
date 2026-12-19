@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
 import { compareTrackText } from "./lib/track-sort";
@@ -272,7 +273,7 @@ import { compareTrackText } from "./lib/track-sort";
 {#snippet moreActions(action: ClassicalAction)}
   <button class="icon-action" type="button" aria-label={`More actions for ${action.title}`}
     title="More actions" onclick={event => showActions(event, action)}
-    oncontextmenu={event => showActions(event, action)}>⋯</button>
+    oncontextmenu={event => showActions(event, action)}><MenuIcon name="more" /></button>
 {/snippet}
 
 {#snippet availabilityControls()}

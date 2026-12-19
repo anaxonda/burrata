@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import { tick, untrack, onDestroy } from "svelte";
   import { sortLyricCandidates, lyricRuntime, lyricDurationDifference, type LyricResultSort } from "./lib/lyric-candidates";
@@ -495,7 +496,7 @@
           if (showTranslation && !translation && !(lyrics?.status === "unsynced" && pairAlternatingLines && sourceTranslationEnabled)) void translateLoadedLyrics();
         }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 5h12M9 2v3M5 5c1 5 4 8 8 10M13 5c-1 5-4 8-9 11M13 21l4-10 4 10M14.5 18h5"/></svg></button></span>
       {/if}
-      <details use:dismissDetails class="lyrics-menu" bind:this={optionsMenu}><summary class="dropdown-trigger" aria-label="Lyrics options" title="Lyrics options">⋯</summary><div class="lyrics-menu-content dropdown-menu">
+      <details use:dismissDetails class="lyrics-menu" bind:this={optionsMenu}><summary class="dropdown-trigger" aria-label="Lyrics options" title="Lyrics options"><MenuIcon name="more" /></summary><div class="lyrics-menu-content dropdown-menu">
     {#if transcriptVideoId}<button type="button" class="dropdown-option" disabled={transcriptBusy} onclick={() => { if (optionsMenu) optionsMenu.open = false; void toggleYoutubeTranscript(); }}>{transcriptOpen ? "Show song lyrics" : "Show YouTube transcript"}</button>{/if}
     {#if !transcriptOpen}
     {#if findLyrics && !unidentifiedRadio}<button class="lyrics-other-results dropdown-option" type="button" aria-expanded={candidatesOpen} onclick={() => {if(optionsMenu)optionsMenu.open=false; void showCandidates();}}>Other lyric results</button>{/if}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import MenuIcon from "./MenuIcon.svelte";
   import ListCount from "./ListCount.svelte";
 import { compareTrackText } from "./lib/track-sort";
   import { isPhone } from "./lib/phone.svelte";
@@ -2256,7 +2257,7 @@ import { compareTrackText } from "./lib/track-sort";
               {/each}
             </div>
           {/if}
-          <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}>⋯</summary><div class="release-menu-content">
+          <details class="artist-provider-menu" use:dismissDetails><summary aria-label={`More actions for ${selectedArtist.name}`}><MenuIcon name="more" /></summary><div class="release-menu-content">
             {#if bandcampTrackOrigin && !bandcampTrackOrigin.label}
               <p class="provider-menu-heading">Track source</p>
               <a class="provider-menu-main" href={bandcampTrackOrigin.url} target="_blank" rel="noreferrer">Bandcamp · {bandcampTrackOrigin.name} ↗</a>
@@ -2440,7 +2441,7 @@ import { compareTrackText } from "./lib/track-sort";
         <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
         {#if releaseCoverage.length || primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
         <details class="catalog-provider-details">
-          <summary class="secondary" aria-label="Catalog source status" title="Catalog source status">⋯</summary>
+          <summary class="secondary" aria-label="Catalog source status" title="Catalog source status"><MenuIcon name="more" /></summary>
           {#if primaryReleaseRetry || linkedReleaseRetries.length || retryingReleases}
             <button type="button" disabled={busy || retryingReleases} onclick={() => void retryFailedReleases()}>{retryingReleases ? "Retrying…" : "Retry"}</button>
           {/if}
