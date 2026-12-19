@@ -164,8 +164,9 @@
   transform: translateX(var(--swipe-x)); /* unset = none: a resting row has no transform at all */ transition: transform 220ms var(--snap-ease);
   -webkit-tap-highlight-color: transparent; user-select: none; -webkit-touch-callout: none;
 }
-/* Keep the row box in sync with the playlist and search virtualizers. */
-.app-shell.phone .track-list-viewport.playlist li[data-track-index] { height: 56px; }
+/* A row that is not virtualized grows with its content (extra status line, wrapped badge): a fixed height let the next row draw over it.
+   Virtualized lists pin the row to the window maths' height further down (.virtualized rule). */
+.app-shell.phone .track-list-viewport.playlist:not(.virtualized) li[data-track-index] { height: auto; min-height: 56px; }
 .app-shell.phone .track-list-viewport li[data-swipe] { transition: none; }
 .app-shell.phone .track-list-viewport li[data-swipe="right"] { box-shadow: inset 6px 0 0 var(--accent); }
 .app-shell.phone .track-list-viewport li[data-swipe="left"] { box-shadow: inset -6px 0 0 var(--accent); }

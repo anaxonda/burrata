@@ -19,3 +19,12 @@ describe("grid card text never leaves the card", () => {
     expect(browser).toMatch(/\.album-card-meta\{[^}]*text-overflow:ellipsis;white-space:nowrap/);
   });
 });
+
+describe("phone track rows never overlap", () => {
+  const phoneCss = read("phone-layout.css");
+  it("only virtualized lists pin the row height; other playlist-style lists let a row grow", () => {
+    expect(phoneCss).not.toMatch(/\.track-list-viewport\.playlist li\[data-track-index\] \{ height: 56px; \}/);
+    expect(phoneCss).toMatch(/\.track-list-viewport\.playlist:not\(\.virtualized\) li\[data-track-index\] \{ height: auto; min-height: 56px; \}/);
+    expect(phoneCss).toMatch(/\.track-list-viewport\.virtualized \.shared-track-list > li:not\(\.virtual-spacer\) \{\s*box-sizing: border-box; height: var\(--track-row-height, 56px\); max-height: var\(--track-row-height, 56px\)/);
+  });
+});
