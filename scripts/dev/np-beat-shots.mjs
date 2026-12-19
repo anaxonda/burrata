@@ -68,7 +68,7 @@ for (const theme of themes) for (const [w, h] of sizes) {
   if (MEASURE) console.log("tile draws", await p.eval(`globalThis.__bvDraws`));
   const file = path.join(OUT, `beat-${TAG}-${w}x${h}-${theme}.png`);
   await p.shot(file);
-  console.log(await p.eval(`JSON.stringify({ bv: Boolean(document.querySelector(".bv")), strip: Boolean(document.querySelector(".bv-strip")), tiles: document.querySelectorAll(".bv-trackline canvas").length, segs: document.querySelectorAll(".bv-seg").length })`), file);
+  console.log(await p.eval(`JSON.stringify({ bv: Boolean(document.querySelector(".bv")), strip: Boolean(document.querySelector(".bv-strip")), tiles: document.querySelectorAll(".bv-trackline canvas").length, segs: document.querySelectorAll(".bv-dot-beat").length })`), file);
   if (p.errors().length) console.log("page errors", p.errors().slice(0, 3));
   p.close();
 }

@@ -30,7 +30,7 @@
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** Beat effects (Pulse / Beat ring / Grid strip) over the cover; null or all Off draws nothing. */
-    beat?: { pulse: BeatStrength; ring: BeatStrength; grid: BeatStrength; placement: GridPlacement; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number; waveform: WaveformSnapshot | null; ringVariant?: "a" | "b" | "c"; gridVariant?: "a" | "b" | "c" } | null;
+    beat?: { pulse: BeatStrength; ring: BeatStrength; grid: BeatStrength; placement: GridPlacement; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number; waveform: WaveformSnapshot | null; gridVariant?: "a" | "b" | "c" } | null;
     artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
@@ -175,7 +175,8 @@
         <img class="detected-artwork" src={detectedArtworkUrl} alt="Detected track artwork" />
       {/if}
     </div>
-    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off" || beat.grid !== "off")}<BeatViews {track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} grid={beat.grid} placement={beat.placement} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} waveform={beat.waveform} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} ringVariant={beat.ringVariant} gridVariant={beat.gridVariant} />{/if}</div>
+    {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off" || beat.grid !== "off")}<BeatViews {track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} grid={beat.grid} placement={beat.placement} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} waveform={beat.waveform} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} gridVariant={beat.gridVariant} />{/if}</div>
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
@@ -278,6 +279,17 @@
        to <= 3 per second; a phrase marker on Subtle is a gentle swell.
      - Settings: Background movement (Still/Slow drift/Lively), Spin speed, per-effect Beat strength (Off/Subtle/Strong, see pulseLimits()); prefers-reduced-motion is fully still.
      Overlay slot for the beat views: above the cover, below the controls; empty (and inert) until they exist. */
+  /* The halo and ring of the beat views may reach beyond the stage; the ambient cover mask stays clipped. */
+  .artwork-stage:has(.bv) { overflow: visible; }
+  /* Vinyl sheen: fixed light that stays put while the disc turns (it is a sibling of the rotating disc), groove texture and rim shadow. */
+  .hero-art, .record-sheen { grid-area: 1 / 1; }
+  .record-sheen { z-index: 1; width: min(100%, 1000px, var(--cover-height)); aspect-ratio: 1; border-radius: 50%; pointer-events: none; place-self: center;
+    background:
+      conic-gradient(from 28deg, transparent 0 5%, rgba(255,255,255,.26) 10%, transparent 17%, transparent 50%, rgba(255,255,255,.18) 60%, transparent 68%),
+      repeating-radial-gradient(circle, rgba(255,255,255,.04) 0 1px, transparent 1px 3px);
+    -webkit-mask: radial-gradient(circle, transparent 0 33.5%, #000 34.5% 100%); mask: radial-gradient(circle, transparent 0 33.5%, #000 34.5% 100%);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), inset 0 0 40px rgba(0,0,0,.45); mix-blend-mode: screen; }
+  .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { box-shadow: 0 0 0 2px rgba(0,0,0,.65), 0 0 18px 3px rgba(0,0,0,.75); }
   .np-overlay-slot { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
   /* Artwork and lyrics side by side (desktop option): the stage fills the left half, the right half holds the title and the lyrics. */
   @media (min-width: 1100px) {
@@ -297,7 +309,7 @@
     repeating-radial-gradient(circle, #1a1a1a 0 2px, #0c0c0c 2px 4px);
     will-change: transform; }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 16%; width: 68%; height: 68%; border-radius: 50%; overflow: hidden; }
-  .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: var(--base, #101512); box-shadow: 0 0 0 2px #0008; }
+  .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: #0e0e10; box-shadow: 0 0 0 2px #0008, inset 0 0 3px #000; }
   .hero-art.record.both-art { display: block; }
   .content {
     container-type: inline-size;

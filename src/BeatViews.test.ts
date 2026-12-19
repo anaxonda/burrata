@@ -24,15 +24,15 @@ async function render(props: Record<string, unknown>) {
 describe("BeatViews", () => {
   it("draws nothing at all when every effect is Off", async () => {
     const t = await render({ playing: true });
-    expect(t.querySelector(".bv-seg, .bv-glow, .bv-strip")).toBeNull();
+    expect(t.querySelector(".bv-dot-beat, .bv-glow, .bv-strip")).toBeNull();
   });
   it("reduce motion turns every effect off", async () => {
     const t = await render({ playing: true, pulse: "strong", ring: "strong", grid: "strong", reducedMotion: true });
-    expect(t.querySelector(".bv-seg, .bv-glow, .bv-strip")).toBeNull();
+    expect(t.querySelector(".bv-dot-beat, .bv-glow, .bv-strip")).toBeNull();
   });
   it("shows the ring segments (one per beat of the bar) and the strip with BPM and Camelot key", async () => {
     const t = await render({ playing: false, ring: "subtle", grid: "subtle" });
-    expect(t.querySelectorAll(".bv-seg").length).toBe(4);
+    expect(t.querySelectorAll(".bv-dot-beat").length).toBe(4);
     expect(t.querySelector(".bv-head")?.textContent).toContain("120 BPM");
     expect(t.querySelector(".bv-key")?.textContent).toBe("8A");
   });
@@ -51,6 +51,6 @@ describe("BeatViews", () => {
   it("has no grid strip for tracks without an analysed grid (live sources keep pulse and ring)", async () => {
     const t = await render({ track: { ...track, provenance: {} }, playing: true, grid: "strong", ring: "strong", live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.7 }, liveAtMs: 0 });
     expect(t.querySelector(".bv-strip")).toBeNull();
-    expect(t.querySelectorAll(".bv-seg").length).toBe(4);
+    expect(t.querySelectorAll(".bv-dot-beat").length).toBe(4);
   });
 });

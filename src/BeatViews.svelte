@@ -13,11 +13,11 @@
   import { drawTile, tileSignature, TILE_SECONDS, waveformGain, withAlpha } from "./lib/beat-strip-render";
   import { formatKey } from "./lib/key-display";
 
-  let { track, positionSec = 0, playing = false, pulse = "off", ring = "off", grid = "off", placement = "artwork", latencyMs = 0, live = null, liveAtMs = 0, waveform = null, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false, ringVariant = "a", gridVariant = "a" }: {
+  let { track, positionSec = 0, playing = false, pulse = "off", ring = "off", grid = "off", placement = "artwork", latencyMs = 0, live = null, liveAtMs = 0, waveform = null, coverUrl = null, circular = false, reducedMotion = false, pageHidden = false, gridVariant = "a" }: {
     track: Track; positionSec?: number; playing?: boolean;
     pulse?: BeatStrength; ring?: BeatStrength; grid?: BeatStrength; placement?: GridPlacement; latencyMs?: number;
     live?: LiveBpmEstimate | null; liveAtMs?: number; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
-    circular?: boolean; reducedMotion?: boolean; pageHidden?: boolean; ringVariant?: "a" | "b" | "c"; gridVariant?: "a" | "b" | "c";
+    circular?: boolean; reducedMotion?: boolean; pageHidden?: boolean; gridVariant?: "a" | "b" | "c";
   } = $props();
 
   const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs) }));
@@ -26,6 +26,9 @@
   const running = $derived(anyOn && playing && !pageHidden);
   const segments = $derived(Math.max(2, Math.min(8, model?.source === "grid" ? model.grid.beatsPerBar : model?.source === "live" ? model.live.beatsPerBar : 4)));
   const showRing = $derived(anyOn && ring !== "off");
+  let portraitPhone = $state(typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 700px) and (orientation: portrait)").matches));
+  onMount(() => { const mq = window.matchMedia?.("(max-width: 700px) and (orientation: portrait)"); if (!mq) return; const on = () => { portraitPhone = mq.matches; }; mq.addEventListener("change", on); return () => mq.removeEventListener("change", on); });
+  const effPlacement = $derived(placement === "screen" && !portraitPhone ? "screen" : "artwork");
   const showStrip = $derived(anyOn && grid !== "off" && Boolean(gridModel));
   const showPulse = $derived(anyOn && pulse !== "off");
   const bpmLabel = $derived(model ? `${Math.round(model.source === "grid" ? model.grid.bpm : model.live.bpm)} BPM` : "");
@@ -34,8 +37,8 @@
   let root = $state<HTMLElement>();
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   let light = $state(false);
-  let size = $state(0);
-  let frame = $state<{ l: number; t: number; s: number } | null>(null);
+  let fw = $state(0), fh = $state(0);
+  let frame = $state<{ l: number; t: number; w: number; h: number } | null>(null);
   let stripWidth = $state(0), stripHeight = $state(0);
   let barText = $state("");
   const dpr = typeof window !== "undefined" ? Math.min(3, window.devicePixelRatio || 1) : 1;
@@ -58,7 +61,7 @@
     // The frame follows the real cover box (layouts differ: phone portrait top-aligns the cover), untransformed offsets so pulse/spin do not matter.
     const stage = root?.closest<HTMLElement>(".artwork-stage");
     const hero = stage?.querySelector<HTMLElement>(".hero-art") ?? null;
-    const measure = () => { if (!hero) return; const side = Math.min(hero.offsetWidth, hero.offsetHeight); frame = { l: hero.offsetLeft + (hero.offsetWidth - side) / 2, t: hero.offsetTop + (hero.offsetHeight - side) / 2, s: side }; size = side; };
+    const measure = () => { if (!hero) return; frame = { l: hero.offsetLeft, t: hero.offsetTop, w: hero.offsetWidth, h: hero.offsetHeight }; fw = hero.offsetWidth; fh = hero.offsetHeight; };
     const ro = new ResizeObserver(() => requestAnimationFrame(measure));
     if (hero) { ro.observe(hero); if (stage) ro.observe(stage); }
     measure();
@@ -67,14 +70,14 @@
 
   // --- per-frame state (plain variables, no reactivity) ---
   let glowEl = $state.raw<HTMLElement>(), ringWrap = $state.raw<HTMLElement>(), trackEl = $state.raw<HTMLElement>();
-  let segEls: (SVGElement | undefined)[] = [];
+  let dotEls: (HTMLElement | undefined)[] = [], sweepEls: (HTMLElement | undefined)[] = [], arcEl = $state.raw<HTMLElement>();
   let lastTick = 0, shown: number[] = [], heroArt: HTMLElement | null = null, lastBar = -2, lastScale = 1, lastGlow = -1;
   const tiles = new Map<number, { canvas: HTMLCanvasElement; sig: string; key: string }>();
   let lastTileCheck = 0;
   const freeze = () => (typeof globalThis !== "undefined" && typeof (globalThis as any).__burrataBeatFreeze === "number") ? (globalThis as any).__burrataBeatFreeze as number : null;
 
   /** Over the artwork the strip is always dark glass (the cover is under it); across the screen it follows the theme. */
-  const stripLight = $derived(light && placement === "screen");
+  const stripLight = $derived(light && effPlacement === "screen");
   const stripColors = $derived(stripLight
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.12)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.11)", barLine: withAlpha(palette.accent, 0.55) });
@@ -120,22 +123,24 @@
       if (heroArt && Math.abs(scale - lastScale) > 0.0001) { heroArt.style.setProperty("scale", String(scale)); lastScale = scale; }
       if (glowEl && Math.abs(glow - lastGlow) > 0.004) { glowEl.style.opacity = glow.toFixed(3); lastGlow = glow; }
     }
-    // Ring: the segments of the bar light in sequence; the finished ones stay softly lit.
+    // Ring: a soft highlight travels once around the cover per bar (rotating a conic layer under a static ring mask: compositor only);
+    // the dots at the beat positions light as it passes.
     if (showRing && ringWrap) {
       const rs = effectiveStrength(ring, src.confidence);
       const k = rs === "strong" ? 1 : rs === "subtle" ? 0.68 : 0;
       const env = settled && fixed == null ? 0 : beatEnvelope(src.msSinceBeat, src.periodMs) * (src.downbeat ? 1 : 0.85);
       const sw = rs === "off" ? 0 : phraseSwell(src, rs);
+      const angle = ((src.beatInBar + src.phase) / src.beatsPerBar) * 360;
+      for (const el of sweepEls) if (el) el.style.transform = `translate(-50%, -50%) rotate(${angle.toFixed(2)}deg)`;
+      if (arcEl) arcEl.style.opacity = Math.min(1, k * (0.78 + 0.22 * env + 0.25 * sw)).toFixed(3);
       for (let i = 0; i < segments; i++) {
-        const dim = ringVariant === "b" ? 0.34 : 0.12, passed = ringVariant === "b" ? 0.62 : 0.46;
-        const target = k * (i < src.beatInBar ? passed : i === src.beatInBar ? 0.5 + 0.5 * env : dim) + 0.2 * sw * k;
+        const target = k * (i < src.beatInBar ? 0.6 : i === src.beatInBar ? 0.55 + 0.45 * env : 0.3) + 0.2 * sw * k;
         const prev = shown[i] ?? target;
-        const rate = target > prev ? 25 : 110; // quick, soft attack; slower release
-        const next = fixed != null ? target : prev + (target - prev) * (1 - Math.exp(-dt / rate));
+        const next = fixed != null ? target : prev + (target - prev) * (1 - Math.exp(-dt / (target > prev ? 25 : 110)));
         shown[i] = next;
-        const el = segEls[i]; if (el) el.style.opacity = Math.max(0, Math.min(1, next)).toFixed(3);
+        const el = dotEls[i]; if (el) { el.style.opacity = Math.max(0, Math.min(1, next)).toFixed(3); el.style.transform = `translate(-50%, -50%) scale(${(1 + (i === src.beatInBar ? 0.55 * env : 0)).toFixed(3)})`; }
       }
-      ringWrap.style.transform = `scale(${(1 + 0.012 * sw * k).toFixed(4)})`;
+      ringWrap.style.transform = `scale(${(1 + 0.01 * sw * k).toFixed(4)})`;
       if (src.bar !== lastBar) { lastBar = src.bar ?? -1; barText = src.bar ? `Bar ${src.bar}` : ""; }
     }
     // Strip: only a translate.
@@ -157,7 +162,7 @@
   });
   // When not running (paused, hidden, frozen) draw one settled frame whenever anything it shows changes.
   $effect(() => {
-    void [anyOn, running, pulse, ring, grid, placement, positionSec, waveform, tileKey, size, segments, model];
+    void [anyOn, running, pulse, ring, grid, placement, positionSec, waveform, tileKey, fw, fh, segments, model];
     if (!model) return;
     if (running && freeze() == null) return;
     untrack(() => requestAnimationFrame(now => tick(now)));
@@ -169,44 +174,40 @@
   });
   onMount(() => () => { cancelAnimationFrame(raf); clearTiles(); if (heroArt) heroArt.style.removeProperty("scale"); });
 
-  // Ring geometry in px: the ring floats 7 px outside the cover.
-  const RING_OUT = $derived(size > 0 && size < 500 ? 9 : 14), RING_GAP = $derived(RING_OUT / 2);
-  const ringSize = $derived(size + RING_OUT * 2);
-  const ringRx = $derived(circular ? ringSize / 2 - RING_GAP : 16 + RING_GAP);
-  const ringStroke = $derived(ringVariant === "c" ? 3.2 : ringVariant === "b" ? 7 : 1.6);
-  const segGap = $derived(ringVariant === "c" ? 5 : ringVariant === "b" ? 0 : 6);
-  // Segments are centred on the four sides (corners are the gaps); the rect path starts after the top-left corner.
-  const ringStart = $derived.by(() => { const w = ringSize - RING_GAP * 2, rx = Math.min(ringRx, w / 2); const per = 4 * (w - 2 * rx) + 2 * Math.PI * rx; return per > 0 ? (w / 2 - rx) / per * 1000 : 0; });
-  function dash(i: number): { array: string; offset: number } {
-    const unit = 1000 / segments;
-    const center = ringStart + i * unit + (circular ? unit / 2 : 0);
-    if (ringVariant === "b") return { array: `0.001 ${1000}`, offset: -center };
-    const len = unit - segGap * 10;
-    return { array: `${len} ${1000 - len}`, offset: -(center - len / 2) };
+  // Ring geometry (px): the hairline floats RING_GAP outside the cover; the ring box has RING_OUT of room on every side.
+  const RING_OUT = $derived(Math.min(fw, fh) > 0 && Math.min(fw, fh) < 520 ? 6 : 14), RING_GAP = $derived(RING_OUT - 3);
+  const ringW = $derived(fw + RING_OUT * 2), ringH = $derived(fh + RING_OUT * 2);
+  const ringRx = $derived(circular ? Math.min(ringW, ringH) / 2 - (RING_OUT - RING_GAP) : 16 + RING_GAP);
+  const maskUrl = (stroke: number) => `url("data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${ringW}' height='${ringH}' viewBox='0 0 ${ringW} ${ringH}'><rect x='${RING_OUT - RING_GAP}' y='${RING_OUT - RING_GAP}' width='${ringW - 2 * (RING_OUT - RING_GAP)}' height='${ringH - 2 * (RING_OUT - RING_GAP)}' rx='${ringRx}' fill='none' stroke='black' stroke-width='${stroke}'/></svg>`)}")`;
+  /** Where beat k sits on the ring: the ray from the centre at k/segments of a turn (the sweep's angle), clipped to the rounded rectangle. */
+  function dotPos(k: number): { x: number; y: number } {
+    const a = (k / segments) * Math.PI * 2, sx = Math.sin(a), sy = -Math.cos(a);
+    const hw = ringW / 2 - (RING_OUT - RING_GAP), hh = ringH / 2 - (RING_OUT - RING_GAP);
+    const t = circular ? Math.min(hw, hh) : Math.min(sx ? hw / Math.abs(sx) : Infinity, sy ? hh / Math.abs(sy) : Infinity);
+    return { x: ringW / 2 + sx * t, y: ringH / 2 + sy * t };
   }
   const style = $derived(`--bv-accent:${light ? palette.accentLight : palette.accent};--bv-tint:${light ? palette.tintLight : palette.tint};--bv-deep:${palette.deep};--bv-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bv" bind:this={root} {style} class:light class:circular data-ring={ringVariant} data-grid={gridVariant} data-placement={placement} aria-hidden="true">
-  <div class="bv-frame" style:left={frame ? `${frame.l}px` : null} style:top={frame ? `${frame.t}px` : null} style:width={frame ? `${frame.s}px` : null} style:transform={frame ? "none" : null}>
+<div class="bv" bind:this={root} {style} class:light class:circular data-grid={gridVariant} data-placement={placement} aria-hidden="true">
+  <div class="bv-frame" style:left={frame ? `${frame.l}px` : null} style:top={frame ? `${frame.t}px` : null} style:width={frame ? `${frame.w}px` : null} style:height={frame ? `${frame.h}px` : null} style:aspect-ratio={frame ? "auto" : null} style:transform={frame ? "none" : null}>
     {#if showPulse}<div class="bv-glow" bind:this={glowEl}></div>{/if}
     {#if showRing}
-      <div class="bv-ring" bind:this={ringWrap} style:inset={`-${RING_OUT}px`}>
-        {#if ringVariant !== "a"}
-          <svg class="bv-track" viewBox={`0 0 ${ringSize} ${ringSize}`}><rect x={RING_GAP} y={RING_GAP} width={ringSize - RING_GAP * 2} height={ringSize - RING_GAP * 2} rx={ringRx} /></svg>
-        {/if}
+      <div class="bv-ring" bind:this={ringWrap} style:inset={`-${RING_OUT}px`} style:--arc-core={maskUrl(1.6)} style:--arc-glow={maskUrl(7)}>
+        <svg class="bv-track" viewBox={`0 0 ${ringW} ${ringH}`}><rect x={RING_OUT - RING_GAP} y={RING_OUT - RING_GAP} width={ringW - 2 * (RING_OUT - RING_GAP)} height={ringH - 2 * (RING_OUT - RING_GAP)} rx={ringRx} /></svg>
+        <div class="bv-arc" bind:this={arcEl}>
+          <div class="arc-layer glow"><i class="sweep" bind:this={sweepEls[0]} style:width={`${Math.max(ringW, ringH) * 1.5}px`} style:height={`${Math.max(ringW, ringH) * 1.5}px`}></i></div>
+          <div class="arc-layer core"><i class="sweep" bind:this={sweepEls[1]} style:width={`${Math.max(ringW, ringH) * 1.5}px`} style:height={`${Math.max(ringW, ringH) * 1.5}px`}></i></div>
+        </div>
         {#each Array.from({ length: segments }, (_, i) => i) as i (i)}
-          {@const d = dash(i)}
-          <svg class="bv-seg" bind:this={segEls[i]} viewBox={`0 0 ${ringSize} ${ringSize}`}>
-            <rect class="glow" pathLength="1000" x={RING_GAP} y={RING_GAP} width={ringSize - RING_GAP * 2} height={ringSize - RING_GAP * 2} rx={ringRx} stroke-width={ringStroke * 3.2} stroke-dasharray={d.array} stroke-dashoffset={d.offset} />
-            <rect class="line" pathLength="1000" x={RING_GAP} y={RING_GAP} width={ringSize - RING_GAP * 2} height={ringSize - RING_GAP * 2} rx={ringRx} stroke-width={ringStroke} stroke-dasharray={d.array} stroke-dashoffset={d.offset} />
-          </svg>
+          {@const d = dotPos(i)}
+          <i class="bv-dot-beat" bind:this={dotEls[i]} style:left={`${d.x}px`} style:top={`${d.y}px`}></i>
         {/each}
       </div>
       {#if barText && !showStrip}<span class="bv-counter">{barText}</span>{/if}
     {/if}
     {#if showStrip}
-      <div class="bv-strip" class:screen={placement === "screen"} class:glass-light={stripLight} style:--bv-accent={stripLight ? palette.accentLight : palette.accent} style:--bv-tint={stripLight ? palette.tintLight : palette.tint}>
+      <div class="bv-strip" class:screen={effPlacement === "screen"} class:glass-light={stripLight} style:--bv-accent={stripLight ? palette.accentLight : palette.accent} style:--bv-tint={stripLight ? palette.tintLight : palette.tint}>
         <div class="bv-head"><span class="bv-bpm">{bpmLabel}</span>{#if keyLabel}<span class="bv-dot">·</span><span class="bv-key">{keyLabel}</span>{/if}{#if barText}<span class="bv-bar">{barText}</span>{/if}</div>
         <div class="bv-window" bind:clientWidth={stripWidth} bind:clientHeight={stripHeight}>
           <div class="bv-trackline" bind:this={trackEl}></div>
@@ -225,27 +226,29 @@
   .bv-strip.glass-light { --bv-ink: #1c1a22; --bv-ink-soft: rgba(28,26,34,.62); }
   /* Same box as the cover: the stage's content box, capped like .hero-art. */
   .bv-frame { position: absolute; left: 50%; top: 50%; width: min(calc(100% - 2 * var(--cover-gutter, 16px)), 1000px, var(--cover-height, 100vmin)); aspect-ratio: 1; transform: translate(-50%, -50%); }
-  .bv-glow { position: absolute; inset: 0; border-radius: 16px; opacity: 0; will-change: opacity; box-shadow: 0 0 70px 18px var(--bv-accent), 0 0 18px 2px var(--bv-accent); }
+  .bv-glow { position: absolute; inset: 0; border-radius: 16px; opacity: 0; will-change: opacity; box-shadow: 0 0 44px 8px var(--bv-accent); }
+  .light .bv-glow { box-shadow: 0 14px 54px -4px var(--bv-accent); }
   .circular .bv-glow { border-radius: 50%; }
-  /* Beat ring: one SVG layer per segment, only its opacity changes. The glow is a pre-blurred duplicate stroke, rasterised once. */
+  /* Beat ring: a hairline track, a soft comet that travels once around the cover per bar, and a light on each beat position. */
   .bv-ring { position: absolute; will-change: transform; transform-origin: 50% 50%; }
-  .bv-seg, .bv-track { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-  .bv-seg { opacity: 0; will-change: opacity; }
-  .bv-seg rect, .bv-track rect { fill: none; }
-  .bv-seg .line { stroke: var(--bv-accent); stroke-linecap: round; }
-  .bv-seg .glow { stroke: var(--bv-accent); stroke-linecap: round; opacity: .55; filter: blur(5px); }
-  .bv-track rect { stroke: var(--bv-accent); stroke-width: 1; opacity: .26; }
-  [data-ring="b"] .bv-seg .glow { filter: blur(7px); opacity: .8; }
-  [data-ring="b"] .bv-seg .line { stroke: color-mix(in srgb, var(--bv-accent) 75%, white); }
-  .light[data-ring="b"] .bv-seg .line { stroke: color-mix(in srgb, var(--bv-accent) 82%, black); }
-  [data-ring="c"] .bv-seg .line { stroke: color-mix(in srgb, var(--bv-accent) 82%, var(--bv-ink)); }
-  [data-ring="c"] .bv-seg .glow { filter: blur(8px); opacity: .45; }
+  .bv-track { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .bv-track rect { fill: none; stroke: color-mix(in srgb, var(--bv-accent) 55%, white); stroke-width: 1; opacity: .26; }
+  .light .bv-track rect { stroke: var(--bv-accent); opacity: .4; }
+  .bv-arc { position: absolute; inset: 0; opacity: 0; will-change: opacity; }
+  .arc-layer { position: absolute; inset: 0; overflow: hidden; -webkit-mask-size: 100% 100%; mask-size: 100% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
+  .arc-layer.core { -webkit-mask-image: var(--arc-core); mask-image: var(--arc-core); }
+  .arc-layer.glow { -webkit-mask-image: var(--arc-glow); mask-image: var(--arc-glow); filter: blur(5px); opacity: .7; }
+  .sweep { position: absolute; left: 50%; top: 50%; will-change: transform; transform: translate(-50%, -50%);
+    background: conic-gradient(from 0deg, transparent 0deg, transparent 282deg, color-mix(in srgb, var(--bv-accent) 16%, transparent) 306deg, color-mix(in srgb, var(--bv-accent) 70%, transparent) 342deg, color-mix(in srgb, var(--bv-accent) 70%, white) 357deg, transparent 360deg); }
+  .light .sweep { background: conic-gradient(from 0deg, transparent 0deg, transparent 282deg, color-mix(in srgb, var(--bv-accent) 22%, transparent) 306deg, color-mix(in srgb, var(--bv-accent) 80%, transparent) 342deg, color-mix(in srgb, var(--bv-accent) 85%, black) 357deg, transparent 360deg); }
+  .bv-dot-beat { position: absolute; width: 5px; height: 5px; margin: 0; border-radius: 50%; opacity: 0; will-change: opacity, transform; background: color-mix(in srgb, var(--bv-accent) 70%, white); box-shadow: 0 0 8px 1px var(--bv-accent); transform: translate(-50%, -50%); }
+  .light .bv-dot-beat { background: color-mix(in srgb, var(--bv-accent) 85%, black); box-shadow: 0 0 6px var(--bv-accent); }
   .bv-counter { position: absolute; left: 50%; bottom: -34px; transform: translateX(-50%); font-size: 10.5px; font-weight: 650; letter-spacing: .2em; text-transform: uppercase; color: var(--bv-ink-soft); text-shadow: 0 1px 8px rgba(0,0,0,.35); white-space: nowrap; }
   @media (max-height: 640px) { .bv-counter { display: none; } }
   /* Grid strip: frosted glass over the cover. The "frost" is the cover itself, pre-blurred once (a 24 px sample scaled up), so no
      backdrop blur is animated. */
   .bv-strip { position: absolute; left: 4%; right: 4%; bottom: 4.5%; height: clamp(54px, 21%, 110px); border-radius: 18px; overflow: hidden; isolation: isolate;
-    background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,0) 55%), color-mix(in srgb, var(--bv-deep) 74%, rgba(4,4,8,.55));
+    background: linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,.03) 60%), color-mix(in srgb, var(--bv-deep) 70%, rgba(4,4,8,.5));
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.16), inset 0 1px 0 rgba(255,255,255,.22), 0 16px 38px -8px rgba(0,0,0,.5), 0 2px 6px rgba(0,0,0,.25); color: var(--bv-ink); display: flex; flex-direction: column; }
   .bv-strip::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bv-blur) 50% 100% / 108% 480% no-repeat; opacity: .42; filter: saturate(1.2); }
   .bv-strip.glass-light { background: linear-gradient(180deg, rgba(255,255,255,.7), rgba(255,255,255,.35)), color-mix(in srgb, var(--bv-accent) 9%, rgba(250,248,246,.66)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.7), 0 14px 34px -10px rgba(40,30,60,.28), 0 1px 3px rgba(40,30,60,.12); }
@@ -274,9 +277,17 @@
   [data-grid="c"] .bv-strip::after { content: ""; position: absolute; left: 12%; right: 12%; top: 0; height: 1px; background: linear-gradient(90deg, transparent, var(--bv-accent), transparent); opacity: .8; }
   [data-grid="c"] .bv-now { width: 1.5px; }
   /* Across the whole screen: bottom third, full width over artwork and ambient backdrop, still translucent. */
-  .bv-strip.screen { position: fixed; left: max(4vw, calc(50% - 560px)); right: max(4vw, calc(50% - 560px)); bottom: auto; top: calc(var(--stage-height, 100dvh) * .62); height: clamp(64px, calc(var(--stage-height, 100dvh) * .2), 150px); }
-  [data-grid="b"] .bv-strip.screen { left: 0; right: 0; border-radius: 0; }
-  .circular .bv-strip:not(.screen) { left: 21%; right: 21%; bottom: 3%; }
+  .bv-strip.screen { position: fixed; left: 0; right: 0; bottom: auto; top: calc(var(--stage-height, 100dvh) * .58); height: clamp(90px, calc(var(--stage-height, 100dvh) * .26), 190px); border-radius: 0; box-shadow: none;
+    background: transparent; filter: drop-shadow(0 1px 6px rgba(0,0,0,.4));
+    -webkit-mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent); mask-image: linear-gradient(180deg, transparent, #000 30%, #000 70%, transparent); }
+  .bv-strip.screen::before, .bv-strip.screen::after { display: none; }
+  .bv-strip.screen.glass-light { background: transparent; box-shadow: none; filter: drop-shadow(0 1px 6px rgba(255,255,255,.55)); }
+  .bv-strip.screen.glass-light .bv-head { color: rgba(38,20,30,.8); }
+  .bv-strip.screen .bv-past { display: none; }
+  .bv-strip.screen .bv-now { top: 18%; bottom: 18%; }
+  .bv-strip.screen .bv-head { padding: 26px calc(max(3vw, 12px) + 8px) 0; }
+  .bv-strip.screen .bv-window { margin: 0 max(3vw, 12px); }
+  .circular .bv-strip:not(.screen) { left: 31%; right: 31%; bottom: 11%; height: clamp(48px, 17%, 90px); }
   @media (max-width: 480px) { .bv-head { font-size: 10px; padding: 6px 12px 0; } .bv-strip { border-radius: 14px; } }
-  @media (prefers-reduced-motion: reduce) { .bv-seg, .bv-glow { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .bv-glow { transition: none; } }
 </style>
