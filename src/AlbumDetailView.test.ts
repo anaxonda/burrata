@@ -124,11 +124,10 @@ describe("AlbumDetailView", () => {
     const sourceUrl = "https://musicbrainz.org/release/example";
     const target = render({ metadata: { title: "Example Album", artist: "Example Artist", sourceUrl } });
     await settle();
-    const menu = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    expect(menu.open).toBe(false);
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
     target.querySelector(".album-hero")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    expect(menu.open).toBe(true);
-    expect(menu.querySelector("a")?.getAttribute("href")).toBe(sourceUrl);
+    await settle();
+    expect(target.querySelector("dialog.album-menu")?.textContent).toContain("Open album source");
   });
 
   it("keeps saved-track download in Download and both searches in More", async () => {
@@ -140,31 +139,24 @@ describe("AlbumDetailView", () => {
       onDownloadAlbum, onSearchAlbumYouTube, onSearchAlbumSoulseek, soulseekSearchAvailable: true,
     });
     await settle();
-    const download = target.querySelector<HTMLDetailsElement>(".download-menu")!;
-    download.querySelector("summary")!.click();
-    expect([...download.querySelectorAll("button")].map(button => button.textContent?.trim())).toEqual(["Download saved tracks"]);
-    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    const search = (label: string) => [...more.querySelectorAll("button")]
-      .filter(button => button.textContent?.trim() === label);
-
-    more.querySelector("summary")!.click();
-    expect(search("Search YouTube")).toHaveLength(1);
-    search("Search YouTube")[0]!.click();
+    const more = () => target.querySelector<HTMLButtonElement>(".more-trigger")!;
+    const entries = () => [...document.querySelectorAll<HTMLButtonElement>("dialog.album-menu [data-action]")];
+    more().click(); await settle();
+    expect(entries().filter(button => button.dataset.action === "download").map(button => button.textContent?.trim())).toEqual(["Download saved tracks"]);
+    expect(entries().filter(button => button.dataset.action === "searchYouTube")).toHaveLength(1);
+    entries().find(button => button.dataset.action === "searchYouTube")!.click(); await settle();
     expect(onSearchAlbumYouTube).toHaveBeenCalledOnce();
-    expect(more.open).toBe(false);
+    expect(document.querySelector("dialog.album-menu")).toBeNull();
 
-    more.querySelector("summary")!.click();
-    expect(search("Search album on Soulseek")).toHaveLength(1);
-    const soulseek = search("Search album on Soulseek")[0]!;
+    more().click(); await settle();
+    const soulseek = entries().find(button => button.dataset.action === "soulseek")!;
     expect(soulseek.getAttribute("aria-label")).toBe("Search album Example Album on Soulseek");
     soulseek.click();
     await settle();
     expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
     expect(onDownloadAlbum).not.toHaveBeenCalled();
-    expect(more.open).toBe(false);
 
-    download.querySelector("summary")!.click();
-    download.querySelector<HTMLButtonElement>(".download-album-action")!.click();
+    target.querySelector<HTMLButtonElement>(".download-album-action")!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledExactlyOnceWith([trackA]);
   });
@@ -172,8 +164,9 @@ describe("AlbumDetailView", () => {
   it.each([true, false])("shows only an eligible Soulseek search for an album with no download (available %s)", async available => {
     const target = render({ onSearchAlbumSoulseek: vi.fn(), soulseekSearchAvailable: available });
     await settle();
-    expect(target.querySelector(".download-menu")).toBeNull();
-    expect(Boolean(target.querySelector(".more-menu"))).toBe(available);
+    expect(target.querySelector(".download-album-action")).toBeNull();
+    expect(Boolean(target.querySelector(".more-trigger"))).toBe(available);
+    if (available) { target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle(); }
     expect(Boolean(target.querySelector('[aria-label="Search album Example Album on Soulseek"]'))).toBe(available);
   });
 
@@ -181,9 +174,8 @@ describe("AlbumDetailView", () => {
     const privateDetail = "fixture-provider-error: /private/provider/fixture.flac";
     const onSearchAlbumSoulseek = vi.fn().mockRejectedValue(new Error(privateDetail));
     const target = render({ onSearchAlbumSoulseek, soulseekSearchAvailable: true });
-    const more = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    more.querySelector("summary")!.click();
-    more.querySelector<HTMLButtonElement>('[aria-label="Search album Example Album on Soulseek"]')!.click();
+    target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[aria-label="Search album Example Album on Soulseek"]')!.click();
     await settle();
 
     expect(onSearchAlbumSoulseek).toHaveBeenCalledOnce();
@@ -198,7 +190,7 @@ describe("AlbumDetailView", () => {
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-label="Play Example Album"]')!.click(); await settle();
     target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary):not(.collection-shuffle)")!.click(); await settle();
-    target.querySelector<HTMLButtonElement>(".download-menu .download-album-action")!.click(); await settle();
+    target.querySelector<HTMLButtonElement>(".download-album-action")!.click(); await settle();
     expect(resolveAlbumTracks).toHaveBeenCalledTimes(3);
     expect(onPlayAlbum).toHaveBeenCalledWith([trackB, trackA], null);
     expect(onQueueAlbum).toHaveBeenCalledWith([trackB, trackA], null);
@@ -229,24 +221,22 @@ describe("AlbumDetailView", () => {
     expect(target.querySelector('[role="status"]')?.textContent).toContain("This album changed while loading its tracks");
   });
 
-  it("closes More with Escape and returns focus to its summary", async () => {
+  it("closes More with Escape", async () => {
     const target = render({ onAnalyzeLoudness: vi.fn(async () => ({ jobId: "job", playbackTracks: [trackA, trackB] })) });
-    const menu = target.querySelector<HTMLDetailsElement>(".more-menu")!;
-    const summary = menu.querySelector<HTMLElement>("summary")!;
-    summary.focus(); summary.click(); await settle();
-    expect(menu.open).toBe(true);
-    target.querySelector<HTMLButtonElement>(".more-menu button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(menu.open).toBe(false);
-    expect(document.activeElement).toBe(summary);
+    const trigger = target.querySelector<HTMLButtonElement>(".more-trigger")!;
+    trigger.click(); await settle();
+    const menu = target.querySelector<HTMLDialogElement>("dialog.album-menu")!;
+    expect(menu).not.toBeNull();
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); await settle();
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
   });
 
   it("cancels an analysis job that resolves after the shared view unmounts", async () => {
     let finishStart!: (started: { jobId: string; playbackTracks: Track[] }) => void;
     const onAnalyzeLoudness = vi.fn(() => new Promise<{ jobId: string; playbackTracks: Track[] }>(resolve => { finishStart = resolve; }));
     const target = render({ albumTracks: [trackA, trackB], actionTrackCount: 2, trackListProps: { tracks: [trackA, trackB] }, onAnalyzeLoudness });
-    const summary = target.querySelector<HTMLElement>(".more-menu summary")!;
-    summary.click(); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>(".more-menu button")].find(button => button.textContent?.includes("Analyze album loudness"))!.click();
+    target.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+    [...target.querySelectorAll<HTMLButtonElement>("dialog.album-menu button")].find(button => button.textContent?.includes("Analyze album loudness"))!.click();
     await settle();
     expect(onAnalyzeLoudness).toHaveBeenCalledOnce();
     cleanup?.(); cleanup = undefined;

@@ -1,0 +1,2 @@
+/** Names MenuIcon.svelte can draw. One glyph per action: no two actions share an icon. */
+export type MenuIconName = "bookmark" | "plus" | "heart" | "queue" | "play" | "radio" | "external" | "download" | "info" | "window" | "search" | "select" | "remove" | "edit" | "refresh" | "copy" | "export" | "arrow-up" | "arrow-down" | "album" | "folder" | "folder-open" | "next" | "shuffle" | "user" | "note" | "share" | "video" | "trash" | "playlist-add" | "device" | "retry" | "list-check" | "invert" | "more" | "close" | "undo" | "reveal" | "swap";

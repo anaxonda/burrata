@@ -2479,7 +2479,19 @@ import { compareTrackText } from "./lib/track-sort";
         {@const rowArtwork = sharedRow ? sharedAlbumArtwork([
           ...(displayEdition.artworkUrls ?? []), ...group.editions.flatMap(edition => edition.artworkUrls ?? []), ...artworkSources,
         ]) : artworkSources}
-        <CompactAlbumCard class="release-card" ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} title={displayTitle}
+        <CompactAlbumCard class="release-card" actions={{
+            play: { run: () => void playRelease(playbackEditions), disabled: !getReleaseTracks || !onPlayTrack || !playbackEditions.length },
+            next: onQueueTracks ? { ariaLabel: `Play album ${release.title} next`, run: () => void queueRelease(release, playbackEditions, "next"), disabled: !getReleaseTracks || albumLoading || !playbackEditions.length } : undefined,
+            queue: onQueueTracks ? { ariaLabel: `Queue album ${release.title}`, run: () => void queueRelease(release, playbackEditions, "append"), disabled: !getReleaseTracks || albumLoading || !playbackEditions.length } : undefined,
+            playlist: onAddAlbumToPlaylist ? { ariaLabel: `Add album ${release.title} to playlist`, run: () => void saveAlbumToLibrary(release, group.key, true), disabled: !getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving" } : undefined,
+            save: onSaveAlbumToLibrary ? { ariaLabel: `Save album ${release.title} to library`, run: () => void saveAlbumToLibrary(release, group.key, false), disabled: albumSaveState[release.sourceUrl]?.status === "saving", label: albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved to Library" : undefined } : undefined,
+            checkOwnership: !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks ? { run: () => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }, disabled: loadingRelease[release.sourceUrl] } : undefined,
+            details: activeTrack ? { run: () => void inspectRelease(release), disabled: busy, label: "Review metadata" } : undefined,
+            source: () => { window.open(release.sourceUrl, "_blank", "noopener,noreferrer"); },
+            download: onDownloadAlbum ? { ariaLabel: `Download album ${release.title}`, run: () => void downloadRelease(release, playbackEditions), disabled: !getReleaseTracks || albumLoading || Boolean(albumActionState[release.sourceUrl]?.busy) || !playbackEditions.length } : undefined,
+            soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { ariaLabel: `Search album ${release.title} on Soulseek`, run: () => void searchReleaseSoulseek(release), disabled: Boolean(albumActionState[release.sourceUrl]?.busy) } : undefined,
+            searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(release) : undefined,
+          }} ownershipVisibility={{ key: release.sourceUrl, observe: ownershipVisibility.observe }} layout={discographyLayout} title={displayTitle}
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
@@ -2503,7 +2515,7 @@ import { compareTrackText } from "./lib/track-sort";
               versions.length > 1 ? `${versions.length} versions · ${editionProviders.length} ${editionProviders.length === 1 ? "source" : "sources"}` : null,
             ].filter(Boolean).join(" · ")}</small>
           {/snippet}
-          {#snippet menu()}
+          {#snippet menuExtra()}
             {#if versions.length > 1}
               {@const creditNoteId = group.partialCreditTrackCount ? `edition-credit-note-${encodeURIComponent(group.key)}` : undefined}
               <label class="edition-select">{concreteEditions.length > 1 ? "Choose edition" : "Choose a source"}
@@ -2524,21 +2536,6 @@ import { compareTrackText } from "./lib/track-sort";
                 <small id={creditNoteId} class="edition-credit-note">Sources list different artist credits on {group.editions.length > 2 ? "up to " : ""}{group.partialCreditTrackCount} {group.partialCreditTrackCount === 1 ? "track" : "tracks"}.</small>
               {/if}
             {/if}
-            {#if !ownership.label(release.sourceUrl) && !releaseTrackCache[release.sourceUrl] && getReleaseTracks}
-              <button class="secondary" type="button" disabled={loadingRelease[release.sourceUrl]} onclick={() => { ownershipVisibility.mark(release.sourceUrl); void loadReleaseTracks(release); }}>Check ownership</button>
-            {/if}
-            {#if onQueueTracks}
-              <button class="secondary" aria-label={`Play album ${release.title} next`} onclick={() => void queueRelease(release, playbackEditions, "next")} disabled={!getReleaseTracks || albumLoading || !playbackEditions.length}>Play next</button>
-              <button class="secondary" aria-label={`Queue album ${release.title}`} onclick={() => void queueRelease(release, playbackEditions, "append")} disabled={!getReleaseTracks || albumLoading || !playbackEditions.length}>Queue album</button>
-            {/if}
-            {#if onDownloadAlbum}<button class="secondary" aria-label={`Download album ${release.title}`} onclick={() => void downloadRelease(release, playbackEditions)} disabled={!getReleaseTracks || albumLoading || albumActionState[release.sourceUrl]?.busy || !playbackEditions.length}>Download album</button>{/if}
-            {#if onSearchAlbumYouTube}<button class="secondary" onclick={() => onSearchAlbumYouTube?.(release)}>Search YouTube</button>{/if}
-            {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="secondary" aria-label={`Search album ${release.title} on Soulseek`} disabled={albumActionState[release.sourceUrl]?.busy} onclick={() => void searchReleaseSoulseek(release)}>Search album on Soulseek</button>{/if}
-            {#if onAddAlbumToPlaylist || onSaveAlbumToLibrary}<button class="secondary" aria-label={onAddAlbumToPlaylist ? `Add album ${release.title} to playlist` : `Save album ${release.title} to library`} onclick={() => void saveAlbumToLibrary(release, group.key, Boolean(onAddAlbumToPlaylist))} disabled={!getReleaseTracks || loadingRelease[release.sourceUrl] || albumSaveState[release.sourceUrl]?.status === "saving"}>{albumSaveState[release.sourceUrl]?.status === "saving" ? (onAddAlbumToPlaylist ? "Loading…" : "Saving…") : onAddAlbumToPlaylist ? "Add to playlist" : albumSaveState[release.sourceUrl]?.status === "saved" ? "Saved" : "Save to library"}</button>{/if}
-            {#if onSaveAlbumToLibrary && onAddAlbumToPlaylist}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key)}>Save album</button>{/if}
-            {#if onSaveLoadedTracks}<button class="secondary" disabled={albumSaveState[release.sourceUrl]?.status === "saving"} onclick={() => void saveAlbumToLibrary(release, group.key, false, true)}>Save loaded tracks</button>{/if}
-            {#if activeTrack}<button class="secondary" disabled={busy} onclick={() => void inspectRelease(release)}>Review metadata</button>{/if}
-            <a class="secondary" href={release.sourceUrl} target="_blank" rel="noreferrer">Open edition source ↗</a>
           {/snippet}
           {#snippet status()}
             {#if !canUseReleasePlayback(release)}<p class="muted">Bandcamp playback is disabled.</p>{/if}

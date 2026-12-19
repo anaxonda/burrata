@@ -1,5 +1,6 @@
 <script lang="ts">
-  let { name }: { name: "bookmark" | "plus" | "heart" | "queue" | "play" | "radio" | "external" | "download" | "info" | "window" | "search" | "select" | "remove" | "edit" | "refresh" | "copy" | "export" | "arrow-up" | "arrow-down" | "album" | "folder" | "folder-open" } = $props();
+  import type { MenuIconName } from "./lib/menu-icon";
+  let { name }: { name: MenuIconName } = $props();
 </script>
 
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -46,6 +47,40 @@
   {:else if name === "folder-open"}
     <path d="M3 17V6a1 1 0 0 1 1-1h6l2 2h6a2 2 0 0 1 2 2" />
     <path d="M3 18.5 5.5 11h16l-2.7 8H4a1 1 0 0 1-1-.5Z" />
+  {:else if name === "next"}
+    <path d="m5 5 9 7-9 7z" /><path d="M18 5v14" />
+  {:else if name === "shuffle"}
+    <path d="M4 7h3c5 0 5 10 10 10h3M4 17h3c1.6 0 2.7-.9 3.6-2.1M13.4 9.1C14.3 7.9 15.4 7 17 7h3" /><path d="m18 4 3 3-3 3M18 14l3 3-3 3" />
+  {:else if name === "user"}
+    <circle cx="12" cy="8" r="4" /><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7" />
+  {:else if name === "note"}
+    <path d="M5 4h14v12l-5 5H5z" /><path d="M14 21v-5h5M8 9h8M8 13h4" />
+  {:else if name === "share"}
+    <circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6" />
+  {:else if name === "video"}
+    <rect x="3" y="6" width="18" height="12" rx="3" /><path d="m10 9.5 5 2.5-5 2.5z" />
+  {:else if name === "trash"}
+    <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+  {:else if name === "playlist-add"}
+    <path d="M4 6h12M4 11h12M4 16h7" /><path d="M18 14v6M15 17h6" />
+  {:else if name === "device"}
+    <rect x="7" y="3" width="10" height="18" rx="2" /><path d="M12 8v6m-2.5-2.5L12 14l2.5-2.5M11 18h2" />
+  {:else if name === "retry"}
+    <path d="M4 12a8 8 0 1 0 2.5-5.8" /><path d="M4 4v4h4" />
+  {:else if name === "list-check"}
+    <path d="M4 6h9M4 12h9M4 18h6" /><path d="m15 15 2.5 2.5L21 13" />
+  {:else if name === "invert"}
+    <rect x="4" y="4" width="16" height="16" rx="2" /><path d="M12 4v16" /><path d="M12 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6z" fill="currentColor" />
+  {:else if name === "more"}
+    <circle cx="5" cy="12" r="1.3" fill="currentColor" /><circle cx="12" cy="12" r="1.3" fill="currentColor" /><circle cx="19" cy="12" r="1.3" fill="currentColor" />
+  {:else if name === "close"}
+    <path d="M6 6l12 12M18 6 6 18" />
+  {:else if name === "undo"}
+    <path d="M9 7 4 12l5 5" /><path d="M4 12h10a6 6 0 0 1 0 12" transform="translate(0 -4)" />
+  {:else if name === "reveal"}
+    <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><circle cx="12" cy="13" r="2.5" />
+  {:else if name === "swap"}
+    <path d="M4 8h14m-4-4 4 4-4 4M20 16H6m4-4-4 4 4 4" />
   {:else if name === "folder"}
     <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
   {/if}

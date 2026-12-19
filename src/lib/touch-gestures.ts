@@ -9,7 +9,7 @@
  * A gesture that fired suppresses the click that follows it.
  */
 export type TouchGestureOptions = {
-  onLongPress?: (point: { x: number; y: number }) => void;
+  onLongPress?: (point: { x: number; y: number; rect: DOMRect }) => void;
   onSwipeDown?: () => void;
   onSwipeRight?: () => void;
   onSwipeLeft?: () => void;
@@ -61,7 +61,7 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
         if (mode !== "pending") return;
         consumed = true;
         mode = "scroll";
-        options.onLongPress?.({ x: startX, y: startY });
+        options.onLongPress?.({ x: startX, y: startY, rect: node.getBoundingClientRect() });
       }, options.longPressMs ?? LONG_PRESS_MS);
     }
   }

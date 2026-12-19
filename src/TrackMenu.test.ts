@@ -81,7 +81,7 @@ describe("TrackMenu", () => {
     } as never });
     destroy = () => unmount(instance); await tick();
     const labels = [...document.querySelectorAll<HTMLButtonElement>(".track-menu > button")].map(button => button.textContent?.trim());
-    expect(labels.slice(0, 4)).toEqual(["Play next", "Add to queue", "Add to playlist…", "Add to Liked Songs"]);
+    expect(labels.slice(0, 4)).toEqual(["Play next", "Add to queue", "Add to Liked Songs", "Add to playlist…"]);
   });
 
   it("shows downloaded availability without duplicating the download action", async () => {
@@ -94,12 +94,12 @@ describe("TrackMenu", () => {
     } as never });
     destroy = () => unmount(instance);
     await tick();
-    expect(document.activeElement).toBe(document.querySelector(".track-menu .primary-action"));
+    expect(document.activeElement).toBe(document.querySelector(".track-menu button:not(.action-menu-close)"));
     expect(document.body.textContent).toContain("Downloaded");
     expect(document.body.textContent).not.toContain("Find higher-quality download");
-    const download = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Download options"));
+    const download = [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Download…"));
     expect(download).toBeTruthy();
-    expect(document.querySelector(".track-menu .primary-action")?.textContent).toContain("Add to playlist");
+    expect(document.querySelector('.track-menu [data-action="playlist"]')?.textContent).toContain("Add to playlist");
     download!.click(); await tick();
     expect(onDownload).toHaveBeenCalledOnce();
     expect(onUpgrade).not.toHaveBeenCalled();
@@ -125,7 +125,7 @@ describe("TrackMenu", () => {
     const onPlaylist=vi.fn(),onClose=vi.fn(),noop=vi.fn();
     const instance=mount(TrackMenu,{target:document.body,props:{track,onPlaylist,onClose,onNext:noop,onQueue:noop,onFavorite:noop,onDownload:noop,onDetails:noop,onSelect:noop} as never});
     destroy=()=>unmount(instance);await tick();
-    const primary=document.querySelector<HTMLButtonElement>(".track-menu .primary-action")!;
+    const primary=document.querySelector<HTMLButtonElement>('.track-menu [data-action="playlist"]')!;
     expect(primary.querySelector("button")).toBeNull();
     primary.click();await tick();
     expect(onPlaylist).toHaveBeenCalledOnce();
@@ -229,7 +229,7 @@ describe("TrackMenu", () => {
     } as never, context: new Map([[SOURCE_OPENER, opener]]) });
     destroy = () => unmount(instance);
     await tick();
-    const openSource = document.querySelector<HTMLButtonElement>(".track-menu .source-row .source-link")!;
+    const openSource = document.querySelector<HTMLButtonElement>('.track-menu [data-action="source"]')!;
     openSource.click();
     await tick();
     expect(opener).toHaveBeenCalledWith(sourceTrack, "https://beatport.com/track/artist/song/123");
@@ -243,7 +243,7 @@ describe("TrackMenu", () => {
     } as never, context: new Map([[SOURCE_OPENER, opener]]) });
     destroy = () => unmount(failedInstance);
     await tick();
-    document.querySelector<HTMLButtonElement>(".track-menu .source-row .source-link")!.click();
+    document.querySelector<HTMLButtonElement>('.track-menu [data-action="source"]')!.click();
     await new Promise(resolve => setTimeout(resolve, 0));
     await tick();
     expect(failedClose).not.toHaveBeenCalled();
@@ -258,8 +258,8 @@ it("opens the exact ranged source once from its in-button icon or keyboard activ
  const sourceTrack={...track,sourceUrl:'https://beatport.com/track/example/123',playbackRange:{parentTrackId:track.id,chapterId:'chapter-1',sourceUrl:'https://beatport.com/track/example/123',startTime:60,endTime:90,parentTitle:track.title}};
  const opener=vi.fn().mockResolvedValue(undefined),onClose=vi.fn(),noop=vi.fn();const before=JSON.stringify(sourceTrack);
  const instance=mount(TrackMenu,{target:document.body,props:{track:sourceTrack,onClose,onNext:noop,onQueue:noop,onPlaylist:noop,onFavorite:noop,onDownload:noop,onDetails:noop,onSelect:noop} as never,context:new Map([[SOURCE_OPENER,opener]])});destroy=()=>unmount(instance);await tick();
- const row=document.querySelector('.track-menu .source-row')!,button=row.querySelector<HTMLButtonElement>('.source-link')!,icon=button.querySelector('svg')!;
- expect(icon).toBeTruthy();expect(icon.getAttribute('aria-hidden')).toBe('true');expect(button.getAttribute('aria-label')).toBe('Open Song on Beatport');expect(row.querySelectorAll('button')).toHaveLength(1);
+ const row=document.querySelector('.track-menu')!,button=row.querySelector<HTMLButtonElement>('[data-action="source"]')!,icon=button.querySelector('svg')!;
+ expect(icon).toBeTruthy();expect(icon.getAttribute('aria-hidden')).toBe('true');expect(button.textContent).toContain('Open on Beatport');
  icon.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));await tick();expect(opener).toHaveBeenCalledExactlyOnceWith(sourceTrack,sourceTrack.sourceUrl);expect(onClose).toHaveBeenCalledTimes(1);
  button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:0}));await tick();expect(opener).toHaveBeenCalledTimes(2);expect(opener).toHaveBeenLastCalledWith(sourceTrack,sourceTrack.sourceUrl);expect(onClose).toHaveBeenCalledTimes(2);expect(JSON.stringify(sourceTrack)).toBe(before);
 });
@@ -271,7 +271,7 @@ it("offers available standalone actions without inventing callbacks and navigate
   const instance = mount(TrackMenu, { target: document.body, props: { track, onArtist, onClose, onGoToAlbumUnavailable: true } });
   destroy = () => unmount(instance); await tick();
   const menu = document.querySelector<HTMLDialogElement>(".action-menu.track-menu")!;
-  const artist = [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Open artist")!;
+  const artist = [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Go to artist")!;
   for (const button of menu.querySelectorAll<HTMLButtonElement>("button")) button.getClientRects = () => { const rects = [new DOMRect(0, 0, 1, 1)]; return Object.assign(rects, { item: (index: number) => rects[index] ?? null }); };
   expect(menu.textContent).not.toContain("Play next");
   expect(menu.textContent).not.toContain("Add to playlist");

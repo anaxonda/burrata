@@ -541,7 +541,7 @@ describe("TrackList", () => {
     expect(dialog.open).toBe(true);
     const labels = [...dialog.querySelectorAll<HTMLButtonElement>(":scope > button")].map(button => button.textContent?.trim());
     expect(labels).toContain("Add to Liked Songs");
-    expect(labels).toContain("Download options…");
+    expect(labels).toContain("Download…");
     expect(labels).not.toContain("Play next");
     expect(labels).not.toContain("Add to queue");
     expect(labels).not.toContain("Track information");
@@ -550,20 +550,20 @@ describe("TrackList", () => {
     expect(onFavorite).toHaveBeenCalledWith(tracks[0]);
     expect(target.querySelector(".track-menu")).toBeNull();
     await open(); dialog = target.querySelector<HTMLDialogElement>(".track-menu")!;
-    [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Download options…")!.click(); await tick();
+    [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Download…")!.click(); await tick();
     expect(onDownload).toHaveBeenCalledWith(tracks[0]);
   });
 
   it("preserves standalone queue, artist, information and local batch selection capabilities", async () => {
     const onNext = vi.fn(), onQueue = vi.fn(), onPlaylist = vi.fn(), onArtist = vi.fn(), onInfo = vi.fn(), onAddSelectedToPlaylist = vi.fn();
     const target = render({onNext, onQueue, onPlaylist, onArtist, onInfo, onAddSelectedToPlaylist});
-    for (const [label, callback] of [["Play next", onNext], ["Add to queue", onQueue], ["Add to playlist…", onPlaylist], ["Open artist", onArtist], ["Track information", onInfo]] as const) {
+    for (const [label, callback] of [["Play next", onNext], ["Add to queue", onQueue], ["Add to playlist…", onPlaylist], ["Go to artist", onArtist], ["Track information", onInfo]] as const) {
       target.querySelector<HTMLButtonElement>('.more-trigger')!.click(); await tick();
       [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === label)!.click(); await tick();
       expect(callback).toHaveBeenCalledWith(tracks[0]);
     }
     target.querySelector<HTMLButtonElement>('.more-trigger')!.click(); await tick();
-    [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === "Select for batch actions")!.click(); await tick();
+    [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === "Select")!.click(); await tick();
     expect(target.querySelector<HTMLInputElement>('[aria-label="Select Song Title for playlist"]')?.checked).toBe(true);
     target.querySelector<HTMLButtonElement>(".add-selected")!.click();
     expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([tracks[0]]);

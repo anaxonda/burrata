@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // @ts-expect-error Use the browser runtime in jsdom.
 import { mount, tick, unmount } from '../node_modules/svelte/src/index-client.js';
+import { openAlbumMenu } from './album-menu-test-helper';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // @ts-expect-error Match the browser runtime for reactive controlled props.
 import { fromStore, writable } from '../node_modules/svelte/src/store/index-client.js';
@@ -366,6 +367,7 @@ describe('saved library views', () => {
     expect(target.querySelectorAll('.album-family')).toHaveLength(1);
     expect(target.querySelectorAll('.entity-card')).toHaveLength(3);
     const family = target.querySelector<HTMLElement>('.album-family')!;
+    await openAlbumMenu(family);
     expect(family.textContent).toContain('2 versions');
     expect(family.textContent).toContain('2 sources');
     const chooser = family.querySelector<HTMLSelectElement>('select')!;
@@ -416,9 +418,10 @@ describe('saved library views', () => {
 
     const card = target.querySelector<HTMLElement>('.compact-album-card')!;
     expect(card.classList.contains('grid')).toBe(albumLayout === 'grid');
-    const menu = card.querySelector<HTMLDetailsElement>('details.release-menu')!;
     card.querySelector<HTMLButtonElement>('.album-title')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true }));
-    expect(menu.open).toBe(true);
+    await settle();
+    const menu = card.querySelector<HTMLDialogElement>('dialog.album-menu')!;
+    expect(menu).not.toBeNull();
     const editions = menu.querySelector<HTMLSelectElement>('select')!;
     editions.value = second.id;
     editions.dispatchEvent(new Event('change', { bubbles: true }));
@@ -656,8 +659,7 @@ describe('saved library views', () => {
     expect(target.querySelector('.info-popover[open]')?.textContent).toContain('Album loudness analysis requires the complete album');
     expect([...target.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent?.includes('Analyze album loudness'))).toBe(false);
 
-    target.querySelector<HTMLElement>('[aria-label="Download album options for Borrowed Light"]')!.click();
-    [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Download saved tracks')!.click();
+    [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Download saved tracks')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith([saved, second]);
     const actionRead = call.mock.calls.find(([, args]) => args?.query === '');
@@ -673,7 +675,7 @@ describe('saved library views', () => {
     const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call, onAnalyzeLoudness }); await settle();
     expect(target.querySelector('.album-detail')?.textContent).toContain('3 saved tracks');
     expect(target.querySelector('.album-detail')?.textContent).not.toContain('3 of 3 catalog tracks saved');
-    target.querySelector<HTMLElement>('[aria-label="More album actions for False Promise"]')!.click();
+    target.querySelector<HTMLElement>('[aria-label="More album actions for False Promise"]')!.click(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Analyze album loudness'))!.click(); await settle();
     expect(onAnalyzeLoudness).not.toHaveBeenCalled();
     expect(target.querySelector('[role="alert"]')?.textContent).toContain('complete album tracklist is no longer saved');

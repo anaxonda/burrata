@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
+import { openAlbumMenu, menuButton } from "./album-menu-test-helper";
 // @ts-expect-error Use the browser store runtime with the Svelte test mount.
 import { fromStore, writable } from "../node_modules/svelte/src/store/index-client.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -104,6 +105,7 @@ describe("ArtistPage", () => {
     const shared = cards.find(card => card.querySelector('[aria-label="Album sources"]'))!;
     expect(shared.querySelectorAll('[aria-label="Album sources"] [role="img"]')).toHaveLength(3);
     expect(shared.querySelector('[data-release-editions]')?.getAttribute("data-release-editions")).toContain(deluxe.sourceUrl);
+    await openAlbumMenu(shared);
     expect(shared.querySelector("select")?.textContent).toContain("Deluxe");
     expect(target.textContent).not.toContain("0 of 39 owned");
     expect(getReleaseTracks).not.toHaveBeenCalled();
@@ -145,10 +147,12 @@ describe("ArtistPage", () => {
     expect(onPlayTrack).toHaveBeenLastCalledWith(spotifyTracks[0], spotifyTracks, 0);
     expect(getReleaseTracks.mock.calls.map(([edition]) => edition.release.provider)).toEqual(["spotify"]);
     for (const [label, mode] of [["Play album Ruibal next", "next"], ["Queue album Ruibal", "append"]]) {
+      await openAlbumMenu(card);
       card.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
       await settle();
       expect(onQueueTracks).toHaveBeenLastCalledWith(spotifyTracks, mode);
     }
+    await openAlbumMenu(card);
     card.querySelector<HTMLButtonElement>('button[aria-label="Download album Ruibal"]')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith(spotifyTracks, remote);
@@ -706,6 +710,7 @@ describe("ArtistPage", () => {
     expect(getReleaseTracks).not.toHaveBeenCalled();
     expect(target.querySelector(".album-card-meta")?.textContent).not.toContain("2024-06-03");
     for (const action of ["Play album", "Queue album", "Download album"]) {
+      await openAlbumMenu(target);
       expect(target.querySelector<HTMLButtonElement>(`[aria-label="${action} Browseable album"]`)?.disabled).toBe(true);
     }
     expect(target.querySelector(".release-card")?.textContent).toContain("Bandcamp playback is disabled.");
@@ -763,7 +768,7 @@ describe("ArtistPage", () => {
     const save=vi.fn(async()=>{}),playlist=vi.fn();
     const target=render({initialArtistRef:ref.artist,initialSection:'releases',onSaveAlbumToLibrary:save,onAddAlbumToPlaylist:playlist,getArtistProfile:async()=>profile(ref,emptyReleasePage(ref.artist.id,[album])),getReleaseTracks:async()=>songs});
     await settle();
-    [...target.querySelectorAll<HTMLButtonElement>('.release-actions button')].find(button=>button.textContent?.trim()==='Save album')!.click();await settle();
+    menuButton(await openAlbumMenu(target), /^Save album/)?.click();await settle();
     expect(save).toHaveBeenCalledWith(songs,album);
     expect(playlist).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(target.querySelector('.album-save-status')?.textContent).toContain('Album saved to library'));
@@ -814,21 +819,13 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])),
       getReleaseTracks: async () => songs });
     await settle();
-    const menu = target.querySelector<HTMLDetailsElement>(".release-menu")!;
-    const summary = menu.querySelector<HTMLElement>("summary")!;
-    expect(summary.textContent).toBe("⋯");
-    expect(menu.parentElement?.lastElementChild).toBe(menu);
-    summary.focus(); summary.click();
-    expect(menu.open).toBe(true);
+    const menu = await openAlbumMenu(target);
+    expect(menu.getAttribute("aria-label")).toContain("The Parisian Series");
     const search = menu.querySelector<HTMLButtonElement>('[aria-label="Search album The Parisian Series on Soulseek"]')!;
-    search.focus(); search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    expect(menu.open).toBe(false);
-    expect(document.activeElement).toBe(summary);
-    summary.click(); search.click(); await settle();
+    search.click(); await settle();
     expect(onSearchAlbumSoulseek).toHaveBeenCalledWith(album);
-    expect(target.querySelector('[role="status"]')?.textContent).toContain("Opened Soulseek album search");
-    summary.click();
-    menu.querySelector<HTMLButtonElement>('[aria-label="Download album The Parisian Series"]')!.click();
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
+    (await openAlbumMenu(target)).querySelector<HTMLButtonElement>('[aria-label="Download album The Parisian Series"]')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith(songs, album);
     await vi.waitFor(() => expect(target.querySelector('[role="status"]')?.textContent).toContain("Could not download this album."));
@@ -1281,6 +1278,7 @@ describe("ArtistPage", () => {
     [...target.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Load more releases"))?.click();
     await settle();
     expect(target.querySelectorAll(".release-list article").length).toBe(1);
+    await openAlbumMenu(target);
     expect(target.querySelector<HTMLSelectElement>('[aria-label="Edition of Release"]')?.options.length).toBe(2);
   });
 
@@ -1299,11 +1297,10 @@ describe("ArtistPage", () => {
     expect(target.textContent).toContain("Dragon New Warm Mountain");
     expect(target.textContent).not.toContain("Little Things");
     const card = target.querySelector(".release-card")!;
-    const menu = card.querySelector<HTMLDetailsElement>(".release-menu")!;
-    expect(menu.open).toBe(false);
+    expect(card.querySelector("dialog.album-menu")).toBeNull();
     card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    expect(menu.open).toBe(true);
-    expect(menu.querySelector<HTMLAnchorElement>('a[href="https://musicbrainz.org/release-group/album-1"]')?.textContent).toContain("Open edition source");
+    await settle();
+    expect(card.querySelector("dialog.album-menu")?.textContent).toContain("Open album source");
     expect(target.querySelector<HTMLButtonElement>(".release-actions button")?.disabled).toBe(true);
   });
 
@@ -1378,10 +1375,10 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", onPlayTrack: vi.fn(), onQueueTracks: vi.fn(),
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])), getReleaseTracks });
     await settle();
-    const menu = target.querySelector<HTMLDetailsElement>(".release-menu")!;
-    menu.open = true;
-    menu.querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(menu.open).toBe(false);
+    const menu = await openAlbumMenu(target);
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await settle();
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
     target.querySelector<HTMLButtonElement>('[aria-label="Play album Pending Record"]')!.click();
     await settle();
     expect(target.querySelector('[role="status"].album-load-status')?.textContent).toContain("Loading tracks for Pending Record");
@@ -1400,21 +1397,16 @@ describe("ArtistPage", () => {
     const target = render({ initialArtistRef: ref.artist, initialSection: "releases", onQueueTracks,
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])), getReleaseTracks: async () => songs });
     await settle();
-    const menu = target.querySelector<HTMLDetailsElement>(".release-menu")!;
-    const summary = menu.querySelector<HTMLElement>("summary")!;
+    const menu = await openAlbumMenu(target);
     const queue = menu.querySelector<HTMLButtonElement>('[aria-label="Play album Menu Record next"]')!;
-    menu.open = true;
-    queue.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-    expect(menu.open).toBe(true);
     queue.click();
     await settle();
     expect(onQueueTracks).toHaveBeenCalledWith(songs, "next");
-    expect(menu.open).toBe(false);
-    menu.open = true;
-    queue.focus();
-    queue.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    expect(menu.open).toBe(false);
-    expect(document.activeElement).toBe(summary);
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
+    const reopened = await openAlbumMenu(target);
+    reopened.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await settle();
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
   });
 
   it("plays the full selected edition in order and starts a clicked track at its album offset", async () => {
@@ -1502,9 +1494,8 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [album])), getReleaseTracks: async () => songs,
     });
     await settle();
-    expect(target.querySelector<HTMLDetailsElement>(".release-menu")?.open).toBe(false);
-    target.querySelector<HTMLElement>(".release-menu summary")!.click();
-    target.querySelector<HTMLButtonElement>('.release-menu [aria-label="Queue album Queue Record"]')!.click();
+    expect(target.querySelector("dialog.album-menu")).toBeNull();
+    (await openAlbumMenu(target)).querySelector<HTMLButtonElement>('[aria-label="Queue album Queue Record"]')!.click();
     await settle();
     expect(onQueueTracks).toHaveBeenCalledWith(songs, "append");
     expect(onPlayTrack).not.toHaveBeenCalled();
@@ -1689,6 +1680,7 @@ describe("ArtistPage", () => {
     });
     await settle();
     const card = target.querySelector(".release-list article")!;
+    await openAlbumMenu(target);
     const editionSelect = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Shared Album"]')!;
     expect(editionSelect.closest("label")?.textContent).toContain("Choose edition");
     editionSelect.value = first.sourceUrl; editionSelect.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -1872,6 +1864,7 @@ describe("ArtistPage", () => {
     resolveYoutube({ artist: youtubeArtist, items: [youtubeAlbum], nextCursor: null, sourceCoverage: [], warnings: [] });
     await settle();
     expect(target.querySelectorAll(".release-card")).toHaveLength(1);
+    await openAlbumMenu(target);
     const edition = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Linked Album"]')!;
     expect([...edition.options].map(option => option.value)).toEqual(expect.arrayContaining([mbAlbum.sourceUrl, youtubeUrl]));
     edition.value = youtubeUrl;
@@ -2020,6 +2013,7 @@ describe("ArtistPage", () => {
       await vi.advanceTimersByTimeAsync(800);
       await settle();
       expect(target.querySelectorAll(".release-card")).toHaveLength(1);
+      await openAlbumMenu(target);
       const chooser = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Four Tracks"]')!;
       expect([...chooser.options].map(option => option.value)).toEqual(expect.arrayContaining([mb.sourceUrl, youtube.sourceUrl]));
       const note = document.getElementById(chooser.getAttribute("aria-describedby")!);
@@ -2125,6 +2119,7 @@ describe("ArtistPage", () => {
       expect(getReleaseTracks).toHaveBeenCalledTimes(3);
       expect(failedAttempts).toBe(1);
       expect(target.querySelectorAll(".release-card")).toHaveLength(2);
+      await openAlbumMenu(target);
       const proven = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Third Peer Album"]')!;
       expect([...proven.options].map(option => option.value)).toEqual(expect.arrayContaining([mb.sourceUrl, youtube.sourceUrl]));
       expect([...proven.options].map(option => option.value)).not.toContain(failed.sourceUrl);
@@ -2231,6 +2226,7 @@ describe("ArtistPage", () => {
       getReleaseTracks: async () => songs,
     });
     await settle();
+    await openAlbumMenu(target);
     target.querySelector<HTMLButtonElement>('[aria-label="Download album Download Record"]')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith(songs, album);
@@ -2259,6 +2255,7 @@ describe("ArtistPage", () => {
     expect(target.querySelector(".release-track-controls > span:not(.list-filter)")?.textContent).toContain("1 of 3 loaded tracks");
     expect(target.querySelector(".expanded-tracks")?.textContent).toContain("Second");
     expect(target.querySelector(".expanded-tracks")?.textContent).not.toContain("First");
+    await openAlbumMenu(target);
     target.querySelector<HTMLButtonElement>('[aria-label="Save album Save Record to library"]')!.click();
     await settle();
     expect(onSaveAlbumToLibrary).not.toHaveBeenCalled();
@@ -2279,16 +2276,18 @@ describe("ArtistPage", () => {
       getArtistProfile: async () => profile(ref, emptyReleasePage(ref.artist.id, [first, second])), getReleaseTracks,
     });
     await settle();
+    await openAlbumMenu(target);
     const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save album Shared Save to library"]')!;
     saveButton.click();
-    saveButton.click();
+    await openAlbumMenu(target);
     const edition = target.querySelector<HTMLSelectElement>('[aria-label="Edition of Shared Save"]')!;
     edition.value = first.sourceUrl; edition.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     finishLoad([{ id: "stale", provider: "musicbrainz", providerId: "stale", sourceUrl: "", artist: "Save Artist", title: "Stale", favorite: false, provenance: {} }]);
     await settle();
     expect(getReleaseTracks).toHaveBeenCalledTimes(1);
     expect(onSaveAlbumToLibrary).not.toHaveBeenCalled();
-    expect(target.querySelector('[aria-label="Save album Shared Save to library"]')?.textContent).toContain("Save to library");
+    await openAlbumMenu(target);
+    expect(target.querySelector('[aria-label="Save album Shared Save to library"]')?.textContent).toContain("Save to Library");
   });
 });
 

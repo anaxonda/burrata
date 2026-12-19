@@ -278,3 +278,9 @@ and plain-HTTP port of an embedded server still use `set_network_share`.
 ## Direct server music publication
 
 Set the download daemon's music directory to the existing music library before enabling `directLibraryFolder` through `save_library_connectors`. Enable the Jellyfin connector and supply its write-only API key. When Jellyfin mounts the root at a different path, set `jellyfinLibraryFolder` to the equivalent Jellyfin path. Clear `directLibraryFolder` to return to the configured Lidarr/extras handoff. New linked tracks, albums and playlists publish in the standard artist/album layout in source format. The existing publication journal can recover completed audio after a restart. Jellyfin visibility requires an indexed audio item at the final file's exact mapped path. The connector's retry can recheck indexing without downloading again. Earlier downloads outside the music root stay in place and require a separate migration decision.
+
+## Menu and selection gaps (W4, 2026-12-18)
+
+- No API removes one entry from playback history (only `clear_playback_history`), so the unified menu hides "Remove from history" until a `remove_playback_history_entry {id}` exists.
+- `create_track_bookmark` and `set_note` handle one track at a time; the multi-selection "Add note" and "Bookmark" overflow entries are not offered until a batch form exists.
+- Artist credits on a track carry provider ids only for some sources; a provider-neutral `resolve_track_artists {trackId}` returning ordered credits (name, role, unified artist ref, image) would let "Go to artist" list every credited artist without per-provider lookups.

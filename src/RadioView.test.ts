@@ -258,7 +258,7 @@ describe("RadioView", () => {
     expect([...document.querySelectorAll(".station-actions button")].map(button => button.textContent?.trim())).toEqual(["▶ Play station", "…"]);
     document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
     await tick();
-    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu [role="menuitem"]')].find(button => button.textContent === "Edit stream URL")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu button')].find(button => button.textContent === "Edit stream URL")!.click();
     await tick();
     expect(document.querySelector(".station-more-menu")).toBeNull();
     const input = document.querySelector<HTMLInputElement>('[aria-label="Edit stream URL"]')!;
@@ -297,7 +297,7 @@ describe("RadioView", () => {
     await tick();
     document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
     await tick();
-    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu [role="menuitem"]')].find(button => button.textContent === "Edit stream URL")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu button')].find(button => button.textContent === "Edit stream URL")!.click();
     await tick();
     document.querySelector<HTMLButtonElement>(".edit-station-url button[type=button]")!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -747,7 +747,8 @@ it("removes a saved station independently of the add dialog", async () => {
     await tick();
     document.querySelector<HTMLButtonElement>('[aria-label="More actions for Main Mix"]')!.click();
     await tick();
-    document.querySelector<HTMLButtonElement>('.station-more-menu [aria-label="Remove Main Mix"]')!.click();
+    document.querySelector<HTMLButtonElement>('.station-more-menu [aria-label="Remove Main Mix"]')!.click(); await tick();
+    document.querySelector<HTMLButtonElement>(".station-more-menu .confirm-action")!.click();
     for(let i=0;i<8;i++)await Promise.resolve();
     await tick();
     expect(mocks.call).toHaveBeenCalledWith("remove_radio_station",{stationId:"main"});

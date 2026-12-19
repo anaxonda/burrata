@@ -19,7 +19,8 @@
   import { directStationLogo } from "./lib/radio-station-art";
   import { isPhone } from "./lib/phone.svelte";
   import { radioSecondary } from "./lib/phone-list";
-  import ActionMenu from "./ActionMenu.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups } from "./lib/track-actions";
   import { identifiedAgoLabel, showLastIdentification } from "./lib/radio-identification-age";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
 
@@ -649,10 +650,13 @@
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
       <div class="station-actions"><button class="add-button primary" onclick={() => onPlayStation(selectedStation)}>▶ Play station</button><button class="station-more" aria-label={`More actions for ${selectedStation.name}`} aria-haspopup="menu" aria-expanded={Boolean(stationMoreMenu)} title="More actions" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }}>…</button></div>
-      {#if stationMoreMenu}{@const station = selectedStation}<ActionMenu role="menu" class="station-more-menu" label={`Actions for ${station.name}`} anchor={stationMoreMenu} onClose={() => stationMoreMenu = null}>
-        <button role="menuitem" onclick={() => { stationMoreMenu = null; if (editStreamOpen) cancelStationUrlEdit(); else { editedStationUrl = station.streamUrl; editStreamOpen = true; alternateStreamResults = []; } stationActionError = ""; stationActionStatus = ""; }}><span>{editStreamOpen ? "Cancel URL edit" : "Edit stream URL"}</span></button>
-        {#if removable(station)}<button role="menuitem" class="menu-section destructive" aria-label={`Remove ${station.name}`} onclick={() => { stationMoreMenu = null; void removeStation(station); }}><span>Remove station</span></button>{/if}
-      </ActionMenu>{/if}
+      {#if stationMoreMenu}{@const station = selectedStation}<ActionSheet class="station-more-menu" label={`Actions for ${station.name}`} title={station.name} anchor={stationMoreMenu} closeLabel="Close station actions" onClose={() => stationMoreMenu = null}
+        groups={buildActionGroups("station", {
+          play: () => onPlayStation(station),
+          identify: playingStationId === station.id ? { run: () => void identifyCurrentSong(station.id), disabled: recognizing || identifyingPlayingStation } : undefined,
+          editUrl: { label: editStreamOpen ? "Cancel URL edit" : "Edit stream URL", run: () => { if (editStreamOpen) cancelStationUrlEdit(); else { editedStationUrl = station.streamUrl; editStreamOpen = true; alternateStreamResults = []; } stationActionError = ""; stationActionStatus = ""; } },
+          remove: removable(station) ? { ariaLabel: `Remove ${station.name}`, run: () => void removeStation(station) } : undefined,
+        })} />{/if}
       {#if editStreamOpen}<form class="edit-station-url" onsubmit={(event) => { event.preventDefault(); void saveStationStreamUrl(); }}><label for="radio-stream-url">Stream URL</label><input id="radio-stream-url" aria-label="Edit stream URL" type="url" disabled={editStreamSaving} bind:value={editedStationUrl} maxlength="2048" required /><button type="button" disabled={alternateStreamSearching || editStreamSaving} onclick={() => void searchAlternateStreams()}>{alternateStreamSearching ? "Searching…" : "Find alternate streams"}</button>{#if alternateStreamResults.length}<ul aria-label="Alternate streams" class="search-results">{#each alternateStreamResults as candidate (candidate.id)}<li><div><strong>{candidate.name}</strong><small>{[candidate.country, candidate.codec, (candidate.bitrateKbps ?? candidate.bitrate) ? `${candidate.bitrateKbps ?? candidate.bitrate} kbps` : "Reported stream details"].filter(Boolean).join(" · ")}</small></div><button type="button" onclick={() => { editedStationUrl = candidate.streamUrl; }}>{"Use URL"}</button></li>{/each}</ul>{:else if !alternateStreamSearching}<small>Search directory matches by station name. Check the stream before saving; reported codec and bitrate may vary.</small>{/if}<button class="primary" disabled={editStreamSaving || !editedStationUrl.trim()}>{editStreamSaving ? "Saving…" : "Save stream URL"}</button><button type="button" class="remove-station" disabled={editStreamSaving} onclick={cancelStationUrlEdit}>Cancel URL edit</button><small>The new stream will be used the next time you play this station.</small></form>{/if}
       {#if stationActionStatus}<p role="status">{stationActionStatus}</p>{/if}
       {#if stationActionError}<p role="alert" class="error">{stationActionError}</p>{/if}

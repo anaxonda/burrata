@@ -93,12 +93,12 @@ describe("SpotifyArtist pagination", () => {
     const target = render(call, onPlay, id, { onQueueSelected });
     await settle();
     const card = target.querySelector<HTMLButtonElement>(".album-title")!;
-    const menu = target.querySelector<HTMLDetailsElement>(".album-card details")!;
-    expect(menu.open).toBe(false);
+    expect(target.querySelector(".album-card dialog.album-menu")).toBeNull();
     card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    expect(menu.open).toBe(true);
-    expect(menu.querySelector("a")?.getAttribute("href")).toBe(release.url);
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Queue album")!.click();
+    await settle();
+    const menu = target.querySelector<HTMLDialogElement>(".album-card dialog.album-menu")!;
+    expect(menu).not.toBeNull();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Add to queue")!.click();
     await settle();
     expect(onQueueSelected).toHaveBeenCalledExactlyOnceWith([first, second]);
     expect(onPlay).not.toHaveBeenCalled();
@@ -712,7 +712,7 @@ describe("SpotifyArtist playback row actions", () => {
     row.querySelector<HTMLButtonElement>('.more-trigger')!.click(); await settle();
     [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.includes("Add to playlist"))!.click();
     row.querySelector<HTMLButtonElement>('.more-trigger')!.click(); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.includes("Open artist"))!.click();
+    [...target.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.includes("Go to artist"))!.click();
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
     expect(onPlay).toHaveBeenCalledWith(song, [song], 0);

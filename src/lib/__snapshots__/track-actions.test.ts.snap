@@ -1,0 +1,348 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildActionGroups > snapshot of the full album menu 1`] = `
+[
+  {
+    "entries": [
+      "Play [play]",
+      "Shuffle [shuffle]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Play next [next]",
+      "Add to queue [queue]",
+    ],
+    "group": "queue",
+  },
+  {
+    "entries": [
+      "Add to playlist… [playlist-add]",
+      "Save to Library [heart]",
+      "Save loaded tracks [heart]",
+    ],
+    "group": "library",
+  },
+  {
+    "entries": [
+      "Go to artist [user]",
+      "Open album [album]",
+    ],
+    "group": "goto",
+  },
+  {
+    "entries": [
+      "Album information [info]",
+      "Check ownership [search]",
+      "Select tracks [select]",
+      "Open album source [external]",
+      "Analyze album loudness [list-check]",
+    ],
+    "group": "info",
+  },
+  {
+    "entries": [
+      "Download album [download]",
+      "Search on Soulseek [search]",
+      "Search on YouTube [video]",
+    ],
+    "group": "download",
+  },
+  {
+    "entries": [
+      "Remove from Library [trash] (red)",
+    ],
+    "group": "remove",
+  },
+]
+`;
+
+exports[`buildActionGroups > snapshot of the full artist menu 1`] = `
+[
+  {
+    "entries": [
+      "Play [play]",
+      "Shuffle [shuffle]",
+      "Start artist radio [radio]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Add to queue [queue]",
+    ],
+    "group": "queue",
+  },
+  {
+    "entries": [
+      "Save artist [heart]",
+    ],
+    "group": "library",
+  },
+  {
+    "entries": [
+      "Open artist [user]",
+    ],
+    "group": "goto",
+  },
+  {
+    "entries": [
+      "Artist information [info]",
+      "Open on source [external]",
+    ],
+    "group": "info",
+  },
+  {
+    "entries": [
+      "Download discography… [download]",
+    ],
+    "group": "download",
+  },
+  {
+    "entries": [
+      "Remove artist save [trash] (red)",
+    ],
+    "group": "remove",
+  },
+]
+`;
+
+exports[`buildActionGroups > snapshot of the full download menu 1`] = `
+[
+  {
+    "entries": [
+      "Retry [retry]",
+      "Find source [search]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Open track [play]",
+      "Show in folder [reveal]",
+    ],
+    "group": "goto",
+  },
+  {
+    "entries": [
+      "Remove record [trash] (red)",
+    ],
+    "group": "remove",
+  },
+]
+`;
+
+exports[`buildActionGroups > snapshot of the full file menu 1`] = `
+[
+  {
+    "entries": [
+      "Play [play]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Play next [next]",
+      "Add to queue [queue]",
+    ],
+    "group": "queue",
+  },
+  {
+    "entries": [
+      "Add to playlist… [playlist-add]",
+    ],
+    "group": "library",
+  },
+  {
+    "entries": [
+      "Go to album [album]",
+      "Reveal in folder [reveal]",
+    ],
+    "group": "goto",
+  },
+  {
+    "entries": [
+      "Track information [info]",
+    ],
+    "group": "info",
+  },
+  {
+    "entries": [
+      "Locate file… [search]",
+      "Re-download… [download]",
+    ],
+    "group": "download",
+  },
+  {
+    "entries": [
+      "Remove missing file record [trash] (red) (confirm)",
+    ],
+    "group": "remove",
+  },
+]
+`;
+
+exports[`buildActionGroups > snapshot of the full playlist menu 1`] = `
+[
+  {
+    "entries": [
+      "Play [play]",
+      "Shuffle [shuffle]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Play next [next]",
+      "Add to queue [queue]",
+    ],
+    "group": "queue",
+  },
+  {
+    "entries": [
+      "Make editable copy [copy]",
+      "Rename [edit]",
+      "Move to folder… [folder]",
+    ],
+    "group": "library",
+  },
+  {
+    "entries": [
+      "Open playlist [folder-open]",
+    ],
+    "group": "goto",
+  },
+  {
+    "entries": [
+      "Playlist information [info]",
+      "Open original [external]",
+    ],
+    "group": "info",
+  },
+  {
+    "entries": [
+      "Download playlist [download]",
+      "Download playlist on server [download]",
+      "Playlist file… [export]",
+      "Save as file… [export]",
+      "Keep a copy up to date… [swap]",
+    ],
+    "group": "download",
+  },
+  {
+    "entries": [
+      "Refresh playlist [refresh]",
+      "Delete playlist [trash] (red) (confirm)",
+    ],
+    "group": "remove",
+  },
+]
+`;
+
+exports[`buildActionGroups > snapshot of the full station menu 1`] = `
+[
+  {
+    "entries": [
+      "Play [play]",
+      "Identify current song [radio]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Add to queue [queue]",
+    ],
+    "group": "queue",
+  },
+  {
+    "entries": [
+      "Add to favorites [heart]",
+      "Add to playlist… [playlist-add]",
+    ],
+    "group": "library",
+  },
+  {
+    "entries": [
+      "Station information [info]",
+      "Open station website [external]",
+      "Edit stream URL [edit]",
+      "Rename [edit]",
+    ],
+    "group": "info",
+  },
+  {
+    "entries": [
+      "Remove station [trash] (red) (confirm)",
+    ],
+    "group": "remove",
+  },
+]
+`;
+
+exports[`buildActionGroups > snapshot of the full track menu 1`] = `
+[
+  {
+    "entries": [
+      "Play [play]",
+      "Start song radio [radio]",
+    ],
+    "group": "play",
+  },
+  {
+    "entries": [
+      "Play next [next]",
+      "Add to queue [queue]",
+    ],
+    "group": "queue",
+  },
+  {
+    "entries": [
+      "Add to Liked Songs [heart]",
+      "Add to playlist… [playlist-add]",
+    ],
+    "group": "library",
+  },
+  {
+    "entries": [
+      "Go to artist [user]",
+      "Go to album [album]",
+      "Search YouTube [video]",
+    ],
+    "group": "goto",
+  },
+  {
+    "entries": [
+      "Track information [info]",
+      "Add note… [note]",
+      "Bookmarks [bookmark]",
+      "Video description [info]",
+      "Recording credits [list-check]",
+      "Check for chapters [list-check]",
+      "Search for more info [search]",
+      "Select [select]",
+    ],
+    "group": "info",
+  },
+  {
+    "entries": [
+      "Download… [download]",
+      "Download to this device [device]",
+      "Share on Soulseek [share]",
+      "Open source [external]",
+      "Open in mpv [window]",
+      "Locate file… [reveal]",
+    ],
+    "group": "download",
+  },
+  {
+    "entries": [
+      "Remove from playlist [trash] (red)",
+      "Remove from queue [trash] (red)",
+      "Remove from history [trash] (red)",
+      "Remove all occurrences of this recording [trash] (red)",
+    ],
+    "group": "remove",
+  },
+]
+`;

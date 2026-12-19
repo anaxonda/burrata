@@ -5,8 +5,8 @@
    */
   import type { Snippet } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
-  let { label, title, onClose, onBack, closeLabel = "Cancel", onClear, children }: {
-    label: string; title: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; children: Snippet;
   } = $props();
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
@@ -15,7 +15,8 @@
   onclick={event => { if (event.target === event.currentTarget) onClose(); }}>
   <header class="phone-sheet-title">
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>‹</button>{/if}
-    <h2>{title}</h2>
+    <h2>{title}{#if subtitle}<small>{subtitle}</small>{/if}</h2>
+    {#if closeX}<button type="button" class="sheet-close" aria-label="Close" onclick={onClose}>×</button>{/if}
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
   <div class="phone-sheet-footer">
@@ -27,6 +28,7 @@
 <style>
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .phone-sheet-title h2 small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 13px; font-weight: 400; }
   .phone-sheet-title button { width: 44px; margin: 0; background: transparent; border: 0; font-size: 24px; }
   .phone-sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
   .phone-sheet-title, .phone-sheet-footer { flex: none; }

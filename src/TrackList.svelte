@@ -25,14 +25,16 @@
   import { performerNameTrack, trackCreditArtistRef } from "./lib/artist-navigation";
   import { sameTrackIdentity } from "./lib/track-identity";
   import { formatPlayCount, playableDuration, trackPlayCount } from "./lib/track-sort";
-  import { classicalRowDisplay, classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
+  import { classicalRowDisplay, classicalTrackDisplay, displayAlbum, isUpcomingYouTubeUpload, OPEN_CREDIT_ARTIST, artistCreditNames, shortArtistCredit, trackDisplayVersion, youtubeFeaturedArtist } from "./lib/track-display";
   import type { ClassicalTrackListRow, WorkProgramme } from "./lib/classical-works";
   import { trackProviderCount } from "./lib/provider-counts";
   import { rowWindow } from "./lib/table";
   import { invertSelection } from "./lib/selection";
   import SelectionBar from "./SelectionBar.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { rowGesturePrefs, longPressTarget, type SwipeAction } from "./lib/row-gesture-prefs.svelte";
   import ActionMenu from "./ActionMenu.svelte";
-  import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS, type TrackActionId } from "./lib/track-actions";
+  import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS, selectionActionGroups, type TrackActionId } from "./lib/track-actions";
   import { sharable, soulseekShare } from "./lib/soulseek-share.svelte";
   import { playlistPosition } from "./lib/source-position";
   import { playlistDropIndex } from "./lib/playlist-reorder";
@@ -61,8 +63,8 @@
 
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
-    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
-    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
+    tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
+    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -84,6 +86,9 @@
     onNext?: (track: Track) => void | Promise<void>;
     /** Phone swipe-left action in queue/playlist lists; without it, swipe left adds to the queue. */
     onSwipeRemove?: (track: Track, index: number) => void | Promise<void>;
+    /** Context-only row removal offered in the row menu: playlist, queue or history ("Remove from ..."). */
+    removeContext?: "playlist" | "queue" | "history" | "collection";
+    onRemoveRow?: (track: Track, index: number) => void | Promise<void>;
     onQueue?: (track: Track) => void | Promise<void>;
     onPlaylist?: (track: Track) => void | Promise<void>;
     onArtist?: (track: Track) => void | Promise<void>;
@@ -98,7 +103,15 @@
     /** Playlists and the queue only: remove the selected rows from this list. */
     onRemoveSelected?: (tracks: Track[]) => void | Promise<void>;
     /** Phone multi-select: batch actions the list cannot do itself with the per-row callbacks. */
-    onSelectionAction?: (action: "playlist" | "download" | "like" | "remove", tracks: Track[]) => void | Promise<void>;
+    onSelectionAction?: (action: "playlist" | "download" | "like" | "remove" | "play" | "next" | "queue" | "merge", tracks: Track[]) => void | Promise<void>;
+    /** Controlled selection: leave selection mode (the Cancel button of the one selection bar). */
+    onCancelSelection?: () => void;
+    /** Controlled selection: select every listed row. */
+    onSelectAllSelection?: (keys: string[], tracks: Track[]) => void;
+    /** Wording of the context remove action ("Remove from playlist"). */
+    selectionRemoveLabel?: string;
+    /** Controlled selection: offer "Merge recordings…" (two or more selected). */
+    canMerge?: boolean;
     /** Invert parent-controlled selection within the currently listed track occurrences. */
     onInvertSelection?: (keys: string[], tracks: Track[]) => void;
     selectionContext?: string;
@@ -223,6 +236,8 @@
     );
   });
   const rowHeight = $derived(fixedRowHeight ?? (presentation === "playlist" ? (isPhone() ? 56 : 60) : 88));
+  /** Rows with no duration keep an empty slot (when other rows have one) so the right-hand columns line up. */
+  const listHasDuration = $derived(tracks.some(track => playableDuration(track) !== null));
   const displayRows = $derived(orderedRows ?? tracks.map((track, trackIndex) => ({ kind: "track" as const, key: rowKeys?.[trackIndex] ?? `${track.id}:${trackIndex}`, trackIndex })));
   // Movements under a work heading row already have their work shown.
   const groupedTrackIndexes = $derived(new Set(displayRows.flatMap(row => row.kind === "work"
@@ -348,18 +363,25 @@
   /** Handlers for the shared selection action list: the bar and the multi-selection menu both use this. */
   const selectionActions = $derived.by(() => {
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
-    if (!onAddSelectedToPlaylist) return actions;
-    if (onPlay) actions.play = () => { const sel = orderedSelectedTracks(); if (sel.length) return onPlay(sel[0]!, sel, 0); };
-    if (onNext) actions.next = () => eachSelected(onNext, orderedSelectedTracks().reverse());
-    if (onQueueSelected) actions.queue = () => queueSelectedTracks();
-    else if (onQueue) actions.queue = () => eachSelected(onQueue);
-    actions.playlist = () => { const sel = orderedSelectedTracks(); if (sel.length) return onAddSelectedToPlaylist(sel); };
-    if (onFavorite) actions.like = () => eachSelected(onFavorite, orderedSelectedTracks().filter(track => !(favoriteMembership?.(track) ?? track.favorite)));
-    if (onDownload) actions.download = () => eachSelected(onDownload);
+    if (!onAddSelectedToPlaylist && !selectable) return actions;
+    const picked = () => orderedSelectedTracks();
+    // A phone leaves selection mode once an action has run; a wide list keeps the selection for the next action.
+    const done = (run: () => void | Promise<void>) => async () => { await run(); if (isPhone()) cancelPlaylistSelection(); };
+    if (onPlay) actions.play = done(() => { const sel = picked(); if (sel.length) return onPlay(sel[0]!, sel, 0); });
+    if (onNext) actions.next = done(() => eachSelected(onNext, picked().reverse()));
+    if (onQueueSelected) actions.queue = done(() => queueSelectedTracks());
+    else if (onQueue) actions.queue = done(() => eachSelected(onQueue));
+    if (onAddSelectedToPlaylist) actions.playlist = done(() => { const sel = picked(); if (sel.length) return onAddSelectedToPlaylist(sel); });
+    else if (onSelectionAction) actions.playlist = done(() => onSelectionAction("playlist", picked()));
+    if (onSelectionAction) actions.like = done(() => onSelectionAction("like", picked()));
+    else if (onFavorite) actions.like = done(() => eachSelected(onFavorite, picked().filter(track => !(favoriteMembership?.(track) ?? track.favorite))));
+    if (onSelectionAction) actions.download = done(() => onSelectionAction("download", picked()));
+    else if (onDownload) actions.download = done(() => eachSelected(onDownload));
     actions.selectAll = () => selectAllPlaylistRows();
     actions.invert = () => { if (onInvertSelection) onInvertSelection(selectionScopeKeys, selectionScopeTracks); else selectedForPlaylist = invertSelection(selectionScopeKeys, selectedForPlaylist); };
-    if (onRemoveSelected) actions.remove = () => { const sel = orderedSelectedTracks(); if (sel.length) return onRemoveSelected(sel); };
-    const share = shareAction(orderedSelectedTracks()); if (share) actions.share = () => runShare(orderedSelectedTracks());
+    if (onRemoveSelected) actions.remove = done(() => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); });
+    else if (onSelectionAction && onSwipeRemove) actions.remove = done(() => onSelectionAction("remove", picked()));
+    const share = shareAction(picked()); if (share) actions.share = () => runShare(picked());
     return actions;
   });
   let multiMenu = $state<{ anchor: { x: number; y: number } } | null>(null);
@@ -399,7 +421,7 @@
   }
   function updateViewportDimensions() {
     if (!scrollElement) return;
-    const toolbarHeight = selectionToolbar?.offsetHeight ?? 0;
+    const toolbarHeight = 0; // the selection bar floats at the bottom of the list, below the rows
     if (scrollContainer) {
       const listScrollTop = Math.max(0, scrollContainer.scrollTop - listContentTop(scrollContainer));
       scrollTop = Math.max(0, listScrollTop - toolbarHeight);
@@ -431,14 +453,14 @@
     };
     // While rows are being selected on a phone every tap on a row (title, art or blank) toggles it instead of playing or navigating.
     const onCapture = (event: MouseEvent) => {
-      if (!phoneSel) return;
+      if (!(isPhone() && showSelection && selectable)) return;
       const row = (event.target as Element).closest<HTMLLIElement>("[data-track-index]");
       if (!row || !node.contains(row)) return;
       const index = Number(row.dataset.trackIndex);
       const track = tracks[index];
       if (!track || !Number.isInteger(index)) return;
       event.preventDefault(); event.stopPropagation();
-      togglePhoneSel(track, index);
+      toggleRowSelection(track, index);
     };
     node.addEventListener("click", onCapture, true);
     node.addEventListener("click", onClick);
@@ -501,20 +523,14 @@
     });
   });
 
-  // Phone multi-select: a long press selects the row; taps toggle more; a bar at the bottom runs the actions.
-  let phoneSel = $state<Array<{ key: string; track: Track }> | null>(null);
-  const phoneSelectable = $derived(isPhone() && !queueOnly && Boolean(onPlay || onQueue));
-  const phoneSelKeys = $derived(new Set((phoneSel ?? []).map(item => item.key)));
-  let phoneSelBusy = $state(false);
-  function startPhoneSel(track: Track, index: number) { phoneSel = [{ key: selectionKey(track, index), track }]; }
-  function togglePhoneSel(track: Track, index: number) {
-    const key = selectionKey(track, index);
-    const current = phoneSel ?? [];
-    const next = current.some(item => item.key === key) ? current.filter(item => item.key !== key) : [...current, { key, track }];
-    phoneSel = next.length ? next : null;
+  // One selection model for wide and phone: long press (phone) and Shift/Ctrl+click (desktop) both enter selection mode.
+  const selectable = $derived(!queueOnly && controlledSelectionMode === undefined && Boolean(onAddSelectedToPlaylist || (isPhone() && (onPlay || onQueue))));
+  function startSelection(track: Track, index: number) { selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); }
+  function toggleRowSelection(track: Track, index: number) {
+    togglePlaylistSelection(selectionKey(track, index));
+    // On a phone, deselecting the last row leaves selection mode.
+    if (isPhone() && selectedForPlaylist.length === 0) cancelPlaylistSelection();
   }
-  function endPhoneSel() { phoneSel = null; }
-  const phoneSelTracks = $derived((phoneSel ?? []).map(item => item.track));
   let shareBusy = $state(false), shareError = $state("");
   /** Share (or stop sharing) tracks on Soulseek; switching from off asks first. */
   async function runShare(picked: Track[]) {
@@ -525,80 +541,62 @@
     shareBusy = true; shareError = "";
     try { await soulseekShare.run(own); } catch (error) { shareError = `Could not change sharing: ${String(error)}`; } finally { shareBusy = false; }
   }
-  $effect(() => { if (menu || phoneSel || selectedPlaylistTracks.length) void soulseekShare.load(); });
-  async function phoneSelRun(action: "play" | "queue" | "next" | "playlist" | "download" | "like" | "remove") {
-    const picked = phoneSelTracks;
-    if (!picked.length || phoneSelBusy) return;
-    phoneSelBusy = true;
-    try {
-      if (action === "play") await onPlay?.(picked[0]!, picked, 0);
-      else if (action === "queue") { if (onQueueSelected) await onQueueSelected(picked); else for (const track of picked) await onQueue?.(track); }
-      else if (action === "next") { for (const track of [...picked].reverse()) await onNext?.(track); }
-      else if (action === "playlist") { if (onSelectionAction) await onSelectionAction("playlist", picked); else await onAddSelectedToPlaylist?.(picked); }
-      else if (action === "like") { if (onSelectionAction) await onSelectionAction("like", picked); else for (const track of picked.filter(item => !item.favorite)) await onFavorite?.(track); }
-      else await onSelectionAction?.(action, picked);
-      endPhoneSel();
-    } finally { phoneSelBusy = false; }
-  }
-  /** The phone selection bar draws from the same action list as the wide bar. */
-  const phoneActions = $derived.by(() => {
-    const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
-    if (onPlay) actions.play = () => phoneSelRun("play");
-    if (onNext) actions.next = () => phoneSelRun("next");
-    if (onQueue || onQueueSelected) actions.queue = () => phoneSelRun("queue");
-    if (onSelectionAction || onAddSelectedToPlaylist) actions.playlist = () => phoneSelRun("playlist");
-    if (onFavorite || onSelectionAction) actions.like = () => phoneSelRun("like");
-    if (onSelectionAction) actions.download = () => phoneSelRun("download");
-    if (onSelectionAction && (onSwipeRemove || onRemoveSelected)) actions.remove = () => phoneSelRun("remove");
-    const phonePicked = (phoneSel ?? []).map(row => row.track);
-    if (shareAction(phonePicked)) actions.share = () => runShare((phoneSel ?? []).map(row => row.track));
-    actions.selectAll = () => { phoneSel = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); };
-    actions.invert = () => { const all = displayRows.flatMap(row => row.kind === "track" && tracks[row.trackIndex] ? [{ key: selectionKey(tracks[row.trackIndex]!, row.trackIndex), track: tracks[row.trackIndex]! }] : []); const chosen = new Set((phoneSel ?? []).map(item => item.key)); const next = all.filter(item => !chosen.has(item.key)); phoneSel = next.length ? next : null; };
-    return actions;
-  });
+  $effect(() => { if (menu || selectedPlaylistTracks.length) void soulseekShare.load(); });
+  const controlledPicked = $derived(tracks.filter((track, index) => selectedTrackIds.includes(track.id) || selectedTrackIds.includes(selectionKey(track, index))));
   /** Controlled lists (the parent owns the selection): the same bar, acting on the tracks whose ids are selected. */
   const controlledActions = $derived.by(() => {
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
-    const picked = () => tracks.filter(track => selectedTrackIds.includes(track.id));
-    if (onPlay) actions.play = () => { const sel = picked(); if (sel.length) return onPlay(sel[0]!, sel, 0); };
-    if (onNext) actions.next = () => eachSelected(onNext, picked().reverse());
-    if (onQueueSelected) actions.queue = () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); };
-    else if (onQueue) actions.queue = () => eachSelected(onQueue, picked());
+    const picked = () => tracks.filter((track, index) => selectedTrackIds.includes(track.id) || selectedTrackIds.includes(selectionKey(track, index)));
     if (onSelectionAction) {
-      actions.playlist = () => onSelectionAction("playlist", picked());
-      actions.like = () => onSelectionAction("like", picked());
-      actions.download = () => onSelectionAction("download", picked());
-      if (onSwipeRemove || onRemoveSelected) actions.remove = () => onRemoveSelected ? onRemoveSelected(picked()) : onSelectionAction("remove", picked());
-    } else if (onFavorite) actions.like = () => eachSelected(onFavorite, picked());
+      const run = (action: Parameters<NonNullable<typeof onSelectionAction>>[0]) => () => { const sel = picked(); if (sel.length) return onSelectionAction(action, sel); };
+      if (onPlay) actions.play = run("play");
+      if (onNext) actions.next = run("next");
+      if (onQueue || onQueueSelected) actions.queue = onQueueSelected ? () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); } : run("queue");
+      actions.playlist = run("playlist");
+      actions.like = run("like");
+      actions.download = run("download");
+      if (onSwipeRemove || onRemoveSelected) actions.remove = onRemoveSelected ? () => { const sel = picked(); if (sel.length) return onRemoveSelected(sel); } : run("remove");
+      if (canMerge && picked().length > 1) actions.merge = run("merge");
+    } else {
+      if (onPlay) actions.play = () => { const sel = picked(); if (sel.length) return onPlay(sel[0]!, sel, 0); };
+      if (onNext) actions.next = () => eachSelected(onNext, picked().reverse());
+      if (onQueueSelected) actions.queue = () => { const sel = picked(); if (sel.length) return onQueueSelected(sel); };
+      else if (onQueue) actions.queue = () => eachSelected(onQueue, picked());
+      if (onFavorite) actions.like = () => eachSelected(onFavorite, picked());
+    }
+    if (onSelectAllSelection) actions.selectAll = () => onSelectAllSelection(selectionScopeKeys, selectionScopeTracks);
     if (onInvertSelection) actions.invert = () => onInvertSelection(selectionScopeKeys, selectionScopeTracks);
     if (shareAction(picked())) actions.share = () => runShare(picked());
     return actions;
   });
-  $effect(() => { selectionContext; untrack(() => { phoneSel = null; }); });
   // Back (gesture or Android button) leaves selection mode before it leaves the page.
-  const phoneSelecting = $derived(phoneSel !== null);
   $effect(() => {
-    if (!phoneSelecting) return;
-    return pushLayer(() => { phoneSel = null; });
-  });
-  $effect(() => {
-    if (!phoneSel) return;
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") endPhoneSel(); };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    if (!(isPhone() && showSelection && controlledSelectionMode === undefined)) return;
+    return pushLayer(() => cancelPlaylistSelection());
   });
 
-  /** Phone touch gestures: long press = row menu, swipe right = play next, swipe left = queue (or remove). */
+  let splitHint = $state("");
+  /** Phone touch gestures: long press selects (or, with split long-press on, the right third opens the menu); swipes follow Settings -> Rows. */
   function rowGestures(track: Track, index: number) {
-    const left = onSwipeRemove ? () => void onSwipeRemove(track, index) : onQueue ? () => void onQueue(track) : undefined;
+    const swipe = (action: SwipeAction): (() => void) | undefined =>
+      action === "next" && onNext ? () => void onNext(track)
+        : action === "queue" && onQueue ? () => void onQueue(track)
+        : action === "like" && onFavorite ? () => void onFavorite(track) : undefined;
+    const left = onSwipeRemove ? () => void onSwipeRemove(track, index) : swipe(rowGesturePrefs.swipeLeft);
     return {
-      onLongPress: ({ x, y }: { x: number; y: number }) => {
-        if (phoneSelectable) { if (phoneSel) togglePhoneSel(track, index); else startPhoneSel(track, index); return; }
+      onLongPress: ({ x, y, rect: rowBox }: { x: number; y: number; rect: DOMRect }) => {
+        const split = rowGesturePrefs.splitLongPress && selectable && !showSelection;
+        const target = rowBox ? longPressTarget(x, rowBox, split) : "select";
+        if (split) {
+          navigator.vibrate?.(12);
+          if (!rowGesturePrefs.splitHintSeen) { splitHint = "Long press the left of a row to select it, the right third for its menu."; rowGesturePrefs.set({ splitHintSeen: true }); setTimeout(() => splitHint = "", 4000); }
+        }
+        if (selectable && target === "select") { if (showSelection) toggleRowSelection(track, index); else startSelection(track, index); return; }
         openActions(track, index, new MouseEvent("contextmenu", { clientX: x, clientY: y, cancelable: true }));
       },
-      onSwipeRight: onNext ? () => void onNext(track) : undefined,
+      onSwipeRight: swipe(rowGesturePrefs.swipeRight),
       onSwipeLeft: left,
-      accepts: (target: EventTarget | null) => !phoneSel && !(target instanceof Element && target.closest("input, a, .playlist-reorder-handle")),
+      accepts: (target: EventTarget | null) => !(selectable && showSelection) && !(target instanceof Element && target.closest("input, a, .playlist-reorder-handle")),
     };
   }
   function openActions(track: Track, index: number, event: MouseEvent) {
@@ -655,26 +653,16 @@
   }
   function selectMenuTrack(track: Track, index: number, event: MouseEvent) {
     selectionMode = true;
-    if (onSelect) onSelect(track, event, index);
-    else if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track, index));
+    // A menu "Select" is a Ctrl-click: the owner's one selection model toggles the row and enters selection mode.
+    if (onRowSelect) onRowSelect(track, new MouseEvent("click", { ctrlKey: true }), index);
+    else if (onSelect) onSelect(track, event, index);
+    else if (onAddSelectedToPlaylist || selectable) togglePlaylistSelection(selectionKey(track, index));
   }
 
 </script>
 
 <div class:virtualized class:fixed-rows={fixedRowHeight !== undefined} class:playlist={presentation === "playlist"} class:external-scroll={Boolean(scrollContainer)} style:--track-row-height={`${rowHeight}px`} class="track-list-viewport" bind:this={scrollElement} onscroll={updateViewport}>
 {#if sourceOpenFailure}<p role="alert">{sourceOpenFailure}</p>{/if}
-{#if onAddSelectedToPlaylist || (onSelect && controlledSelectionMode === undefined) || (onInvertSelection && showSelection)}<div class="playlist-selection-actions" role="group" aria-label="Track selection" bind:this={selectionToolbar}>
-  {#if showSelection}
-    {#if onAddSelectedToPlaylist}
-      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} labels={shareLabels(selectedPlaylistTracks)} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
-    {:else}
-      <SelectionBar count={selectedTrackIds.length} hint={`${tracks.length} visible tracks`} actions={controlledActions} labels={shareLabels(tracks.filter(track => selectedTrackIds.includes(track.id)))} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
-    {/if}
-    {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
-  {:else if !hideSelectStart}
-    <button type="button" class="start-selection sr-only" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
-  {/if}
-</div>{/if}
 {#if reorderable}<div class="sr-only" aria-live="polite" aria-atomic="true">{reorderAnnouncement}</div>{/if}
 <ol class="shared-track-list" role="list" aria-label={listLabel} data-loaded-logical-rows={loadedLogicalRows} use:handleRowClick>
   {#if virtualized && visibleRange.start > 0}<li class="virtual-spacer" aria-hidden="true" style={`height:${visibleRange.start * rowHeight}px`}></li>{/if}
@@ -726,7 +714,7 @@
     {@const rowSelectionKey = selectionKey(track, index)}
     {@const selectedOccurrence = selectedTrackIds.includes(track.id) || selectedTrackIds.includes(rowSelectionKey) || selectedForPlaylist.includes(rowSelectionKey) || (!showSelection && selectedTrackId === track.id)}
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence || phoneSelKeys.has(rowSelectionKey)} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => { if ((event as unknown as PointerEvent).pointerType === "touch") { event.preventDefault(); return; } openActions(track, index, event); }} onmousedown={(event) => { if (showSelection && event.shiftKey) event.preventDefault(); }} onclick={(event) => { const t = event.target as HTMLElement; if ((showSelection || onAddSelectedToPlaylist) && (event.shiftKey || event.ctrlKey || event.metaKey) && !t.closest("input,button,a,select")) selectWithModifiers(rowSelectionKey, event); }} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
+    <li data-track-index={index} data-row-key={displayRow.key} class:focused-history-occurrence={focusedRowKey === displayRow.key} class:current class:buffering class:failed class:paused={current && paused} class:selected={selectedOccurrence} class:picked={showSelection && selectedOccurrence} class:playlist-drop-target={draggedPlaylistPosition !== null && draggedPlaylistPosition !== occurrencePosition} use:touchGestures={rowGestures(track, index)} title={timestamp?.(track, index)?.full} aria-current={focusedRowKey === displayRow.key ? "location" : current ? "true" : undefined} oncontextmenu={(event) => { if ((event as unknown as PointerEvent).pointerType === "touch") { event.preventDefault(); return; } openActions(track, index, event); }} onmousedown={(event) => { if (showSelection && event.shiftKey) event.preventDefault(); }} onclick={(event) => { const t = event.target as HTMLElement; if ((showSelection || onAddSelectedToPlaylist) && (event.shiftKey || event.ctrlKey || event.metaKey) && !t.closest("input,button,a,select")) selectWithModifiers(rowSelectionKey, event); }} ondragover={(event) => { if (canReorderPlaylist && draggedPlaylistPosition !== null && occurrencePosition !== null && draggedPlaylistPosition !== occurrencePosition) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; } }} ondrop={(event) => { event.preventDefault(); if (!canReorderPlaylist || draggedPlaylistPosition === null || occurrencePosition === null) return; const fromPosition = draggedPlaylistPosition; const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect(); const after = event.clientY >= bounds.top + bounds.height / 2; const destination = playlistDropIndex(fromPosition, occurrencePosition, after); draggedPlaylistPosition = null; if (destination !== null) void movePlaylistOccurrence(track, fromPosition, destination); }}>
       {#if showSelection && (onSelect || onAddSelectedToPlaylist)}<input class="select-track" type="checkbox" checked={selectedOccurrence} aria-label={selectionLabel?.(track,index) ?? (onAddSelectedToPlaylist ? `Select ${track.title} for playlist` : `Select ${track.title}`)} onclick={(event) => { event.stopPropagation(); if (onSelect) { onSelect(track, event, index); return; } if (event.shiftKey && selectWithModifiers(rowSelectionKey, event)) { event.preventDefault(); return; } selectionAnchorKey = rowSelectionKey; }} onchange={(event) => { event.stopPropagation(); if (onAddSelectedToPlaylist) togglePlaylistSelection(selectionKey(track,index)); }} />{/if}
       {#if canReorderPlaylist && showSelection}<button type="button" class="playlist-reorder-handle" draggable={!reorderingPlaylist} disabled={reorderingPlaylist} aria-label={`Reorder ${track.title} at position ${occurrencePosition}; use Up and Down arrow keys`} aria-keyshortcuts="ArrowUp ArrowDown" title="Drag to reorder, or use the Up and Down arrow keys" onkeydown={(event) => occurrencePosition && reorderPlaylistFromHandle(event, track, occurrencePosition)} ondragstart={(event) => { if (occurrencePosition === null) { event.preventDefault(); return; } draggedPlaylistPosition = occurrencePosition; event.dataTransfer?.setData("text/plain", "burrata-playlist-row"); if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"; }} ondragend={() => draggedPlaylistPosition = null}>⠿</button>{/if}
       {#if position || presentation === "playlist"}<div class="position-slot"><span class="track-position row-number">{position?.(track, index) ?? index + 1}</span>{#if noteSets.get(noteKey(track, notePosition(track)))?.entry}<NoteMark kind="entry" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{#if presentation === "playlist" && onPlay && !upcomingYoutube && !phoneLayout}<button class="position-play row-play" class:buffering aria-busy={buffering} class:paused={current && paused} aria-label={buffering ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering ? "Buffering audio" : "Play audio"} onclick={() => onPlay?.(track, tracks, index)}>{#if buffering}<BufferingSpinner />{:else}▶{/if}</button>{/if}{#if presentation === "playlist" && !phoneLayout}{@render playbackStatus()}{/if}</div>{/if}
@@ -783,7 +771,7 @@
           {#if classical?.movement && classical.workTitle}<span>{classical.workTitle} · </span>{/if}
           {#if classical?.credits.length}
             {@render creditLinks(classical.credits)}
-          {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{#if onArtist && !phoneRows}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
+          {:else if artistName}{@const shownArtist = shortArtistCredit(artistName)}{@const creditNames = [...new Map(artistCreditNames(artistName).map(name => [name.toLowerCase(), name])).values()]}{#if onArtist && !phoneRows && creditNames.length > 1 && !shownArtist.truncated}{#each creditNames as creditName, creditIndex (creditIndex)}{#if creditIndex > 0}<span aria-hidden="true">, </span>{/if}<button class="artist-link" aria-label={`Find recordings by ${creditName}`} onclick={() => onArtist?.(performerNameTrack(track, creditName))}>{creditName}</button>{/each}{:else if onArtist && !phoneRows}<button class="artist-link" aria-label={`Find recordings by ${artistName}`} title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined} onclick={() => onArtist?.(track)}>{shownArtist.text}</button>{:else}<span title={featuredArtist ? "Featured artist from the video title" : shownArtist.truncated ? shownArtist.full : undefined}>{shownArtist.text}</span>{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.artist}<NoteMark kind="artist" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}{/if}
           {#if albumName}<span class="album">{artistName || classical?.credits.length ? " · " : ""}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
           {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
@@ -795,12 +783,12 @@
       {#if phoneLayout && onPlay && jellyfinMatch}{@render playJellyfin(jellyfinMatch)}{/if}
       {#if showLibraryStatus && (libraryMembership ?? ownedIds).has(track.id)}<span class="library-saved-status" aria-label="In library" title={`${track.title} is in your library`}>In library</span>{/if}
       {#if presentation === "playlist" && timestamp?.(track, index)}<time class="track-time playlist-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}
-      {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{/if}{/if}
-      {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{/if}
+      {#if showPlayCounts}{@const plays = trackPlayCount(track)}{#if plays !== null}<span class="play-count" title={`${plays.toLocaleString("en-US")} plays`}>{formatPlayCount(plays)}</span>{:else}<span class="play-count play-count-empty" aria-hidden="true"></span>{/if}{/if}
+      {#if duration !== null}<span class="duration">{Math.floor(duration / 60)}:{String(Math.floor(duration % 60)).padStart(2, "0")}</span>{:else if listHasDuration}<span class="duration-slot" aria-hidden="true">–</span>{/if}
       <div class="row-actions">
         {#if onPlay && !upcomingYoutube}<button class="icon-action play" class:buffering={buffering && presentation !== "playlist"} aria-busy={buffering && presentation !== "playlist"} aria-label={buffering && presentation !== "playlist" ? `Buffering ${track.title}` : `Play ${track.title}`} title={buffering && presentation !== "playlist" ? "Buffering audio" : "Play"} onclick={() => onPlay?.(track, tracks, index)}>▶</button>{/if}
         {#if onFavorite}<button class="icon-action favorite" class:active={favorite} aria-label={`${favorite ? "Remove" : "Add"} ${track.title} ${favorite ? "from" : "to"} favorites`} aria-pressed={favorite} title={favorite ? "Remove from favorites" : "Add to favorites"} onclick={() => onFavorite?.(track)}><HeartIcon filled={favorite} /></button>{/if}
-        {#if onDownload}<button class="icon-action" aria-label={`Download ${track.title}`} title="Download" onclick={() => onDownload?.(track)}>↓</button>{/if}
+        {#if onDownload}<button class="icon-action row-download" aria-label={`Download ${track.title}`} title="Download" onclick={() => onDownload?.(track)}>↓</button>{/if}
         {#if onContext || onNext || onQueue || onPlaylist || onArtist || onInfo || onFavorite || onDownload || onSelect || onAddSelectedToPlaylist || trackSource(track)}
           <button class="more-trigger row-more" aria-label={`Actions for ${track.title}`} aria-haspopup="dialog" title="Track actions" onclick={(event) => openActions(track, index, event)}>⋯</button>
         {/if}
@@ -812,18 +800,25 @@
   {#if virtualized && visibleRange.end < displayRows.length}<li class="virtual-spacer" aria-hidden="true" style={`height:${(displayRows.length - visibleRange.end) * rowHeight}px`}></li>{/if}
   {#if progressive && progressiveEnd < visibleRange.end}<li class="virtual-spacer" aria-hidden="true" style={`height:${(visibleRange.end - progressiveEnd) * rowHeight}px`}></li>{/if}
 </ol>
-{#if phoneSel}
-  <SelectionBar compact count={phoneSel.length} actions={phoneActions} labels={shareLabels(phoneSel.map(row => row.track))} onCancel={endPhoneSel} />
-{/if}
+{#if onAddSelectedToPlaylist || selectable || (onSelect && controlledSelectionMode === undefined) || (onInvertSelection && showSelection)}<div class="playlist-selection-actions" role="group" aria-label="Track selection" bind:this={selectionToolbar}>
+  {#if showSelection}
+    {#if onAddSelectedToPlaylist || selectable}
+      <SelectionBar count={selectedPlaylistTracks.length} hint={`${tracks.length} visible tracks`} actions={selectionActions} labels={shareLabels(selectedPlaylistTracks)} removeLabel={selectionRemoveLabel} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : undefined} />
+    {:else}
+      <SelectionBar count={controlledPicked.length} hint={`${tracks.length} visible tracks`} actions={controlledActions} labels={shareLabels(controlledPicked)} removeLabel={selectionRemoveLabel} compact={phoneRows} onCancel={controlledSelectionMode === undefined ? cancelPlaylistSelection : onCancelSelection} />
+    {/if}
+    {#if queueSelectedError}<span role="alert">{queueSelectedError}</span>{/if}
+  {:else if !hideSelectStart}
+    <button type="button" class="start-selection sr-only" aria-label="Select tracks" onclick={() => selectionMode = true}>Select</button>
+  {/if}
+</div>{/if}
 </div>
 
 {#if multiMenu}
-  <ActionMenu class="track-menu" label={`Actions for ${selectedForPlaylist.length} tracks`} title={`${selectedForPlaylist.length} tracks`} closeLabel="Close track actions" anchor={multiMenu.anchor} onClose={() => multiMenu = null}>
-    {#each [...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS] as id (id)}{#if selectionActions[id] && id !== "selectAll"}
-      <button type="button" onclick={() => { const run = selectionActions[id]; multiMenu = null; void run?.(); }}>{TRACK_ACTIONS.find(action => action.id === id)?.label}</button>
-    {/if}{/each}
-  </ActionMenu>
+  <ActionSheet class="track-menu" label={`Actions for ${selectedForPlaylist.length} tracks`} title={`${selectedForPlaylist.length} tracks`} closeLabel="Close track actions" anchor={multiMenu.anchor}
+    groups={selectionActionGroups([...PRIMARY_ACTIONS, ...OVERFLOW_ACTIONS].filter(id => id !== "selectAll"), selectionActions, { labels: shareLabels(selectedPlaylistTracks) })} onClose={() => multiMenu = null} />
 {/if}
+{#if splitHint}<p class="split-hint" role="status">{splitHint}</p>{/if}
 {#if menu}
   {@const selected = menu}
   <TrackMenu {queueOnly} track={selected.track} anchor={selected.anchor} onClose={() => menu = null}
@@ -832,9 +827,12 @@
     onPlaylist={onPlaylist ? () => onPlaylist(selected.track) : undefined} onFavorite={onFavorite ? () => onFavorite(selected.track) : undefined}
     onDownload={onDownload ? () => onDownload(selected.track) : undefined} onDetails={onInfo ? () => onInfo(selected.track) : undefined}
     onArtist={onArtist ? () => onArtist(selected.track) : undefined} onOpenSource={() => void openTrackSource(selected.track)}
-    onSelect={onSelect || onAddSelectedToPlaylist ? () => selectMenuTrack(selected.track, selected.index, selected.event) : undefined}
+    onSelect={onSelect || onAddSelectedToPlaylist || selectable ? () => selectMenuTrack(selected.track, selected.index, selected.event) : undefined}
     onAddNote={showNotes ? () => openNoteEditor({ track: selected.track, playlistId: notesPlaylistId, position: notePosition(selected.track) }) : undefined}
     onShare={soulseekShare.available && sharable(selected.track) ? () => void runShare([selected.track]) : undefined} shareLabel={soulseekShare.label([selected.track])}
+    onRemoveFromPlaylist={removeContext === "playlist" && onRemoveRow ? () => void onRemoveRow(selected.track, selected.index) : undefined}
+    onRemoveFromQueue={removeContext === "queue" && onRemoveRow ? () => void onRemoveRow(selected.track, selected.index) : undefined}
+    onRemoveFromHistory={removeContext === "history" && onRemoveRow ? () => void onRemoveRow(selected.track, selected.index) : undefined}
     onGoToAlbum={onAlbum ? () => onAlbum(selected.track) : undefined} onGoToAlbumUnavailable={!onAlbum} videoDescription={videoDescription ?? undefined} />
 {/if}
 
@@ -910,4 +908,15 @@
   @media (prefers-reduced-motion: reduce){.playback-playing-icon .eq-bar{animation:none}}
   .library-saved-status{flex:none;color:var(--success);font-size:.75rem;white-space:nowrap}
   .play-count { flex: none; margin-inline: 6px; color: var(--muted, #a3a8ae); font-size: .75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .split-hint{position:fixed;left:12px;right:12px;bottom:calc(var(--player-height,90px) + 12px);z-index:30;margin:0;padding:10px 12px;border-radius:8px;background:var(--raised);color:var(--text);font-size:13px;box-shadow:0 4px 16px #0006}
+  /* Rows picked in selection mode: unmistakable accent tint plus a bar on the leading edge (readable in dark and light). */
+  .shared-track-list li.picked{background:color-mix(in srgb,var(--accent) 18%,var(--surface));box-shadow:inset 4px 0 0 var(--accent);outline:none}
+  .shared-track-list li.picked .track-title strong{font-weight:700}
+  /* The one selection bar stays directly above the rows while scrolling. */
+  .playlist-selection-actions{position:sticky;bottom:0;z-index:6;background:var(--surface);box-shadow:0 -6px 16px #0004;border-top:1px solid var(--line)}
+  /* Fixed right-hand column slots: plays, duration, then the row actions; an empty slot keeps its width. */
+  .play-count{flex:0 0 7em;min-width:0;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .duration,.duration-slot{flex:0 0 3.4em;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .duration-slot{color:var(--muted);font-size:11px;opacity:.6}
+  .row-actions .favorite{overflow:visible;min-width:32px;width:32px;padding:0}
 </style>

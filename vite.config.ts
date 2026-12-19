@@ -19,7 +19,7 @@ const buildId = (() => {
 export default defineConfig({
   define: { __BURRATA_BUILD_ID__: JSON.stringify(buildId) },
   plugins: [svelte()],
-  test: { include: ["src/**/*.test.ts"] },
+  test: { include: ["src/**/*.test.ts"], setupFiles: ["src/test-setup.ts"] },
   cacheDir: runtimeEnv?.BURRATA_VITE_CACHE_DIR ?? ".cache/vite",
   clearScreen: false,
   server: {

@@ -602,6 +602,18 @@
         {@const action = listedAlbumAction?.groupKey === group.key ? listedAlbumAction : null}
         {@const cannotAct = (knownSavedCount(edition) ?? 0) === 0 || Boolean(listedAlbumAction?.busy)}
         <CompactAlbumCard class={group.entries.length > 1 ? 'entity-card album-family' : 'entity-card'} layout={entityLayout}
+          actions={{
+            play: { run: () => void runListedAlbumAction(group, edition, rows => onPlay(rows[0], rows, 0)), disabled: cannotAct },
+            next: { run: () => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'next')), disabled: cannotAct },
+            queue: { run: () => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'append')), disabled: cannotAct },
+            playlist: onAddAlbumToPlaylist ? { run: () => void runListedAlbumAction(group, edition, rows => onAddAlbumToPlaylist?.(rows, edition.name)), disabled: cannotAct } : undefined,
+            open: () => open(edition),
+            artist: onOpenAlbumArtist && edition.provider !== 'jellyfin' && edition.provider !== 'subsonic' ? () => void openAlbumArtist(edition, isCurrent => readListedEditionTracks(edition, isCurrent)) : undefined,
+            source: edition.sourceUrl ? () => { window.open(edition.sourceUrl!, '_blank', 'noopener,noreferrer'); } : undefined,
+            download: onDownloadAlbum ? { run: () => void runListedAlbumAction(group, edition, rows => onDownloadAlbum?.(rows)), disabled: cannotAct } : undefined,
+            soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? () => void onSearchAlbumSoulseek?.(edition) : undefined,
+            searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(edition) : undefined,
+          }}
           title={edition.name} artist={albumSecondary(edition)} expanded={Boolean(openAlbum)} loading={Boolean(openAlbum?.loading || action?.busy)}
           artwork={[edition, ...group.entries.filter(item => item.id !== edition.id)].flatMap(item => [item.artworkUrl, musicBrainzCover(item.sourceUrl)])}
           artworkLookup={entityArtworkLookup(edition) ?? group.entries.map(entityArtworkLookup).find(Boolean)}
@@ -618,7 +630,7 @@
             {#if phone && entityLayout === 'list' && listedOwnership.label(edition.id)}<span class="phone-own" role="img" aria-label={listedOwnership.label(edition.id)} title={listedOwnership.label(edition.id)}>⇩</span>{/if}
             {#if edition.artist && edition.name}<AlbumNoteBadge artist={edition.artist} album={edition.name} />{/if}
           {/snippet}
-          {#snippet menu()}
+          {#snippet menuExtra()}
             {#if group.entries.length > 1}
               <label class="album-edition-select">Choose a version
                 <select value={edition.id} aria-label={`Edition of ${entry.name}`} onchange={event => chooseListedAlbum(group, event.currentTarget.value)}>
@@ -628,14 +640,6 @@
                 </select>
               </label>
             {/if}
-            <button onclick={() => open(edition)}>Open album</button>
-            <button disabled={cannotAct} onclick={() => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'next'))}>Play next</button>
-            <button disabled={cannotAct} onclick={() => void runListedAlbumAction(group, edition, rows => onQueue(rows, 'append'))}>Queue saved tracks</button>
-            {#if onAddAlbumToPlaylist}<button disabled={cannotAct} onclick={() => void runListedAlbumAction(group, edition, rows => onAddAlbumToPlaylist?.(rows, edition.name))}>Add to playlist</button>{/if}
-            {#if onDownloadAlbum}<button disabled={cannotAct} onclick={() => void runListedAlbumAction(group, edition, rows => onDownloadAlbum?.(rows))}>Download saved tracks</button>{/if}
-            {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button onclick={() => void onSearchAlbumSoulseek?.(edition)}>Search album on Soulseek</button>{/if}
-            {#if onSearchAlbumYouTube}<button onclick={() => onSearchAlbumYouTube?.(edition)}>Search YouTube</button>{/if}
-            {#if edition.sourceUrl}<a href={edition.sourceUrl} target="_blank" rel="noreferrer">Open edition source ↗</a>{/if}
           {/snippet}
           {#snippet status()}
             {#if action?.busy}<p class="album-status" role="status">Loading saved tracks…</p>{/if}

@@ -83,7 +83,7 @@
   {/if}
   {@render trailing?.()}
 </div>
-{#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" {onClear}>{@render filterControls()}</PhoneSheet>{/if}
+{#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX {onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }

@@ -465,7 +465,7 @@ describe("PlaybackQueuePanel", () => {
     await tick();
     expect([...target.querySelectorAll<HTMLElement>(".queue-list article")].map(row => row.classList.contains("queue-selected"))).toEqual([true, false, true]);
     target.querySelector<HTMLButtonElement>('.queue-selection .action-more')!.click(); await tick();
-    [...target.querySelectorAll<HTMLButtonElement>('.queue-selection [role=menuitem]')].find(item => item.textContent === "Remove from queue")!.click();
+    [...target.querySelectorAll<HTMLButtonElement>('.queue-selection .selection-menu button')].find(item => item.textContent === "Remove from queue")!.click();
     expect(onRemoveMany).toHaveBeenCalledWith([2]);
   });
 
@@ -734,7 +734,7 @@ it("displays the chapter playable duration instead of the full parent duration",
      grips[1]!.click();
      grips[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); await tick();
      target.querySelector<HTMLButtonElement>(".queue-selection .action-more")!.click(); await tick();
-     [...target.querySelectorAll<HTMLButtonElement>(".queue-selection [role=menuitem]")].find(button => button.textContent === "Remove from queue")!.click();
+     [...target.querySelectorAll<HTMLButtonElement>(".queue-selection .selection-menu button")].find(button => button.textContent === "Remove from queue")!.click();
    }
    else grips[3]!.dispatchEvent(new KeyboardEvent("keydown",{key:"Delete",bubbles:true,cancelable:true}));
    await tick();

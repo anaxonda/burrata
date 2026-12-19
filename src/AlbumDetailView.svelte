@@ -2,10 +2,16 @@
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   let toolsOpen = $state(false);
-  /** Phone: one bottom sheet at a time. "download" is the second step of "actions". */
-  let sheet = $state<null | "actions" | "download" | "tools">(null);
+  /** Phone: one bottom sheet at a time ("tools" = sort and filter). The album actions are the shared ActionSheet. */
+  let sheet = $state<null | "tools">(null);
+  let albumMenuOpen = $state(false);
+  let albumMenuAnchor = $state<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  function openAlbumMenu(trigger?: Element | null) {
+    const box = trigger?.getBoundingClientRect();
+    albumMenuAnchor = box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
+    albumMenuOpen = true;
+  }
   let selectRequest = $state(0);
-  async function sheetRun(action: () => unknown) { sheet = null; await action(); }
   function toggleTools(event: MouseEvent) {
     toolsOpen = !toolsOpen;
     if (!toolsOpen) return;
@@ -18,7 +24,6 @@
   import ArtistBanner from "./ArtistBanner.svelte";
   import CollectionActions from "./CollectionActions.svelte";
   import { parseDurationBound } from "./lib/track-sort";
-  import { dismissDetails } from "./lib/dismiss";
   import { musicBrainzCover } from "./lib/catalog-artwork";
   import type { ComponentProps, Snippet } from "svelte";
   import { onDestroy } from "svelte";
@@ -34,6 +39,8 @@
   import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups } from "./lib/track-actions";
   import { classicalTrackListRows, type WorkProgramme } from "./lib/classical-works";
   import type { AlbumDetailMetadata, AlbumDetailSelectOption, AlbumLoudnessAnalysisStart, AlbumLoudnessAnalysisStatus } from "./lib/album-detail-view";
   import type { LoudnessResourceIdentity } from "./lib/loudness-normalization";
@@ -84,8 +91,6 @@
   const deviceAlbum = !transport().capabilities().web && !webDevice.active;
   const downloadAllowed = $derived(Boolean(onDownloadAlbum) && (serverAlbum || deviceAlbum));
   let lidarrStanding = $state<LidarrStanding>("absent");
-  let downloadActions = $state<HTMLDetailsElement | null>(null);
-  let moreMenu = $state<HTMLDetailsElement | null>(null);
   let loudnessAnalysisJobId = $state("");
   let loudnessAnalysisState = $state<"idle" | "running" | "completed" | "failed" | "cancelled">("idle");
   let loudnessAnalysisProgress = $state("");
@@ -168,55 +173,10 @@
     if (jobId) void call("cancel_loudness_analysis", { jobId }).catch(() => {});
   });
 
-  function closeMenus(event: KeyboardEvent) {
-    if (event.key !== "Escape") return;
-    const activeMenu = [downloadActions, moreMenu].find(menu => menu?.open && menu.contains(event.target as Node));
-    if (!activeMenu) return;
-    event.preventDefault();
-    activeMenu.open = false;
-    activeMenu.querySelector<HTMLElement>("summary")?.focus();
-  }
-  function openMenu(which: "download" | "more") {
-    if (which === "download" && moreMenu) moreMenu.open = false;
-    if (which === "more" && downloadActions) downloadActions.open = false;
-    const active = which === "download" ? downloadActions : moreMenu;
-    requestAnimationFrame(() => fitMenuToDetail(active));
-  }
   function openAlbumContextMenu(event: MouseEvent) {
-    if (event.defaultPrevented) return;
-    if (phone) {
-      event.preventDefault();
-      sheet = "actions";
-      return;
-    }
-    if (!moreMenu) return;
+    if (event.defaultPrevented || !hasMoreActions) return;
     event.preventDefault();
-    moreMenu.open = true;
-    openMenu("more");
-    moreMenu.querySelector<HTMLElement>("summary")?.focus();
-  }
-  function fitMenuToDetail(menu: HTMLDetailsElement | null) {
-    if (!menu?.open) return;
-    const panel = menu.querySelector<HTMLElement>(".menu-content");
-    const detail = menu.closest<HTMLElement>(".album-detail");
-    if (!panel || !detail) return;
-    panel.style.left = "auto";
-    panel.style.right = "0px";
-    const panelRect = panel.getBoundingClientRect();
-    const menuRect = menu.getBoundingClientRect();
-    const detailRect = detail.getBoundingClientRect();
-    const leftEdge = detailRect.left + 8;
-    const rightEdge = detailRect.left + detail.clientWidth - 8;
-    if (panelRect.left < leftEdge) {
-      panel.style.left = `${leftEdge - menuRect.left}px`;
-      panel.style.right = "auto";
-    } else if (panelRect.right > rightEdge) {
-      panel.style.right = `${menuRect.right - rightEdge}px`;
-    }
-  }
-  function refitOpenMenus() {
-    fitMenuToDetail(downloadActions);
-    fitMenuToDetail(moreMenu);
+    openAlbumMenu(document.querySelector(".album-detail .collection-more, .album-detail .more-trigger"));
   }
 
   async function analyzeAlbumLoudness() {
@@ -306,7 +266,6 @@
       await onQueueAlbum(selectedTracks, loudnessAlbumResource);
     } catch (failure) { if (!destroyed) localActionStatus = `Could not queue album: ${failure instanceof Error ? failure.message : String(failure)}`; }
   }
-  function closeDownloadMenu() { if (downloadActions) downloadActions.open = false; }
   async function downloadAlbum() {
     if (!onDownloadAlbum || loading || actionTrackCount < 1) return;
     localActionStatus = "";
@@ -316,19 +275,17 @@
         const started = await downloadAlbumOnServer(actionTracks, { name: metadata.title });
         localActionStatus = `Downloading ${metadata.title} on the server (${started.state}).`;
         void serverDownloads.refresh();
-        closeDownloadMenu();
         return;
       }
       const receipt = await onDownloadAlbum(actionTracks);
       const result = receipt && typeof receipt === "object" ? receipt as { status?: string; queuedJobs?: unknown[]; failed?: Array<{reason?:string}>; skipped?: unknown[] } : null;
       if (result?.status === "failed" || result?.status === "busy" || result?.status === "empty") throw new Error(result.failed?.[0]?.reason || "No album tracks could be prepared.");
       localActionStatus = result ? `Album request finished: ${result.queuedJobs?.length ?? 0} queued${result.skipped?.length ? `, ${result.skipped.length} need review` : ""}.` : "Album download request sent.";
-      closeDownloadMenu();
     } catch (failure) { if (!destroyed) localActionStatus = `Album download failed: ${failure instanceof Error ? failure.message : String(failure)}`; }
   }
   async function searchSoulseek() {
     if (!onSearchAlbumSoulseek || !soulseekSearchAvailable) return;
-    try { await onSearchAlbumSoulseek(); localActionStatus = "Opened Soulseek album search."; if (moreMenu) moreMenu.open = false; }
+    try { await onSearchAlbumSoulseek(); localActionStatus = "Opened Soulseek album search."; }
     catch { if (!destroyed) localActionStatus = "Could not open Soulseek album search."; }
   }
   async function runAlbumCallback(label: string, callback: (tracks: Track[]) => unknown | Promise<unknown>) {
@@ -336,48 +293,36 @@
     try { await callback(await resolveActionTracks()); }
     catch (failure) { if (!destroyed) localActionStatus = `${label}: ${failure instanceof Error ? failure.message : String(failure)}`; }
   }
-</script>
 
-<svelte:window onkeydown={closeMenus} onresize={refitOpenMenus} />
+  const hasMoreActions = $derived(Boolean(metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable) || phone));
+  const albumGroups = $derived(buildActionGroups("album", {
+    queue: { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
+    playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
+    save: onSaveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
+    saveAll: onSaveLoadedTracks ? { run: () => void runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items)), label: saving ? "Saving to Library…" : saveAllLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
+    download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
+    select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
+    searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.() : undefined,
+    soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { run: () => void searchSoulseek(), ariaLabel: `Search album ${metadata.title} on Soulseek` } : undefined,
+    source: metadata.sourceUrl ? { run: () => { window.open(metadata.sourceUrl!, "_blank", "noopener,noreferrer"); }, label: metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source" } : undefined,
+    analyze: onAnalyzeLoudness ? { run: () => void analyzeAlbumLoudness(), label: loudnessAnalysisState === "running" ? "Analyzing album…" : loudnessAlbumResource ? "Reanalyze album loudness" : "Analyze album loudness", disabled: !analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running", reason: !analysisScopeComplete ? analysisUnavailableReason : undefined } : undefined,
+  }, { hideDisabled: true }));
+</script>
 
 {#snippet albumActions()}
       <CollectionActions class="hero-actions" name={metadata.title} disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}>
         <button disabled={actionTrackCount < 1 || loading} onclick={() => void queueAlbum()}>{queueAlbumLabel}</button>
-        {#if downloadAllowed}<details use:dismissDetails class="album-menu album-actions-menu download-menu" bind:this={downloadActions} ontoggle={() => { if (downloadActions?.open) openMenu("download"); }}>
-          <summary class="dropdown-trigger" aria-label={`Download album options for ${metadata.title}`}>{downloadAlbumLabel}<MenuIcon name="arrow-down" /></summary>
-          <div class="menu-content dropdown-menu" role="group" aria-label={`Download options for ${metadata.title}`}>
-            <button class="download-album-action dropdown-option" type="button" disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel}</button>
-          </div>
-        </details>{/if}
+        {#if downloadAllowed}<button class="download-album-action" type="button" aria-label={`${downloadAlbumLabel} ${metadata.title}`} disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}><MenuIcon name="download" />{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel}</button>{/if}
         {#if onAddAlbumToPlaylist}<button class="add-album-playlist" disabled={actionTrackCount < 1 || loading} onclick={() => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title))}>Add to playlist</button>{/if}
         {#if onSaveAlbum}<button disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items))}>{saveAlbumLabel}</button>{/if}
         {#if onSaveLoadedTracks}<button class="save-album" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items))}>{saving ? "Saving to Library…" : saveLoadedTracksLabel}</button>{/if}
-        {#if metadata.sourceUrl || onAnalyzeLoudness || moreActions || onSearchAlbumYouTube || (onSearchAlbumSoulseek && soulseekSearchAvailable)}<details use:dismissDetails class="album-menu album-actions-menu more-menu" bind:this={moreMenu} ontoggle={() => { if (moreMenu?.open) openMenu("more"); }}>
-          <summary class="dropdown-trigger" aria-label={`More album actions for ${metadata.title}`} title="More album actions">⋯</summary>
-          <div class="menu-content more-content dropdown-menu" role="group" aria-label={`More album actions for ${metadata.title}`}>
-            {#if onSearchAlbumYouTube}<button class="dropdown-option" type="button" onclick={() => { if (moreMenu) moreMenu.open = false; onSearchAlbumYouTube?.(); }}>Search YouTube</button>{/if}
-            {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button class="dropdown-option" type="button" aria-label={`Search album ${metadata.title} on Soulseek`} onclick={() => void searchSoulseek()}>Search album on Soulseek</button>{/if}
-            {#if metadata.sourceUrl}
-              <a class="album-source dropdown-option" href={metadata.sourceUrl} target="_blank" rel="noreferrer" onclick={() => { if (moreMenu) moreMenu.open = false; }}>{metadata.sourceLabel ? `Open ${metadata.sourceLabel} source ↗` : "Open album source ↗"}</a>
-            {/if}
-            {#if onAnalyzeLoudness}<section class="album-loudness-analysis" aria-label="Album loudness analysis"><strong>Album loudness</strong>
-              <p>Requires local files for every track. Download or import the tracks first. Analysis measures the release without added inter-track silence.</p>
-              {#if !analysisScopeComplete}<p role="note">{analysisUnavailableReason}</p>{/if}
-              <button class="dropdown-option" disabled={!analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running"} title={!analysisScopeComplete ? analysisUnavailableReason : undefined} onclick={() => void analyzeAlbumLoudness()}>{loudnessAnalysisState === "running" ? "Analyzing album…" : loudnessAlbumResource ? "Reanalyze album loudness" : "Analyze album loudness"}</button>
-              {#if loudnessAnalysisState === "running"}<button class="dropdown-option" onclick={() => void cancelAlbumLoudnessAnalysis()}>Cancel analysis</button>{/if}
-              {#if loudnessAnalysisProgress}<p role="status">{loudnessAnalysisProgress}</p>{/if}
-              {#if loudnessAnalysisError}<p role="alert">{loudnessAnalysisError}</p>{/if}
-            </section>
-            {/if}
-            {@render moreActions?.()}
-          </div>
-        </details>{/if}
+        {#if hasMoreActions}<button type="button" class="more-trigger collection-more" aria-haspopup="dialog" aria-expanded={albumMenuOpen} aria-label={`More album actions for ${metadata.title}`} title="More album actions" onclick={event => openAlbumMenu(event.currentTarget)}><MenuIcon name="more" /></button>{/if}
       </CollectionActions>
 {/snippet}
 {#snippet phoneActions()}
       <CollectionActions name={metadata.title} disabled={actionTrackCount < 1 || loading} playTitle={playAlbumLabel.replace(/^▶\s*/, "")} onPlay={() => void playAlbum()} onShuffle={() => void shuffleAlbum()}>
-      {#if downloadAllowed}<button type="button" class="collection-download" aria-label={`${downloadAlbumLabel} ${metadata.title}`} title={downloadAlbumLabel} disabled={actionTrackCount < 1 || loading} onclick={() => sheet = "download"}><MenuIcon name="download" /></button>{/if}
-      <button type="button" class="collection-more" aria-label="Album actions" aria-haspopup="dialog" onclick={() => sheet = "actions"}>⋯</button>
+      {#if downloadAllowed}<button type="button" class="collection-download" aria-label={`${downloadAlbumLabel} ${metadata.title}`} title={downloadAlbumLabel} disabled={actionTrackCount < 1 || loading} onclick={() => void downloadAlbum()}><MenuIcon name="download" /></button>{/if}
+      <button type="button" class="collection-more" aria-label="Album actions" aria-haspopup="dialog" onclick={event => openAlbumMenu(event.currentTarget)}><MenuIcon name="more" /></button>
     </CollectionActions>
 {/snippet}
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>
@@ -390,44 +335,22 @@
       {#if lidarrStanding !== "absent"}<p class="album-meta"><span class="lidarr-badge" data-standing={lidarrStanding}>{lidarrBadgeLabel(lidarrStanding)}</span></p>{/if}
       {@render headerActions?.()}
       {#if !phone}{@render albumActions()}{/if}
-      {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}
+      {#if actionStatus || localActionStatus}<p class="album-action-status" role="status">{localActionStatus || actionStatus}</p>{/if}{#if loudnessAnalysisProgress}<p class="album-action-status" role="status">{loudnessAnalysisProgress}</p>{/if}{#if loudnessAnalysisError}<p class="album-action-status" role="alert">{loudnessAnalysisError}</p>{/if}
       {#if metadata.trackCountLabel}
         <div class="album-track-scope"><span>{metadata.trackCountLabel}</span>{@render scopeHelp?.()}</div>
       {/if}
     {/snippet}
   </ArtistBanner>
-  {#if phone && sheet === "actions"}
-    <PhoneSheet label={`Actions for ${metadata.title}`} title="Album actions" onClose={() => sheet = null}>
-      <div class="sheet-group">
-        <button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(queueAlbum)}><MenuIcon name="queue" /><span>{queueAlbumLabel.replace(/^＋\s*/, "")}</span></button>
-        {#if onAddAlbumToPlaylist}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(() => runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)))}><MenuIcon name="plus" /><span>Add to playlist</span></button>{/if}
-        {#if onSaveAlbum}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void sheetRun(() => runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)))}><MenuIcon name="heart" /><span>{saveAlbumLabel}</span></button>{/if}
-        {#if onSaveLoadedTracks}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading || saving} onclick={() => void sheetRun(() => runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items)))}><MenuIcon name="heart" /><span>{saving ? "Saving to Library…" : saveAllLabel}</span></button>{/if}
-        {#if downloadAllowed}<button type="button" class="sheet-row" disabled={actionTrackCount < 1 || loading} onclick={() => sheet = "download"}><MenuIcon name="download" /><span>{downloadAlbumLabel}</span><span class="sheet-chevron" aria-hidden="true">›</span></button>{/if}
-      </div>
-      <div class="sheet-group">
-        {#if listProps.tracks.length}<button type="button" class="sheet-row" onclick={() => { sheet = null; selectRequest++; }}><MenuIcon name="select" /><span>Select tracks</span></button>{/if}
-        {#if onSearchAlbumYouTube}<button type="button" class="sheet-row" onclick={() => { sheet = null; onSearchAlbumYouTube?.(); }}><MenuIcon name="search" /><span>Search YouTube</span></button>{/if}
-        {#if onSearchAlbumSoulseek && soulseekSearchAvailable}<button type="button" class="sheet-row" onclick={() => void sheetRun(searchSoulseek)}><MenuIcon name="search" /><span>Search album on Soulseek</span></button>{/if}
-        {#if metadata.sourceUrl}<a class="sheet-row" href={metadata.sourceUrl} target="_blank" rel="noreferrer" onclick={() => sheet = null}><MenuIcon name="external" /><span>{metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source"}</span></a>{/if}
-      </div>
-      {#if onAnalyzeLoudness || moreActions}
-        <div class="sheet-group">
-          {#if onAnalyzeLoudness}
-            <button type="button" class="sheet-row" disabled={!analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running"} onclick={() => void sheetRun(analyzeAlbumLoudness)}><MenuIcon name="info" /><span>{loudnessAnalysisState === "running" ? "Analyzing album…" : "Analyze album loudness"}</span></button>
-            {#if !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
-          {/if}
-          {@render moreActions?.()}
-        </div>
-      {/if}
-    </PhoneSheet>
-  {:else if phone && sheet === "download"}
-    <PhoneSheet label={`Download options for ${metadata.title}`} title={downloadAlbumLabel} onClose={() => sheet = null} onBack={() => sheet = "actions"}>
-      <div class="sheet-group">
-        <button type="button" class="sheet-row download-album-action" disabled={actionTrackCount < 1 || loading} onclick={() => void sheetRun(downloadAlbum)}><MenuIcon name="download" /><span>{serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : "Download to this device"}</span></button>
-        <p class="sheet-note">{serverAlbum ? "The server downloads the album into its library." : "You can pick the source for each track in the download chooser."}</p>
-      </div>
-    </PhoneSheet>
+  {#if albumMenuOpen}
+    <ActionSheet class="album-menu" label={`Actions for ${metadata.title}`} title={metadata.title} subtitle={metadata.artist || undefined} closeLabel="Close album actions" anchorRect={albumMenuAnchor} groups={albumGroups} onClose={() => albumMenuOpen = false}>
+      {#snippet extra()}
+        {#if onAnalyzeLoudness}
+          {#if !analysisScopeComplete}<p class="sheet-note" role="note">{analysisUnavailableReason}</p>{/if}
+          {#if loudnessAnalysisState === "running"}<button type="button" class="sheet-row" onclick={() => void cancelAlbumLoudnessAnalysis()}><MenuIcon name="close" /><span>Cancel analysis</span></button>{/if}
+        {/if}
+        {@render moreActions?.()}
+      {/snippet}
+    </ActionSheet>
   {/if}
   {#snippet trackOptions()}
     <div class="sheet-group">
@@ -455,17 +378,6 @@
   .album-tracks-title { margin: 0; }
   .album-track-scope { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
   .album-detail{display:flex;flex-direction:column;gap:1rem;min-width:0;min-height:0;padding:1rem;color:var(--text,#eee);background:var(--panel,#17191c);border-radius:12px;box-sizing:border-box}.album-detail.owns-scroll{height:100%;overflow:auto;flex:1}.album-detail:not(.owns-scroll){height:auto;overflow:visible;flex-shrink:0}.album-detail input,.album-detail select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--button-radius,7px);padding:.5rem .65rem}.artists{overflow-wrap:anywhere}.artists,.album-meta{margin:.35rem 0;color:var(--muted,#a3a8ae)}.artist-credit{max-width:100%;border:0!important;background:transparent!important;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;text-decoration:underline}
-  .album-menu{position:relative}
-  .album-menu summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;cursor:pointer;list-style:none;white-space:nowrap}
-  .album-menu summary::-webkit-details-marker{display:none}
-  .album-menu summary :global(svg){width:14px;height:14px;flex:none;color:var(--muted)}
-  .album-menu[open] summary :global(svg){transform:rotate(180deg)}
-  .menu-content{position:absolute;z-index:5;top:calc(100% + 4px);right:0;display:grid;gap:2px;min-width:210px;max-width:min(330px,calc(100vw - 2rem))}
-  .more-content strong{font-size:.85rem}
-  .more-content p{margin:0;color:var(--muted);font-size:.78rem;line-height:1.4}
-  .album-loudness-analysis{display:grid;gap:.4rem;padding:6px 8px}
-  .more-menu{margin-inline-start:auto}
-  .more-menu summary{min-width:34px;justify-content:center;font-size:1.2rem}
   .album-track-scope,.album-action-status{margin:.35rem 0 0;color:var(--muted,#a3a8ae);font-size:.82rem}.album-tracks-title{margin:0;font-size:1.1rem}.album-tracks-title span{color:var(--muted,#a3a8ae);font-size:.8rem;font-weight:400}.track-controls{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem;min-width:0}.track-controls input,.track-controls select{height:34px;min-height:34px;box-sizing:border-box;padding:.3rem .5rem;font-size:.8rem}.track-controls input{min-width:6.75rem}.track-controls label{display:flex;align-items:center;gap:.25rem;color:var(--muted,#a3a8ae);font-size:.8rem}.album-detail button:focus-visible,.album-detail input:focus-visible,.album-detail select:focus-visible,.album-menu summary:focus-visible{outline:2px solid var(--accent,#b8ec8c);outline-offset:2px}.track-controls input{color:var(--text,#eee)}
   @media(max-width:620px){.album-detail{padding:.7rem}.track-controls{width:100%}.track-controls input{flex:1;min-width:0}.menu-content{max-width:calc(100vw - 1.4rem)}}
   .album-detail{container-name:album-detail;container-type:inline-size}

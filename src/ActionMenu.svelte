@@ -61,7 +61,7 @@
     window.addEventListener("resize", dismissForLayout);
     window.addEventListener("scroll", dismissForScroll, true);
     dialog.showModal();
-    (dialog.querySelector<HTMLElement>(".primary-action:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled), a[href]"))?.focus();
+    (dialog.querySelector<HTMLElement>(".primary-action:not(:disabled)") ?? dialog.querySelector<HTMLElement>("button:not(:disabled):not(.action-menu-close), a[href]") ?? dialog.querySelector<HTMLElement>("button:not(:disabled), a[href]"))?.focus();
     return () => {
       window.removeEventListener("resize", dismissForLayout);
       window.removeEventListener("scroll", dismissForScroll, true);

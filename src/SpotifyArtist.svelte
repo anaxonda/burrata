@@ -692,23 +692,22 @@
         {@const disclosure = inlineAlbum?.id === album.id ? inlineAlbum : null}
         {@const action = albumQueueStatus?.albumId === album.id ? albumQueueStatus : null}
         <CompactAlbumCard class="album-card" title={album.title} artist={album.artists.join(", ") || page.artist.name}
+          actions={{
+            play: () => void runAlbumAction(album, "play"),
+            queue: onQueueSelected ? { run: () => void runAlbumAction(album, "queue"), disabled: Boolean(albumQueueStatus?.loading) } : undefined,
+            playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumAction(album, "playlist"), disabled: Boolean(albumQueueStatus?.loading) } : undefined,
+            open: () => { cancelRestore(); void openAlbum(album); },
+            checkOwnership: !ownership.label(album.id) && !loadedOwnershipAlbums[album.id] ? () => void showInlineAlbum(album) : undefined,
+            source: () => { window.open(album.url, "_blank", "noopener,noreferrer"); },
+            download: onDownloadAlbum ? { run: () => void runAlbumAction(album, "download"), disabled: Boolean(albumQueueStatus?.loading) } : undefined,
+            soulseek: onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")) : undefined,
+            searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album.title, album.artists) : undefined,
+          }}
           layout={discographyLayout} artwork={[album.artworkUrl]} expanded={Boolean(disclosure)} loading={Boolean(disclosure?.loading || action?.loading)}
           playDisabled={Boolean(albumQueueStatus?.loading)} onPlay={() => void runAlbumAction(album, "play")}
           onTitle={() => { cancelRestore(); void openAlbum(album); }} onTracks={() => toggleInlineAlbum(album)}>
           {#snippet metadata()}
             <small class="album-card-meta">{formatReleaseDate(album.releaseDate, album.albumType)}{#if ownership.label(album.id)} · {ownership.label(album.id)}{/if}{#if album.totalTracks != null}{` · ${album.totalTracks} ${album.totalTracks === 1 ? "track" : "tracks"}`}{/if}</small>
-          {/snippet}
-          {#snippet menu()}
-            <button type="button" onclick={() => { cancelRestore(); void openAlbum(album); }}>Open album</button>
-            {#if !ownership.label(album.id) && !loadedOwnershipAlbums[album.id]}
-              <button type="button" disabled={disclosure?.loading} onclick={() => void showInlineAlbum(album)}>Check ownership</button>
-            {/if}
-            {#if onQueueSelected}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "queue")}>Queue album</button>{/if}
-            {#if onAddAlbumToPlaylist}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "playlist")}>Add to playlist</button>{/if}
-            {#if onDownloadAlbum}<button type="button" disabled={albumQueueStatus?.loading} onclick={() => void runAlbumAction(album, "download")}>Download album</button>{/if}
-            {#if onSearchAlbumSoulseek}<button type="button" onclick={() => onSearchAlbumSoulseek?.(album.title, album.artists.join(" "))}>Search album on Soulseek</button>{/if}
-            {#if onSearchAlbumYouTube}<button type="button" onclick={() => onSearchAlbumYouTube?.(album.title, album.artists)}>Search YouTube</button>{/if}
-            <a href={album.url} target="_blank" rel="noreferrer">Open album source</a>
           {/snippet}
           {#snippet status()}
             {#if action}<p class:error={!action.loading} role={action.loading ? "status" : "alert"}>{action.text}</p>{/if}

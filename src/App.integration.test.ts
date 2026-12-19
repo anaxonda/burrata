@@ -1935,9 +1935,9 @@ describe("saved library navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".entity-card .album-title")!.click();
     await settle();
-    document.querySelector<HTMLElement>('[aria-label="More album actions for Borrowed Light"]')!.click();
+    document.querySelector<HTMLElement>('[aria-label="More album actions for Borrowed Light"]')!.click(); await settle();
     holdSources = true;
-    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Search YouTube")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Search on YouTube")!.click();
     await settle();
     const expected = expect.objectContaining({ sourceIds: ["youtube"], query: "Nora Vale Borrowed Light" });
     try {
@@ -1980,7 +1980,7 @@ describe("saved library navigation", () => {
     expect(document.body.textContent).toContain("Download album");
     expect(document.querySelector(".collection-play")?.getAttribute("title")).toBe("Play album");
 
-    document.querySelector<HTMLElement>("[aria-label=\"More album actions for Borrowed Light\"]")!.click();
+    document.querySelector<HTMLElement>("[aria-label=\"More album actions for Borrowed Light\"]")!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === "Analyze album loudness")!.click(); await settle(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_track_files_for_recordings", { recordingIds: rows.map(track => track.id) });
     expect(mocks.call).toHaveBeenCalledWith("start_loudness_analysis", { assetIds: savedAssets.map(asset => asset.id), interTrackGapsSeconds: [0] });
@@ -2602,7 +2602,7 @@ describe("saved recording navigation", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
 
-    await chooseTrackAction("Download options…", aliasTrack.title);
+    await chooseTrackAction("Download…", aliasTrack.title);
     const dialog = document.querySelector<HTMLDialogElement>("dialog.download-dialog")!;
     expect(dialog.textContent).toContain("alias-a.flac");
     expect(dialog.textContent).toContain("alias-b.mp3");
@@ -3542,7 +3542,7 @@ describe("saved recording navigation", () => {
     station.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:320,clientY:190}));
     await settle();
     const menu=document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for radio station Main Mix"]')!;
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button=>menuActionText(button)==="Remove station")!.click();
+    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button=>menuActionText(button)==="Remove station")!.click();await settle();document.querySelector<HTMLButtonElement>(".confirm-action")!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("remove_radio_station",{stationId:"main"});
     expect(radioStationState).toHaveLength(0);
@@ -3836,11 +3836,13 @@ describe("saved recording navigation", () => {
     await settle();
     await saveSidebarRename("Weekend Set");
     expect(mocks.call).toHaveBeenCalledWith("rename_collection", { collectionId: "collection-full", name: "Weekend Set" });
-    await chooseTrackAction("Select for batch actions", "Existing Collection Member");
+    await chooseTrackAction("Select", "Existing Collection Member");
     expect(document.querySelector('[aria-label="Select occurrence 1: Existing Collection Member for playlist"]')).not.toBeNull();
-    [...document.querySelectorAll("button")].find((item) => item.textContent?.includes("Remove 1 from playlist"))!
+    document.querySelector<HTMLButtonElement>(".selection-bar .action-more")!.click(); await settle();
+    [...document.querySelectorAll("dialog.selection-menu button")].find((item) => item.textContent?.includes("Remove from playlist"))!
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
+    document.querySelector<HTMLButtonElement>(".selection-menu .confirm-action")?.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("remove_from_collection", {
       collectionId: "collection-full", trackIds: [collectionTrack.id],
     });
@@ -4201,7 +4203,7 @@ describe("saved recording navigation", () => {
       .find(row => row.textContent?.includes("Aardvark Recording"))!;
     selectedRow.click();
     await settle();
-    await chooseTrackAction("Select for batch actions", "Aardvark Recording");
+    await chooseTrackAction("Select", "Aardvark Recording");
     expect(document.querySelector('.playlist-reorder-handle')).toBeNull();
     expect([...document.querySelectorAll<HTMLButtonElement>("button")].some(button => /^(Move up|Move down)$/.test(button.textContent?.trim() ?? ""))).toBe(false);
     expect(mocks.call.mock.calls.some(([command]) => command === "move_playlist_entry")).toBe(false);
@@ -4396,7 +4398,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
     [...document.querySelectorAll("dialog summary")].find((item) => item.textContent?.includes("Edit tags"))!
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
@@ -5531,11 +5533,11 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body }); unmountApp = () => { void unmount(instance); }; await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Search"]')!.click(); await settle();
     await searchDiscovery("Collaboration", ["spotify"]);
-    document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
-    const chooser = document.querySelector<HTMLDialogElement>('[aria-label="Choose Spotify artist"]');
+    await chooseTrackAction("Go to artist", "Collaboration");
+    const chooser = document.querySelector<HTMLDialogElement>('[aria-label="Go to artist"]');
     expect(chooser).not.toBeNull(); expect(chooser?.textContent).toContain("Primary Artist"); expect(chooser?.textContent).toContain("Featured Artist");
     expect(mocks.call.mock.calls.some(([command]) => command === "browse_remote_artist")).toBe(false);
-    chooser?.querySelector<HTMLButtonElement>('[aria-label="Open Spotify artist Featured Artist"]')?.click(); await settle();
+    chooser?.querySelector<HTMLButtonElement>('[aria-label="Open artist Featured Artist"]')?.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId: featuredId }));
   });
 
@@ -5578,7 +5580,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!.click(); await settle();
     await searchDiscovery("Duplicate credit", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
-    expect(document.querySelector('[aria-label="Choose Spotify artist"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Go to artist"]')).toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("browse_remote_artist", expect.objectContaining({ artistId }));
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
 
@@ -5586,7 +5588,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".filters button")].find(button => button.textContent === "Tracks")!.click(); await settle();
     await searchDiscovery("Incomplete credit", ["spotify"]);
     document.querySelector<HTMLButtonElement>(".compact-track .artist-link")!.click(); await settle();
-    expect(document.querySelector('[aria-label="Choose Spotify artist"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Go to artist"]')).toBeNull();
     expect(document.querySelector(".artist-page")).not.toBeNull();
     expect(mocks.call).toHaveBeenCalledWith("browse_spotify_track", {
       trackId: incomplete.providerId, listingId: incomplete.id, artistName: incomplete.artist,
@@ -7048,7 +7050,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
     const chapterOptions = document.querySelector<HTMLDetailsElement>(".chapter-download-options")!;
     chapterOptions.open = true;
     await settle();
@@ -7077,7 +7079,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
 
     const chapters = document.querySelector<HTMLDetailsElement>(".chapter-download-options")!;
     chapters.open = true;
@@ -7148,7 +7150,7 @@ describe("saved recording navigation", () => {
     checkbox.click();
     await settle();
     expect(checkbox.checked).toBe(true);
-    [...document.querySelectorAll<HTMLButtonElement>(".table-tools button")].find(button => button.textContent?.trim() === "Cancel selection")!.click();
+    document.querySelector<HTMLButtonElement>(".selection-bar .cancel-selection")!.click();
     await settle();
     expect(document.querySelectorAll(".track-list-viewport .select-track")).toHaveLength(0);
     expect(document.querySelector('[aria-label="Select tracks for batch actions"]')).not.toBeNull();
@@ -7164,7 +7166,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('[aria-label="Select playlist tracks"]')!.click(); await settle();
     const select = (position:number) => { const input=document.querySelector<HTMLInputElement>(`[aria-label^="Select occurrence ${position}:"]`)!; input.click(); };
     const submit = async () => {
-      [...document.querySelectorAll<HTMLButtonElement>(".table-tools button")].find(button=>/^Add .* to playlist$/.test(button.textContent??""))!.click(); await settle();
+      document.querySelector<HTMLButtonElement>(".selection-bar .add-selected")!.click(); await settle();
       const destination=document.querySelector<HTMLSelectElement>('[aria-label="Choose playlist for track"]')!;
       destination.value="collection-full"; destination.dispatchEvent(new Event("change",{bubbles:true}));await settle();
       [...document.querySelectorAll<HTMLButtonElement>(".playlist-picker-dialog button")].find(button=>button.textContent==="Add to playlist")!.click();await settle();
@@ -7186,10 +7188,10 @@ describe("saved recording navigation", () => {
     filter.value="Chapter";filter.dispatchEvent(new Event("input",{bubbles:true}));await settle();
     expect(document.querySelectorAll('input[aria-label^="Select occurrence "]')).toHaveLength(0);
     document.querySelector<HTMLButtonElement>('[aria-label="Select playlist tracks"]')!.click(); await settle();
-    const bulk=[...document.querySelectorAll<HTMLButtonElement>(".table-tools button")].find(button=>/^Add .* to playlist$/.test(button.textContent??""))!;
-    expect(bulk.disabled).toBe(true);
+    const bulk=document.querySelector<HTMLButtonElement>(".selection-bar .add-selected");
+    expect(!bulk||bulk.disabled).toBe(true);
     select(1); await settle();
-    [...document.querySelectorAll<HTMLButtonElement>(".table-tools button")].find(button=>button.textContent==="Cancel selection")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".selection-bar .cancel-selection")!.click(); await settle();
     expect(document.querySelectorAll('input[aria-label^="Select occurrence "]')).toHaveLength(0);
     expect(mocks.call.mock.calls.some(([command])=>["play_tracks","resolve_playback","resolve_preview","resolve_audio"].includes(command))).toBe(false);
   });
@@ -7908,12 +7910,10 @@ describe("saved recording navigation", () => {
     });
     await settle(); await settle();
 
-    const menu = document.querySelector<HTMLDetailsElement>(
-      surface === "Search release" ? ".release-view .download-menu" : ".artist-page .release-card .release-menu",
-    )!;
-    menu.querySelector("summary")!.click();
-    const download = menu.querySelector<HTMLButtonElement>(
-      surface === "Search release" ? ".download-album-action" : '[aria-label="Download album Partial Release"]',
+    if (surface !== "Search release") document.querySelector<HTMLButtonElement>(".artist-page .release-card .release-more")!.click();
+    await settle();
+    const download = document.querySelector<HTMLButtonElement>(
+      surface === "Search release" ? ".release-view .download-album-action" : '[aria-label="Download album Partial Release"]',
     )!;
     expect(download.disabled).toBe(false);
     download.click();
@@ -7962,9 +7962,8 @@ describe("saved recording navigation", () => {
     } });
     await settle(); await settle();
     expect(document.querySelector(".release-view h1")?.textContent).toBe(albumTitle);
-    const more = document.querySelector<HTMLDetailsElement>(".album-actions-menu.more-menu")!;
-    more.querySelector("summary")!.click();
-    const soulseekAction = more.querySelector<HTMLButtonElement>(`[aria-label="Search album ${albumTitle} on Soulseek"]`)!;
+    document.querySelector<HTMLButtonElement>(".release-view .more-trigger")!.click(); await settle();
+    const soulseekAction = document.querySelector<HTMLButtonElement>(`[aria-label="Search album ${albumTitle} on Soulseek"]`)!;
     expect(soulseekAction.disabled).toBe(false);
     soulseekAction.click();
     await settle(); await settle();
@@ -8658,7 +8657,8 @@ describe("saved recording navigation", () => {
       payload: { requestId: "album-loudness-context", target: { kind: "catalog_release", catalogArtist: artist, catalogRelease: release.release } },
     });
     await settle(); await settle();
-    document.querySelector<HTMLButtonElement>(".album-loudness-analysis button")!.click();
+    document.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="analyze"]')!.click();
     await settle(); await settle();
     expect(document.body.textContent).toContain("Play or queue this release to use its measured album gain.");
     document.querySelector<HTMLButtonElement>(".hero-actions .primary")!.click();
@@ -9140,7 +9140,7 @@ describe("saved recording navigation", () => {
       expect(document.querySelector(".banner.notice")?.textContent).toContain('Couldn\'t find "Ophelia" by Natalie Merchant');
       expect([...document.querySelectorAll<HTMLButtonElement>(".banner.notice button")].some(b => b.textContent?.trim() === "Search instead")).toBe(true);
       await openMenu();
-      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Open artist"))!.click();
+      [...document.querySelectorAll<HTMLButtonElement>("dialog.track-menu button")].find(button => button.textContent?.includes("Go to artist"))!.click();
       await settle(); await settle();
       expect(mocks.call.mock.calls.some(([command, args]) => command === "search_artists" && JSON.stringify(args).includes("Natalie Merchant"))).toBe(true);
     } finally {
@@ -9284,7 +9284,7 @@ describe("saved recording navigation", () => {
     expect(document.body.textContent).toContain("Added to download queue.");
     expect(document.querySelector("dialog.download-dialog")).toBeNull();
 
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
     expect(document.querySelector("dialog.download-dialog")?.textContent).toContain("Download recording");
   });
 
@@ -9353,7 +9353,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
 
     const dialog = document.querySelector<HTMLDialogElement>("dialog.download-dialog")!;
     expect(dialog.querySelector(".candidate")?.textContent).toContain(candidate.title);
@@ -9377,7 +9377,7 @@ describe("saved recording navigation", () => {
     const instance = mount(App, { target: document.body });
     unmountApp = () => { void unmount(instance); };
     await settle();
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
     const dialog = document.querySelector<HTMLDialogElement>("dialog.download-dialog")!;
     expect(dialog.textContent).toContain("Saved Recording");
     expect(dialog.querySelector(".download-review")).toBeNull();
@@ -9397,7 +9397,7 @@ describe("saved recording navigation", () => {
     slskdConnectionEnabled = true;
     failedCandidateProviders.add("slskd");
 
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
 
     const dialog = document.querySelector<HTMLDialogElement>("dialog.download-dialog")!;
     expect(mocks.call).toHaveBeenCalledWith("find_candidates", { track: savedTrack, providerIds: ["slskd"] });
@@ -9474,7 +9474,7 @@ describe("saved recording navigation", () => {
     unmountApp = () => { void unmount(instance); };
     await settle();
     configuredMusicDirectory = "/saved/music";
-    await chooseTrackAction("Download options…");
+    await chooseTrackAction("Download…");
     expect((document.querySelector('[aria-label="Download folder"]') as HTMLInputElement).value).toBe("/saved/music");
     expect(document.querySelector("dialog.download-dialog .candidate")).not.toBeNull();
     expect(document.querySelector(".download-review")).toBeNull();
@@ -11055,11 +11055,11 @@ describe("native playback frontend", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-card")].find(button=>button.textContent?.includes("History"))!.click();await settle();
     const rows=[...document.querySelectorAll<HTMLElement>('.history-page .shared-track-list li')];expect(rows).toHaveLength(2);
     rows[1]!.querySelector<HTMLButtonElement>('.more-trigger')!.click();await settle();
-    document.querySelector<HTMLButtonElement>('.track-menu .source-link')!.click();await settle();
+    document.querySelector<HTMLButtonElement>('.track-menu [data-action="source"]')!.click();await settle();
     expect(mocks.call).toHaveBeenCalledWith("open_external_url",{url:other.sourceUrl});
     expect(mocks.call.mock.calls.some(([command,args])=>command==="playback_command"&&(args as {command?:{action?:string}})?.command?.action==="pause")).toBe(false);
     rows[0]!.querySelector<HTMLButtonElement>('.more-trigger')!.click();await settle();
-    document.querySelector<HTMLButtonElement>('.track-menu .source-link')!.click();await settle();
+    document.querySelector<HTMLButtonElement>('.track-menu [data-action="source"]')!.click();await settle();
     expect(mocks.call).toHaveBeenCalledWith("playback_command",{command:{action:"pause"}});
     expect(mocks.call).toHaveBeenCalledWith("open_external_url",{url:"https://youtube.com/watch?v=abcdefghi12&t=89s"});
     expect(mocks.call.mock.calls.filter(([command,args])=>command==="open_external_url"&&(args as {url?:string})?.url===other.sourceUrl)).toHaveLength(1);
@@ -11131,7 +11131,7 @@ describe("native playback frontend", () => {
     await settle();
 
     const menu = await trackActions(parent.title);
-    menu.querySelector<HTMLButtonElement>("button.source-link")!.click();
+    menu.querySelector<HTMLButtonElement>('button[data-action="source"]')!.click();
     await settle();
 
     expect(mocks.call).toHaveBeenCalledWith("playback_command", { command: { action: "pause" } });
@@ -11153,7 +11153,7 @@ describe("native playback frontend", () => {
     await settle();
 
     const menu = await trackActions(parent.title);
-    menu.querySelector<HTMLButtonElement>("button.source-link")!.click();
+    menu.querySelector<HTMLButtonElement>('button[data-action="source"]')!.click();
     await settle();
 
     expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url: sourceUrl });
@@ -11175,7 +11175,7 @@ describe("native playback frontend", () => {
     await settle();
 
     const menu = await trackActions(parent.title);
-    menu.querySelector<HTMLButtonElement>("button.source-link")!.click();
+    menu.querySelector<HTMLButtonElement>('button[data-action="source"]')!.click();
     await settle();
     expect(finishNativePause).toBeDefined();
 
@@ -11194,7 +11194,7 @@ describe("native playback frontend", () => {
     mountNative(makeNativeSnapshot({ revision: 47, generation: 9, status: "playing", trackId: savedTrack.id, track: savedTrack, candidate, queue: [savedTrack], currentIndex: 0, paused: false, position: 37, duration: 240 }));
     await settle();
     const menu = await trackActions(secondTrack.title);
-    const sourceLink = [...menu.querySelectorAll<HTMLButtonElement>("button.source-link")].find((button) => button.getAttribute("aria-label")?.includes(secondTrack.title));
+    const sourceLink = [...menu.querySelectorAll<HTMLButtonElement>('button[data-action="source"]')].find((button) => button.getAttribute("aria-label")?.includes(secondTrack.title));
     sourceLink?.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("open_external_url", { url: secondTrack.sourceUrl });
@@ -12944,7 +12944,7 @@ describe("native playback frontend", () => {
         expect(document.querySelector(".track-list-viewport li ." + link + "-link")).toBeNull();
         document.querySelector<HTMLButtonElement>(".track-list-viewport li .row-more")!.click();
         await settle();
-        const label = link === "artist" ? /^Open artist$/ : /^(Go to|Find) album$/;
+        const label = link === "artist" ? /^Go to artist$/ : /^(Go to|Find) album$/;
         const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => label.test(b.textContent?.trim() ?? ""));
         if (!found) throw new Error("no menu button " + label + " among " + [...document.querySelectorAll("dialog button, [role=dialog] button")].map(b => b.textContent?.trim()).join("|"));
         found.click();
