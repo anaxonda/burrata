@@ -26,6 +26,14 @@ export class GuestCollections {
 
   /** Handles a collection command on a browser playlist; `handled: false` leaves it to the host. */
   async handle(command: string, args: Record<string, unknown>): Promise<{ handled: boolean; value?: unknown }> {
+    const result = await this.run(command, args);
+    if (result.handled && command !== "list_tracks_page" && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("burrata:guest-playlists-changed"));
+    }
+    return result;
+  }
+
+  private async run(command: string, args: Record<string, unknown>): Promise<{ handled: boolean; value?: unknown }> {
     const id = args.collectionId ?? args.playlistId;
     switch (command) {
       case "create_collection": {

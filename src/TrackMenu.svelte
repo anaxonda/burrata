@@ -128,7 +128,6 @@
         {/each}
       {/if}
     {/if}
-    {#if webDevice.active?.guest && webDevice.allowed.browserPlaylists && !queueOnly}<button type="button" class="sheet-row" data-testid="guest-playlist-menu" onclick={() => { onClose(); window.dispatchEvent(new CustomEvent("burrata:guest-playlists", { detail: { trackId: track.id } })); }}><MenuIcon name="playlist-add"/><span>Add to my playlist (this browser)…</span></button>{/if}
   {/snippet}
 </ActionSheet>
 {/if}

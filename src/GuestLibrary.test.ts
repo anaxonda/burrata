@@ -112,3 +112,39 @@ it("exports just the open shared playlist through the browser’s file action", 
   await settled();
   expect(call).toHaveBeenLastCalledWith("export_portable_playlist", { collectionId: "chosen" });
 });
+
+async function yours(extras: Record<string, unknown> = {}) {
+  const call = vi.fn(async (command: string) => command === "list_collections"
+    ? [{ id: "chosen", name: "Shared mix", trackCount: 1 }, { id: "guest:a", name: "My mix", trackCount: 1 }]
+    : { tracks: [track], total: 1 });
+  const instance = mount(GuestLibrary, { target: document.body, props: {
+    access: { playlists: { mode: "selected", playlists: ["chosen"] } }, call, onPlay: vi.fn(), browserPlaylists: true, ...extras } });
+  cleanup = () => { void unmount(instance); };
+  await settled();
+  return { call };
+}
+const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.trim() === text);
+
+it("lists shared and own playlists in two groups and opens one of the guest's own", async () => {
+  const { call } = await yours();
+  expect(document.body.textContent).toContain("Shared by the host");
+  expect(document.body.textContent).toContain("Yours");
+  expect(document.body.textContent).toContain("Saved on this device");
+  button("My mix")!.click();
+  await settled();
+  expect(call).toHaveBeenLastCalledWith("list_tracks_page", expect.objectContaining({ collectionId: "guest:a" }));
+  expect(button("Export")).toBeTruthy();
+  expect(button("Rename")).toBeTruthy();
+});
+
+it("offers Save to host only when the host allows saving playlists", async () => {
+  await yours();
+  button("My mix")!.click();
+  await settled();
+  expect(button("Save to host")).toBeUndefined();
+  cleanup(); document.body.innerHTML = "";
+  await yours({ canCreate: true, playlistTool: vi.fn() });
+  button("My mix")!.click();
+  await settled();
+  expect(button("Save to host")).toBeTruthy();
+});

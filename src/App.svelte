@@ -159,7 +159,6 @@
   import { classicalWorkPlacement, composerIdentity } from "./lib/classical-works";
   import type { ComposerArtistTarget } from "./lib/classical-library";
   import LazyView from "./LazyView.svelte";
-  import GuestPlaylistsPanel from "./GuestPlaylistsPanel.svelte";
   import GuestStartParty from "./GuestStartParty.svelte";
   import {
     applyBackupFrontendPreferences,
@@ -238,6 +237,14 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { webDevice } from "./lib/web-device.svelte";
   import GuestLibrary from "./GuestLibrary.svelte";
   import { cleanErrorText, isSilentRefusal } from "./lib/not-shared";
+  // Browser-kept playlists appear beside shared ones in every picker.
+  $effect(() => {
+    if (!webDevice.active?.guest || !webDevice.allowed.browserPlaylists) return;
+    const load = () => void call<Collection[]>("list_collections").then(rows => { collections = rows; }).catch(() => {});
+    load();
+    window.addEventListener("burrata:guest-playlists-changed", load);
+    return () => window.removeEventListener("burrata:guest-playlists-changed", load);
+  });
   // A background read the host refused is not a failure the guest can act on.
   $effect(() => { if (error && isSilentRefusal(error)) error = ""; });
   const guestLibraryAccess = $derived(webDevice.active?.guest === true && webDevice.me?.kind === "guest"
@@ -8930,7 +8937,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
   const playlistDestinationName = $derived(playlistDestinationQuery.trim());
   const playlistDestinationSearch = $derived(searchFold(playlistDestinationName));
-  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch)));
+  // A guest may add to its own browser playlists and to host playlists it is allowed to edit.
+  const guestMayAddTo = (id: string) => {
+    if (id.startsWith("guest:")) return true;
+    const edit = webDevice.me?.permissions?.editPlaylists;
+    return edit?.mode === "all" || edit?.playlists?.includes(id) === true;
+  };
+  const playlistDestinations = $derived(namedCollections.filter(item => searchFold(item.name).includes(playlistDestinationSearch) && (!webDevice.active?.guest || guestMayAddTo(item.id))));
   const exactPlaylistDestination = $derived(playlistDestinations.find(item => item.name.toLocaleLowerCase() === playlistDestinationName.toLocaleLowerCase()));
   const canCreatePlaylistDestination = $derived(Boolean(playlistDestinationName && !exactPlaylistDestination));
   const newPlaylistDestinationName = $derived(
@@ -11912,7 +11925,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           editPlaylists={webDevice.me?.permissions?.editPlaylists}
           playlistTool={guestHttp ? (tool, args) => guestHttp.callTool(tool, args) : undefined}
           onPlaylistCreated={() => webDevice.refreshGuestPermissions()}
-          onBrowserPlaylists={webDevice.allowed.browserPlaylists ? () => window.dispatchEvent(new Event("burrata:guest-playlists")) : undefined}
+          browserPlaylists={webDevice.allowed.browserPlaylists}
           onPlay={async (track, rows, index) => { await startPreview(track, false, false, rows, index); }} />
       {:else}
         <p role="status">Checking shared library access…</p>
@@ -13463,7 +13476,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   />
 {/if}
 
-{#if webDevice.active?.guest && webDevice.allowed.browserPlaylists}<GuestPlaylistsPanel />{/if}
 
 <style>
   .now-playing-load-state {

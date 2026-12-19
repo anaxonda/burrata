@@ -37,10 +37,10 @@ export class MemoryBackend implements PlaylistBackend {
 const DB = "burrata-guest";
 const STORE = "playlists";
 
-export function indexedDbBackend(factory: IDBFactory = indexedDB): PlaylistBackend {
+export function indexedDbBackend(factory?: IDBFactory): PlaylistBackend {
   const open = () =>
     new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open(DB, 1);
+      const request = (factory ?? indexedDB).open(DB, 1);
       request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "id" });
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
@@ -151,3 +151,9 @@ export class GuestPlaylists {
 
 /** Shown beside the guest's playlists: they are stored per address of the host. */
 export const ADDRESS_CHANGE_NOTE = "If the address changes, export your playlists first: they are kept in this browser for this address only.";
+
+let shared: GuestPlaylists | null = null;
+/** The one browser-side playlist store every guest component shares. */
+export function getGuestPlaylistStore(): GuestPlaylists {
+  return (shared ??= new GuestPlaylists(indexedDbBackend()));
+}

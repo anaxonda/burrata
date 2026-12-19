@@ -5,9 +5,11 @@
   import TrackList from "./TrackList.svelte";
   import type { GuestLibraryAccess, Reach } from "./lib/my-permissions";
   import type { Collection, Track } from "./lib/types";
+  import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore, type GuestPlaylists } from "./lib/guest-playlists";
+  import { FIRST_CREATE_HINT, isGuestCollection } from "./lib/guest-collections";
 
   let { access, call, onPlay, onNext, onQueue, playingTrack, bufferingTrack, paused, playbackFailed,
-    playlistTool, canCreate = false, canExport = false, editPlaylists, onPlaylistCreated, onBrowserPlaylists }: {
+    playlistTool, canCreate = false, canExport = false, editPlaylists, onPlaylistCreated, browserPlaylists = false, store = getGuestPlaylistStore() }: {
     access: GuestLibraryAccess;
     call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
     onPlay: (track: Track, tracks: Track[], index: number) => void | Promise<void>;
@@ -22,7 +24,9 @@
     canExport?: boolean;
     editPlaylists?: { mode: Reach; playlists?: string[] };
     onPlaylistCreated?: () => Promise<void>;
-    onBrowserPlaylists?: () => void;
+    /** Playlists kept in this browser, shown beside the host's as "Yours". */
+    browserPlaylists?: boolean;
+    store?: GuestPlaylists;
   } = $props();
 
   type Source = "saved" | "playlists" | "jellyfin" | "subsonic";
@@ -31,15 +35,17 @@
   };
   const sources = $derived<Source[]>([
     ...(access.savedLibrary === true ? ["saved" as const] : []),
-    ...(access.playlists?.mode === "all" || access.playlists?.mode === "selected" ? ["playlists" as const] : []),
+    ...(access.playlists?.mode === "all" || access.playlists?.mode === "selected" || browserPlaylists ? ["playlists" as const] : []),
     ...(access.jellyfin === true ? ["jellyfin" as const] : []),
     ...(access.subsonic === true ? ["subsonic" as const] : []),
   ]);
   let preferredSource = $state<Source | null>(null);
   const source = $derived(preferredSource && sources.includes(preferredSource) ? preferredSource : sources[0]);
   let playlist = $state<Collection | null>(null);
+  const hostCovers = (id: string) => access.playlists?.mode === "all" || access.playlists?.playlists?.includes(id) === true;
   const selectedPlaylist = $derived(source === "playlists" && playlist &&
-    (access.playlists?.mode === "all" || access.playlists?.playlists?.includes(playlist.id)) ? playlist : null);
+    (isGuestCollection(playlist.id) ? browserPlaylists : hostCovers(playlist.id)) ? playlist : null);
+  const mineSelected = $derived(Boolean(selectedPlaylist && isGuestCollection(selectedPlaylist.id)));
   const playlistIndex = $derived(source === "playlists" && !selectedPlaylist);
   const listName = $derived(selectedPlaylist?.name ?? (source ? sourceNames[source] : "library"));
   let query = $state("");
@@ -51,12 +57,16 @@
   let retry = $state(0);
   const requestKey = $derived(JSON.stringify([source, selectedPlaylist?.id, playlistIndex ? "" : query.trim(), offset, retry]));
   const current = $derived(result?.key === requestKey ? result : null);
-  const collections = $derived((current?.collections ?? []).filter(row =>
-    (access.playlists?.mode === "all" || access.playlists?.playlists?.includes(row.id)) &&
+  const matching = $derived((current?.collections ?? []).filter(row =>
     row.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())));
-  const canChooseDestination = $derived(Boolean(playlistTool && editPlaylists && editPlaylists.mode !== "none" &&
+  const collections = $derived(matching.filter(row => !isGuestCollection(row.id) && hostCovers(row.id)));
+  const mine = $derived(browserPlaylists ? matching.filter(row => isGuestCollection(row.id)) : []);
+  const canChooseHostDestination = $derived(Boolean(playlistTool && editPlaylists && editPlaylists.mode !== "none" &&
     (access.playlists?.mode === "all" || access.playlists?.mode === "selected" &&
       access.playlists.playlists?.some(id => editPlaylists?.mode === "all" || editPlaylists?.playlists?.includes(id)))));
+  const canChooseDestination = $derived(canChooseHostDestination || browserPlaylists);
+  let renaming = $state<string | null>(null);
+  let hint = $state(false);
   let editor = $state<{ track: Track | null } | null>(null);
   let destinations = $state<Collection[]>([]);
   let destination = $state("");
@@ -89,7 +99,7 @@
     try {
       const rows = await call<Collection[]>("list_collections");
       if (editorRequest !== request) return;
-      destinations = rows.filter(row => (access.playlists?.mode === "all" || access.playlists?.playlists?.includes(row.id)) &&
+      destinations = rows.filter(row => isGuestCollection(row.id) ? browserPlaylists : hostCovers(row.id) &&
         (editPlaylists?.mode === "all" || editPlaylists?.playlists?.includes(row.id)));
       destination = destinations.find(row => row.id === selectedPlaylist?.id)?.id ?? destinations[0]?.id ?? "";
     } catch {
@@ -106,17 +116,87 @@
     return () => window.removeEventListener("burrata:guest-playlists-changed", refresh);
   });
 
+  async function firstCreateHintSeen(): Promise<boolean> {
+    try {
+      if (localStorage.getItem("burrata.guest.playlistHint") === "1") return true;
+      localStorage.setItem("burrata.guest.playlistHint", "1");
+    } catch { /* storage unavailable: show every time */ }
+    return false;
+  }
+  async function renameMine(name: string) {
+    if (!selectedPlaylist || !name.trim()) return;
+    await call("rename_collection", { collectionId: selectedPlaylist.id, name: name.trim() });
+    playlist = { ...selectedPlaylist, name: name.trim() };
+    renaming = null;
+    retry++;
+  }
+  async function deleteMine() {
+    if (!selectedPlaylist) return;
+    await call("delete_collection", { collectionId: selectedPlaylist.id });
+    choose("playlists");
+  }
+  function download(name: string, text: string) {
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url; link.download = name; link.click();
+    URL.revokeObjectURL(url);
+  }
+  async function exportMine() {
+    if (!selectedPlaylist) return;
+    const text = await store.exportJson(selectedPlaylist.id.slice("guest:".length));
+    if (text) { download(`${selectedPlaylist.name}.json`, text); playlistNotice = "Playlist exported."; }
+  }
+  async function saveMineToHost() {
+    if (!selectedPlaylist || !playlistTool) return;
+    try {
+      const id = await store.saveToServer(selectedPlaylist.id.slice("guest:".length), (tool, args) => playlistTool(tool, args as Record<string, unknown>));
+      playlistNotice = id ? `Saved ${selectedPlaylist.name} on the host.` : "Could not save it on the host.";
+      if (id) await onPlaylistCreated?.();
+    } catch { playlistNotice = "The host did not allow saving this playlist."; }
+  }
+  async function importMine(file: File | undefined) {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text()) as { name?: string; trackIds?: string[] };
+      const made = await call<Collection>("create_collection", { name: data.name || file.name.replace(/\.json$/i, "") });
+      const ids = Array.isArray(data.trackIds) ? data.trackIds.filter(id => typeof id === "string") : [];
+      if (ids.length) await call("append_playlist_entries", { collectionId: made.id, trackIds: ids });
+      playlistNotice = "Playlist imported.";
+      retry++;
+    } catch { playlistNotice = "That file is not a Burrata playlist."; }
+  }
+  async function newMine() {
+    const name = window.prompt("Playlist name") ?? "";
+    if (!name.trim()) return;
+    await call("create_collection", { name: name.trim() });
+    if (!(await firstCreateHintSeen())) hint = true;
+    retry++;
+  }
+
   async function writePlaylist() {
-    if (!editor || !playlistTool || editing) return;
+    if (!editor || editing) return;
+    if (!playlistTool && !browserPlaylists) return;
     const { track } = editor;
     let id = destination;
     const name = playlistName.trim();
-    if (!id && (!canCreate || !name)) return;
+    if (!id && ((!canCreate && !browserPlaylists) || !name)) return;
     editing = true;
     playlistError = "";
     try {
+      if (isGuestCollection(id) || (!id && !canCreate)) {
+        if (!id) {
+          const made = await call<Collection>("create_collection", { name });
+          id = made.id; destinations = [...destinations, made]; destination = id; playlistName = "";
+          if (!(await firstCreateHintSeen())) hint = true;
+        }
+        if (track) await call("append_playlist_entries", { collectionId: id, tracks: [track] });
+        playlistNotice = track ? "Added to your playlist." : "Playlist created.";
+        retry++;
+        editor = null;
+        return;
+      }
       if (!id) {
-        const created = await playlistTool<{ playlistId: string }>("create_playlist", { name });
+        const created = await playlistTool!<{ playlistId: string }>("create_playlist", { name });
         if (!created.playlistId) throw new Error("The server did not return a playlist.");
         id = created.playlistId;
         destinations = [...destinations, { id, name, trackCount: 0 }];
@@ -125,7 +205,7 @@
         await onPlaylistCreated?.();
         retry++;
       }
-      if (track) await playlistTool("add_tracks_to_playlist", { playlistId: id, trackIds: [track.id] });
+      if (track) await playlistTool!("add_tracks_to_playlist", { playlistId: id, trackIds: [track.id] });
       playlistNotice = track ? "Added to the host playlist." : "Playlist created on the host.";
       if (track) retry++;
       editor = null;
@@ -182,8 +262,8 @@
   <button type="button" onclick={() => void openPlaylistEditor(null)}>New host playlist</button>
 {/snippet}
 
-{#snippet browserPlaylistsButton()}
-  {#if onBrowserPlaylists}<button type="button" onclick={onBrowserPlaylists}>My playlists in this browser</button>{/if}
+{#snippet hintNote()}
+  {#if hint}<p role="status" data-testid="guest-playlist-hint">{FIRST_CREATE_HINT} {ADDRESS_CHANGE_NOTE} On iPhone or iPad, a Home Screen app keeps its own separate storage.</p>{/if}
 {/snippet}
 
 <section class="guest-library" aria-label="Shared library" bind:this={scrollElement}>
@@ -191,7 +271,12 @@
     {#snippet playlistBack()}
       {#if selectedPlaylist}
         <button type="button" aria-label="Back to shared playlists" onclick={() => choose("playlists")}>←</button>
-        {#if canExport}<button type="button" disabled={exporting} onclick={() => void exportPlaylist()}>Export playlist</button>{/if}
+        {#if mineSelected}
+          <button type="button" onclick={() => void exportMine()}>Export</button>
+          {#if canCreate && playlistTool}<button type="button" data-testid="guest-playlist-save" onclick={() => void saveMineToHost()}>Save to host</button>{/if}
+          <button type="button" onclick={() => renaming = selectedPlaylist?.name ?? ""}>Rename</button>
+          <button type="button" class="danger" onclick={() => void deleteMine()}>Delete</button>
+        {:else if canExport}<button type="button" disabled={exporting} onclick={() => void exportPlaylist()}>Export playlist</button>{/if}
       {:else if canCreate && playlistTool && (playlistIndex || !sources.includes("playlists"))}{@render createPlaylistButton()}{/if}
     {/snippet}
     <div class="guest-library-filter sticky-toolbar">
@@ -201,7 +286,13 @@
     {#if sources.length > 1}
       <Tabs label="Shared library sources" value={source} items={sources.map(item => ({ id: item, label: sourceNames[item] }))} onchange={id => choose(id as typeof source)} />
     {/if}
-    {#if playlistIndex || !sources.includes("playlists")}{@render browserPlaylistsButton()}{/if}
+    {#if renaming !== null && selectedPlaylist}
+      <form class="guest-rename" onsubmit={event => { event.preventDefault(); void renameMine(renaming ?? ""); }}>
+        <input aria-label="Playlist name" bind:value={renaming} maxlength="160" />
+        <button type="submit" class="primary">Rename</button>
+      </form>
+    {/if}
+    {@render hintNote()}
     {#if playlistNotice}<p role="status">{playlistNotice}</p>{/if}
     {#if current?.failed}
       <p role="alert">Could not load {listName}.</p>
@@ -209,14 +300,32 @@
     {:else if !current}
       <p role="status">Loading {listName}…</p>
     {:else if playlistIndex}
-      {#each collections as collection (collection.id)}
-        <button type="button" class="guest-playlist-row" onclick={() => choose("playlists", collection)}>{collection.name}</button>
-      {:else}
+      {#if collections.length}
+        {#if browserPlaylists}<h3 class="guest-group">Shared by the host</h3>{/if}
+        {#each collections as collection (collection.id)}
+          <button type="button" class="guest-playlist-row" onclick={() => choose("playlists", collection)}>{collection.name}</button>
+        {/each}
+      {/if}
+      {#if browserPlaylists}
+        <h3 class="guest-group">Yours</h3>
+        <p class="guest-note">Saved on this device</p>
+        {#each mine as collection (collection.id)}
+          <button type="button" class="guest-playlist-row" onclick={() => choose("playlists", collection)}>{collection.name}</button>
+        {:else}
+          <p>No playlists of your own yet.</p>
+        {/each}
+        <div class="guest-actions">
+          <button type="button" data-testid="guest-playlist-new" onclick={() => void newMine()}>New playlist</button>
+          <label class="guest-import">Import<input type="file" accept="application/json,.json" hidden onchange={event => { void importMine(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
+        </div>
+      {:else if !collections.length}
         <p>No matching playlists.</p>
-      {/each}
+      {/if}
     {:else if current.tracks?.length}
       <TrackList tracks={current.tracks} listLabel={listName} {onPlay} {onNext} {onQueue} {playingTrack}
-        onPlaylist={playlistTool && (canCreate || canChooseDestination) ? track => openPlaylistEditor(track) : undefined}
+        onPlaylist={(playlistTool && (canCreate || canChooseDestination)) || browserPlaylists ? track => openPlaylistEditor(track) : undefined}
+        reorderable={mineSelected} onReorder={mineSelected ? async (from, to) => { await call("move_playlist_entry", { collectionId: selectedPlaylist!.id, from, to }); retry++; } : undefined}
+        onRemoveRow={mineSelected ? async track => { await call("remove_from_collection", { collectionId: selectedPlaylist!.id, trackIds: [track.id] }); retry++; } : undefined}
         {bufferingTrack} {paused} {playbackFailed} showNotes={false} presentation="playlist" scrollContainer={scrollElement} />
       {#if offset > 0 || offset + limit < (current.total ?? 0)}
         <div class="guest-library-pages">
@@ -230,7 +339,6 @@
   {:else}
     <p>The host has not shared any music yet.</p>
     {#if canCreate && playlistTool}{@render createPlaylistButton()}{/if}
-    {@render browserPlaylistsButton()}
   {/if}
 </section>
 
@@ -240,14 +348,14 @@
       {#if editor.track && destinations.length}
         <label>Host playlist
           <select aria-label="Host playlist" bind:value={destination} disabled={editing}>
-            {#if canCreate}<option value="">New playlist</option>{/if}
+            {#if canCreate || browserPlaylists}<option value="">New playlist</option>{/if}
             {#each destinations as row (row.id)}<option value={row.id}>{row.name}</option>{/each}
           </select>
         </label>
       {/if}
-      {#if !destination && canCreate}<label>Name <input bind:value={playlistName} maxlength="160" disabled={editing} /></label>{/if}
+      {#if !destination && (canCreate || browserPlaylists)}<label>Name <input bind:value={playlistName} maxlength="160" disabled={editing} /></label>{/if}
       {#if playlistError}<p role="alert">{playlistError}</p>{/if}
-      <button type="submit" class="primary" disabled={editing || (!destination && (!canCreate || !playlistName.trim()))}>
+      <button type="submit" class="primary" disabled={editing || (!destination && ((!canCreate && !browserPlaylists) || !playlistName.trim()))}>
         {editor.track ? "Add track" : "Create playlist"}
       </button>
     </form>
@@ -260,5 +368,9 @@
   .guest-library :is(nav, .guest-library-pages) { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; }
   .guest-library p { margin-inline: 8px; }
   .guest-playlist-row { display: block; width: 100%; padding: 8px; min-height: 44px; text-align: start; }
+  .guest-group { margin: 12px 8px 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .guest-note { margin: 0 8px; font-size: 12px; color: var(--muted); }
+  .guest-actions, .guest-rename { display: flex; gap: 6px; padding: 8px; }
+  .guest-import { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600; }
   .host-playlist-editor { display: grid; gap: 8px; padding: 8px; }
 </style>
