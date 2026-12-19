@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CollectionActions from "./CollectionActions.svelte";
   import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { searchFold } from "./lib/search-fold";
@@ -649,7 +650,7 @@
       {#if selectedStation.country || selectedStation.tags?.length || selectedStation.codec || selectedStation.bitrateKbps || selectedStation.bitrate || selectedStation.language}
         <p class="station-details">{[selectedStation.country, selectedStation.language, stationTags(selectedStation).join(" · "), selectedStation.codec, (selectedStation.bitrateKbps ?? selectedStation.bitrate) ? `${selectedStation.bitrateKbps ?? selectedStation.bitrate} kbps` : ""].filter(Boolean).join(" · ")}</p>
       {/if}
-      <div class="station-actions"><button class="add-button primary" onclick={() => onPlayStation(selectedStation)}>▶ Play station</button><button class="station-more" aria-label={`More actions for ${selectedStation.name}`} aria-haspopup="menu" aria-expanded={Boolean(stationMoreMenu)} title="More actions" onclick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }}>…</button></div>
+      <CollectionActions class="station-actions" name={selectedStation.name} playTitle="Play station" onPlay={() => onPlayStation(selectedStation)} moreLabel={`More actions for ${selectedStation.name}`} onMore={(button) => { const rect = button.getBoundingClientRect(); stationMoreMenu = stationMoreMenu ? null : { x: rect.left, y: rect.bottom + 4 }; }} />
       {#if stationMoreMenu}{@const station = selectedStation}<ActionSheet class="station-more-menu" label={`Actions for ${station.name}`} title={station.name} anchor={stationMoreMenu} closeLabel="Close station actions" onClose={() => stationMoreMenu = null}
         groups={buildActionGroups("station", {
           play: () => onPlayStation(station),

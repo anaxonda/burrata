@@ -44,7 +44,7 @@
           <p>{op.tracks.some(t => !t.importDone) ? "Waiting for the server library" : op.tracks.some(t => t.jellyfin === "failed" || t.jellyfin === "disabled") ? "Jellyfin scan unavailable. Check the server connector." : "Waiting for Jellyfin scan"}</p>
         {/if}
         {#if op.counts.requested > 1 && op.counts.requested > op.counts.completed && op.counts.completed > 0 && op.tracks.every(t => !t.job || t.importDone)}<p>{op.counts.completed} of {op.counts.requested} imported</p>{/if}
-        {#if play}{#each matches as track}<button onclick={() => play?.(track)}>▶ {track.title}</button>{/each}{/if}
+        {#if play}{#each matches as track}<button onclick={() => play?.(track)}>Play {track.title}</button>{/each}{/if}
       </article>
     {:else}{#if !link.error}<p>No server downloads yet.</p>{/if}{/each}
   </section>

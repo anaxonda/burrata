@@ -683,7 +683,7 @@
             {programme.performanceLabel} · {programme.tracks.length} movements{programme.complete ? "" : " available"}
           </span>
         </div>
-        {#if onPlayWork}<button type="button" aria-label={`Play work: ${programme.title}`} onclick={() => void onPlayWork?.(programme)}>▶ Play work</button>{/if}
+        {#if onPlayWork}<button type="button" aria-label={`Play work: ${programme.title}`} onclick={() => void onPlayWork?.(programme)}>Play work</button>{/if}
       </li>
     {:else}
     {@const track = tracks[index]}

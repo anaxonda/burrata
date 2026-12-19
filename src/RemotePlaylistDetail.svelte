@@ -2,6 +2,7 @@
   import ListHeader from "./ListHeader.svelte";
   import { autoPage } from "./lib/auto-page";
   import ActionMenu from "./ActionMenu.svelte";
+  import CollectionActions from "./CollectionActions.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
@@ -325,6 +326,12 @@
       onBrowseOwner("spotify", url);
     } else void call("open_external_url", { url });
   }
+  function shuffleAll() {
+    if (!visibleTracks.length) return;
+    const order = [...visibleTracks];
+    for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j]!, order[i]!]; }
+    void onPlay?.(order[0]!, order, 0);
+  }
   function playAll() { if (visibleTracks.length) void onPlay?.(visibleTracks[0]!, visibleTracks, 0); }
   function trackMeta(track: Track, index: number) {
     const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
@@ -360,15 +367,9 @@
         <p class="playlist-summary">{loadedScopeLabel}{page?.visibility ? ` · ${page.visibility}` : ""}{page?.complete === false ? " · Snapshot incomplete" : page && page.complete !== true ? " · Completeness unknown" : ""}</p>
       </div>
     </div>
-    <div class="remote-detail-actions header-actions">
-      {#if tracks.length}
-        <button class="primary" onclick={playAll} disabled={!visibleTracks.length}>Play {actionScope}</button>
-      {/if}
-      <button onclick={() => void addToLibrary()} disabled={adding}>Add to library</button>
-      {#if tracks.length}
-        <button class="playlist-more" aria-label="More playlist actions" aria-haspopup="dialog" title="More playlist actions" onclick={event => { event.currentTarget.focus(); queueAnchor = event.currentTarget.getBoundingClientRect(); }}>⋯</button>
-      {/if}
-    </div>
+    <CollectionActions class="remote-detail-actions header-actions" name={page?.title || "playlist"} disabled={!visibleTracks.length} playTitle={`Play ${actionScope}`} onPlay={playAll} onShuffle={shuffleAll}
+      save={{ saved: false, label: "Add to library", disabled: adding, onToggle: () => void addToLibrary() }}
+      onMore={tracks.length ? button => { button.focus(); queueAnchor = button.getBoundingClientRect(); } : undefined} moreLabel="More playlist actions" />
     {#if playlistBackdrop}<img class="playlist-ambient" src={playlistBackdrop} alt="" aria-hidden="true" />{/if}
   </header>
   {#if queueAnchor}
@@ -397,12 +398,11 @@
   .remote-detail-back,.remote-detail-owner { justify-self:start; padding:0; border:0; background:transparent; color:var(--accent,#8e9df2); font-size:11px; line-height:1.4; }
   .remote-detail-back { flex:0 0 100%; text-align:left; }
   .remote-detail-owner { flex:0 1 auto; }
-  .remote-detail-actions,.remote-detail-tools { display:flex; flex:none; flex-wrap:wrap; align-items:center; align-content:flex-start; gap:6px; min-width:0; min-height:0; height:auto; }
-  .remote-detail-actions button,.remote-detail-more,.remote-detail-progress button { min-height:32px; height:auto; padding:6px 9px; font-size:11px; white-space:nowrap; }
-  .remote-detail-actions .playlist-more { width:34px; padding:0; font-size:20px; }
+  .remote-detail-tools { display:flex; flex:none; flex-wrap:wrap; align-items:center; align-content:flex-start; gap:6px; min-width:0; min-height:0; height:auto; }
+  .remote-detail-more,.remote-detail-progress button { min-height:32px; height:auto; padding:6px 9px; font-size:11px; white-space:nowrap; }
   @container remote-playlist (max-width: 700px) {
     .remote-detail-header .playlist-identity { flex-basis:100%; align-items:flex-start; gap:12px; }
-    .remote-detail-actions { flex-basis:100%; justify-content:flex-start; }
+    :global(.remote-detail-actions) { flex-basis:100%; justify-content:flex-start; }
     .playlist-hero-cover { width:clamp(64px, 20cqi, 96px); flex-basis:clamp(64px, 20cqi, 96px); }
   }
   .remote-detail-tools { box-sizing:border-box; padding:4px 12px; }

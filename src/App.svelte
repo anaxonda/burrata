@@ -10956,6 +10956,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Phone Library tab: the section list is the tab's first page; sections open above it. The section underneath stays mounted, so its scroll is kept. */
   let phoneHome = $state(true);
   let pinPage = $state<PhoneTab | null>(null);
+  let historyMenuAnchor = $state<{ left: number; right: number; top: number; bottom: number } | null>(null);
   let sharing = $state<"off" | "sharing" | "party">("off");
   const webDownloads = $derived(Boolean(serverClient()) && !capabilities().tauri);
   const runningDownloads = $derived(webDownloads
@@ -12075,7 +12076,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <label>Order<select aria-label="History sort order" bind:value={historyOrder} onchange={()=>void loadHistory()}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
           <label>Sort tracks<select aria-label="Sort playback history tracks" bind:value={historySortField} onchange={()=>void loadHistory()}><option value="sourceOrder">Play order</option><option value="title" disabled={!historySortAvailability.title}>{trackSortOptionLabel(historySortAvailability, "title", "Title")}</option><option value="artist" disabled={!historySortAvailability.artist}>{trackSortOptionLabel(historySortAvailability, "artist", "Artist")}</option><option value="album" disabled={!historySortAvailability.album}>{trackSortOptionLabel(historySortAvailability, "album", "Album")}</option><option value="duration" disabled={!historySortAvailability.duration}>{trackSortOptionLabel(historySortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!historySortAvailability.releaseDate}>{trackSortOptionLabel(historySortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!historySortAvailability.dateAdded}>{trackSortOptionLabel(historySortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!historySortAvailability.bpm}>{trackSortOptionLabel(historySortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!historySortAvailability.key}>{trackSortOptionLabel(historySortAvailability, "key", "Key")}</option><option value="plays" disabled={!historySortAvailability.plays}>{trackSortOptionLabel(historySortAvailability, "plays", "Plays")}</option><option value="views" disabled={!historySortAvailability.views}>{trackSortOptionLabel(historySortAvailability, "views", "Views")}</option></select></label>
           {#if historySortField!=="sourceOrder"}<label>Direction<select aria-label="Playback history sort direction" bind:value={historySortDirection} onchange={()=>void loadHistory()}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
-          {#if !phone}<button type="button" class="history-export-option" onclick={()=>showPortableHistory=true}>Export history…</button>{/if}
           <label>Minimum duration<input aria-label="History minimum duration" bind:value={historyMinDuration} placeholder="seconds or mm:ss"/></label><label>Maximum duration<input aria-label="History maximum duration" bind:value={historyMaxDuration} placeholder="seconds or mm:ss"/></label>
               <button type="submit" class="history-apply-filters primary" disabled={historyBusy}>Apply filters</button>
           {/snippet}
@@ -12090,7 +12090,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             }} />
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
         </form>
-        <div class="detail-actions"><small>{historyTotal} plays</small>{#if !phone}<button class="danger" disabled={!historyItems.length} onclick={clearListeningHistory}>Clear history</button>{/if}</div>
+        <div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"
+            onPlay={() => { const list = displayedHistoryItems.map(item => item.track); if (list.length) void startPreview(list[0]!, false, false, list, 0); }}
+            onShuffle={() => { const list = displayedHistoryItems.map(item => item.track); for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; } if (list.length) void startPreview(list[0]!, false, false, list, 0); }}
+            moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} /><small class="history-count">{historyTotal} plays</small></div>
+        {#if historyMenuAnchor}<ActionSheet label="History actions" title="Listening history" anchorRect={historyMenuAnchor} onClose={() => historyMenuAnchor = null} groups={[
+          { id: "download", title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download", destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] },
+          { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !historyItems.length, run: clearListeningHistory }] },
+        ]} />{/if}
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} removeContext={capabilities().tauri ? "history" : undefined} onRemoveRow={(_track,index)=>removeHistoryEntry(index)} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
         {:else}<div class="empty"><h2>{historyBusy?"Loading history…":historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"}</h2><p>Songs appear here when audio starts.</p></div>{/if}
         {#if historyHasMore}<button disabled={historyBusy} onclick={()=>void loadHistory(!historyOptionsPending)}>{historyOptionsPending ? "Apply filters and reload" : "Show earlier plays"}</button>{/if}
@@ -12415,7 +12422,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <div class="detail-actions">
               <button
                 class="primary"
-                onclick={() => void startPreview(selected!)}>▶ Preview</button
+                onclick={() => void startPreview(selected!)}>Preview</button
               >
               <SourceLink track={selected} />
               <button onclick={() => void favorite(selected!)}
@@ -12527,7 +12534,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
                     </select></label
                   >{/if}
                 <div class="detail-actions">
-                  {#if ["youtube", "soundcloud"].includes(c.provider)}<button onclick={() => void previewCandidate(c)}>▶ Play audio</button>{/if}
+                  {#if ["youtube", "soundcloud"].includes(c.provider)}<button onclick={() => void previewCandidate(c)}>Play audio</button>{/if}
                   <button onclick={() => void inspect(c)}>Inspect</button>
                   <button
                     disabled={c.permission === "restricted"}

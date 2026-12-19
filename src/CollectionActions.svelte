@@ -1,10 +1,20 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { collectionPlay } from "./lib/collection-play.svelte";
+  import HeartIcon from "./HeartIcon.svelte";
+  import MenuIcon from "./MenuIcon.svelte";
 
-  let { name, disabled = false, busy = false, playTitle, onPlay, onShuffle, class: className = "", children }: {
+  /**
+   * The one control row for a collection page: Play, Shuffle, Save (heart), then page extras (`children`), then More.
+   * Download and other secondary actions belong inside More.
+   */
+  let { name, disabled = false, busy = false, playTitle, onPlay, onShuffle, save, onMore, moreLabel, class: className = "", children }: {
     name: string; disabled?: boolean; busy?: boolean; playTitle?: string; class?: string;
-    onPlay: () => void; onShuffle: () => void; children?: Snippet;
+    onPlay: () => void; /** Omit for a single stream (radio), where there is nothing to shuffle. */ onShuffle?: () => void; children?: Snippet;
+    /** Heart toggle: `saved` fills it; the label says what it does ("Save to library"). */
+    save?: { saved: boolean; label: string; onToggle: () => void; disabled?: boolean };
+    /** Opens the page's action menu; the button is the anchor. */
+    onMore?: (button: HTMLElement) => void; moreLabel?: string;
   } = $props();
   let row = $state<HTMLElement | null>(null);
   let visible = $state(true);
@@ -28,16 +38,19 @@
   <button type="button" class="collection-play primary" aria-label={`Play ${name}`} title={playTitle ?? `Play ${name}`} aria-busy={busy} {disabled} onclick={onPlay}>
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
   </button>
-  <button type="button" class="collection-shuffle" aria-label={`Shuffle ${name}`} title={`Shuffle ${name}`} {disabled} onclick={onShuffle}>
+  {#if onShuffle}<button type="button" class="collection-shuffle" aria-label={`Shuffle ${name}`} title={`Shuffle ${name}`} {disabled} onclick={onShuffle}>
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5" /></svg>
-  </button>
+  </button>{/if}
+  {#if save}<button type="button" class="collection-save" aria-label={save.label} title={save.label} aria-pressed={save.saved} disabled={save.disabled} onclick={save.onToggle}><HeartIcon filled={save.saved} /></button>{/if}
   {@render children?.()}
+  {#if onMore}<button type="button" class="collection-more" aria-haspopup="dialog" aria-label={moreLabel ?? `More actions for ${name}`} title={moreLabel ?? "More actions"} onclick={event => onMore(event.currentTarget)}><MenuIcon name="more" /></button>{/if}
 </div>
 
 <style>
   .collection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-width: 0; }
   .collection-actions > :global(button), .collection-actions > :global(summary) { min-height: 44px; min-width: 44px; }
   .collection-play { display: grid; place-items: center; width: 48px; height: 48px; min-width: 48px; padding: 0; border-radius: 50%; }
-  .collection-actions :global(.collection-download), .collection-actions :global(.collection-more) { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+  .collection-save, .collection-more, .collection-actions :global(.collection-download), .collection-actions :global(.collection-more) { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+  .collection-save { font-size: 20px; }
   .collection-shuffle { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
 </style>

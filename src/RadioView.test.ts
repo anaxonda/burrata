@@ -206,7 +206,7 @@ describe("RadioView", () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
     expect(onPlayStation).not.toHaveBeenCalled();
-    document.querySelector<HTMLButtonElement>(".station-actions .add-button")!.click();
+    document.querySelector<HTMLButtonElement>(".station-actions .collection-play")!.click();
     expect(onPlayStation).toHaveBeenCalledOnce();
     expect(onPlayStation).toHaveBeenCalledWith(expect.objectContaining(stations[1]));
     expect(mocks.call).toHaveBeenCalledWith("poll_radio_station", { stationId: "main", recognize: false });
@@ -233,7 +233,7 @@ describe("RadioView", () => {
     expect(document.querySelector('[aria-label="Now playing on Rock Mix"]')).not.toBeNull();
     expect(document.querySelector(".radio-empty")?.textContent).toContain("Current track information is unavailable.");
     expect(document.querySelector(".radio-empty")?.classList.contains("empty")).toBe(false);
-    expect(document.querySelector<HTMLButtonElement>(".station-actions .add-button")?.textContent).toContain("Play station");
+    expect(document.querySelector<HTMLButtonElement>(".station-actions .collection-play")?.getAttribute("aria-label")).toContain("Play Rock Mix");
     expect(mocks.call).toHaveBeenCalledWith("poll_radio_station", { stationId: "rock", recognize: false });
   });
 
@@ -255,7 +255,7 @@ describe("RadioView", () => {
     await tick();
     expect([...document.querySelectorAll("button")].some(button => button.textContent?.includes("Add station"))).toBe(false);
     // Editing and removal live in the station's "…" menu, not as always-visible buttons.
-    expect([...document.querySelectorAll(".station-actions button")].map(button => button.textContent?.trim())).toEqual(["▶ Play station", "…"]);
+    expect([...document.querySelectorAll(".station-actions button")].map(button => button.className.split(" ").find(name => name.startsWith("collection-")))).toEqual(["collection-play", "collection-more"]);
     document.querySelector<HTMLButtonElement>('.station-actions [aria-label="More actions for Main Mix"]')!.click();
     await tick();
     [...document.querySelectorAll<HTMLButtonElement>('.station-more-menu button')].find(button => button.textContent === "Edit stream URL")!.click();

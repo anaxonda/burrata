@@ -6893,7 +6893,8 @@ describe("saved recording navigation", () => {
     expect(form.textContent).not.toContain("Clear history");
     const advanced = form.querySelector<HTMLDivElement>(".list-header-popover")!;
     expect(advanced.hidden).toBe(true);
-    expect(advanced.querySelector(".history-export-option")?.textContent).toBe("Export history…");
+    expect(advanced.querySelector(".history-export-option")).toBeNull();
+    expect(document.querySelector('.detail-actions [aria-label="More history actions"]')).not.toBeNull();
     expect(form.parentElement?.querySelector(".history-export-action")).toBeNull();
     expect(form.querySelector('[aria-label="Search playback history"]')).not.toBeNull();
     const summary = form.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
