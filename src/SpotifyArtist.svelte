@@ -140,6 +140,19 @@
     } catch (cause) { if (current === generation && (restoreToken === undefined || restoreToken === restoreGeneration)) error = String(cause); }
     finally { if (current === generation && (restoreToken === undefined || restoreToken === restoreGeneration)) busy = false; }
   }
+  // An incomplete tracklist (paging, timeout, rate limit) is completed in the
+  // background with exponential backoff; the user never has to ask.
+  let tracklistRetries = 0, tracklistRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const albumId = albumPage?.album.id, cursor = trackCursor, failed = error, working = busy;
+    clearTimeout(tracklistRetryTimer);
+    if (!albumId || !cursor || working) return;
+    if (!failed) tracklistRetries = 0;
+    if (tracklistRetries >= 5) return;
+    const delay = failed ? Math.min(30_000, 2_000 * 2 ** tracklistRetries) : 0;
+    tracklistRetryTimer = setTimeout(() => { if (failed) tracklistRetries += 1; void moreTracks(); }, delay);
+    return () => clearTimeout(tracklistRetryTimer);
+  });
   function invalidateLibrarySave() { librarySaveGeneration += 1; librarySaveStatus = null; }
   function cancelAlbumActions() {
     invalidateLibrarySave();
