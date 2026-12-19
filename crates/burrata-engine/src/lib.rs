@@ -22,6 +22,7 @@ pub mod key_analyzer;
 pub mod live_analysis_gate;
 pub mod live_bpm;
 pub mod live_key;
+pub mod album_loudness;
 pub mod loudness;
 pub mod loudness_analysis;
 pub mod loudness_manager;

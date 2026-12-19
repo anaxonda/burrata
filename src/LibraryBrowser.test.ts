@@ -665,12 +665,12 @@ describe('saved library views', () => {
     expect(target.querySelector('.collection-play')?.getAttribute('title')).toBe('Play saved tracks');
     target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Borrowed Light"]')!.click(); await settle();
     expect(document.querySelector('dialog.album-menu')?.textContent).toContain('Queue saved tracks');
-    expect(document.querySelector('dialog.album-menu')?.textContent).not.toContain('Analyze album loudness');
+    expect(document.querySelector('dialog.album-menu')?.textContent).toContain('Album loudness needs the complete album track list');
     document.querySelector<HTMLButtonElement>('dialog.album-menu [aria-label^="Close"]')?.click(); await settle();
     expect(target.textContent).toContain('No saved tracks match this filter');
     target.querySelector<HTMLElement>('[aria-label="About saved album tracks"]')!.click();
-    expect(target.querySelector('.info-popover[open]')?.textContent).toContain('Album loudness analysis requires the complete album');
-    expect([...target.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent?.includes('Analyze album loudness'))).toBe(false);
+    expect(target.querySelector('.info-popover[open]')?.textContent).toContain('Album loudness needs every track of the album');
+    expect([...target.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent?.includes('Measure the whole album now') && !button.disabled)).toBe(false);
 
     target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Borrowed Light"]')!.click(); await settle();
     document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="download"]')!.click();
@@ -681,18 +681,17 @@ describe('saved library views', () => {
     expect(call.mock.calls.some(([, args]) => args?.query === 'missing' && args?.sort === 'title')).toBe(true);
   });
 
-  it('rechecks exact saved album completeness before starting loudness analysis', async () => {
+  it('rechecks exact saved album completeness before measuring album loudness', async () => {
     const album: LibraryEntity = { ...albumVersion('album:ref:spotify:stale-complete', 'False Promise', 'Nora Vale', 'spotify', '2008'), trackCount: 3, totalTracks: 3 };
     const second: Track = { ...saved, id: 'fixture:saved-two', providerId: 'saved-two', title: 'Second saved song' };
     const call = vi.fn(async () => ({ tracks: [saved, second], total: 2 }));
-    const onAnalyzeLoudness = vi.fn(async () => ({ jobId: 'should-not-start', playbackTracks: [saved, second] }));
-    const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call, onAnalyzeLoudness }); await settle();
+    const { target } = render({ browserState: { ...initialLibraryBrowserState(), tab: 'albums', entity: album }, call }); await settle();
     expect(target.querySelector('.album-detail')?.textContent).toContain('3 saved tracks');
     expect(target.querySelector('.album-detail')?.textContent).not.toContain('3 of 3 catalog tracks saved');
     target.querySelector<HTMLElement>('[aria-label="More album actions for False Promise"]')!.click(); await settle();
-    [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Analyze album loudness'))!.click(); await settle();
-    expect(onAnalyzeLoudness).not.toHaveBeenCalled();
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain('complete album tracklist is no longer saved');
+    [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('Measure the whole album now'))!.click(); await settle();
+    expect(call).not.toHaveBeenCalledWith('measure_album_loudness', expect.anything());
+    expect(target.textContent).toContain('complete album track list is not available yet');
   });
 
   it('scopes albums to the selected artist and preserves browse as an explicit action', async () => {

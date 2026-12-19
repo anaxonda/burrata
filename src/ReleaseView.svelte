@@ -14,13 +14,13 @@
 
   let {
     release, tracks = [], loading = false, error = "", onPlay = () => {}, onQueue = () => {}, onQueueAlbum,
-    onDownload = () => {}, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAnalyzeLoudness, onPlayAlbum, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onArtist, onReleaseArtist, onContext, onPlaylist, onAddSelectedToPlaylist, onFavorite,
+    onDownload = () => {}, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onPlayAlbum, onAddAlbumToPlaylist, onSaveToLibrary, onSaveCompleteAlbum, onArtist, onReleaseArtist, onContext, onPlaylist, onAddSelectedToPlaylist, onFavorite,
     playingTrack, bufferingTrack, playingTrackId = "", bufferingTrackId = "", paused = false,
   }: {
     release: ArtistReleaseRef & { artworkUrl?: string | null };
     tracks?: Track[]; loading?: boolean; error?: string;
     onPlay?: (track: Track, tracks: Track[], index: number) => void;
-    onQueue?: (tracks: Track[], mode: "next" | "append") => void; onQueueAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void; onDownload?: (track: Track) => void; onDownloadAlbum?: (tracks: Track[], onReceipt?: (receipt: unknown) => void | Promise<void>) => unknown | Promise<unknown>; onSearchAlbumSoulseek?: () => unknown | Promise<unknown>; onSearchAlbumYouTube?: () => void; soulseekSearchAvailable?: boolean; onAnalyzeLoudness?: (tracks: Track[], gapSeconds: number) => Promise<{ jobId: string; playbackTracks: Track[] }>; onPlayAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveToLibrary?: (tracks: Track[]) => Promise<void>;
+    onQueue?: (tracks: Track[], mode: "next" | "append") => void; onQueueAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void; onDownload?: (track: Track) => void; onDownloadAlbum?: (tracks: Track[], onReceipt?: (receipt: unknown) => void | Promise<void>) => unknown | Promise<unknown>; onSearchAlbumSoulseek?: () => unknown | Promise<unknown>; onSearchAlbumYouTube?: () => void; soulseekSearchAvailable?: boolean; onPlayAlbum?: (tracks: Track[], resource: LoudnessResourceIdentity | null) => void | Promise<void>; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveToLibrary?: (tracks: Track[]) => Promise<void>;
     onSaveCompleteAlbum?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>;
     onReleaseArtist?: (name: string, artist: ArtistRef | null) => void | Promise<void>;
     onArtist?: (track: Track) => void; onContext?: (track: Track, event: MouseEvent) => void; onPlaylist?: (track: Track) => void; onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>; onFavorite?: (track: Track) => void;
@@ -205,7 +205,7 @@
     onAddAlbumToPlaylist={onAddAlbumToPlaylist}
     onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save album"
     saving={savingToLibrary}
-    onAnalyzeLoudness={onAnalyzeLoudness} analysisTargetLabel="this release" ownershipTotal={release.trackCount} ownershipRelease={release.release} analysisScopeComplete={release.trackCount == null || albumTracks.length === release.trackCount} analysisUnavailableReason={`Album analysis requires all ${release.trackCount ?? "catalog"} release tracks. ${albumTracks.length} are currently loaded.`} {trackListProps}
+    ownershipTotal={release.trackCount} ownershipRelease={release.release} analysisScopeComplete={release.trackCount == null || albumTracks.length === release.trackCount} analysisUnavailableReason={`Album loudness needs all ${release.trackCount ?? "catalog"} release tracks. ${albumTracks.length} are currently loaded.`} {trackListProps}
     filterValue={filter} onFilterChange={value => filter = value}
     sortValue={sort} {sortOptions} onSortChange={value => sort = value as TrackSortField}
     {sortDirection} onDirectionChange={value => sortDirection = value}

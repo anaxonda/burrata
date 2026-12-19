@@ -20,7 +20,9 @@ export const downloadTitle = (job: DownloadJob) => {
   const named = (value: unknown) => (typeof value === "string" ? value.trim() : "");
   const provenance = (job.track?.provenance ?? {}) as Record<string, unknown>;
   const tail = (value: unknown) => named(value).replace(/[?#].*$/, "").split(/[\\/]/).filter(Boolean).pop() ?? "";
-  return named(job.track?.title) || named(provenance.requestedTitle) || named(job.candidate?.title).split(/[\\/]/).pop()?.trim() || tail(job.outputPath) || tail(job.candidate?.url) || "Untitled recording";
+  const requestedTitle = named(provenance.requestedTitle);
+  const requested = requestedTitle ? [named(job.track?.artist) || named(provenance.requestedArtist), requestedTitle].filter(Boolean).join(" \u2013 ") : "";
+  return named(job.track?.title) || requested || named(job.title) || named(job.candidate?.title).split(/[\\/]/).pop()?.trim() || tail(job.outputPath) || tail(job.candidate?.url) || "Untitled recording";
 };
 export function downloadTransferDetail(job: DownloadJob): string {
   const info = job.soulseek;

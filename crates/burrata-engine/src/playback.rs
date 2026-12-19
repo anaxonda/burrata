@@ -2712,6 +2712,9 @@ struct Inner {
     stream_loudness: Arc<crate::stream_loudness::StreamLoudnessObserver>,
     loudness_verification: Arc<crate::loudness_manager::LocalVerificationMemo>,
     loudness_album_context: Mutex<Option<crate::loudness::LoudnessResourceIdentity>>,
+    /// Album members of the playing queue, remembered so a plan made while the
+    /// state lock is held still sees the album (see `album_members_for`).
+    loudness_album_members: Mutex<Option<(Vec<crate::album_loudness::AlbumMemberRef>, usize)>>,
     updates: watch::Sender<Value>,
     audible: watch::Sender<bool>,
     playing_track_identifications: PlayingTrackIdentifications,
@@ -3229,6 +3232,7 @@ impl PlaybackService {
                     crate::loudness_manager::LocalVerificationMemo::default(),
                 ),
                 loudness_album_context: Mutex::new(None),
+                loudness_album_members: Mutex::new(None),
                 updates,
                 audible,
                 playing_track_identifications: PlayingTrackIdentifications::default(),
@@ -3679,9 +3683,83 @@ impl PlaybackService {
             return None;
         }
         let lookup = crate::stream_loudness::lookup(&self.inner.store, track, candidate)?;
+        let mut status = lookup.status(settings);
+        if settings.mode != crate::loudness::NormalizationMode::Off {
+            if let Some((members, expected)) = self.album_members_for(track) {
+                let summary = crate::album_loudness::summarize(&self.inner.store, &members, expected);
+                // Every track measured: the album gain replaces the per-track one.
+                if let Some(mut album) = crate::album_loudness::album_status(
+                    settings,
+                    &summary,
+                    status.source_resource_key.clone(),
+                ) {
+                    album.stream = status.stream.take();
+                    status = album;
+                } else {
+                    status.album = Some(summary.progress());
+                }
+            }
+        }
         Some(crate::loudness_manager::NativeNormalizationGainPlan::fixed(
-            lookup.status(settings),
+            status,
         ))
+    }
+
+    /// The tracks of `track`'s album in the playing queue, and the album's
+    /// declared track count. Never blocks: when the state lock is busy the last
+    /// remembered album is used if it contains this track.
+    fn album_members_for(
+        &self,
+        track: &Track,
+    ) -> Option<(Vec<crate::album_loudness::AlbumMemberRef>, usize)> {
+        if track.playback_range.is_some() || track.id.is_empty() {
+            return None;
+        }
+        let from_queue = match self.inner.state.try_lock() {
+            Ok(state) => crate::album_loudness::queue_album_members(&state.queue, track),
+            Err(_) => None,
+        };
+        if let Some(found) = from_queue {
+            if let Ok(mut cache) = self.inner.loudness_album_members.lock() {
+                *cache = Some(found.clone());
+            }
+            return Some(found);
+        }
+        let cache = self.inner.loudness_album_members.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|(members, _)| members.iter().any(|member| member.track_id == track.id))
+            .cloned()
+    }
+
+    /// Album loudness for a local track: the album gain once every track has a
+    /// measurement, the "N of M" progress always. Only a track-gain fallback is
+    /// replaced; real album analyses and tags keep priority.
+    fn with_album_loudness(
+        &self,
+        settings: &crate::loudness_manager::LoudnessSettings,
+        track: &Track,
+        result: (f32, crate::loudness_manager::LoudnessStatus),
+    ) -> (f32, crate::loudness_manager::LoudnessStatus) {
+        let (gain, mut status) = result;
+        if settings.mode == crate::loudness::NormalizationMode::Off {
+            return (gain, status);
+        }
+        let Some((members, expected)) = self.album_members_for(track) else {
+            return (gain, status);
+        };
+        let summary = crate::album_loudness::summarize(&self.inner.store, &members, expected);
+        if status.status == crate::loudness_manager::LoudnessStatusKind::AlbumFallbackTrack {
+            if let Some(album) = crate::album_loudness::album_status(
+                settings,
+                &summary,
+                status.source_resource_key.clone(),
+            ) {
+                return (album.applied_gain_db as f32, album);
+            }
+        }
+        status.album = Some(summary.progress());
+        (gain, status)
     }
 
     fn native_loudness_plan_for_registered_track(
@@ -3867,6 +3945,37 @@ impl PlaybackService {
     }
 
     fn resolved_source_loudness_with_album_context(
+        &self,
+        settings: &crate::loudness_manager::LoudnessSettings,
+        source: &crate::native_output::AudioSource,
+        track: &Track,
+        station: Option<&RadioStation>,
+        cancel: Option<watch::Receiver<bool>>,
+        range: crate::loudness::AudioRange,
+        album_context: Option<crate::loudness::LoudnessResourceIdentity>,
+        clear_active_context_on_mismatch: bool,
+        web_audio_stereo_route: bool,
+        schedule_verification: bool,
+    ) -> (f32, crate::loudness_manager::LoudnessStatus) {
+        let result = self.resolved_source_loudness_inner(
+            settings,
+            source,
+            track,
+            station,
+            cancel,
+            range,
+            album_context,
+            clear_active_context_on_mismatch,
+            web_audio_stereo_route,
+            schedule_verification,
+        );
+        if station.is_some() {
+            return result;
+        }
+        self.with_album_loudness(settings, track, result)
+    }
+
+    fn resolved_source_loudness_inner(
         &self,
         settings: &crate::loudness_manager::LoudnessSettings,
         source: &crate::native_output::AudioSource,
@@ -4308,6 +4417,7 @@ impl PlaybackService {
                     },
                     source_resource_key: Some(selected_resource_key),
                     stream: None,
+                    album: None,
                 },
             );
         }
@@ -13811,6 +13921,7 @@ mod tests {
                 true_peak_dbtp: None,
                 estimate_origin: Some("YouTube".into()),
             }),
+            album: None,
         };
         let before = state.loudness_status.clone();
         let measured = StreamLoudnessInfo {

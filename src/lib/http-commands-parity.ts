@@ -327,6 +327,9 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   list_enrichment_suggestions: exact("list_enrichment_suggestions"),
 
   // --- loudness, waveform and selected analysis ---
+  get_album_loudness: exact("get_album_loudness"),
+  list_server_downloads: exact("list_server_downloads"),
+  measure_album_loudness: exact("measure_album_loudness"),
   start_loudness_analysis: adapted("start_loudness_analysis", (a) => pickKeys(a, ["assetIds", "interTrackGapsSeconds"]), field("jobId")),
   start_local_waveform_analysis: adapted("start_waveform_analysis", (a) => pickKeys(a, ["assetId", "expectedHash", "binCount"]), field("jobId")),
   // The tool answers `{cached:false}` where the app answers null.

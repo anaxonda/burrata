@@ -2224,6 +2224,7 @@ impl Store {
     }
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
         settings.validate_playback_startup_timeout()?;
+        settings.validate_download_clear_finished_days()?;
         settings.validate_playback_preferences()?;
         burrata_core::dj_target_root::target_root(&settings.dj_xml_target_music_root)
             .map(|_| ())?;
@@ -2456,6 +2457,42 @@ impl Store {
             Ok((key, decode(payload)?))
         })
         .collect()
+    }
+
+    /// Payloads of one namespace whose JSON string field `field` (a plain
+    /// identifier such as `recordingId`) is one of `values`, newest first.
+    pub fn find_analysis_cache_records_by_field(
+        &self,
+        namespace: &str,
+        field: &str,
+        values: &[String],
+    ) -> Result<Vec<serde_json::Value>> {
+        if !valid_analysis_cache_namespace(namespace)
+            || field.is_empty()
+            || field.len() > 40
+            || !field.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || values.len() > 512
+        {
+            return Err("Analysis cache namespace, field or value list is invalid".into());
+        }
+        if values.is_empty() {
+            return Ok(Vec::new());
+        }
+        let path = format!("$.{field}");
+        let placeholders = vec!["?"; values.len()].join(",");
+        let sql = format!(
+            "SELECT payload FROM analysis_cache_records WHERE namespace=?1 AND json_extract(payload,?2) IN ({placeholders}) ORDER BY updated_at DESC"
+        );
+        let conn = self.lock_connection()?;
+        let mut statement = conn.prepare(&sql).map_err(err)?;
+        let mut bound: Vec<&dyn rusqlite::ToSql> = vec![&namespace, &path];
+        for value in values {
+            bound.push(value);
+        }
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(bound), |row| row.get::<_, String>(0))
+            .map_err(err)?;
+        rows.map(|row| decode(row.map_err(err)?)).collect()
     }
 
     /// Clear a durable one-time restore handoff only if the nonce still matches.
@@ -22951,6 +22988,49 @@ mod tests {
         ids.sort();
         assert_eq!(ids, ["job-queued", "job-running"]);
         assert_eq!(store.list_jobs().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn finished_downloads_leave_the_list_after_the_chosen_days_and_nothing_else_does() {
+        let (_directory, store) = db();
+        let make = |id: &str, state: &str, created: &str| -> burrata_core::models::DownloadJob {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "track": track(id, "Original Mix"), "candidate": Candidate::default(),
+                "state": state, "progress": 100.0, "error": null, "outputPath": null,
+                "createdAt": created, "outputProfile": "source",
+            }))
+            .unwrap()
+        };
+        // Queued long ago but finished just now: the age counts from completion.
+        store.save_job(&make("late-finish", "downloading", "2020-01-01T00:00:00Z")).unwrap();
+        store.save_job(&make("late-finish", "completed", "2020-01-01T00:00:00Z")).unwrap();
+        // A record from before completion times were kept: its creation time stands in.
+        store.save_job(&make("legacy-old", "completed", "2020-01-01T00:00:00Z")).unwrap();
+        store
+            .lock_connection()
+            .unwrap()
+            .execute("DELETE FROM download_finished WHERE job_id='legacy-old'", [])
+            .unwrap();
+        for state in ["failed", "cancelled", "interrupted", "queued", "downloading"] {
+            store.save_job(&make(state, state, "2020-01-01T00:00:00Z")).unwrap();
+        }
+        // Never: nothing goes.
+        assert_eq!(store.clear_finished_download_records(0).unwrap(), 0);
+        assert_eq!(store.list_jobs().unwrap().len(), 7);
+        // Seven days from now only the legacy completed entry is old enough.
+        let soon = chrono::Utc::now() + chrono::Duration::days(1);
+        assert_eq!(store.clear_finished_download_records_at(7, soon).unwrap(), 1);
+        let mut ids = store.list_jobs().unwrap().into_iter().map(|job| job.id).collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(
+            ids,
+            ["cancelled", "downloading", "failed", "interrupted", "late-finish", "queued"]
+        );
+        // A month on, the freshly finished one goes too; failures and queued work stay.
+        let later = chrono::Utc::now() + chrono::Duration::days(31);
+        assert_eq!(store.clear_finished_download_records_at(30, later).unwrap(), 1);
+        assert_eq!(store.list_jobs().unwrap().len(), 5);
+        assert!(store.list_jobs().unwrap().iter().all(|job| job.state != "completed"));
     }
 
     #[test]

@@ -214,24 +214,27 @@ describe("ReleaseView", () => {
     expect(onDownloadAlbum).toHaveBeenCalledWith([tracks[1], tracks[0]]);
   });
 
-  it("keeps analysis and its local-file requirement in the album menu, preserves preflight eligibility, progress, cancel, and Escape focus", async () => {
+  it("offers Measure the whole album now, reports progress, cancels, and never asks for local files", async () => {
     vi.clearAllMocks();
-    const onAnalyzeLoudness = vi.fn(async () => ({ jobId: "album-job", playbackTracks: tracks }));
+    vi.mocked(call).mockImplementation(async (command: string) => command === "measure_album_loudness"
+      ? { jobId: "album-job", state: "running", total: 2, completed: 0, results: [], summary: null }
+      : command === "get_loudness_analysis_status"
+        ? { jobId: "album-job", state: "running", total: 2, completed: 1, results: [], summary: { measured: 1, total: 2, complete: false, missingTrackIds: [] } }
+        : null);
     const localMatchCandidates = tracks.map(track => ({ ...track, localAvailability: "missing" as const }));
-    const target = render({ tracks: localMatchCandidates, onAnalyzeLoudness, onDownloadAlbum: vi.fn() });
+    const target = render({ tracks: localMatchCandidates, onDownloadAlbum: vi.fn() });
     const trigger = moreButton(target);
     trigger.focus(); trigger.click(); await settle();
     const menu = albumMenu()!;
     expect(menu).not.toBeNull();
-    expect(menu.textContent).toContain("Requires local files for every track");
-    expect(menu.textContent).toContain("Download or import the tracks first");
+    expect(menu.textContent).not.toContain("Requires local files for every track");
+    expect(menuAction("analyze")!.textContent).toContain("Measure the whole album now");
     menuAction("analyze")!.click(); await settle();
-    expect(onAnalyzeLoudness).toHaveBeenCalledWith(localMatchCandidates.slice().reverse(), 0);
-    // Analysis keeps the menu usable: reopen to see progress and the cancel entry.
-    expect(target.textContent).toContain("1 of 2 tracks analyzed");
+    expect(call).toHaveBeenCalledWith("measure_album_loudness", { tracks: expect.any(Array) });
+    expect(target.textContent).toContain("Album loudness: 1 of 2 tracks measured");
     if (!albumMenu()) { trigger.click(); await settle(); }
-    expect(menuAction("analyze")!.textContent).toContain("Analyzing album");
-    const cancel = [...albumMenu()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Cancel analysis"))!;
+    expect(menuAction("analyze")!.textContent).toContain("Measuring album");
+    const cancel = [...albumMenu()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.includes("Cancel measuring"))!;
     cancel.click(); await settle();
     expect(call).toHaveBeenCalledWith("cancel_loudness_analysis", { jobId: "album-job" });
     if (!albumMenu()) { trigger.click(); await settle(); }
@@ -241,15 +244,15 @@ describe("ReleaseView", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("does not analyze a known partial catalog programme", async () => {
-    const onAnalyzeLoudness = vi.fn(async () => ({ jobId: "must-not-start", playbackTracks: tracks }));
-    const target = render({ release: { ...release, trackCount: 10 }, onAnalyzeLoudness });
+  it("does not measure a known partial catalog tracklist", async () => {
+    vi.clearAllMocks();
+    const target = render({ release: { ...release, trackCount: 10 } });
     moreButton(target).click(); await settle();
-    const analyze = menuAction("analyze")!;
-    expect(analyze.disabled).toBe(true);
-    expect(albumMenu()!.textContent).toContain("Album analysis requires all 10 release tracks. 2 are currently loaded.");
-    analyze.click(); await settle();
-    expect(onAnalyzeLoudness).not.toHaveBeenCalled();
+    const measure = menuAction("analyze")!;
+    expect(measure.disabled).toBe(true);
+    expect(albumMenu()!.textContent).toContain("Album loudness needs all 10 release tracks. 2 are currently loaded.");
+    measure.click(); await settle();
+    expect(call).not.toHaveBeenCalledWith("measure_album_loudness", expect.anything());
   });
 
   it("filters and sorts track rows, and wires row actions while leaving navigation to the app toolbar", async () => {

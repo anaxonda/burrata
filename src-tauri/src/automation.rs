@@ -4812,6 +4812,7 @@ impl AutomationService {
             device_sync: OnceLock::new(),
         });
         let _ = service.load_or_create_token();
+        burrata_service::download_ops::spawn_finished_cleanup(&service.store);
         service
     }
     pub fn set_device_sync(&self, sync: Arc<burrata_service::device_sync::DeviceSyncService>) {

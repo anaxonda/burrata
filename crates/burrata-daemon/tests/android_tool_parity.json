@@ -424,6 +424,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_album_loudness": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_app_status": {
       "reason": "",
       "status": "supported"
@@ -1020,6 +1024,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "list_server_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_snapshots": {
       "reason": "",
       "status": "supported"
@@ -1089,6 +1097,10 @@
       "status": "supported"
     },
     "match_artist_playback_sources": {
+      "reason": "",
+      "status": "supported"
+    },
+    "measure_album_loudness": {
       "reason": "",
       "status": "supported"
     },

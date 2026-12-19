@@ -291,6 +291,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
   import DownloadsList from "./DownloadsList.svelte";
+  import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
   import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
   import { isActivePhase } from "./lib/server-download-phase";
@@ -431,7 +432,6 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let showTrackDetails = $state(false);
   let showCreatePlaylist = $state(false);
   import ReleaseView from "./ReleaseView.svelte";
-  const loadLocalAlbumLoudnessReview = () => import("./LocalAlbumLoudnessReview.svelte").then(module => module.default);
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSeconds, trackTempo, type SpinSpeed } from "./lib/np-appearance";
   import {providerNavigationSnapshots} from "./lib/provider-navigation-snapshots";
@@ -766,8 +766,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let loudnessAnalysisJob = $state<LoudnessAnalysisJobStatus | null>(null);
   let loudnessAnalysisBusy = $state(false);
   let loudnessAnalysisMessage = $state("");
-  let localAlbumLoudnessReview = $state<{ album: string; albumArtist: string; tracks: Track[]; canReorder: boolean } | null>(null);
-  let localAlbumLoudnessFocusReturn = $state<HTMLElement | null>(null);
   let pendingLoudnessAssetIds = $state<string[]>([]);
   let loudnessRetryRequired = $state(false);
   let activeLoudnessAssetIds: string[] = [];
@@ -7125,114 +7123,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     void lookup(true);
     return () => { current = false; if (retry) clearTimeout(retry); };
   });
-  async function prepareReleaseLoudnessAnalysis(tracks: Track[], gapSeconds: number, localOnly = false): Promise<{ jobId: string; playbackTracks: Track[] }> {
-    if (gapSeconds !== 0) throw new Error("Album analysis currently matches gapless queue playback only.");
-    let prepared: Track[];
-    if (localOnly) {
-      const groups = await call<{ trackId: string; files: LocalAsset[] }[]>("list_track_files_for_recordings", { recordingIds: tracks.map(track => track.id) });
-      prepared = tracks.map(track => {
-        const files = groups.find(group => group.trackId === track.id)?.files ?? [];
-        const exact = track.assetId ? files.find(file => file.id === track.assetId) : null;
-        const asset = exact ?? (files.length === 1 ? files[0] : null);
-        if (!asset || !asset.path) {
-          throw new Error(files.length > 1
-            ? `Choose one registered local file for “${track.title}” before analyzing this album.`
-            : `“${track.title}” no longer has a registered local audio file.`);
-        }
-        return { ...track, assetId: asset.id, localPath: asset.path, localAvailability: "available" as const };
-      });
-    } else {
-      prepared = await matchArtistPlaybackSources(tracks);
-    }
-    if (prepared.length !== tracks.length || prepared.some(track => !track.localPath)) {
-      throw new Error("Album loudness analysis requires a registered local audio file for every release track.");
-    }
-    const paths = prepared.map(track => track.localPath!);
-    const assets = await call<LocalAsset[]>("list_assets_for_paths", { paths });
-    const assetByPath = new Map(assets.map(asset => [asset.path, asset]));
-    const playbackTracks = prepared.map(track => {
-      const asset = assetByPath.get(track.localPath!);
-      if (!asset || (track.assetId && track.assetId !== asset.id)) {
-        throw new Error("A release track no longer matches its registered local audio file.");
-      }
-      return { ...track, assetId: asset.id, localAvailability: "available" as const };
-    });
-    const assetIds = playbackTracks.map(track => track.assetId!);
-    if (new Set(assetIds).size !== assetIds.length) {
-      throw new Error("This release repeats a local audio asset, so it cannot be measured as a single ordered programme.");
-    }
-    const jobId = await call<string>("start_loudness_analysis", {
-      assetIds,
-      interTrackGapsSeconds: Array(Math.max(0, assetIds.length - 1)).fill(gapSeconds),
-    });
-    return { jobId, playbackTracks };
-  }
-
-  function localAlbumOrder(tracks: Track[]): { tracks: Track[]; canReorder: boolean } {
-    const position = (track: Track): { disc: number; track: number } | null => {
-      const provenance = track.provenance && typeof track.provenance === "object" ? track.provenance as Record<string, unknown> : {};
-      const raw = provenance.position ?? provenance.trackNumber ?? provenance.track_number;
-      let trackNumber = Number.isFinite(track.trackNumber) && Number(track.trackNumber) > 0 ? Number(track.trackNumber) : null;
-      let discNumber = Number.isFinite(track.discNumber) && Number(track.discNumber) > 0 ? Number(track.discNumber) : 1;
-      if (trackNumber == null && typeof raw === "number" && Number.isFinite(raw) && raw > 0) trackNumber = raw;
-      if (trackNumber == null && typeof raw === "string") {
-        const match = raw.trim().match(/^(?:(\d+)[.-])?(\d+)$/);
-        if (match) { if (match[1]) discNumber = Number(match[1]); trackNumber = Number(match[2]); }
-      }
-      return trackNumber == null ? null : { disc: discNumber, track: trackNumber };
-    };
-    const positions = tracks.map(position);
-    const complete = positions.every((value): value is { disc: number; track: number } => value !== null);
-    const unique = complete && new Set(positions.map(value => `${value.disc}:${value.track}`)).size === tracks.length;
-    if (!complete || !unique) return { tracks: [...tracks], canReorder: true };
-    return {
-      tracks: tracks.map((track, index) => ({ track, index, position: positions[index]! }))
-        .sort((left, right) => left.position.disc - right.position.disc || left.position.track - right.position.track || left.index - right.index)
-        .map(row => row.track),
-      canReorder: false,
-    };
-  }
-
-  async function openSelectedLocalAlbumLoudness(): Promise<void> {
-    localAlbumLoudnessFocusReturn = document.querySelector<HTMLElement>(".header-library-tools summary");
-    closeLibraryActionsPopover();
-    const selectedTracks = currentLoudnessSelection();
-    if (selectedTracks.length < 2 || selectedTracks.length > 200) {
-      setNotice("Select 2–200 downloaded tracks from one album to analyze a local album programme.");
-      return;
-    }
-    if (new Set(selectedTracks.map(track => track.id)).size !== selectedTracks.length) {
-      setNotice("A local album programme cannot repeat the same selected recording.");
-      return;
-    }
-    const album = selectedTracks[0]?.album?.trim() ?? "";
-    const albumArtist = selectedTracks[0]?.albumArtist?.trim() ?? "";
-    const same = (value: string | null | undefined, expected: string) => Boolean(value?.trim()) && value!.trim().toLocaleLowerCase() === expected.toLocaleLowerCase();
-    if (!album || !albumArtist || selectedTracks.some(track => !same(track.album, album) || !same(track.albumArtist, albumArtist))) {
-      setNotice("Select tracks with one matching album and album artist to analyze a local album programme.");
-      return;
-    }
-    try {
-      const groups = await call<{ trackId: string; files: LocalAsset[] }[]>("list_track_files_for_recordings", { recordingIds: selectedTracks.map(track => track.id) });
-      const localTracks = selectedTracks.map(track => {
-        const files = groups.find(group => group.trackId === track.id)?.files ?? [];
-        const exact = track.assetId ? files.find(file => file.id === track.assetId) : null;
-        const asset = exact ?? (files.length === 1 ? files[0] : null);
-        if (!asset || !asset.path) throw new Error(files.length > 1
-          ? `Choose one registered local file for “${track.title}” before analyzing this album.`
-          : `“${track.title}” is not a downloaded local track.`);
-        return { ...track, assetId: asset.id, localPath: asset.path, localAvailability: "available" as const };
-      });
-      if (new Set(localTracks.map(track => track.assetId)).size !== localTracks.length) {
-        throw new Error("Each selected album track must use a unique registered local audio asset.");
-      }
-      const order = localAlbumOrder(localTracks);
-      localAlbumLoudnessReview = { album, albumArtist, ...order };
-    } catch (failure) {
-      setNotice(failure instanceof Error ? failure.message : String(failure));
-    }
-  }
-
   async function playReleaseAlbum(tracks: Track[], resource: LoudnessResourceIdentity | null) {
     if (!tracks.length) return;
     await playArtistTrack(tracks[0]!, tracks, 0, resource);
@@ -11824,7 +11714,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {/if}
             <button onclick={() => void run(async () => { deletedCollections = await call<Collection[]>("list_deleted_collections"); })}>Deleted playlists</button>
             {#if assetTotal > 0}<button disabled={analysisBusy || (!checked.length && !selected && !playingTrack)} title="Analyze selected local recordings, review the results, then choose which fields to apply" onclick={() => void analyzeLibraryAssets()}>{analysisBusy ? "Analyzing…" : "Analyze selected BPM / key"}</button>{/if}
-            {#if assetTotal > 1}<button disabled={loudnessAnalysisBusy || (!checked.length && !selected && !playingTrack)} title="Review selected downloaded tracks from one album, then analyze their exact gapless programme order" onclick={() => void openSelectedLocalAlbumLoudness()}>Analyze selected album loudness</button>{/if}
             {#if (checked.length > 0 || selected || playingTrack)}
               <button aria-label="Analyze selected streaming sources" title="Resolve verified streaming sources for selected saved recordings, analyze full tracks, then review BPM and key" disabled={analysisBusy} onclick={() => void analyzeSelectedStreamTracks()}>
                 {analysisBusy && selectedAnalysisKind === "stream" ? "Analyzing streams…" : "Analyze selected streams"}
@@ -12319,6 +12208,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)}
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
+          <SettingRow label="Clear finished downloads from the list" hint="Removes list entries only, never files or library records."><SettingChoice id="download-clear-finished" label="Clear finished downloads from the list" value={settings.downloadClearFinishedDays ?? 7} options={[{value:1,label:"After 1 day"},{value:7,label:"After 7 days"},{value:30,label:"After 30 days"},{value:0,label:"Never"}]} onchange={(value)=>{settings.downloadClearFinishedDays=Number(value) as Settings["downloadClearFinishedDays"];void saveSettingsFields(["downloadClearFinishedDays"],"Download list setting saved.");}} /></SettingRow>
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
             <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
           </SettingRow>
@@ -12370,7 +12260,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
       </section>
     {:else if view === "search"}
-      {#if searchRelease}<ReleaseView onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={addAlbumToPlaylist} onAnalyzeLoudness={prepareReleaseLoudnessAnalysis} onPlayAlbum={playReleaseAlbum} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
+      {#if searchRelease}<ReleaseView onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={addAlbumToPlaylist} onPlayAlbum={playReleaseAlbum} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}
 <LazyView loader={loadSearchPanel} label="search" componentProps={searchPanelProps} onInstance={captureSearchPanelInstance} />{/if}
     {:else if view === "radio"}
       <LazyView loader={loadRadioView} label="radio" componentProps={radioViewProps} />
@@ -12409,6 +12299,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "downloads"}
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
+      {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
       <DownloadsList refreshKey={jobs} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}
@@ -12431,7 +12322,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p>Enable the server in Connections to browse its library.</p>
       {/if}
     {:else if view === "library" && (libraryBrowser.tab !== "tracks" || libraryBrowser.entity)}
-      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, onAnalyzeLoudness: (items: Track[], gaps: number) => prepareReleaseLoudnessAnalysis(items, gaps, true), playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
+      <LazyView pendingActions={phone ? mobileListPrelude : undefined} loader={loadLibraryBrowser} label="library" componentProps={{ mobileListActions: phone ? mobileLibraryListActions : undefined, onPlayBookmark: (bookmark: TrackBookmark) => void playTrackBookmark(bookmark), onSaveBookmark: savePlayingBookmark, onOpenAlbumArtist: (name: string, savedTracks: readonly Track[]) => void run(() => openSavedAlbumArtist(name, savedTracks)), onOpenComposerArtist: (name: string, target: ComposerArtistTarget, ids: { musicbrainz?: string | null; spotify?: string | null }) => void run(() => openComposerArtist(name, target, ids)), browserState: libraryBrowser, libraryServers, showCatalogProviderFilter: settings.showLibraryCatalogFilter === true, showProviderCounts, call, onNavigate: navigateLibraryBrowser, onStateChange: updateLibraryBrowser, onBrowse: (entry: LibraryEntity, familyProvider?: string | null) => void run(() => browseLibraryEntity(entry, familyProvider)), onPlay: playArtistTrack, onQueue: queueArtistTracks, onDownload: (track: Track) => void openDownloadChooser(track), onFavorite: (track: Track) => void favorite(track), onPlaylist: (track: Track) => void addArtistTrack(track), onArtist: (track: Track) => void discoverArtist(track), onAlbum: (track: Track) => void openTrackAlbum(track), onContext: (track: Track, event: MouseEvent) => { actionTrack = track; actionAnchor = { x: event.clientX, y: event.clientY }; }, onAddSelectedToPlaylist: (items: Track[]) => void addTracksToPlaylist(items), onDownloadAlbum: (items: Track[]) => queueAlbumWithOwnership(items), onSearchAlbumYouTube: (entry: LibraryEntity) => void openRegularYouTubeSearch(youtubeSearchText(entry.name, entry.artist)), onSearchAlbumSoulseek: (entry: LibraryEntity) => openSoulseekAlbumSearchByTitle(entry.name, entry.artist), soulseekSearchAvailable: soulseekAlbumSearchAvailable, onAddAlbumToPlaylist: addAlbumToPlaylist, playingTrack, bufferingTrack: loadingPlaybackTrack, bufferingTrackId: loadingPlaybackTrack?.id ?? "", playbackFailed, paused }} />
     {:else}
       {#snippet mainTrackActions()}
       <div class="toolbar" class:playlist-toolbar={view === "collections"} class:chart-toolbar={view === "charts"} class:library-toolbar={view === "library"} class:empty-library-toolbar={view === "library" && !showCreatePlaylist}>
@@ -13438,21 +13329,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {/if}
 
 {#if webDevice.active?.guest && webDevice.allowed.browserPlaylists}<GuestPlaylistsPanel />{/if}
-
-{#if localAlbumLoudnessReview}
-  <LazyView loader={loadLocalAlbumLoudnessReview} label="album loudness review" componentProps={{
-    light: settings.theme === "light" || settings.theme === "system" && systemLight,
-    tracks: localAlbumLoudnessReview.tracks,
-    album: localAlbumLoudnessReview.album,
-    albumArtist: localAlbumLoudnessReview.albumArtist,
-    canReorder: localAlbumLoudnessReview.canReorder,
-    focusReturn: localAlbumLoudnessFocusReturn,
-    onAnalyze: (orderedTracks: Track[]) => prepareReleaseLoudnessAnalysis(orderedTracks, 0, true),
-    onPlay: (orderedTracks: Track[], resource: LoudnessResourceIdentity) => playReleaseAlbum(orderedTracks, resource),
-    onQueue: (orderedTracks: Track[], resource: LoudnessResourceIdentity) => queueArtistTracks(orderedTracks, "append", resource),
-    onClose: () => { localAlbumLoudnessReview = null; localAlbumLoudnessFocusReturn = null; },
-  }} />
-{/if}
 
 <style>
   .now-playing-load-state {

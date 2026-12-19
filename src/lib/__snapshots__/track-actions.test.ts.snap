@@ -36,7 +36,7 @@ exports[`buildActionGroups > snapshot of the full album menu 1`] = `
       "Check ownership [search]",
       "Select tracks [select]",
       "Open album source [external]",
-      "Analyze album loudness [list-check]",
+      "Measure the whole album now [list-check]",
     ],
     "group": "info",
   },

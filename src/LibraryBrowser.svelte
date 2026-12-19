@@ -41,7 +41,7 @@
   import { groupLibraryEntities, initialLibraryBrowserState, LIBRARY_ORIGIN_OPTIONS, libraryOriginLabel, saveLibraryArtistGrouping, saveLibraryEntityLayouts, type LibraryArtistGrouping, type LibraryBrowserState, type LibraryEntity, type LibraryEntityGroup, type LibraryEntityPage } from './lib/library';
   import type { Track } from './lib/types';
   import type { LoudnessResourceIdentity } from './lib/loudness-normalization';
-  let { browserState, mobileListActions, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, onAnalyzeLoudness, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist }: {
+  let { browserState, mobileListActions, libraryServers = { jellyfin: false, subsonic: false }, showCatalogProviderFilter = false, call, onNavigate, onStateChange, onBrowse, onPlay, onQueue, onDownload, onFavorite, onPlaylist, onArtist, onAlbum, onContext, onAddSelectedToPlaylist, onDownloadAlbum, onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false, onAddAlbumToPlaylist, playingTrack, bufferingTrack, bufferingTrackId = '', playbackFailed = false, paused = false, showProviderCounts = true, onPlayBookmark, onSaveBookmark, onOpenComposerArtist, onOpenAlbumArtist }: {
     mobileListActions?: Snippet;
     onPlayBookmark?: (bookmark: TrackBookmark) => void | Promise<void>;
     onSaveBookmark?: (bookmark: SeekBookmarkMarker, name: string, note: string) => Promise<unknown>;
@@ -65,7 +65,6 @@
     onSearchAlbumSoulseek?: (entry: LibraryEntity) => void | Promise<void>;
     soulseekSearchAvailable?: boolean;
     onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>;
-    onAnalyzeLoudness?: (tracks: Track[], gapSeconds: number) => Promise<{ jobId: string; playbackTracks: Track[] }>;
     playingTrack?: Track | null; bufferingTrack?: Track | null; bufferingTrackId?: string; playbackFailed?: boolean; paused?: boolean; showProviderCounts?: boolean;
   } = $props();
   let items = $state<LibraryEntity[]>([]), tracks = $state<Track[]>([]), total = $state(0), loading = $state(false), error = $state(''), notice = $state('');
@@ -415,15 +414,6 @@
     if (!all.length) throw new Error('There are no saved tracks in this album scope.');
     return all;
   }
-  async function analyzeCompleteSavedAlbum(items: Track[], gapSeconds: number) {
-    const entry = browserState.entity;
-    if (items.length < 2) throw new Error('At least two saved album tracks are required for analysis.');
-    if (!entry || entry.kind !== 'album' || entry.totalTracks == null || items.length !== entry.totalTracks) {
-      throw new Error('The complete album tracklist is no longer saved. Refresh the Library after saving the missing tracks, then retry analysis.');
-    }
-    if (!onAnalyzeLoudness) throw new Error('Album loudness analysis is unavailable.');
-    return await onAnalyzeLoudness(items, gapSeconds);
-  }
   async function runTrackAction(action: 'play' | 'shuffle' | 'queue') {
     const request = ++trackActionGeneration;
     const snapshot = { ...browserState };
@@ -611,7 +601,7 @@
       playAlbumLabel={fullySaved || completeServerView ? '▶ Play album' : '▶ Play saved tracks'} queueAlbumLabel={fullySaved || completeServerView ? '＋ Queue album' : '＋ Queue saved tracks'} downloadAlbumLabel={fullySaved || completeServerView ? 'Download album' : 'Download saved tracks'}
       onPlayAlbum={(items, resource) => onPlay(items[0]!, items, 0, resource)} onQueueAlbum={(items, resource) => onQueue(items, 'append', resource)}
       onDownloadAlbum={onDownloadAlbum} onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album) : undefined} onSearchAlbumSoulseek={() => onSearchAlbumSoulseek?.(album)} soulseekSearchAvailable={soulseekSearchAvailable}
-      onAddAlbumToPlaylist={onAddAlbumToPlaylist} onAnalyzeLoudness={fullySaved && album.trackCount >= 2 && onAnalyzeLoudness ? analyzeCompleteSavedAlbum : undefined}
+      onAddAlbumToPlaylist={onAddAlbumToPlaylist}
       filterValue={browserState.query} onFilterChange={query => change({ query })} sortValue={browserState.sort} sortOptions={[{ value: 'sourceOrder', label: 'Disc / track order' }, { value: 'title', label: 'Title' }, { value: 'artist', label: 'Artist' }, { value: 'album', label: 'Album' }, { value: 'releaseDate', label: 'Release date' }, { value: 'duration', label: 'Duration' }]} onSortChange={sort => change({ sort })}
       sortDirection={browserState.descending ? 'desc' : 'asc'} onDirectionChange={direction => change({ descending: direction === 'desc' })} availabilityValue={browserState.availability} availabilityOptions={[{ value: 'all', label: 'All recordings' }, { value: 'local', label: 'On this device' }, { value: 'not-local', label: 'Not on this device' }]} onAvailabilityChange={availability => change({ availability })}
       minDuration={browserState.minDuration} maxDuration={browserState.maxDuration} onDurationChange={(minDuration, maxDuration) => change({ minDuration, maxDuration })}
@@ -621,7 +611,7 @@
       {#snippet scopeHelp()}
         <InfoPopover label="About saved album tracks">
           <p>Album actions include all saved tracks in disc and track order, even when the list is filtered.</p>
-          {#if !fullySaved}<p>Album loudness analysis requires the complete album. {album.totalTracks == null ? 'The catalog track count is unknown.' : `${album.trackCount} of ${album.totalTracks} catalog tracks are saved.`}</p>{/if}
+          {#if !fullySaved}<p>Album loudness needs every track of the album. {album.totalTracks == null ? 'The catalog track count is unknown.' : `${album.trackCount} of ${album.totalTracks} catalog tracks are saved.`}</p>{/if}
         </InfoPopover>
       {/snippet}
       {#snippet notices()}{#if notice}<p role="status">{notice}</p>{/if}{#if error}<p role="alert">{error}</p><button onclick={() => void load({ ...browserState })}>Retry</button>{/if}{#if trackActionError}<p role="alert">{trackActionError}</p>{/if}{#if loading}<p role="status">Loading saved music…</p>{/if}{/snippet}

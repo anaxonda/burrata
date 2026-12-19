@@ -822,6 +822,9 @@ pub struct LoudnessStatus {
     /// (measured / estimated / not yet measured). Independent of the mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<crate::stream_loudness::StreamLoudnessInfo>,
+    /// How many tracks of the playing album have a measurement ("N of M").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<crate::album_loudness::AlbumLoudnessProgress>,
 }
 
 impl LoudnessStatus {
@@ -834,6 +837,7 @@ impl LoudnessStatus {
             reason: None,
             source_resource_key: None,
             stream: None,
+            album: None,
         }
     }
 
@@ -850,6 +854,7 @@ impl LoudnessStatus {
             reason: Some(reason.into()),
             source_resource_key,
             stream: None,
+            album: None,
         }
     }
 }
@@ -1141,6 +1146,7 @@ pub fn decide_for_measurements(
                 },
                 source_resource_key: resource_key,
                 stream: None,
+            album: None,
             }
         }
         GainDecision::Disabled => LoudnessStatus::off(),
@@ -1416,6 +1422,7 @@ mod tests {
             reason: None,
             source_resource_key: Some("mono-resource".into()),
             stream: None,
+            album: None,
         };
         let stereo = LoudnessStatus {
             applied_gain_db: -4.33,

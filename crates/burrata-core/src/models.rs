@@ -788,6 +788,16 @@ pub struct Settings {
     /// Automatic artist-identity linking rules (Strict, Balanced, Relaxed).
     #[serde(default)]
     pub artist_linking: ArtistLinkingSettings,
+    /// Finished downloads leave the Downloads list after this many days: 1, 7
+    /// (default), 30, or 0 for never. Only the list entry goes; files and
+    /// library records stay. Every device and server keeps its own.
+    #[serde(default = "default_download_clear_finished_days")]
+    pub download_clear_finished_days: u32,
+}
+/// Days a finished download stays in the list by default.
+pub const DOWNLOAD_CLEAR_FINISHED_DAYS_DEFAULT: u32 = 7;
+fn default_download_clear_finished_days() -> u32 {
+    DOWNLOAD_CLEAR_FINISHED_DAYS_DEFAULT
 }
 fn default_playback_startup_timeout_seconds() -> u32 {
     30
@@ -816,6 +826,14 @@ where
     crate::recording_match::MatchLevel::deserialize(deserializer).map(|level| level.user_mode())
 }
 impl Settings {
+    /// The retention choices of the Downloads list: 0 (never), 1, 7 or 30 days.
+    pub fn validate_download_clear_finished_days(&self) -> Result<(), String> {
+        if matches!(self.download_clear_finished_days, 0 | 1 | 7 | 30) {
+            Ok(())
+        } else {
+            Err("Clear finished downloads after 1, 7 or 30 days, or never".into())
+        }
+    }
     pub fn from_persisted_value(value: serde_json::Value) -> Result<Self, String> {
         let legacy_flexible = value.get("flexibleMatching").is_none()
             && value.get("matchingLevel").and_then(|v| v.as_str()) == Some("flexible");
@@ -1056,6 +1074,7 @@ impl Default for Settings {
             source_open_at_position: false,
             preview_delay_ms: 250,
             playback_startup_timeout_seconds: default_playback_startup_timeout_seconds(),
+            download_clear_finished_days: DOWNLOAD_CLEAR_FINISHED_DAYS_DEFAULT,
             playback_startup_timeout_version: PLAYBACK_STARTUP_TIMEOUT_VERSION,
             theme: "dark".into(),
             show_provider_counts: true,

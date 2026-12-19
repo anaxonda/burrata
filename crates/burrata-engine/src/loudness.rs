@@ -179,6 +179,9 @@ pub enum MeasurementProvenance {
     /// response). It is an estimate with no true peak, so it can only lower
     /// the level until a measurement replaces it.
     StreamProviderHint,
+    /// Album loudness computed from the per-track measurements of every track
+    /// of the album (see `album_loudness`).
+    AlbumDerived,
 }
 
 /// Privacy-safe proof that a specific Ogg Opus asset was analyzed by a
