@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildClassicalIndex, classicalEntries, composerIdFromExactRecording, movementLabel, resolveClassicalWorkKey, workForm, workMusicalKey } from "./classical-library";
+import { loadClassicalLibrary, invalidateClassicalLibrary, buildClassicalIndex, classicalEntries, composerIdFromExactRecording, movementLabel, resolveClassicalWorkKey, workForm, workMusicalKey } from "./classical-library";
 import { composerIdentity } from "./classical-works";
 import type { Track } from "./types";
 
@@ -149,5 +149,25 @@ describe("work descriptors", () => {
     expect(movementLabel(4, "4. Molto Allegro")).toBe("4. Molto Allegro");
     expect(movementLabel(2, "II. Allemande")).toBe("II. Allemande");
     expect(movementLabel(null, "Gavotte I & II")).toBe("Gavotte I & II");
+  });
+});
+
+describe("loading the works view", () => {
+  it("requests the pages after the first side by side and keeps their order", async () => {
+    invalidateClassicalLibrary();
+    const total = 2300;
+    let active = 0, peak = 0;
+    const call = (async (_command: string, args: { offset: number; limit: number }) => {
+      active += 1; peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      active -= 1;
+      const count = Math.min(args.limit, total - args.offset);
+      return { total, tracks: Array.from({ length: count }, (_, i) => tagged("Beethoven", "Symphony No. 5", 1, 4, `A${args.offset + i}`, "X", {})).map((t, i) => ({ ...t, id: `t${args.offset + i}` })) };
+    }) as never;
+    const snapshot = await loadClassicalLibrary(call);
+    expect(peak).toBeGreaterThan(1);
+    expect(snapshot.candidateCount).toBe(total);
+    expect(snapshot.entries.map(entry => entry.track.id).slice(0, 3)).toEqual(["t0", "t1", "t2"]);
+    expect(snapshot.entries.at(-1)!.track.id).toBe(`t${total - 1}`);
   });
 });

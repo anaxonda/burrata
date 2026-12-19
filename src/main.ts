@@ -28,6 +28,11 @@ function resetBurrataStorage(storage: Storage) {
   }
 }
 
+const PAIRED_HINT_KEY = "burrata.web.paired";
+let appModule: Promise<typeof import("./App.svelte")> | undefined;
+/** One shared import of the app shell, so an early prefetch and the real start use the same request. */
+const loadApp = () => (appModule ??= import("./App.svelte"));
+
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
   const http = new HttpTransport({
@@ -44,6 +49,8 @@ async function startWeb(): Promise<boolean> {
     },
   });
   setTransport(http);
+  // A browser that was paired before will almost surely open the app: fetch its code while the session check runs.
+  try { if (localStorage.getItem(PAIRED_HINT_KEY) === "1") void loadApp().catch(() => {}); } catch { /* no storage */ }
   let session;
   try {
     session = await fetchSession();
@@ -73,30 +80,32 @@ async function startWeb(): Promise<boolean> {
     return false;
   }
   http.setGuest(session.role === "guest");
-  if (session.role === "owner") {
-    // Learn which tools this token may call, so the page never makes a call the server will refuse.
-    try {
-      const caps = await http.callTool<{
+  try { localStorage.setItem(PAIRED_HINT_KEY, "1"); } catch { /* storage unavailable: no prefetch next time */ }
+  const owner = session.role === "owner";
+  // Independent startup reads run side by side: every sequential hop costs a full round trip on a slow link.
+  const learnTools = owner
+    ? http.callTool<{
         tools?: { name: string }[];
         features?: { playbackEngine?: boolean };
-      }>("get_capabilities");
-      const playbackEngine = caps?.features?.playbackEngine;
-      if (typeof playbackEngine === "boolean") http.setHostPlaybackEngine(playbackEngine);
-      if (Array.isArray(caps?.tools) && caps.tools.length) http.setVisibleTools(caps.tools.map((tool) => tool.name));
-    } catch { /* keep every control; the server still enforces */ }
-  }
-  if (session.role === "owner") {
+      }>("get_capabilities").then((caps) => {
+        // Learn which tools this token may call, so the page never makes a call the server will refuse.
+        const playbackEngine = caps?.features?.playbackEngine;
+        if (typeof playbackEngine === "boolean") http.setHostPlaybackEngine(playbackEngine);
+        if (Array.isArray(caps?.tools) && caps.tools.length) http.setVisibleTools(caps.tools.map((tool) => tool.name));
+      }, () => { /* keep every control; the server still enforces */ })
+    : Promise.resolve();
+  if (owner) {
     // A browser paired by an older version has a name like "Linux armv81 f9fa94": rename it once, itself.
-    try {
-      const me = await http.callTool<{ kind?: string; name?: string }>("get_my_permissions");
+    // Not needed to show the page, so it never delays startup.
+    void http.callTool<{ kind?: string; name?: string }>("get_my_permissions").then(async (me) => {
       if (me?.kind === "device" && me.name) {
         const { renameOldBrowser } = await import("./lib/device-name");
         await renameOldBrowser((name) => http.callTool("rename_this_device", { name }), me.name, navigator.userAgent, navigator.platform);
       }
-    } catch { /* an older server has no such tool: the name stays */ }
+    }).catch(() => { /* an older server has no such tool: the name stays */ });
   }
   // Audio plays in this browser; the queue is synced to the daemon (owner) or kept here (guest).
-  const player = await installWebPlayer(http, { guest: session.role === "guest" });
+  const [player] = await Promise.all([installWebPlayer(http, { guest: session.role === "guest" }), learnTools]);
   webDevice.attach(player, http, session.role === "guest");
   if ((globalThis as { __BURRATA_NATIVE_OUTPUT__?: boolean }).__BURRATA_NATIVE_OUTPUT__ === true) {
     const { installAndroidShare } = await import("./lib/android-share");
@@ -167,7 +176,7 @@ async function start() {
   // Dispatch the small native reads before loading and mounting the full UI.
   // Slow restore reads still use the in-app recovery UI.
   const startupBackupReads = desktopStartup ? beginBackupStartupReads(call) : undefined;
-  const { default: App } = await import("./App.svelte");
+  const { default: App } = await loadApp();
   if (startupBackupReads) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

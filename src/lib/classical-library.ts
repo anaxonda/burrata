@@ -471,29 +471,50 @@ export function cachedClassicalLibrary(call: CallFn): ClassicalLibrarySnapshot |
   return cache?.call === call ? cache.snapshot : null;
 }
 
+const PAGE_CONCURRENCY = 6;
+
+/**
+ * Read the works view. The first page tells the total; the remaining pages are then requested
+ * a few at a time (each sequential page costs a full round trip on a slow link), and stitched in order.
+ */
 async function readClassicalTracks(call: CallFn, isCurrent: () => boolean, savedOnly = false) {
-  const tracks: Track[] = [];
-  const seen = new Set<string>();
-  let total: number | null = null;
-  for (let offset = 0; offset < CLASSICAL_MAX_TRACKS && (total === null || offset < total); offset += PAGE_SIZE) {
-    if (!isCurrent()) throw new Error("The library changed while loading composers. Try again.");
+  const changed = () => new Error("The library changed while loading composers. Try again.");
+  const readPage = async (offset: number, total: number | null) => {
+    if (!isCurrent()) throw changed();
     const page = await call<{ tracks: Track[]; total: number }>("list_tracks_page", {
       view: "works", limit: PAGE_SIZE, offset, ...(savedOnly ? { provider: "saved" } : {}),
     });
-    if (!isCurrent()) throw new Error("The library changed while loading composers. Try again.");
+    if (!isCurrent()) throw changed();
     if (!Array.isArray(page.tracks) || !Number.isSafeInteger(page.total) || page.total < 0
         || (total !== null && page.total !== total)
         || page.tracks.length !== Math.min(PAGE_SIZE, Math.max(0, page.total - offset))) {
-      throw new Error("The library changed while loading composers. Try again.");
+      throw changed();
     }
-    for (const track of page.tracks) {
-      if (seen.has(track.id)) throw new Error("The library changed while loading composers. Try again.");
+    return page;
+  };
+  const first = await readPage(0, null);
+  const total = first.total;
+  const pages: Track[][] = [first.tracks];
+  const offsets: number[] = [];
+  for (let offset = PAGE_SIZE; offset < CLASSICAL_MAX_TRACKS && offset < total; offset += PAGE_SIZE) offsets.push(offset);
+  let next = 0;
+  const worker = async () => {
+    while (next < offsets.length) {
+      const index = next++;
+      pages[index + 1] = (await readPage(offsets[index]!, total)).tracks;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PAGE_CONCURRENCY, offsets.length) }, worker));
+  const tracks: Track[] = [];
+  const seen = new Set<string>();
+  for (const page of pages) {
+    for (const track of page) {
+      if (seen.has(track.id)) throw changed();
       seen.add(track.id);
       tracks.push(track);
     }
-    total = page.total;
   }
-  return { tracks, total: total ?? 0 };
+  return { tracks, total };
 }
 
 async function readClassicalLibrary(call: CallFn, isCurrent: () => boolean): Promise<ClassicalLibrarySnapshot> {
