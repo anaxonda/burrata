@@ -56,7 +56,7 @@ fn store_settings_blocking(store: &Store) -> Result<Settings, String> {
     store.playback_settings()
 }
 
-fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
+pub(crate) fn run_store_on_blocking_worker<T>(operation: impl FnOnce() -> T) -> T {
     let is_multithread_runtime = tokio::runtime::Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     if is_multithread_runtime {
@@ -3031,7 +3031,79 @@ fn recently_observed_youtube_premiere(track: &Track, now: i64) -> bool {
             })
 }
 
+/// Catalog rows whose audio is found by search; only these use the
+/// persistent verified-source record (own-video, local and server rows
+/// already resolve directly).
+fn saved_source_eligible(track: &Track, selected: &Option<Candidate>, bypass_local: bool) -> bool {
+    selected.is_none()
+        && !bypass_local
+        && track.local_path.is_none()
+        && track.asset_id.is_none()
+        && track.playback_range.is_none()
+        && !is_local_only_request(track)
+        && matches!(
+            track.provider.as_str(),
+            "spotify" | "deezer" | "musicbrainz" | "lastfm" | "catalog"
+        )
+}
+
 pub async fn resolve_inner(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    selected: Option<Candidate>,
+    cancel: watch::Receiver<bool>,
+    trace: &SourceTrace,
+    failed: &[FailedPlaybackCandidate],
+    deadline: PlaybackDeadline,
+    attempt_limit: usize,
+    bypass_local: bool,
+) -> Result<ResolvedSource, String> {
+    if selected.is_none() {
+        if let Ok(settings) = store_settings_blocking(store) {
+            if crate::library_copy::eligible(track, &settings, failed, bypass_local)
+                && user_chosen_candidate(store, track).is_none()
+            {
+                if let Some(source) = crate::library_copy::resolve_preferred_copy(
+                    store, acquisition, track, &settings, cancel.clone(), trace, deadline,
+                )
+                .await
+                {
+                    return Ok(source);
+                }
+            }
+        }
+    }
+    let eligible = saved_source_eligible(track, &selected, bypass_local);
+    let user_chosen = if eligible {
+        user_chosen_candidate(store, track)
+    } else {
+        None
+    };
+    let cancelled = cancel.clone();
+    crate::verified_source::resolve_with_saved(
+        store,
+        track,
+        eligible,
+        user_chosen,
+        selected,
+        failed,
+        move || *cancelled.borrow(),
+        |selected, failed| {
+            let cancel = cancel.clone();
+            async move {
+                resolve_inner_core(
+                    store, acquisition, track, selected, cancel, trace, &failed, deadline,
+                    attempt_limit, bypass_local,
+                )
+                .await
+            }
+        },
+    )
+    .await
+}
+
+async fn resolve_inner_core(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,

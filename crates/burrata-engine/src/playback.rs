@@ -6937,6 +6937,22 @@ impl PlaybackService {
                 }
             }
         }
+        if let Ok(source) = &result {
+            // A user-chosen source that had to be replaced: tell the UI once.
+            if let Some(notice) = source
+                .candidate
+                .as_ref()
+                .and_then(|candidate| candidate.source_metadata.as_ref())
+                .map(|metadata| &metadata["sourceNotice"])
+                .filter(|notice| notice["message"].is_string())
+            {
+                self.inner.events.emit_json(
+                    "playback-source-notice",
+                    json!({"generation":g,"trackId":track.id,
+                        "kind":notice["kind"],"message":notice["message"]}),
+                );
+            }
+        }
         result
     }
     /// A queued chapter inherits its parent's path for immediate UI playback. If a

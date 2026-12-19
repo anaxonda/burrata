@@ -764,3 +764,22 @@ describe("PlayingInfo video description", () => {
     expect(without.querySelector(".video-description-info")).toBeNull();
   });
 });
+
+describe("PlayingInfo library copy", () => {
+  const video: Track = { ...radioTrack, id: "youtube:abc", provider: "youtube", providerId: "abc", title: "Mary", artist: "Big Thief", provenance: {} };
+  it("names the library copy and offers to play the video instead", async () => {
+    const onPlayOriginal = vi.fn();
+    const target = render(video, { libraryCopy: { kind: "jellyfin", codec: "FLAC", lossless: true, text: "Playing your Jellyfin copy · FLAC", canPlayOriginal: true }, onPlayOriginal });
+    await settle();
+    expect(target.querySelector('[data-testid="library-copy-note"]')?.textContent).toContain("your Jellyfin copy · FLAC");
+    const button = target.querySelector<HTMLButtonElement>('[data-testid="play-original-instead"]')!;
+    expect(button.textContent).toBe("Play the video instead");
+    button.click();
+    expect(onPlayOriginal).toHaveBeenCalledOnce();
+  });
+  it("shows nothing when no library copy is playing", async () => {
+    const target = render(video);
+    await settle();
+    expect(target.querySelector('[data-testid="library-copy-note"]')).toBeNull();
+  });
+});

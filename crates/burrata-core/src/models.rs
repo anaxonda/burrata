@@ -740,6 +740,13 @@ pub struct Settings {
     /// desktop app). Off until the user enables it.
     #[serde(default)]
     pub monochrome_lossless_enabled: bool,
+    /// Play the owner's library copy (local file or media server) instead of
+    /// a stream or video of the same recording.
+    #[serde(default = "default_true")]
+    pub prefer_library_copy: bool,
+    /// Quality condition for the library copy: "any", "preferLossless" or "losslessOnly".
+    #[serde(default = "default_library_copy_quality")]
+    pub library_copy_quality: String,
     #[serde(default = "default_true")]
     pub background_source_preparation: bool,
     /// Map a request's album once to its YouTube Music album so each track
@@ -1020,6 +1027,10 @@ fn bandcamp_defaults_to_last_download_fallback_and_preserves_saved_overrides() {
 fn default_download_source() -> String {
     "youtube".into()
 }
+fn default_library_copy_quality() -> String {
+    "any".into()
+}
+
 fn default_stream_source() -> String {
     "youtube".into()
 }
@@ -1069,6 +1080,8 @@ impl Default for Settings {
             bandcamp_fallback_enabled: true,
             monochrome_lossless_enabled: false,
             background_source_preparation: true,
+            prefer_library_copy: true,
+            library_copy_quality: default_library_copy_quality(),
             album_youtube_music_linking: true,
             download_fallback_enabled: false,
             download_fallback_sources: default_download_fallbacks(),
