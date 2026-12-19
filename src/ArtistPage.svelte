@@ -1168,7 +1168,8 @@ import { compareTrackText } from "./lib/track-sort";
   /** A release the artist is not credited on (a compilation or someone else's record they appear on). */
   function appearsOn(release: ArtistReleaseRef): boolean {
     const self = selectedArtist;
-    if (!self || !release.credits.length) return false;
+    // Only when every credit names a known artist and none is this one; unresolved credits never hide a release.
+    if (!self || !release.credits.length || !release.credits.every(credit => credit.artist)) return false;
     const names = new Set([self.name, ...(profile?.aliases ?? []), ...(self.nameAliases ?? []).map(alias => alias.name)].map(normalizeName));
     return !release.credits.some(credit => (credit.artist && [self.artist, ...supplementalArtists].some(linked => linked.provider === credit.artist!.provider && linked.id === credit.artist!.id)) || names.has(normalizeName(credit.name)));
   }
