@@ -4947,7 +4947,9 @@ describe("saved recording navigation", () => {
       };
       if (command === "browse_remote_artist") return { artist: { id: artistId, name: "Save Artist", url: `https://open.spotify.com/artist/${artistId}`, genres: [] }, albums: [album], totalAlbums: 1 };
       if (command === "browse_remote_artist_tracks") return { provider: "spotify", artistId, tracks: [], total: 0 };
-      if (command === "browse_remote_album_tracks") return { album, tracks: [first, second], nextCursor: "album-page-2", total: 3 };
+      if (command === "browse_remote_album_tracks") return args?.cursor
+        ? { album, tracks: [{ ...first, id: "spotify-save-third", providerId: "spotify-save-third", title: "Third source track", sourceUrl: "https://open.spotify.com/track/third-source", durationSeconds: 100 }], total: 3 }
+        : { album, tracks: [first, second], nextCursor: "album-page-2", total: 3 };
       if (command === "match_artist_playback_sources") return args?.sourceTracks;
       if (command === "save_library_tracks") return { savedCount: 2, savedTrackIds: [first.id, second.id] };
       return originalCall(command, args);
@@ -4971,7 +4973,7 @@ describe("saved recording navigation", () => {
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-picker-dialog button")].find(button=>button.textContent?.trim()==="Create & add")!.click(); await settle();
     expect(mocks.call).toHaveBeenCalledWith("create_collection",{name:"Save Album"});
     const append = mocks.call.mock.calls.find(([command])=>command === "append_playlist_entries");
-    expect((append?.[1] as {tracks:Track[]}).tracks.map(track=>track.id)).toEqual([first.id,second.id]);
+    expect((append?.[1] as {tracks:Track[]}).tracks.map(track=>track.id)).toEqual([first.id,second.id,"spotify-save-third"]);
     document.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle(); document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="playlist"]')!.click(); await settle();
     const search = document.querySelector<HTMLInputElement>('[aria-label="Search playlist destinations"]')!;
     search.value = "Saved"; search.dispatchEvent(new Event("input",{bubbles:true})); await settle();
@@ -4979,7 +4981,7 @@ describe("saved recording navigation", () => {
     expect(existing.value).toBe("collection-full");
     [...document.querySelectorAll<HTMLButtonElement>(".playlist-picker-dialog button")].find(button=>button.textContent?.trim()==="Add to playlist")!.click();await settle();
     const existingAppend=mocks.call.mock.calls.find(([command,args])=>command==="append_playlist_entries" && args?.collectionId==="collection-full");
-    expect((existingAppend?.[1] as {tracks:Track[]}).tracks.map(track=>track.id)).toEqual([first.id,second.id]);
+    expect((existingAppend?.[1] as {tracks:Track[]}).tracks.map(track=>track.id)).toEqual([first.id,second.id,"spotify-save-third"]);
     document.querySelector<HTMLButtonElement>(".more-trigger")!.click(); await settle(); document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="playlist"]')!.click();await settle();
     const customName=document.querySelector<HTMLInputElement>('[aria-label="Search playlist destinations"]')!;
     customName.value="My album collection";customName.dispatchEvent(new Event("input",{bubbles:true}));await settle();
@@ -7148,7 +7150,9 @@ describe("saved recording navigation", () => {
     expect(image).not.toBeNull();
     image.dispatchEvent(new Event("error"));
     await settle();
-    expect(document.querySelector(".playing-info .cover-placeholder")?.textContent).toBe("♫");
+    // With no usable artwork the panel shows a generated cover (or the plain placeholder), never the failed image.
+    expect(document.querySelector(".playing-info .track-hero img.generated-cover") ?? document.querySelector(".playing-info .cover-placeholder")).not.toBeNull();
+    expect(document.querySelector(".playing-info .track-hero img:not(.generated-cover)")).toBeNull();
   });
 
   it("filters recordings using hydrated local availability and keeps all as the default", async () => {
@@ -13770,7 +13774,7 @@ it("shows newly resolved artwork in the open fullscreen player", async () => {
   await settle();
 
   const fullscreen = document.querySelector(".now-playing-view")!;
-  expect(fullscreen.querySelector(".hero-art img")).toBeNull();
+  expect(fullscreen.querySelector(".hero-art img:not(.generated-cover)")).toBeNull();
 
   const artworkUrl = "https://i.ytimg.com/vi/0123456789A/hqdefault.jpg";
   const ready = makeNativeSnapshot({
@@ -13808,7 +13812,7 @@ it.each(["agree", "conflict"] as const)("uses the catalog cover for a same-artis
   await settle();
   document.querySelector<HTMLButtonElement>('[aria-label="Full-screen Now Playing"]')!.click();
   await settle();
-  const artwork = document.querySelector(".now-playing-view .hero-art img");
+  const artwork = document.querySelector(".now-playing-view .hero-art img:not(.generated-cover)");
   const artist = document.querySelector(".player-track-artist");
   if (artists === "agree") {
     expect(artwork).not.toBeNull();

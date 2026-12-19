@@ -283,9 +283,9 @@
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
   .bgs.top { bottom: auto; top: calc(8px + env(safe-area-inset-top, 0px)); }
   .bgs.revealed { opacity: 0; pointer-events: none; transform: translateY(-6px); }
-  @media (max-width: 700px) { .bgs { width: calc(100% - 32px); } }
+  @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
   /* Phone portrait: title line + grid are centred in the space below the cover. */
-  @media (orientation: portrait) and (max-width: 700px) { .bgs:not(.top) { bottom: auto; top: calc(var(--np-stage, 430px) + (100dvh - var(--np-stage, 430px)) / 2 - 36px); } }
+  @media (orientation: portrait) and (max-width: PHONE_MAX_WIDTH) { .bgs:not(.top) { bottom: auto; top: calc(var(--np-stage, 430px) + (100dvh - var(--np-stage, 430px)) / 2 - 36px); } }
   /* Phone landscape: the cover fills the left half, so the grid takes the right column where the seek bar lives. */
   @media (orientation: landscape) and (max-height: 600px) { .bgs { left: calc(var(--np-left, 50%) + 12px); right: calc(14px + env(safe-area-inset-right, 0px)); width: auto; margin: 0; } .bgs:not(.top) { bottom: auto; top: calc(50% - 24px); } }
   .bgs-grid { position: relative; height: 64px; border-radius: 14px; overflow: hidden; cursor: grab; touch-action: pan-y; outline: none; isolation: isolate;
@@ -297,7 +297,7 @@
   .bgs-grid[aria-disabled="true"] { cursor: default; }
   .bgs-grid::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--bg-blur) 50% 50% / cover; opacity: .2; filter: saturate(1.2); }
   .bgs.light .bgs-grid::before { opacity: .16; }
-  @media (max-width: 700px) { .bgs-grid { height: 56px; border-radius: 12px; } }
+  @media (max-width: PHONE_MAX_WIDTH) { .bgs-grid { height: 56px; border-radius: 12px; } }
   .g-trackline { position: absolute; left: 0; top: 0; height: 100%; width: 0; will-change: transform; }
   .g-nowline { position: absolute; left: 50%; top: 5px; bottom: 5px; width: 2px; margin-left: -1px; border-radius: 2px; background: var(--bg-accent); box-shadow: 0 0 10px 1px var(--bg-accent); pointer-events: none; }
   .g-nowline::before { content: ""; position: absolute; left: 50%; top: -3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--bg-accent); }
@@ -322,7 +322,7 @@
   .bgs.across .bgs-grid::before { display: none; }
   .bgs.across .bgs-grid::after { display: none; }
   .bgs.across .g-trackline, .bgs.across .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
-  @media (max-width: 700px) and (orientation: portrait) { .bgs.across .bgs-grid { bottom: auto; top: calc(var(--np-stage, 430px) - 92px); } }
+  @media (max-width: PHONE_MAX_WIDTH) and (orientation: portrait) { .bgs.across .bgs-grid { bottom: auto; top: calc(var(--np-stage, 430px) - 92px); } }
   @media (orientation: landscape) and (max-height: 600px) { .bgs.across .bgs-grid { bottom: calc(84px + var(--np-art, 300px) * .2); left: 12px; right: 12px; } .bgs.across:not(.top) { top: auto; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); left: 14px; right: 14px; width: auto; } }
   .g-slimwrap { margin-top: 6px; }
   .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }

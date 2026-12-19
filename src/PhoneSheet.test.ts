@@ -40,7 +40,7 @@ describe("phone album action sheet", () => {
     expect(document.querySelector(".track-controls")).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
     expect(sheet()).not.toBeNull();
-    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Download album", "Add album note"]);
+    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Measure the whole album now", "Download album", "Add album note"]);
     expect(document.querySelector(".hero-actions")).toBeNull();
   });
   it("runs queue, playlist and save actions with the album tracks and closes the sheet", async () => {
