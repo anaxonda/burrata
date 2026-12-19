@@ -62,3 +62,12 @@ export function jumpStacks<T>(direction: "back" | "forward", back: readonly T[],
     ? { target, back: rest, forward: [...other, ...passed] }
     : { target, forward: rest, back: [...other, ...passed] };
 }
+
+/**
+ * A parked tab stack is only restorable when its page is the tab's first page or has the first page behind it. A
+ * sub-page (album, artist) with an empty back list would trap the user there, so it is dropped (null).
+ */
+export function usableTabStack<S extends { route: R; back: readonly unknown[] }, R>(saved: S | undefined, isSubPage: (route: R) => boolean): S | null {
+  if (!saved) return null;
+  return saved.back.length === 0 && isSubPage(saved.route) ? null : saved;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeRoute, historyEntries, jumpStacks } from "./route-history";
+import { describeRoute, historyEntries, jumpStacks, usableTabStack } from "./route-history";
 
 describe("route history list", () => {
   it("names pages by type", () => {
@@ -26,5 +26,18 @@ describe("route history list", () => {
     expect(fwd.target).toBe("e");
     expect(fwd.back).toEqual(back);
     expect(jumpStacks("back", back, forward, "e", 9)).toBeNull();
+  });
+});
+
+describe("usableTabStack", () => {
+  const sub = (route: { sub: boolean }) => route.sub;
+  it("drops a sub-page that has nothing behind it", () => {
+    expect(usableTabStack({ route: { sub: true }, back: [] }, sub)).toBeNull();
+  });
+  it("keeps a first page, or a sub-page with its first page behind it, and tolerates no stack", () => {
+    const first = { route: { sub: false }, back: [] }, deep = { route: { sub: true }, back: [{ sub: false }] };
+    expect(usableTabStack(first, sub)).toBe(first);
+    expect(usableTabStack(deep, sub)).toBe(deep);
+    expect(usableTabStack(undefined, sub)).toBeNull();
   });
 });

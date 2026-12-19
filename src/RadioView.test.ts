@@ -754,3 +754,17 @@ it("removes a saved station independently of the add dialog", async () => {
     expect(onStationsChanged).toHaveBeenCalledWith(stations.slice(1));
     expect(document.querySelector("dialog")).toBeNull();
   });
+
+it("keeps the station history card inside a 390 px phone page (CSS contract: wrapping, shrinkable children, no horizontal scroll)", async () => {
+  const source: string = (await import("./RadioView.svelte?raw")).default;
+  const css = source.slice(source.indexOf("<style>"));
+  // The page never scrolls sideways; the capture rows shrink and wrap instead of overflowing the card.
+  expect(css).toMatch(/\.radio-page\{[^}]*overflow-x:hidden/);
+  expect(css).toMatch(/\.radio-page \.radio-playlist-capture label \{[^}]*min-width:0/);
+  expect(css).toMatch(/\.radio-page \.radio-playlist-capture label > span \{[^}]*overflow-wrap:anywhere/);
+  expect(css).toMatch(/\.radio-page \.radio-playlist-capture select \{[^}]*min-width:0[^}]*max-width:100%/);
+  expect(css).toMatch(/\.station-history-toolbar \{ margin-inline: 0; padding-inline: 0; \}/);
+  // One compact row for the option; the hint is a single short line.
+  expect(source).toContain("<span>Add identified songs to a playlist</span>");
+  expect(source).not.toContain("Automatically add identified songs I hear");
+});

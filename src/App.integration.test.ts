@@ -12,6 +12,8 @@ import { FIXED_RESOLVER_FAILURES } from "./lib/playback-failure";
 import { filePresence } from "./lib/library-availability";
 
 const mocks = vi.hoisted(() => ({ call: vi.fn(), listen: vi.fn(), captureRadioPcm: vi.fn(), isDesktop: true, webPhone: false, http: undefined as HttpTransport | undefined }));
+const bootAddress = vi.hoisted(() => ({ hash: "" }));
+vi.mock("./lib/boot-address", () => ({ takeBootAddress: () => { const hash = bootAddress.hash; bootAddress.hash = ""; return hash; } }));
 const nowPlayingImport = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, started: false }));
 vi.mock("./NowPlayingView.svelte", async importOriginal => {
   nowPlayingImport.started = true;
@@ -14886,5 +14888,90 @@ describe("narrow phone navigation", () => {
     expect(homeRow("Downloads").textContent).toContain("1 failed");
     expect(localStorage.getItem("burrata.failedDownloadsSeen.v1")).toContain("failed");
     expect(mocks.call).not.toHaveBeenCalledWith("retry_download", expect.anything());
+  });
+  it("never leaves Search stuck on an album after Library and back, and a restored artist page keeps Library behind it", async () => {
+    await mountPhone();
+    const tab = (name: string) => document.querySelector<HTMLButtonElement>(`.phone-tabs [aria-label="${name}"]`)!;
+    const goBack = () => document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!;
+    const artist = { provider: "musicbrainz", id: "123e4567-e89b-12d3-a456-426614174000" };
+    tab("Search").click(); await settle();
+    // A sub-page with no history behind it (the owner's stuck state), reached from Search.
+    eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: {
+      requestId: "stuck-artist", target: { kind: "catalog_artist", catalogArtist: artist, catalogArtistSection: "overview" },
+    } });
+    await settle(); await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("artist");
+    tab("Library").click(); await settle();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+    tab("Search").click(); await settle(); await settle();
+    // Search shows its first page, or a sub-page with a Back that works: never an artist page with Back disabled.
+    if (document.querySelector("main")?.dataset.view === "artist") {
+      expect(goBack().disabled).toBe(false);
+      goBack().click(); await settle();
+    }
+    expect(document.querySelector("main")?.dataset.view).toBe("search");
+    expect(document.querySelector('[aria-label="Search music"]')).not.toBeNull();
+    expect(goBack().disabled).toBe(true);
+  });
+  it("restores a pasted or reloaded artist address with the Library list behind it", async () => {
+    bootAddress.hash = "#/artist/musicbrainz/123e4567-e89b-12d3-a456-426614174000";
+    await mountPhone();
+    await settle(); await settle();
+    expect(document.querySelector("main")?.dataset.view).toBe("artist");
+    const goBack = () => document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!;
+    expect(goBack().disabled).toBe(false);
+    goBack().click(); await settle(); await settle();
+    expect(document.querySelector(".phone-library-home")).not.toBeNull();
+  });
+  it("returns the active Search tab to its results from an album in one tap, and Back stays consistent", async () => {
+    const release: ArtistReleaseRef = {
+      release: { provider: "bandcamp", id: "2683810063" },
+      title: "Salad Days", sourceUrl: "https://example.bandcamp.com/album/salad-days",
+      primaryType: "Album", tracks: [], credits: [{ name: "Example Artist", role: "artist", sourceUrl: "https://example.bandcamp.com" }],
+    };
+    const track = { ...savedTrack, id: "bandcamp:one", provider: "bandcamp", providerId: "one",
+      artist: "Example Artist", title: "Track One", album: release.title, sourceUrl: "https://example.bandcamp.com/track/one" };
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "list_search_sources") return [{ id: "bandcamp", name: "Bandcamp", kinds: ["track", "artist", "album"], enabled: true }];
+      if (command === "search_source") return {
+        sourceId: "bandcamp", complete: true, results: [{ id: `bandcamp:album:${release.release.id}`, kind: "album",
+          sourceId: "bandcamp", title: release.title, url: release.sourceUrl, data: release }],
+      };
+      if (command === "get_release_tracks") return [track];
+      return originalCall(command, args);
+    });
+    await mountPhone();
+    const searchTab = () => document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Search"]')!;
+    const goBack = () => document.querySelector<HTMLButtonElement>('[aria-label="Go back"]');
+    searchTab().click(); await settle();
+    await selectSearchSources(["My library"]);
+    const input = document.querySelector<HTMLInputElement>('[aria-label="Search music"]')!;
+    input.value = "salad"; input.dispatchEvent(new Event("input", { bubbles: true })); submitSearch(); await settle();
+    const openAlbum = () => document.querySelector<HTMLButtonElement>('[aria-label="Open album: Salad Days"]')!.click();
+    openAlbum(); await settle(); await settle();
+    expect(document.querySelector(".release-view h1")?.textContent).toBe("Salad Days");
+    // System Back steps back to the results.
+    goBack()!.click(); await settle();
+    expect(document.querySelector(".release-view")).toBeNull();
+    expect(document.querySelector('[aria-label="Open album: Salad Days"]')).not.toBeNull();
+    // Tapping the active Search tab on the album returns to the results, keeps the query, and leaves no stale history.
+    openAlbum(); await settle(); await settle();
+    expect(document.querySelector(".release-view")).not.toBeNull();
+    searchTab().click(); await settle(); await settle();
+    expect(document.querySelector(".release-view")).toBeNull();
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Search music"]')?.value).toBe("salad");
+    expect(document.querySelector('[aria-label="Open album: Salad Days"]')).not.toBeNull();
+    expect(goBack()!.disabled).toBe(true);
+    // Another tap on the first page stays put and focuses the field.
+    searchTab().click(); await settle();
+    expect(document.querySelector(".release-view")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('[aria-label="Search music"]'));
+    // The album can be reopened and Back works again afterwards.
+    openAlbum(); await settle(); await settle();
+    expect(document.querySelector(".release-view")).not.toBeNull();
+    expect(goBack()!.disabled).toBe(false);
+    goBack()!.click(); await settle();
+    expect(document.querySelector(".release-view")).toBeNull();
   });
 });
