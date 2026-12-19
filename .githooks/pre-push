@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# burrata-prepush-hook v2 (tracked; enabled by `scripts/dev/install-hooks`, which sets core.hooksPath=.githooks)
+#
+# Runs scripts/dev/prepush-check --hook from the worktree being pushed, so a red push is caught
+# locally instead of costing a CI round. Docs-only and UI-only diffs take a fast path inside the check;
+# Rust diffs get the --quick profile. Emergency escape: BURRATA_SKIP_PREPUSH=1 git push ... (prints a warning).
+# Tag pushes and branch deletions are not checked.
+zero=0000000000000000000000000000000000000000
+
+if [ -n "${BURRATA_SKIP_PREPUSH:-}" ]; then
+  echo "pre-push: WARNING: BURRATA_SKIP_PREPUSH is set; prepush-check SKIPPED. CI may fail on what it would have caught." >&2
+  exit 0
+fi
+
+root="$(git rev-parse --show-toplevel)"
+if [ ! -f "$root/scripts/dev/prepush-check" ]; then exit 0; fi
+
+base=""
+check=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_ref:-}" ] || continue
+  case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac   # tags and notes are not checked
+  [ "$local_sha" = "$zero" ] && continue                          # branch deletion
+  check=1
+  if [ -z "$base" ] && [ "$remote_sha" != "$zero" ] && git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
+    base="$remote_sha"                                            # check exactly what this push adds
+  fi
+  if [ "$local_sha" != "$(git rev-parse HEAD)" ]; then
+    echo "pre-push: WARNING: pushing $local_ref, which is not the checked-out HEAD; the checks run on this worktree." >&2
+  fi
+done
+[ "$check" = 1 ] || exit 0
+
+args=(--hook)
+[ -n "$base" ] && args+=(--base "$base")
+cd "$root" && exec python3 scripts/dev/prepush-check "${args[@]}"
