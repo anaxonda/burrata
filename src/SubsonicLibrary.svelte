@@ -179,7 +179,7 @@
     <button type="button" disabled={refreshing} onclick={() => void refresh()}>{refreshing ? "Refreshing catalog…" : "Refresh catalog"}</button>
     {@render mobileListActions?.()}
   {/snippet}
-  <div class="catalog-tools">
+  <div class="catalog-tools sticky-bar">
     <ListHeader bind:value={filter} ariaLabel={`Filter ${sourceLabel} tracks`} listName={`${sourceLabel} tracks`} oninput={() => offset = 0} trailing={catalogActions} />
   </div>
   {#if error}<p role="alert">{error}</p>{/if}
@@ -210,16 +210,8 @@
     padding: 0 var(--library-inline-inset) 1rem;
   }
   :global(.app-shell.phone) .subsonic-library { --library-inline-inset: var(--phone-grid-inset, 8px); }
-  .catalog-tools {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    margin-inline: calc(-1 * var(--library-inline-inset));
-    margin-block-end: .5rem;
-    padding-inline: var(--library-inline-inset);
-    background: var(--panel, var(--surface));
-  }
-  .catalog-tools > :global(.list-header) { position: static; }
+  .subsonic-library { --sticky-inset: var(--library-inline-inset); }
+  .catalog-tools { margin-block-end: .5rem; }
   .catalog-tools :global(.list-header > button) { flex: none; min-block-size: 44px; }
   .catalog-pagination { display: flex; justify-content: center; align-items: center; gap: .65rem; margin-block-start: .75rem; }
 </style>

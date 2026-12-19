@@ -37,6 +37,7 @@
   import NoteCard from "./NoteCard.svelte";
   import ListHeader from "./ListHeader.svelte";
   import ListCount from "./ListCount.svelte";
+  import StickyBar from "./StickyBar.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import MenuIcon from "./MenuIcon.svelte";
@@ -369,9 +370,9 @@
       {/snippet}
     </ActionSheet>
   {/if}
-  <div class="album-filter-bar">
+  <StickyBar class="album-filter-bar">
     <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} trailing={mobileListActions} />
-  </div>
+  </StickyBar>
   <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
   <ListCount shown={visibleCount} spec={albumSpec} filter={albumFilter} />
   {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
@@ -395,16 +396,7 @@
   .album-detail { --album-padding-inline: 1rem; }
   .album-detail.owns-scroll { --album-top-inset: 1rem; --album-filter-inset: var(--album-padding-inline); padding-block-start: 0; }
   .album-detail:not(.owns-scroll) { --album-filter-inset: var(--library-inline-inset, var(--album-padding-inline)); padding: 0; }
-  .album-filter-bar {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    flex: none;
-    margin-inline: calc(-1 * var(--album-filter-inset));
-    padding-inline: var(--album-filter-inset);
-    background: var(--panel, var(--surface));
-  }
-  .album-filter-bar > :global(.list-header) { position: static; }
+  .album-detail { --sticky-inset: var(--album-filter-inset); }
   :global(.app-shell.phone) .album-detail { --album-padding-inline: 8px; }
   :global(.app-shell.phone) .album-detail:not(.owns-scroll) { padding-inline: 0; }
   @media(max-width:620px) { .album-detail { --album-padding-inline: .7rem; } }

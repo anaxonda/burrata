@@ -390,7 +390,6 @@
 .app-shell.phone .search-content > .search-form {
   display: flex; flex-wrap: wrap; align-items: center; box-sizing: border-box;
   gap: 4px; padding: 0 12px 4px 12px;
-  position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface));
 }
 /* One row: the field, a search icon and a Filters icon with its count badge. */
 .app-shell.phone .search-content > .search-form { flex-wrap: nowrap; }
@@ -567,7 +566,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-page-list small { color: var(--muted); }
 /* Playlists page: one list, rows carry their own actions menu. */
-.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; margin-inline: -12px; padding: env(safe-area-inset-top, 0px) 12px 0; background: var(--base); z-index: 4; }
+.app-shell.phone .phone-playlists-header { display: flex; align-items: center; gap: 8px; margin-inline: -12px; padding: env(safe-area-inset-top, 0px) 12px 0; background: var(--base); }
 .app-shell.phone :is(.playlist-scroll-search, .remote-detail-tools, .phone-results-filter).sticky-toolbar { padding-block-start: 0; }
 .app-shell.phone .library-browser { padding-block-start: 0; }
 .app-shell.phone :is(.library-filter-bar, .album-filter-bar, .artist-list-controls):has(.mobile-list-navigation),
@@ -576,7 +575,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone .phone-playlists-header > button { flex: none; width: 44px; min-height: 44px; font-size: 22px; }
 .app-shell.phone .phone-playlists-header .new-playlist-row { color: var(--accent); }
-.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; padding: env(safe-area-inset-top, 0px) 8px 0; background: var(--base); z-index: 4; }
+.app-shell.phone .phone-list-filter-with-actions { display: flex; align-items: center; gap: 8px; padding: env(safe-area-inset-top, 0px) 8px 0; background: var(--base); }
 .app-shell.phone .phone-page-list > .phone-list-filter-with-actions { margin-inline: -12px; padding-inline: 12px; }
 .app-shell.phone .mobile-list-prelude { display: flex; align-items: center; gap: 8px; padding-block-start: env(safe-area-inset-top, 0px); }
 .app-shell.phone .mobile-list-navigation { flex: none; width: 44px; min-height: 44px; font-size: 22px; }

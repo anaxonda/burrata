@@ -2235,7 +2235,7 @@
   onresize={() => closeSourcePicker()} />
 <section class="search-panel" class:phone-idle={!submitted && !text.trim()} aria-label="Discovery search">
   <div class="search-content" bind:this={searchElement} style:--search-form-height={`${searchFormHeight}px`}>
-  <form class="search-form" class:desktop-search-form={!phone} use:observeHeight={height => searchFormHeight = height} onsubmit={submitSearch}>
+  <form class="search-form sticky-bar" class:desktop-search-form={!phone} use:observeHeight={height => searchFormHeight = height} onsubmit={submitSearch}>
     <div class="search-input-wrap">
       <input bind:this={searchInputElement} aria-label="Search music" role="combobox" type={phone ? "search" : undefined} inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-autocomplete={artistSuggestionsAvailable ? "list" : "none"}
         aria-expanded={artistSuggestions.length > 0 || (searchHistoryOpen && !text.trim())}
@@ -2596,7 +2596,7 @@
   .phone-results-heading { font-size:1rem; margin:0; padding:0.35rem 12px 0; }
   .phone-results-more { align-self:center; min-height:44px; }
   .phone-filters-open.filters-active { color:var(--accent); }
-  .search-content > .search-form { position:sticky; top:0; flex:none; flex-wrap:nowrap; align-items:center; z-index:5; background:var(--panel); }
+  .search-content > .search-form { flex-wrap:nowrap; align-items:center; }
   .search-content > .search-form .search-input-wrap { flex:1 1 0; min-width:0; }
   .search-content > .search-form > button { flex:none; white-space:nowrap; }
   .source-field{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;justify-self:start}

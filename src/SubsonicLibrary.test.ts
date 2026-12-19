@@ -39,7 +39,7 @@ it("renders catalog tracks with the Library's array of favorite IDs", async () =
     const library = target.querySelector(".subsonic-library")!;
     expect(library.firstElementChild?.classList.contains("catalog-tools")).toBe(true);
     expect(library.firstElementChild?.querySelector('[aria-label="Filter Subsonic tracks"]')).not.toBeNull();
-    expect(source).toMatch(/\.catalog-tools\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*background:/);
+    expect(library.firstElementChild?.classList.contains("sticky-bar")).toBe(true);
   } finally {
     await unmount(view);
     target.remove();

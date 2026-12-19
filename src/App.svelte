@@ -11689,7 +11689,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/each}
       {/snippet}
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
-        <header class="phone-playlists-header">
+        <header class="phone-playlists-header sticky-bar">
           <h1 class="sr-only">Playlists</h1>
           <button type="button" class="icon-button" aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
           <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" />
@@ -11729,7 +11729,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if phone && phoneRoot === "radio"}
       <section class="phone-page-list" aria-label={sections.radio}>
-        <header class="phone-list-filter-with-actions">
+        <header class="phone-list-filter-with-actions sticky-bar">
           <h1 class="sr-only">{sections.radio}</h1>
           {@render mobileListBack()}
           <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
@@ -12066,7 +12066,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div aria-hidden="true"></div>
     {:else if view === "history"}
       <section class="history-page" aria-label="Listening history" bind:this={historyPage}>
-        <form class="history-filters" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
+        <form class="history-filters sticky-bar" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
           {#if phone}<h1 class="sr-only">History</h1>{@render mobileListBack()}{/if}
           {#snippet historyOptions()}
           <label>Source<select aria-label="History source" bind:value={historyProvider} onchange={()=>{if(historyProvider!=="radio")historyStationId="";void loadHistory();}}><option value="">All sources</option><option value="radio">Radio</option><option value="non-radio">Other playback</option><option value="youtube">YouTube</option><option value="soundcloud">SoundCloud</option><option value="local">Local files</option></select></label>
@@ -12282,7 +12282,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 
           {#snippet mainTrackFilters()}
           {#if phoneTrackListNavigation}
-            <header class="phone-list-filter-with-actions">
+            <header class="phone-list-filter-with-actions sticky-bar">
               <h1 class="sr-only">Tracks</h1>
               {@render mobileListBack()}
               {@render listSearch()}

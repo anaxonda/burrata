@@ -595,16 +595,23 @@ h3 {
   flex: 1;
   min-height: 0;
 }
-.sticky-toolbar {
+/* The one sticky bar (StickyBar.svelte). Hosts set --sticky-inset (the scroller's inline padding the bar bleeds across)
+   and --sticky-bleed (its top padding, when the scroller has any). The background is opaque and the bar bleeds across
+   both, so content never shows above or beside it, and it sticks flush at the top on phone and desktop. */
+.sticky-bar, .sticky-toolbar,
+.library-browser > :is(.library-composers, .library-notes, .library-bookmarks) > .controls:has(> .list-header) {
   position: sticky;
-  /* The scroll container pads its content by --sticky-bleed and sticky offsets are measured inside that padding: offset by it so the opaque bar sticks flush with nothing visible above it. */
-  top: calc(-1 * var(--sticky-bleed, 1rem));
-  padding-top: calc(.4rem + var(--sticky-bleed, 1rem));
+  top: calc(-1 * var(--sticky-bleed, 0px));
+  z-index: 5;
   flex: none;
-  z-index: 4;
-  padding-block: .4rem;
-  background: var(--panel, var(--base));
+  box-sizing: border-box;
+  margin-inline: calc(-1 * var(--sticky-inset, 0px));
+  padding-inline: var(--sticky-inset, 0px);
+  padding-block: calc(var(--sticky-pad, 0px) + var(--sticky-bleed, 0px)) var(--sticky-pad, 0px);
+  background: var(--panel, var(--surface, var(--base)));
 }
+.sticky-toolbar { --sticky-pad: .4rem; margin-inline: 0; padding-inline: 0; }
+.sticky-bar > :is(.list-header, .list-header.docked) { position: static; }
 table {
   width: 100%;
   border-collapse: collapse;
