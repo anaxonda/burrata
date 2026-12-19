@@ -50,6 +50,28 @@ pub const OPERATION_EVENT: &str = "download-operation";
 pub const PROVENANCE_DESTINATION: &str = "downloadDestination";
 /// The host the job ran on, recorded when it was queued.
 pub const PROVENANCE_HOST: &str = "downloadHost";
+/// The paired device that asked a server to download (its device name).
+pub const PROVENANCE_REQUESTED_BY: &str = "requestedBy";
+
+/// Keep the Downloads list tidy: a short while after start and then daily,
+/// drop the list entries of finished downloads older than the host's setting
+/// (default 7 days; 0 = never). Entries only: files and library records stay.
+pub fn spawn_finished_cleanup(store: &Arc<burrata_store::storage::Store>) {
+    // A weak handle: the cleanup never keeps a stopped host's database open.
+    let store = Arc::downgrade(store);
+    let _ = std::thread::Builder::new()
+        .name("download-list-cleanup".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(20));
+            while let Some(live) = store.upgrade() {
+                if let Ok(settings) = live.settings() {
+                    let _ = live.clear_finished_download_records(settings.download_clear_finished_days);
+                }
+                drop(live);
+                std::thread::sleep(Duration::from_secs(24 * 60 * 60));
+            }
+        });
+}
 
 /// This host's name, as the daemon reports it as its server name.
 pub fn host_name() -> String {
@@ -2253,6 +2275,23 @@ pub async fn enqueue_job(
     stamp_release_group_id(&mut track);
     track.provenance[PROVENANCE_DESTINATION] = json!(options.destination);
     track.provenance[PROVENANCE_HOST] = json!(host_name());
+    // What was asked for, so the list can name the job even when the track
+    // later loses its title (a bare source, a renamed file).
+    for (key, value) in [("requestedTitle", &track.title), ("requestedArtist", &track.artist)] {
+        if !value.trim().is_empty() && track.provenance.get(key).is_none() {
+            track.provenance[key] = json!(value.trim());
+        }
+    }
+    // A server records which paired device asked, so its owner can see who
+    // queued what. Local callers (the server's own UI) are the owner.
+    if options.destination == DESTINATION_SERVER {
+        if let Ok(name) = crate::device_sync::CALLER.try_with(|caller| caller.name.clone()) {
+            let name = name.trim();
+            if !name.is_empty() && name.len() < 128 && !name.contains(char::is_control) {
+                track.provenance[PROVENANCE_REQUESTED_BY] = json!(name);
+            }
+        }
+    }
     if let Some(id) = options.operation_id {
         let op = ctx.downloads.find(id).ok_or("Download operation expired")?;
         let signal = op
@@ -2325,8 +2364,51 @@ pub async fn enqueue_job(
     Ok(job)
 }
 
+/// The name a download shows, never blank: the track title, else "artist –
+/// title" as requested, else the file or source name, else "Untitled recording".
+pub fn job_title(job: &DownloadJob) -> String {
+    let clean = |value: &str| value.trim().to_owned();
+    let text = |value: &Value| value.as_str().map(clean).unwrap_or_default();
+    let title = clean(&job.track.title);
+    if !title.is_empty() {
+        return title;
+    }
+    let requested_title = text(&job.track.provenance["requestedTitle"]);
+    let artist = {
+        let own = clean(&job.track.artist);
+        if own.is_empty() {
+            text(&job.track.provenance["requestedArtist"])
+        } else {
+            own
+        }
+    };
+    match (artist.is_empty(), requested_title.is_empty()) {
+        (false, false) => return format!("{artist} \u{2013} {requested_title}"),
+        (true, false) => return requested_title,
+        _ => {}
+    }
+    let file_name = |raw: &str| {
+        raw.split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .rsplit(['/', '\\'])
+            .find(|part| !part.trim().is_empty())
+            .map(clean)
+            .unwrap_or_default()
+    };
+    [
+        job.output_path.as_deref().map(file_name).unwrap_or_default(),
+        file_name(&job.candidate.title),
+        file_name(&job.candidate.url),
+    ]
+    .into_iter()
+    .find(|name| !name.is_empty())
+    .unwrap_or_else(|| "Untitled recording".to_owned())
+}
+
 /// A job as a tool returns it, with where it was queued.
 pub fn job_json(job: DownloadJob) -> Value {
+    let title = job_title(&job);
     // Whether a finished download's file is still where it was put.
     let file_missing = job.state == "completed"
         && job
@@ -2334,6 +2416,11 @@ pub fn job_json(job: DownloadJob) -> Value {
             .as_deref()
             .is_some_and(|path| !std::path::Path::new(path).is_file());
     let mut value = safe_job(job);
+    value["title"] = json!(title);
+    let requested_by = value["track"]["provenance"][PROVENANCE_REQUESTED_BY].clone();
+    if requested_by.as_str().is_some_and(|name| !name.is_empty()) {
+        value["requestedBy"] = requested_by;
+    }
     // Only what was recorded: a job with no destination is not claimed by any server.
     let destination = value["track"]["provenance"][PROVENANCE_DESTINATION].clone();
     if !destination.is_null() {
@@ -2374,6 +2461,44 @@ mod job_json_tests {
         let one = job("completed", None, json!({}));
         assert!(!DownloadService::event_for(&[&one], DownloadKind::Album).manual_import);
         assert!(DownloadService::retry_event(&[&one], DownloadKind::Album).manual_import);
+    }
+
+    #[test]
+    fn a_download_is_never_blank_and_server_jobs_name_who_asked() {
+        let named = |mutate: &dyn Fn(&mut DownloadJob)| {
+            let mut job = job("queued", None, json!({}));
+            job.track.title = String::new();
+            job.track.artist = String::new();
+            job.candidate.title = String::new();
+            job.candidate.url = String::new();
+            mutate(&mut job);
+            job_json(job)["title"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(named(&|j| j.track.title = " Song ".into()), "Song");
+        assert_eq!(
+            named(&|j| {
+                j.track.artist = "Band".into();
+                j.track.provenance = json!({"requestedTitle": "Tune"});
+            }),
+            "Band \u{2013} Tune"
+        );
+        assert_eq!(
+            named(&|j| j.track.provenance = json!({"requestedArtist": "A", "requestedTitle": "T"})),
+            "A \u{2013} T"
+        );
+        assert_eq!(named(&|j| j.output_path = Some("/music/x/01 Track.flac".into())), "01 Track.flac");
+        assert_eq!(
+            named(&|j| j.candidate.url = "https://x.test/files/clip.mp3?token=1".into()),
+            "clip.mp3"
+        );
+        assert_eq!(named(&|_| {}), "Untitled recording");
+        let asked = job_json(job(
+            "queued",
+            None,
+            json!({"downloadDestination": "server", "requestedBy": "Laptop"}),
+        ));
+        assert_eq!(asked["requestedBy"], "Laptop");
+        assert!(job_json(job("queued", None, json!({}))).get("requestedBy").is_none());
     }
 
     #[test]

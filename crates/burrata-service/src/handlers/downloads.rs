@@ -70,8 +70,9 @@ impl JobFilters {
             }
         }
         if let Some(query) = self.query.as_deref().map(str::to_lowercase) {
+            let title = crate::download_ops::job_title(job);
             let hay = [
-                &job.track.title,
+                &title,
                 &job.track.artist,
                 album,
                 &job.candidate.provider,
@@ -163,6 +164,7 @@ pub(crate) fn is_unavailable(job: &burrata_core::models::DownloadJob) -> bool {
 }
 
 pub(super) const NAMES: &[&str] = &[
+    "list_server_downloads",
     "search_audio_sources",
     "inspect_audio_source",
     "assess_download_source",
@@ -313,6 +315,61 @@ pub(super) fn call<'a>(
                     .await
                     .map_err(CommandError::failed)?;
                 json!({"cancelled":true})
+            }
+            "list_server_downloads" => {
+                // Every download this server runs, whoever queued it. Only the
+                // owner may see other devices' downloads: a guest or read-only
+                // device is refused, the server's own UI (no caller) is the owner.
+                if crate::device_sync::CALLER
+                    .try_with(|caller| !caller.owner)
+                    .unwrap_or(false)
+                {
+                    return Err(CommandError::new(
+                        ErrorCode::TokenScopeDenied,
+                        "Only the server's owner can see the downloads of other devices",
+                    ));
+                }
+                let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);
+                let limit = usize_arg(&a, "limit", MAX_PAGE)?.unwrap_or(25).max(1);
+                let requested_by = optional_str_arg(&a, "requestedBy", 128)?;
+                let status = optional_str_arg(&a, "status", 16)?;
+                if let Some(status) = status.as_deref() {
+                    if !DOWNLOAD_STATUSES.contains(&status) {
+                        return Err(CommandError::invalid_argument(format!(
+                            "status must be one of {}",
+                            DOWNLOAD_STATUSES.join(", ")
+                        )));
+                    }
+                }
+                let all = ctx.store.list_jobs().map_err(CommandError::failed)?;
+                let requester = |job: &burrata_core::models::DownloadJob| {
+                    job.track.provenance[crate::download_ops::PROVENANCE_REQUESTED_BY]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                // Counts per asking device, before the filters narrow the list.
+                let mut devices = std::collections::BTreeMap::<String, usize>::new();
+                for job in &all {
+                    *devices.entry(requester(job)).or_default() += 1;
+                }
+                let mut jobs = all;
+                jobs.retain(|job| {
+                    requested_by.as_deref().is_none_or(|wanted| requester(job) == wanted)
+                        && status.as_deref().is_none_or(|s| matches_status(job, s))
+                });
+                let total = jobs.len();
+                let items = jobs
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(crate::download_ops::job_json)
+                    .collect::<Vec<_>>();
+                let devices = devices
+                    .into_iter()
+                    .map(|(name, count)| json!({"requestedBy": name, "count": count}))
+                    .collect::<Vec<_>>();
+                json!({"items":items,"offset":offset,"limit":limit,"total":total,"hasMore":offset.saturating_add(limit)<total,"devices":devices})
             }
             "download_jobs" => {
                 let offset = usize_arg(&a, "offset", 100000)?.unwrap_or(0);

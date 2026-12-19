@@ -296,6 +296,10 @@ export interface DownloadJob {
   progress: number;
   error?: string | null;
   outputPath?: string | null;
+  /** The name the host gives the download; never blank. */
+  title?: string;
+  /** The paired device that asked a server to run this download. */
+  requestedBy?: string;
   /** Where the job was queued, as recorded when it was queued ("server" or "device"). */
   destination?: "server" | "device" | null;
   /** The host the job ran on, and the server's name when it was queued on a server. */
@@ -380,6 +384,8 @@ export interface Settings {
   sourceOpenAtPosition?: boolean;
   previewDelayMs: number;
   playbackStartupTimeoutSeconds?: 20 | 30 | 45;
+  /** Finished downloads leave the Downloads list after this many days (0 = never). */
+  downloadClearFinishedDays?: 0 | 1 | 7 | 30;
   theme: string;
   showProviderCounts?: boolean;
   hideLibraryDuplicates?: boolean;

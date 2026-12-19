@@ -285,6 +285,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import FolderField from "./FolderField.svelte";
   import DownloadDestination from "./DownloadDestination.svelte";
   import DownloadsList from "./DownloadsList.svelte";
+  import ServerDownloads from "./ServerDownloads.svelte";
   import ServerDownloadSettings from "./ServerDownloadSettings.svelte";
   import { defaultDestination, destinationAvailability, downloadAlbumOnServer, loadServerName, downloadPlaylistOnServer, enqueueOnServer, serverClient, type DownloadDestination as DownloadDestinationKind } from "./lib/server-downloads";
   import { isActivePhase } from "./lib/server-download-phase";
@@ -12078,6 +12079,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
           <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)}
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
+          <SettingRow label="Clear finished downloads from the list" hint="Removes list entries only, never files or library records."><SettingChoice id="download-clear-finished" label="Clear finished downloads from the list" value={settings.downloadClearFinishedDays ?? 7} options={[{value:1,label:"After 1 day"},{value:7,label:"After 7 days"},{value:30,label:"After 30 days"},{value:0,label:"Never"}]} onchange={(value)=>{settings.downloadClearFinishedDays=Number(value) as Settings["downloadClearFinishedDays"];void saveSettingsFields(["downloadClearFinishedDays"],"Download list setting saved.");}} /></SettingRow>
           <SettingRow label="Recording matching" hint="Set in Playback; applies to downloads too." wrap={false}>
             <button type="button" id="download-recording-matching" onclick={() => void openSettingsCategory("playback", "recording-matching")}>{settings.matchingLevel === "exact" ? "Exact" : settings.matchingLevel === "flexible" ? "Flexible" : "Balanced"}</button>
           </SettingRow>
@@ -12168,6 +12170,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "downloads"}
       <LinkedDownloads play={(track) => void playArtistTrack(track)} />
       <DownloadWatches onCount={(count)=>activeDownloadWatchCount=count} onReview={(track)=>openDownloadChooser(track,undefined,undefined,undefined,"slskd")} />
+      {#if webDevice.active && !webDevice.active.guest}<ServerDownloads refreshKey={jobs} />{/if}
       <DownloadsList refreshKey={jobs} onSavedSearches={soulseekConfigured ? () => showSavedSoulseekSearches = true : undefined} canShowFile={supports("open_in_file_manager")} onFindSource={(job) => void openDownloadChooser(job.track)} onShowFile={(id) => { const job = jobs.find(item => item.id === id); if (job?.outputPath) void run(() => call("open_in_file_manager", { path: job.outputPath })); }} />
     {:else if view === "library" && mediaServerScope}
       {@const server = mediaServerScope}

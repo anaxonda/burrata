@@ -845,6 +845,7 @@ pub const SETTINGS_PATCH_DENIED: &[&str] = &[
 /// desktop asset scope.
 pub fn validate_settings_for_save(settings: &Settings) -> Result<(), String> {
     settings.validate_playback_startup_timeout()?;
+    settings.validate_download_clear_finished_days()?;
     settings.validate_playback_preferences()?;
     if !matches!(settings.theme.as_str(), "dark" | "light" | "system") {
         return Err("Invalid theme".into());

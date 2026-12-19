@@ -1024,6 +1024,10 @@
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
+    "list_server_downloads": {
+      "reason": "",
+      "status": "supported"
+    },
     "list_snapshots": {
       "reason": "",
       "status": "supported"

@@ -85,7 +85,7 @@ mod tests {
     #[test]
     fn bundled_catalog_loads_with_unique_names() {
         let registry = load().unwrap();
-        assert_eq!(registry.len(), 486);
+        assert_eq!(registry.len(), 487);
         assert!(std::ptr::eq(registry_ref(), registry_ref()));
     }
 
@@ -101,7 +101,7 @@ mod tests {
         }
         assert_eq!(counts["read"], 239);
         assert_eq!(counts["control"], 132);
-        assert_eq!(counts["manage"], 115);
+        assert_eq!(counts["manage"], 116);
     }
 
     /// Same golden snapshot the app test uses (generated from the

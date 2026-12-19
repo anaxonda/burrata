@@ -13,3 +13,9 @@ it("never returns a blank download title", () => {
   expect(downloadTitle(job({}, { url: "https://x.test/watch/abc?x=1" }))).toBe("abc");
   expect(downloadTitle(job({}))).toBe("Untitled recording");
 });
+
+it("names a blank track as artist – title from the request, or the host's title", () => {
+  expect(downloadTitle(job({ artist: "Band", provenance: { requestedTitle: "Tune" } }))).toBe("Band \u2013 Tune");
+  expect(downloadTitle(job({ provenance: { requestedArtist: "A", requestedTitle: "T" } }))).toBe("A \u2013 T");
+  expect(downloadTitle(job({}, {}, { title: "From the host" }))).toBe("From the host");
+});

@@ -383,6 +383,7 @@ const COMMANDS: &[&str] = &[
     "start_loudness_analysis",
     "get_loudness_analysis_status",
     "get_album_loudness",
+    "list_server_downloads",
     "measure_album_loudness",
     "cancel_loudness_analysis",
     "start_local_waveform_analysis",

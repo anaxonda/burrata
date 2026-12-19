@@ -9468,6 +9468,22 @@ async fn get_loudness_analysis_status(
 }
 
 #[tauri::command]
+async fn list_server_downloads(
+    state: State<'_, AppState>,
+    requested_by: Option<String>,
+    status: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<serde_json::Value> {
+    shared_tool(
+        &state,
+        "list_server_downloads",
+        serde_json::json!({"requestedBy": requested_by, "status": status, "limit": limit, "offset": offset}),
+    )
+    .await
+}
+
+#[tauri::command]
 async fn get_album_loudness(
     state: State<'_, AppState>,
     tracks: Vec<serde_json::Value>,
@@ -10744,7 +10760,7 @@ pub fn run() {
             get_analysis_status_for_assets,
             get_loudness_settings, set_loudness_settings, get_loudness_decision_for_asset,
             set_loudness_album_context,
-            start_loudness_analysis, get_loudness_analysis_status, cancel_loudness_analysis, get_album_loudness, measure_album_loudness,
+            start_loudness_analysis, get_loudness_analysis_status, cancel_loudness_analysis, get_album_loudness, measure_album_loudness, list_server_downloads,
             start_local_waveform_analysis, get_local_waveform_analysis_status,
             cancel_local_waveform_analysis, get_local_waveform_analysis,
             read_analysis_cache_record, write_analysis_cache_record,

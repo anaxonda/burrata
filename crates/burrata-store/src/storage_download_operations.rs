@@ -30,7 +30,26 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS pending_download_imports ON download_imports(done, attempt);
          CREATE TABLE IF NOT EXISTS download_handoffs(
             id TEXT PRIMARY KEY, manifest TEXT NOT NULL
-         );",
+         );
+         -- When a job first finished, so clearing finished downloads after N days
+         -- counts from completion, not from when the job was queued.
+         CREATE TABLE IF NOT EXISTS download_finished(
+            job_id TEXT PRIMARY KEY, finished_at TEXT NOT NULL
+         );
+         CREATE TRIGGER IF NOT EXISTS download_finished_insert
+            AFTER INSERT ON download_jobs WHEN NEW.state='completed'
+            BEGIN INSERT OR IGNORE INTO download_finished(job_id,finished_at)
+              VALUES(NEW.id,strftime('%Y-%m-%dT%H:%M:%SZ','now')); END;
+         CREATE TRIGGER IF NOT EXISTS download_finished_update
+            AFTER UPDATE OF state ON download_jobs WHEN NEW.state='completed'
+            BEGIN INSERT OR IGNORE INTO download_finished(job_id,finished_at)
+              VALUES(NEW.id,strftime('%Y-%m-%dT%H:%M:%SZ','now')); END;
+         CREATE TRIGGER IF NOT EXISTS download_finished_reopen
+            AFTER UPDATE OF state ON download_jobs WHEN NEW.state<>'completed'
+            BEGIN DELETE FROM download_finished WHERE job_id=NEW.id; END;
+         CREATE TRIGGER IF NOT EXISTS download_finished_delete
+            AFTER DELETE ON download_jobs
+            BEGIN DELETE FROM download_finished WHERE job_id=OLD.id; END;",
     )
     .map_err(err)?;
     for (event, key) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
@@ -45,6 +64,37 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
 }
 
 impl Store {
+    /// Drop the list entries of downloads that finished more than `days` ago.
+    /// Only completed jobs whose import is settled go; failed, cancelled and
+    /// interrupted jobs stay for the user to retry or remove. Files and library
+    /// records are never touched. `days == 0` means never. Returns how many
+    /// entries were removed.
+    pub fn clear_finished_download_records(&self, days: u32) -> Result<usize> {
+        self.clear_finished_download_records_at(days, chrono::Utc::now())
+    }
+
+    pub fn clear_finished_download_records_at(
+        &self,
+        days: u32,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize> {
+        if days == 0 {
+            return Ok(0);
+        }
+        let cutoff = (now - chrono::Duration::days(i64::from(days)))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        self.lock_connection()?
+            .execute(
+                "DELETE FROM download_jobs WHERE state='completed'
+                 AND COALESCE((SELECT finished_at FROM download_finished f WHERE f.job_id=download_jobs.id),
+                              json_extract(payload,'$.createdAt'),'') < ?1
+                 AND NOT EXISTS(SELECT 1 FROM download_imports i WHERE i.job_id=download_jobs.id AND i.done=0)",
+                [cutoff],
+            )
+            .map_err(err)
+    }
+
     /// A cancelled or failed job must not leave a runnable watch behind.
     pub fn defer_download(&self, job: &DownloadJob, watches: &serde_json::Value) -> Result<()> {
         let mut conn = self.lock_connection()?;
