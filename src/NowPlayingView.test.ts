@@ -19,7 +19,7 @@ it("keeps missing metadata usable and routes queue, favorites and Escape to the 
  expect(document.querySelector("h1")?.textContent).toBe("Turtledove");
  expect(document.body.textContent).toContain("No more tracks queued");
  await vi.waitFor(() => expect(document.body.textContent).toContain("Artist information is not available"));
- expect(document.querySelector(".hero-art .placeholder")).not.toBeNull();
+ expect(document.querySelector(".hero-art img.generated-cover")).not.toBeNull();
  (document.querySelector(".favorite") as HTMLButtonElement).click();
  (Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="Open queue")!).click();
  window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));
@@ -87,7 +87,7 @@ it("offers set, detected, and side-by-side fullscreen art choices and falls back
  expect(artworkMenu.open).toBe(false);
  await cleanup?.();cleanup=undefined;document.body.innerHTML="";
  setup({artworkMode:"detected",detectedArtworkUrl:null});await tick();
- expect(document.querySelector('.hero-art .placeholder')).not.toBeNull();
+ expect(document.querySelector('.hero-art img.generated-cover')).not.toBeNull();
 });
 it("uses the dedicated detected artwork image in detected-only mode",async()=>{
  setup({detectedArtworkUrl:"https://example.test/detected.jpg",artworkMode:"detected"});await tick();
@@ -111,8 +111,9 @@ it("uses the same source for cover art and background through image fallbacks",a
  expect(cover().getAttribute("src")).toBe(fallback);
  expect(ambient()?.getAttribute("src")).toBe(fallback);
  cover().dispatchEvent(new Event("error"));await tick();
- expect(ambient()).toBeNull();
- expect(document.querySelector(".hero-art .placeholder")).not.toBeNull();
+ // With every source failed the generated cover stands in (and feeds the ambient backdrop).
+ expect(document.querySelector(".hero-art img.generated-cover")).not.toBeNull();
+ expect(ambient()?.getAttribute("src")).toBe(document.querySelector<HTMLImageElement>(".hero-art img.generated-cover")!.getAttribute("src"));
 });
 it("fits the entire fullscreen foreground and uses a separate ambient image", async () => {
   const artworkUrl = "https://example.test/wide-cover.jpg";
