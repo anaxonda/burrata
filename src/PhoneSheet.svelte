@@ -5,27 +5,39 @@
    */
   import type { Snippet } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
-  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, children }: {
-    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; children: Snippet;
+  let { label, title, subtitle = "", onClose, onBack, closeLabel = "Cancel", onClear, closeX = false, footer = true, expandable = false, children }: {
+    label: string; title: string; subtitle?: string; onClose: () => void; onBack?: () => void; closeLabel?: string; onClear?: () => void; /** Also show a x in the header (menus). */ closeX?: boolean; /** Hide the bottom Cancel/Clear bar (the sheet then has only the header x). */ footer?: boolean; /** Opens at half height; the handle can be dragged or tapped to grow it. */ expandable?: boolean; children: Snippet;
   } = $props();
+  let tall = $state(false);
+  let dragFrom = 0;
+  function dragStart(event: PointerEvent) { dragFrom = event.clientY; (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId); }
+  function dragEnd(event: PointerEvent) {
+    const delta = event.clientY - dragFrom;
+    if (Math.abs(delta) < 8) tall = !tall; else tall = delta < 0;
+  }
   // The Back gesture closes the sheet first (one history entry per open sheet).
 </script>
 
-<dialog class="phone-actions phone-sheet" aria-label={label} use:modalDialog={{ onCancel: onClose, noAutofocus: true }}
+<dialog class="phone-actions phone-sheet" aria-label={label} class:expandable class:tall use:modalDialog={{ onCancel: onClose, noAutofocus: true }}
   onclick={event => { if (event.target === event.currentTarget) onClose(); }}>
+  {#if expandable}<button type="button" class="sheet-handle" aria-label={tall ? "Show less" : "Show more"} aria-expanded={tall} onpointerdown={dragStart} onpointerup={dragEnd} onkeydown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); tall = !tall; } }}></button>{/if}
   <header class="phone-sheet-title">
     {#if onBack}<button type="button" class="sheet-back" aria-label="Back" onclick={onBack}>‹</button>{/if}
     <h2>{title}{#if subtitle}<small>{subtitle}</small>{/if}</h2>
     {#if closeX}<button type="button" class="sheet-close" aria-label="Close" onclick={onClose}>×</button>{/if}
   </header>
   <div class="phone-sheet-list">{@render children()}</div>
-  <div class="phone-sheet-footer">
+  {#if footer}<div class="phone-sheet-footer">
     {#if onClear}<button type="button" onclick={onClear}>Clear filters</button>{/if}
     <button type="button" class="sheet-cancel" onclick={onClose}>{closeLabel}</button>
-  </div>
+  </div>{/if}
 </dialog>
 
 <style>
+  .phone-sheet.expandable[open] { height: 50dvh; max-height: 50dvh; transition: height 160ms ease; }
+  .phone-sheet.expandable.tall[open] { height: 90dvh; max-height: 90dvh; }
+  .sheet-handle { flex: none; align-self: center; width: 100%; height: 24px; margin: 0; padding: 0; background: transparent; border: 0; touch-action: none; position: relative; }
+  .sheet-handle::after { content: ""; position: absolute; left: 50%; top: 9px; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--muted); opacity: .6; }
   .phone-sheet-title { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
   .phone-sheet-title h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .phone-sheet-title h2 small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 13px; font-weight: 400; }

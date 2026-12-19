@@ -46,6 +46,8 @@ function render(call: (command: string, args?: Record<string, unknown>) => Promi
   return target;
 }
 
+/** Page text without the (hidden) Sort & filter panel, whose live count is not a completeness claim. */
+const withoutPanel = (root: Element) => { const copy = root.cloneNode(true) as Element; copy.querySelectorAll(".filter-panel").forEach(node => node.remove()); return copy.textContent ?? ""; };
 describe("RemotePlaylistDetail", () => {
   it.each([true, false])("shows detail Back only when the shell needs it (%s)", async showBack => {
     const onBack = vi.fn();
@@ -705,18 +707,17 @@ describe("RemotePlaylistDetail", () => {
   it("filters by duration, sorts the displayed tracks, and matches full playback identity", async () => {
     const rows = [
       { ...track("short", "Short song"), durationSeconds: 60 },
-      { ...track("long", "Long song"), durationSeconds: 120 },
+      { ...track("long", "Long song"), durationSeconds: 240 },
     ];
     const call = vi.fn(async (command: string) => {
       if (command === "browse_remote_playlist") return { provider: "spotify", playlistId: "remote-id", title: "Remote mix", tracks: rows, total: 2 };
       throw new Error(`Unexpected command ${command}`);
     });
     const target = render(call, { playingTrack: { ...rows[1], title: "Refreshed title" }, bufferingTrack: rows[1], playingTrackId: "stale-id", bufferingTrackId: "stale-id" }); await settle();
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    const pickSort = (id: string) => target.querySelector<HTMLButtonElement>(`[data-sort="${id}"]`)!.click();
+    pickSort("title"); await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>(".track-title")].map(button => button.textContent?.trim())).toEqual(["Long song", "Short song"]);
-    const direction = target.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!;
-    direction.value = "desc"; direction.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    target.querySelector<HTMLButtonElement>(".fp-dir")!.click(); await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>(".track-title")].map(button => button.textContent?.trim())).toEqual(["Short song", "Long song"]);
     expect(target.querySelectorAll(".current")).toHaveLength(1);
     expect(target.querySelectorAll(".buffering")).toHaveLength(1);
@@ -724,12 +725,11 @@ describe("RemotePlaylistDetail", () => {
     const filters = target.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
     expect(filters.getAttribute("aria-expanded")).toBe("false");
     filters.click(); await settle();
-    const min = document.body.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
-    min.value = "1:30"; min.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    [...document.body.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === "3–10 min")!.click(); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     expect(target.querySelector(".track-title")?.textContent).toContain("Long song");
     filters.click(); await settle();
-    expect(min.value).toBe("1:30");
+    expect([...document.body.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === "3–10 min")?.getAttribute("aria-pressed")).toBe("true");
     expect(filters.getAttribute("aria-expanded")).toBe("false");
   });
 
@@ -738,31 +738,25 @@ describe("RemotePlaylistDetail", () => {
     try {
       const target = render(vi.fn(async () => ({
         provider: "spotify", playlistId: "remote-id", title: "Remote mix",
-        tracks: [{ ...track("one", "One"), durationSeconds: 120 }], total: 1, complete: true,
+        tracks: [{ ...track("one", "One"), durationSeconds: 240 }], total: 1, complete: true,
       })));
       await settle();
       const trigger = target.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
       trigger.click(); await settle();
       const sheet = target.querySelector<HTMLDialogElement>('dialog[aria-label="Sort and filter"]')!;
-      const direction = sheet.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!;
-      const availability = sheet.querySelector<HTMLSelectElement>('[aria-label="Downloaded status"]')!;
-      const minimum = sheet.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
+      const chipIn = (label: string) => [...sheet.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === label)!;
       expect(sheet.querySelector(".filter-toggle")).toBeNull();
       expect(sheet.querySelector('input[type="search"]')).toBeNull();
-      direction.value = "desc"; direction.dispatchEvent(new Event("change", { bubbles: true }));
-      await settle();
-      expect(trigger.hasAttribute("aria-describedby")).toBe(false);
-      availability.value = "downloaded"; availability.dispatchEvent(new Event("change", { bubbles: true }));
-      minimum.value = "1:30"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
+      chipIn("Downloaded").click();
+      chipIn("3–10 min").click();
       await settle();
       expect(document.getElementById(trigger.getAttribute("aria-describedby") ?? "")?.textContent).toBe("2 active filters");
-      [...sheet.querySelectorAll("button")].find(button => button.textContent === "Clear filters")!.click();
+      sheet.querySelector<HTMLButtonElement>(".fp-reset")!.click();
       await settle();
       expect(trigger.hasAttribute("aria-describedby")).toBe(false);
-      expect(direction.value).toBe("desc");
-      expect(availability.value).toBe("all");
-      expect(minimum.value).toBe("");
-      [...sheet.querySelectorAll("button")].find(button => button.textContent === "Done")!.click();
+      expect(chipIn("Downloaded").getAttribute("aria-pressed")).toBe("false");
+      expect(chipIn("3–10 min").getAttribute("aria-pressed")).toBe("false");
+      sheet.querySelector<HTMLButtonElement>(".sheet-close")!.click();
       await settle();
       expect(target.querySelector("dialog.phone-sheet")).toBeNull();
     } finally { phone.mockRestore(); }
@@ -771,24 +765,24 @@ describe("RemotePlaylistDetail", () => {
   it("keeps sort fields available when filters hide values from the complete playlist", async () => {
     const rows = [
       { ...track("known-bpm", "Known tempo"), durationSeconds: 60, bpm: 124 },
-      { ...track("unknown-bpm", "Unknown tempo"), durationSeconds: 120 },
+      { ...track("unknown-bpm", "Unknown tempo"), durationSeconds: 240 },
     ];
     const call = vi.fn(async (command: string) => {
       if (command === "browse_remote_playlist") return { provider: "spotify", playlistId: "remote-id", title: "Filtered availability", tracks: rows, total: 2, complete: true };
       throw new Error(`Unexpected command ${command}`);
     });
     const target = render(call); await settle();
-    const bpmOption = () => target.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')?.querySelector<HTMLOptionElement>('option[value="bpm"]');
-    expect(bpmOption()?.disabled).toBe(false);
+    const bpmOption = () => target.querySelector<HTMLElement>('[data-sort="bpm"]');
+    expect(bpmOption()?.getAttribute("aria-disabled")).toBeNull();
 
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
-    minimum.value = "1:30"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    const lengthChip = () => [...document.body.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === "3–10 min")!;
+    lengthChip().click(); await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>(".track-title")].map(button => button.textContent?.trim())).toEqual(["Unknown tempo"]);
-    expect(bpmOption()?.disabled).toBe(false);
-    expect(bpmOption()?.textContent).toBe("BPM");
+    expect(bpmOption()?.getAttribute("aria-disabled")).toBeNull();
+    expect(bpmOption()?.textContent).toContain("BPM");
 
-    minimum.value = ""; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    expect(bpmOption()?.disabled).toBe(false);
+    lengthChip().click(); await settle();
+    expect(bpmOption()?.getAttribute("aria-disabled")).toBeNull();
   });
 
   it("adds selected repeated playlist occurrences after sorting", async () => {
@@ -801,13 +795,13 @@ describe("RemotePlaylistDetail", () => {
     });
     const onAddSelectedToPlaylist = vi.fn();
     const target = render(call, { onAddSelectedToPlaylist }); await settle();
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    const pickSort = (id: string) => target.querySelector<HTMLButtonElement>(`[data-sort="${id}"]`)!.click();
+    pickSort("title"); await settle();
     target.querySelector<HTMLButtonElement>('.start-selection')!.click(); await settle();
     const checks = [...target.querySelectorAll<HTMLInputElement>('[aria-label="Select Zulu for playlist"]')];
     checks[0]!.click(); checks[1]!.click();
     await settle();
-    sort.value = "sourceOrder"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort("sourceOrder"); await settle();
     target.querySelector<HTMLButtonElement>(".add-selected")!.click();
     expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([repeated, repeatedAgain]);
   });
@@ -832,15 +826,15 @@ describe("RemotePlaylistDetail", () => {
     const incomplete = render(makeCall(false)); await settle();
     expect(incomplete.textContent).toContain("1 of 1 track loaded");
     expect(incomplete.textContent).toContain("Snapshot incomplete");
-    expect(incomplete.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')?.querySelector<HTMLOptionElement>('option[value="bpm"]')?.disabled).toBe(false);
-    expect(incomplete.textContent).not.toMatch(/(?<!of )1 tracks?(?! loaded)/);
+    expect(incomplete.querySelector('[data-sort="bpm"]')?.getAttribute("aria-disabled")).toBeNull();
+    expect(withoutPanel(incomplete)).not.toMatch(/(?<!of )1 tracks?(?! loaded)/);
     destroy?.(); destroy = undefined;
 
     const unknown = render(makeCall(undefined)); await settle();
     expect(unknown.textContent).toContain("1 of 1 track loaded");
     expect(unknown.textContent).toContain("Completeness unknown");
-    expect(unknown.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')?.querySelector<HTMLOptionElement>('option[value="bpm"]')?.disabled).toBe(false);
-    expect(unknown.textContent).not.toMatch(/(?<!of )1 tracks?(?! loaded)/);
+    expect(unknown.querySelector('[data-sort="bpm"]')?.getAttribute("aria-disabled")).toBeNull();
+    expect(withoutPanel(unknown)).not.toMatch(/(?<!of )1 tracks?(?! loaded)/);
   });
 
   it("wraps the playlist heading at narrow widths", async () => {

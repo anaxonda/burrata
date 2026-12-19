@@ -36,7 +36,8 @@
   import TrackList from "./TrackList.svelte";
   import NoteCard from "./NoteCard.svelte";
   import ListHeader from "./ListHeader.svelte";
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import MenuIcon from "./MenuIcon.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import ActionSheet from "./ActionSheet.svelte";
@@ -105,6 +106,20 @@
   // "Has note": keep the album's tracks that carry their own note (the album
   // note itself applies to every track, so it does not narrow anything).
   let notedOnly = $state(false);
+  // The shared Sort & filter panel, driven by this view's controlled props: changes are forwarded to the parent's callbacks.
+  const albumSpec: ListFilterSpec = $derived({
+    id: "album-tracks", sorts: sortOptions.map(option => ({ id: option.value, label: option.label, disabled: option.disabled })), defaultSort: "sourceOrder", defaultDir: "asc",
+    show: ["notes"], length: Boolean(onDurationChange),
+    extras: availabilityOptions.length ? [{ id: "availability", label: "Availability", section: "show", none: "all", choices: availabilityOptions.filter(option => !option.disabled || option.value === availabilityValue).map(option => ({ id: option.value, label: option.label })) }] : [],
+  });
+  const albumFilter: ListFilterState = $derived({ ...defaultState(albumSpec), sort: sortValue, dir: sortDirection, show: notedOnly ? ["notes"] : [], length: presetFor(minDuration, maxDuration), extras: { availability: availabilityValue || "all" } });
+  function setAlbumFilter(next: ListFilterState) {
+    if (next.sort !== sortValue) onSortChange?.(next.sort);
+    if (next.dir !== sortDirection) onDirectionChange?.(next.dir);
+    notedOnly = next.show.includes("notes");
+    if ((next.extras.availability ?? "all") !== (availabilityValue || "all")) onAvailabilityChange?.(next.extras.availability ?? "all");
+    if (next.length !== albumFilter.length) { const bounds = lengthBounds(next.length); onDurationChange?.(bounds.min, bounds.max); }
+  }
   let notedIds = $state<Set<string> | null>(null);
   let notedRevision = $state(0);
   $effect(() => {
@@ -353,20 +368,10 @@
       {/snippet}
     </ActionSheet>
   {/if}
-  {#snippet trackOptions()}
-    <div class="sheet-group">
-        {#if sortOptions.length}<label class="sheet-row"><span>Sort by</span><select aria-label="Sort tracks" value={sortValue} onchange={event => onSortChange?.(event.currentTarget.value)}>{#each sortOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
-        <label class="sheet-row"><span>Has note</span><input type="checkbox" aria-label="Has note" bind:checked={notedOnly} /></label>
-        {#if onDirectionChange}<label class="sheet-row"><span>Direction</span><select aria-label="Sort direction" value={sortDirection} onchange={event => onDirectionChange?.(event.currentTarget.value as "asc" | "desc")}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
-        {#if availabilityOptions.length}<label class="sheet-row"><span>Availability</span><select aria-label="Track availability" value={availabilityValue} onchange={event => onAvailabilityChange?.(event.currentTarget.value)}>{#each availabilityOptions as option (option.value)}<option value={option.value} disabled={option.disabled}>{option.label}</option>{/each}</select></label>{/if}
-      </div>
-      {#if onDurationChange}<div class="sheet-group"><TrackDurationFilter expanded showClear={false} {minDuration} {maxDuration} includeDuration onchange={onDurationChange} /></div>{/if}
-  {/snippet}
   <div class="album-filter-bar">
-    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} options={trackOptions} trailing={mobileListActions}
-    activeCount={Number(notedOnly) + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null) + Number(availabilityOptions.length > 0 && Boolean(availabilityValue && availabilityValue !== "all"))}
-    onClear={() => { notedOnly = false; onDurationChange?.("", ""); if (availabilityOptions.length) onAvailabilityChange?.("all"); }} />
+    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} trailing={mobileListActions} />
   </div>
+  <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
   {#if phone}<span class="phone-list-count">{visibleCount} {visibleCount === 1 ? "track" : "tracks"}</span>{:else}<h2 class="album-tracks-title">Tracks <span>{visibleCount}</span></h2>{/if}
   {#if albumTracks[0]?.album}<NoteCard kind="album" label={metadata.title} args={{ trackId: albumTracks[0].id }} heading="Album note" addLabel="Add album note" />{/if}
   {@render notices?.()}

@@ -25,8 +25,7 @@ it("lists notes with their level, filters through the backend, edits and confirm
   expect([...document.querySelectorAll(".kind")].map(node => node.textContent)).toEqual(["This track", "Playlist"]);
   expect(document.querySelector("li .note-body strong")?.textContent).toBe("great");
 
-  const select = document.querySelector<HTMLSelectElement>('[aria-label="Note type"]')!;
-  select.value = "album"; select.dispatchEvent(new Event("change", { bubbles: true }));
+  [...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Note type"] button')].find(b => b.textContent === "Albums")!.click();
   await settle();
   expect(callMock).toHaveBeenCalledWith("notes_list", { args: { kind: "album", query: "drop", limit: 50 } });
 

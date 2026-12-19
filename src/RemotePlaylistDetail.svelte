@@ -3,13 +3,14 @@
   import { autoPage } from "./lib/auto-page";
   import ActionMenu from "./ActionMenu.svelte";
   import MenuIcon from "./MenuIcon.svelte";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import TrackList from "./TrackList.svelte";
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { safeArtworkUrls } from "./lib/artwork-url";
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
+  import type { ListFilterState } from "./lib/list-filters";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { filterTracks, parseDurationBound, sortTracks, type SortDirection, type TrackSortField } from "./lib/track-sort";
   import type { Track } from "./lib/types";
@@ -98,6 +99,15 @@
   const hasActiveTrackFilter = $derived(Boolean(filter.trim() || downloadAvailability !== "all" || parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null));
   const hasMoreRemoteTracks = $derived(Boolean(cursor || page?.complete !== true || (page?.total != null && tracks.length < page.total)));
   const sortAvailability = $derived(trackSortAvailabilityForSources(tracks, [provider], hasMoreRemoteTracks));
+  const SORT_FIELDS: [TrackSortField, string][] = [["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
+  const filterSpec = $derived(trackListSpec({ id: "remote-playlist", defaultSort: "sourceOrder", downloads: true, length: true,
+    sorts: [{ id: "sourceOrder", label: "Playlist order" }, ...SORT_FIELDS.map(([id, label]) => ({ id, label: trackSortOptionLabelForSources(sortAvailability, id, label, [provider]), disabled: !sortAvailability[id as keyof typeof sortAvailability] }))] }));
+  const filterView = $derived(fromLegacy(filterSpec, { sort, dir: sortDirection, availability: downloadAvailability, minDuration, maxDuration }));
+  function setFilterView(next: ListFilterState) {
+    const vars = toLegacy(next);
+    sort = vars.sort as TrackSortField; sortDirection = vars.dir; downloadAvailability = vars.availability; minDuration = vars.minDuration; maxDuration = vars.maxDuration;
+    cancelRestore();
+  }
   const actionScope = $derived(hasActiveTrackFilter
     ? (hasMoreRemoteTracks ? "matching loaded tracks" : "matching tracks")
     : (hasMoreRemoteTracks ? "loaded tracks" : "all tracks"));
@@ -367,20 +377,10 @@
       <button disabled={!visibleTracks.length} onclick={() => queueAll("append")}><MenuIcon name="queue" /><span>Queue {actionScope}</span></button>
     </ActionMenu>
   {/if}
-  {#snippet detailOptions()}
-    <select aria-label="Sort playlist tracks" bind:value={sort} onchange={cancelRestore}><option value="sourceOrder">Playlist order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabelForSources(sortAvailability, "title", "Title", [provider])}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabelForSources(sortAvailability, "artist", "Artist", [provider])}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabelForSources(sortAvailability, "album", "Album", [provider])}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabelForSources(sortAvailability, "duration", "Duration", [provider])}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabelForSources(sortAvailability, "releaseDate", "Release date", [provider])}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabelForSources(sortAvailability, "dateAdded", "Date added", [provider])}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabelForSources(sortAvailability, "bpm", "BPM", [provider])}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabelForSources(sortAvailability, "key", "Key", [provider])}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabelForSources(sortAvailability, "plays", "Plays", [provider])}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabelForSources(sortAvailability, "views", "Views", [provider])}</option></select>
-    <TrackDurationFilter expanded showClear={false} bind:minDuration={minDuration} bind:maxDuration={maxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" onchange={cancelRestore} extraFiltersActive={downloadAvailability !== "all" || sortDirection !== "asc"}>
-      {#snippet extraFilters()}
-        <label>Direction<select aria-label="Sort direction" bind:value={sortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-        <TrackDownloadFilter bind:value={downloadAvailability} />
-      {/snippet}
-    </TrackDurationFilter>
-  {/snippet}
   <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar">
-    <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} options={detailOptions} trailing={mobileListActions}
-      activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null)}
-      onClear={() => { downloadAvailability = "all"; minDuration = ""; maxDuration = ""; cancelRestore(); }} />
+    <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} spec={filterSpec} bind:filter={() => filterView, setFilterView} resultCount={visibleTracks.length} trailing={mobileListActions} />
   </div>
+  <ListStatusLine spec={filterSpec} filter={filterView} shown={visibleTracks.length} onReset={setFilterView} />
   {#if loading}<p class="remote-detail-status" role="status">Loading playlist…</p>{/if}
   {#if error}<p class="remote-detail-error" role="alert">{error}</p>{/if}
   {#if notice}<p class="remote-detail-notice" role="status">{notice}</p>{/if}

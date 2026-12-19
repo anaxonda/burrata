@@ -5,9 +5,10 @@
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import SaveArtistButton from "./SaveArtistButton.svelte";
   import type { LibraryEntity } from "./lib/library";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { fromLegacy, toLegacy, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
+  import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { trackSortAvailabilityForSources, trackSortOptionLabelForSources } from "./lib/track-sort-availability";
   import type { Track } from "./lib/types";
   import TrackList from "./TrackList.svelte";
@@ -354,6 +355,29 @@
     return collected;
   }
 
+  // Sort & filter panels (shared component) over this page's own variables.
+  const albumFilterSpec = $derived(trackListSpec({ id: "spotify-album-tracks", defaultSort: "sourceOrder", downloads: true, length: true,
+    sorts: trackSortChoices({ id: "sourceOrder", label: "Track number" }, sortAvailability, (field, label) => trackSortOptionLabelForSources(sortAvailability, field as TrackSortField, label, ["spotify"])) }));
+  const albumFilterView = $derived(fromLegacy(albumFilterSpec, { sort, dir: sortDirection, availability: downloadAvailability, minDuration, maxDuration }));
+  function setAlbumFilterView(next: ListFilterState) {
+    const vars = toLegacy(next);
+    sort = vars.sort as TrackSortField; sortDirection = vars.dir; downloadAvailability = vars.availability; minDuration = vars.minDuration; maxDuration = vars.maxDuration;
+    cancelRestore();
+  }
+  const topFilterSpec = $derived(trackListSpec({ id: "spotify-top-tracks", defaultSort: "sourceOrder", downloads: true, length: true,
+    sorts: trackSortChoices({ id: "sourceOrder", label: "Provider order" }, topTrackSortAvailability, (field, label) => trackSortOptionLabelForSources(topTrackSortAvailability, field as TrackSortField, label, ["spotify"])) }));
+  const topFilterView = $derived(fromLegacy(topFilterSpec, { sort: topTrackSort, dir: topTrackSortDirection, availability: downloadAvailability, minDuration: topTrackMinDuration, maxDuration: topTrackMaxDuration }));
+  function setTopFilterView(next: ListFilterState) {
+    const vars = toLegacy(next);
+    topTrackSort = vars.sort as TrackSortField; topTrackSortDirection = vars.dir; downloadAvailability = vars.availability; topTrackMinDuration = vars.minDuration; topTrackMaxDuration = vars.maxDuration;
+  }
+  const releaseFilterSpec: ListFilterSpec = { id: "spotify-releases", sorts: [{ id: "sourceOrder", label: "Provider order" }, { id: "releaseDate", label: "Release date" }, { id: "title", label: "Title" }], defaultSort: "sourceOrder", defaultDir: "asc", views: ["list", "grid"], defaultView: "list" };
+  const releaseFilterView: ListFilterState = $derived({ ...defaultState(releaseFilterSpec), sort: releaseSort, dir: releaseSortDirection, view: discographyLayout });
+  function setReleaseFilterView(next: ListFilterState) {
+    releaseSort = next.sort as ReleaseSortField; releaseSortDirection = next.dir;
+    if (next.view !== discographyLayout) setDiscographyLayout(next.view as DiscographyLayout);
+    cancelRestore();
+  }
   function setDiscographyLayout(layout: DiscographyLayout) {
     discographyLayout = layout;
     saveDiscographyLayout(layout);
@@ -624,20 +648,10 @@
     </ArtistBanner>
     {#if onAddAlbumToPlaylist || onSaveCompleteAlbum || onSaveToLibrary}<div class="album-library-actions">{#if onAddAlbumToPlaylist && tracks.length}<button type="button" aria-label="Add album to playlist" onclick={() => void onAddAlbumToPlaylist?.([...tracks], albumPage!.album.title)}>Add to playlist</button>{/if}{#if onSaveCompleteAlbum}<button disabled={librarySaveStatus?.kind === "saving"} onclick={() => void saveCompleteAlbum()}>Save album</button>{/if}{#if onSaveToLibrary && tracks.length}<button class="save-album-to-library" type="button" aria-label={!onSaveCompleteAlbum && albumTracksComplete ? "Save album to library" : "Save loaded tracks to library"} disabled={librarySaveStatus?.kind === "saving"} onclick={() => void saveLoadedAlbumTracks()}>{librarySaveStatus?.kind === "saving" ? "Saving…" : !onSaveCompleteAlbum && albumTracksComplete ? "Save album" : "Save loaded tracks"}</button>{/if}</div>{/if}
     <h2 class="album-tracks-title">Tracks <span>{visibleTracks.length}</span></h2>
-    {#snippet albumTrackOptions()}
-      <select aria-label="Sort tracks" bind:value={sort} onchange={cancelRestore}><option value="sourceOrder">Track number</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabelForSources(sortAvailability, "title", "Title", ["spotify"])}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabelForSources(sortAvailability, "artist", "Artist", ["spotify"])}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabelForSources(sortAvailability, "duration", "Duration", ["spotify"])}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabelForSources(sortAvailability, "album", "Album", ["spotify"])}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabelForSources(sortAvailability, "releaseDate", "Release date", ["spotify"])}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabelForSources(sortAvailability, "dateAdded", "Date added", ["spotify"])}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabelForSources(sortAvailability, "bpm", "BPM", ["spotify"])}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabelForSources(sortAvailability, "key", "Key", ["spotify"])}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabelForSources(sortAvailability, "plays", "Plays", ["spotify"])}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabelForSources(sortAvailability, "views", "Views", ["spotify"])}</option></select>
-      <TrackDurationFilter expanded showClear={false} bind:minDuration={minDuration} bind:maxDuration={maxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" onchange={cancelRestore} extraFiltersActive={downloadAvailability !== "all" || sortDirection !== "asc"}>
-        {#snippet extraFilters()}
-          <label>Direction<select aria-label="Sort direction" bind:value={sortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-          <TrackDownloadFilter bind:value={downloadAvailability} />
-        {/snippet}
-      </TrackDurationFilter>
-    {/snippet}
     <div class="track-controls sticky-toolbar compact-track-filter-bar">
-      <ListHeader dock bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} options={albumTrackOptions} trailing={mobileListActions}
-      activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null)}
-      onClear={() => { downloadAvailability = "all"; minDuration = ""; maxDuration = ""; cancelRestore(); }} />
+      <ListHeader dock bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} spec={albumFilterSpec} bind:filter={() => albumFilterView, setAlbumFilterView} resultCount={visibleTracks.length} trailing={mobileListActions} />
     </div>
+    <ListStatusLine spec={albumFilterSpec} filter={albumFilterView} shown={visibleTracks.length} total={tracks.length} onReset={setAlbumFilterView} />
     <p class="collection-scope">Sorting and duration filters apply to collected tracks ({tracks.length}{albumPage.total != null ? ` of ${albumPage.total}` : ""}).{#if trackCursor} Load more to include additional tracks.{/if}</p>
     {#if librarySaveStatus?.albumId === albumPage.album.id}<p class={librarySaveStatus.kind === "error" ? "error" : "notice"} role={librarySaveStatus.kind === "error" ? "alert" : "status"}>{librarySaveStatus.text}</p>{/if}
     <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(albumPage.album.id)} presentation="playlist" position={(_track, index) => (visibleTrackOccurrences[index]?.sourceIndex ?? index) + 1} tracks={visibleTracks} isCurrentRow={playingTrack ? (_, index) => visibleTrackOccurrences[index]?.sourceIndex === currentTrackIndex : undefined} selectionContext={`album:${artistId}:${albumPage.album.id}`} selectionKeys={visibleTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={tracks} selectionTrackKeys={tracks.map((_, index) => String(index))} listLabel={`${albumPage.album.title} tracks`} onPlay={(track, list, index) => onPlay(track, list, index)} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
@@ -656,16 +670,10 @@
     <section class="top-tracks" aria-labelledby="spotify-top-tracks-title">
       <h2 id="spotify-top-tracks-title">Top tracks {#if topTracksTotal != null}<span>{topTracksTotal}</span>{/if}</h2>
       {#if topTracks.length}
-        {#snippet topTrackOptions()}
-          <select aria-label="Sort top tracks" bind:value={topTrackSort}><option value="sourceOrder">Provider order</option><option value="title" disabled={!topTrackSortAvailability.title}>{trackSortOptionLabelForSources(topTrackSortAvailability, "title", "Title", ["spotify"])}</option><option value="artist" disabled={!topTrackSortAvailability.artist}>{trackSortOptionLabelForSources(topTrackSortAvailability, "artist", "Artist", ["spotify"])}</option><option value="album" disabled={!topTrackSortAvailability.album}>{trackSortOptionLabelForSources(topTrackSortAvailability, "album", "Album", ["spotify"])}</option><option value="duration" disabled={!topTrackSortAvailability.duration}>{trackSortOptionLabelForSources(topTrackSortAvailability, "duration", "Duration", ["spotify"])}</option><option value="releaseDate" disabled={!topTrackSortAvailability.releaseDate}>{trackSortOptionLabelForSources(topTrackSortAvailability, "releaseDate", "Release date", ["spotify"])}</option><option value="dateAdded" disabled={!topTrackSortAvailability.dateAdded}>{trackSortOptionLabelForSources(topTrackSortAvailability, "dateAdded", "Date added", ["spotify"])}</option><option value="bpm" disabled={!topTrackSortAvailability.bpm}>{trackSortOptionLabelForSources(topTrackSortAvailability, "bpm", "BPM", ["spotify"])}</option><option value="key" disabled={!topTrackSortAvailability.key}>{trackSortOptionLabelForSources(topTrackSortAvailability, "key", "Key", ["spotify"])}</option><option value="plays" disabled={!topTrackSortAvailability.plays}>{trackSortOptionLabelForSources(topTrackSortAvailability, "plays", "Plays", ["spotify"])}</option><option value="views" disabled={!topTrackSortAvailability.views}>{trackSortOptionLabelForSources(topTrackSortAvailability, "views", "Views", ["spotify"])}</option></select>
-          <select aria-label="Top tracks sort direction" bind:value={topTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select>
-          <TrackDurationFilter expanded showClear={false} bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum top track duration" maxLabel="Maximum top track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
-        {/snippet}
         <div class="track-controls sticky-toolbar artist-search-toolbar" aria-label="Top tracks controls">
-          <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" options={topTrackOptions}
-      activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(topTrackMinDuration) !== null || parseDurationBound(topTrackMaxDuration) !== null)}
-      onClear={() => { downloadAvailability = "all"; topTrackMinDuration = ""; topTrackMaxDuration = ""; cancelRestore(); }} />
+          <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" spec={topFilterSpec} bind:filter={() => topFilterView, setTopFilterView} resultCount={visibleTopTracks.length} />
         </div>
+        <ListStatusLine spec={topFilterSpec} filter={topFilterView} shown={visibleTopTracks.length} total={topTracks.length} onReset={setTopFilterView} />
         <p class="artist-results-count">{visibleTopTracks.length} matching · {topTracks.length} loaded{topTracksTotal != null ? ` of ${topTracksTotal}` : ""}</p>
         <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {:else if topTracksBusy}<p class="notice" role="status">Loading Spotify top tracks…</p>
@@ -677,14 +685,11 @@
       {#if topTracksCursor}<button use:autoPage={{key:`${artistId}:${topTracks.length}`,enabled:!restoring && !topTracksBusy && !topTracksError,onMore:()=>loadTopTracks(artistId, topTracksCursor)}} disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Load more top tracks</button>{/if}
     </section>
     <h2>Releases {#if page.totalAlbums != null}<span>{page.totalAlbums}</span>{/if}</h2>
-    {#snippet releaseOptions()}
+    {#snippet releaseTools()}
       {#if onShowSharedDiscography}<button type="button" aria-label="Shared discography" aria-pressed="false" onclick={onShowSharedDiscography}>Shared discography · Off</button>{/if}
-      <label>Sort releases<select aria-label="Sort releases" bind:value={releaseSort} onchange={cancelRestore}><option value="sourceOrder">Provider order</option><option value="releaseDate">Release date</option><option value="title">Title</option></select></label>
-      <label>Direction<select aria-label="Release sort direction" bind:value={releaseSortDirection} onchange={cancelRestore}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>
-      <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
     {/snippet}
     <div class="release-controls sticky-toolbar artist-search-toolbar" aria-label="Discography filters">
-      <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" options={releaseOptions} />
+      <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" spec={releaseFilterSpec} bind:filter={() => releaseFilterView, setReleaseFilterView} sourceControls={onShowSharedDiscography ? releaseTools : undefined} resultCount={visibleAlbums.length} noun="release" />
     </div>
     <p class="artist-results-count">{albums.length} loaded releases</p>
     <div class="albums" class:discography-grid={discographyLayout === "grid"}>

@@ -1417,6 +1417,11 @@ it("waits for the fullscreen panel import and keeps a pending close closed", asy
   }
 });
 
+// The Sort & filter panel may be docked into the app header, so find it by its content rather than by page container.
+const panelWith = (text: string) => [...document.querySelectorAll<HTMLElement>(".filter-panel")].find(panel => panel.textContent?.includes(text));
+const pickSortIn = (text: string, id: string) => panelWith(text)!.querySelector<HTMLElement>(`[data-sort="${id}"]`)!.click();
+const sortOf = (text: string) => panelWith(text)?.querySelector('[data-sort][aria-checked="true"]')?.getAttribute("data-sort");
+
 describe("collapsible sidebar", () => {
   const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
   const content = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
@@ -2292,13 +2297,13 @@ describe("directory browser navigation and playback", () => {
     let request=0;
     const go=async(target:unknown)=>{eventHandlers.get("automation-ui-navigation")?.({event:"automation-ui-navigation",id:1,payload:{requestId:`snapshot-${++request}`,target}});await settle();await settle();};
     await go({kind:"spotify_artist",spotifyArtistId:id});
-    const setSort=async(value:string)=>{const select=document.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')!;select.value=value;select.dispatchEvent(new Event("change",{bubbles:true}));await settle();};
+    const setSort=async(value:string)=>{pickSortIn("Grid", value);await settle();};
     await setSort("title");await go({kind:"view",view:"library"});
     await go({kind:"spotify_artist",spotifyArtistId:id});await setSort("releaseDate");await go({kind:"view",view:"library"});
     const back=async()=>{document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();};
-    await back();expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')?.value).toBe("releaseDate");
+    await back();expect(sortOf("Grid")).toBe("releaseDate");
     await back();expect(document.querySelector("main h1")?.textContent).toBe("Library");
-    await back();expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')?.value).toBe("title");
+    await back();expect(sortOf("Grid")).toBe("title");
     providerNavigationSnapshots.clear();
   });
 
@@ -4836,8 +4841,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".remote-detail-more")!.click(); await settle();
     const detailFilter = document.querySelector<HTMLInputElement>('[aria-label="Filter playlist tracks"]')!;
     detailFilter.value = "Orbit"; detailFilter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSortIn("Playlist order", "title"); await settle();
     const remoteBrowseCalls = () => mocks.call.mock.calls.filter(([command]) => command === "browse_remote_playlist").length;
     const remoteBrowseCallsBeforeBack = remoteBrowseCalls();
     expect(document.querySelector(".remote-detail-back")).toBeNull();
@@ -4852,7 +4856,7 @@ describe("saved recording navigation", () => {
     expect(remoteBrowseCalls()).toBe(remoteBrowseCallsBeforeBack);
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter playlist tracks"]')?.value).toBe("Orbit");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')?.value).toBe("title");
+    expect(sortOf("Playlist order")).toBe("title");
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(2);
     expect(remoteBrowseCalls()).toBe(remoteBrowseCallsBeforeBack);
     document.querySelector<HTMLButtonElement>(".remote-detail-owner")!.click(); await settle();
@@ -4862,7 +4866,7 @@ describe("saved recording navigation", () => {
     const callsBeforeOwnerBack = remoteBrowseCalls();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Filter playlist tracks"]')?.value).toBe("Orbit");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort playlist tracks"]')?.value).toBe("title");
+    expect(sortOf("Playlist order")).toBe("title");
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(2);
     expect(remoteBrowseCalls()).toBe(callsBeforeOwnerBack);
 
@@ -4876,7 +4880,7 @@ describe("saved recording navigation", () => {
   it("adds a loaded Spotify album through a named playlist picker despite filtering, without playback or remote writes", async () => {
     const artistId = "1234567890123456789012";
     const album = { id: "save-album-app", title: "Save Album", url: "https://open.spotify.com/album/save-album-app", artists: ["Save Artist"], totalTracks: 3 };
-    const first = { ...savedTrack, id: "spotify-save-first", provider: "spotify", providerId: "spotify-save-first", title: "First source track", artist: "Save Artist", sourceUrl: "https://open.spotify.com/track/first-source", durationSeconds: 180 };
+    const first = { ...savedTrack, id: "spotify-save-first", provider: "spotify", providerId: "spotify-save-first", title: "First source track", artist: "Save Artist", sourceUrl: "https://open.spotify.com/track/first-source", durationSeconds: 170 };
     const second = { ...first, id: "spotify-save-second", providerId: "spotify-save-second", title: "Second source track", sourceUrl: "https://open.spotify.com/track/second-source", durationSeconds: 240 };
     const status = { accountRevisions: { spotify: 44 }, spotifyAccountId: "save-app-account" };
     const originalCall = mocks.call.getMockImplementation()!;
@@ -4905,8 +4909,7 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>(".open-result")!.click(); await settle();
     await openSpotifyProviderFromSharedArtist();
     document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
-    const minimum = document.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
-    minimum.value = "200"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    [...panelWith("Track number")!.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(chip => chip.textContent === "3–10 min")!.click(); await settle();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     document.querySelector<HTMLButtonElement>('[aria-label="Add album to playlist"]')!.click(); await settle();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search playlist destinations"]')?.value).toBe("Save Album");
@@ -12312,12 +12315,12 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".source-results")?.textContent).toContain("Other Album");expect(document.querySelector<HTMLElement>(".search-content")?.scrollTop).toBe(420);expect(searchReads()).toBe(before);
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();await settle();
     const filter=document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;filter.value="retained";filter.dispatchEvent(new Event("input",{bubbles:true}));
-    const sort=document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;sort.value="title";sort.dispatchEvent(new Event("change",{bubbles:true}));
+    pickSortIn("Track number", "title");
     document.querySelector<HTMLElement>(".release-view")!.scrollTop=180;await settle();
     const loaded=releaseReads();
     document.querySelector<HTMLButtonElement>(".release-view .artists button")!.click();await settle();expect(document.querySelector(".artist-page")).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();
-    expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("retained");expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')?.value).toBe("title");expect(document.querySelector<HTMLElement>(".release-view")?.scrollTop).toBe(180);expect(releaseReads()).toBe(loaded);
+    expect(document.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')?.value).toBe("retained");expect(sortOf("Track number")).toBe("title");expect(document.querySelector<HTMLElement>(".release-view")?.scrollTop).toBe(180);expect(releaseReads()).toBe(loaded);
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click();await settle();expect(document.querySelector(".artist-page")).not.toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();await settle();await settle();expect(document.querySelector(".release-view h1")?.textContent).toBe("History Album");expect(releaseReads()).toBe(loaded);expect(searchReads()).toBe(before);
     providerNavigationSnapshots.clear();
@@ -13554,22 +13557,20 @@ describe("remote occurrence save wiring", () => {
     await settle();
     eventHandlers.get("automation-ui-navigation")!({ event: "automation-ui-navigation", id: 1, payload: { requestId: "history-artist", target: { kind: "spotify_artist", spotifyArtistId: artistId } } });
     await settle(); await settle();
-    const releaseSort = document.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')!;
-    releaseSort.value = "title"; releaseSort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSortIn("Grid", "title"); await settle();
     const artistPane = document.querySelector<HTMLElement>(".spotify-artist")!;
     artistPane.scrollTop = 275; artistPane.dispatchEvent(new Event("scroll"));
     document.querySelector<HTMLButtonElement>(".spotify-artist .album-card .album-title")!.click(); await settle();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("History Album");
     expect([...document.querySelectorAll(".spotify-artist button")].some(button => /^(← Back|Back to releases)/.test(button.textContent ?? ""))).toBe(false);
-    const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSortIn("Track number", "title"); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click(); await settle(); await settle();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("History Artist");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort releases"]')?.value).toBe("title");
+    expect(sortOf("Grid")).toBe("title");
     expect(document.querySelector<HTMLElement>(".spotify-artist")?.scrollTop).toBe(275);
     document.querySelector<HTMLButtonElement>('[aria-label="Go forward"]')!.click(); await settle(); await settle();
     expect(document.querySelector(".spotify-artist h1")?.textContent).toBe("History Album");
-    expect(document.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')?.value).toBe("title");
+    expect(sortOf("Track number")).toBe("title");
     expect(document.querySelector(".spotify-artist")?.textContent).toContain("History Track");
     expect(mocks.call.mock.calls.filter(([command]) => command === "browse_remote_album_tracks")).toHaveLength(1);
   });
