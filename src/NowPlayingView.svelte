@@ -9,8 +9,7 @@
   import { onMount } from "svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import BeatViews from "./BeatViews.svelte";
-  import type { BeatStrength, GridPlacement } from "./lib/np-appearance";
-  import type { WaveformSnapshot } from "./lib/waveform-data";
+  import type { BeatStrength } from "./lib/np-appearance";
   import type { LiveBpmEstimate } from "./lib/types";
   import { highResArtworkSources } from "./lib/artwork-url";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
@@ -30,7 +29,7 @@
     musicVideoVersion?: string;
     /** Blurred cover behind the whole view (false: plain colour). */ ambientBackground?: boolean;
     /** Beat effects (Pulse / Beat ring / Grid strip) over the cover; null or all Off draws nothing. */
-    beat?: { pulse: BeatStrength; ring: BeatStrength; grid: BeatStrength; placement: GridPlacement; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number; waveform: WaveformSnapshot | null; gridVariant?: "a" | "b" | "c" } | null;
+    beat?: { pulse: BeatStrength; ring: BeatStrength; latencyMs: number; live: LiveBpmEstimate | null; liveAtMs: number } | null;
     artworkStyle?: "square" | "record"; playing?: boolean; /** Seconds per turn of the record. */ spinSeconds?: number; backgroundMovement?: BackgroundMovement; /** Artwork left, lyrics right (desktop, wide windows only: the CSS media query gates it). */ sideBySide?: boolean;
     fallbackArtworkUrl?: string | null;
     track: Track; setTrack?: Track; artworkTrack?: Track; contextLookupConfigured?: boolean; contextLookupRevision?: number; nextTrack?: Track | null; title: string; artworkUrl?: string | null; sourceArtworkUrl?: string | null; bottom?: number; context?: string;
@@ -176,7 +175,7 @@
       {/if}
     </div>
     {#if artworkStyle === "record"}<div class="record-sheen" aria-hidden="true"></div>{/if}
-    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off" || beat.grid !== "off")}<BeatViews {track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} grid={beat.grid} placement={beat.placement} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} waveform={beat.waveform} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} gridVariant={beat.gridVariant} />{/if}</div>
+    <div class="np-overlay-slot" data-np-overlay>{#if beat && (beat.pulse !== "off" || beat.ring !== "off")}<BeatViews {track} positionSec={absolutePosition} {playing} pulse={beat.pulse} ring={beat.ring} latencyMs={beat.latencyMs} live={beat.live} liveAtMs={beat.liveAtMs} coverUrl={backdropUrl} circular={artworkStyle === "record"} reducedMotion={reducedMotion} {pageHidden} />{/if}</div>
   </div>
   <div class="content">
     {#if context !== "Now playing" || onTitleModeChange || (detectedArtworkUrl && onArtworkModeChange)}
@@ -268,7 +267,13 @@
   /* Blur is static on the image (rasterised once); drift animates only the wrapper's transform, which the compositor handles. */
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
-  :global(.app-shell.light) .np-backdrop-crop { opacity: .38; }
+  /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
+  :global(.app-shell.light) .np-backdrop-crop { opacity: .6; }
+  :global(.app-shell.light) .np-backdrop-crop img { filter: blur(60px) saturate(1.45) brightness(1.08); }
+  :global(.app-shell.light) .np-backdrop::after { background: linear-gradient(color-mix(in srgb, var(--base, #f4f2ef) 14%, transparent), color-mix(in srgb, var(--base, #f4f2ef) 34%, transparent)); }
+  /* In Now Playing the playback bar is translucent so the ambient backdrop runs edge to edge beneath it (no seam); a soft local scrim keeps text legible. */
+  :global(.app-shell.np-open footer.player) { background: linear-gradient(transparent, color-mix(in srgb, var(--base, #101512) 40%, transparent)) !important; border-top-color: transparent !important; box-shadow: none !important; backdrop-filter: none; }
+  :global(.app-shell.light.np-open footer.player) { background: linear-gradient(transparent, rgba(255,255,255,.4)) !important; }
   @media (prefers-reduced-transparency: reduce), (prefers-reduced-data: reduce) { .np-backdrop-crop { display: none; } }
   /* ARTWORK MOTION RULES (spinning record, background drift, beat views). Priority: never jarring.
      - Speed changes, start and stop ease over >= 1 s; no jumps when the track changes.

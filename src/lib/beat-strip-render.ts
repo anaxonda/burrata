@@ -14,6 +14,8 @@ export interface TileRequest {
   colors: StripColors;
   waveform: WaveformSnapshot | null; gain: number;
   grid: BeatGrid | null; cum: number[];
+  /** Bookmark times (s) drawn as small dots near the bottom edge. */
+  bookmarks?: number[];
 }
 
 const usable = (b: WaveformSnapshot["bins"][number]) => Boolean(b && Number.isFinite(b.min) && Number.isFinite(b.max));
@@ -67,17 +69,18 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
     const down = gridDownbeatBeat(g, r.cum);
     for (let n = first; n <= last; n++) {
       const x = Math.round((gridBeatTimeMs(g, n, r.cum) / 1000 - r.startSec) * r.pps * r.dpr) / r.dpr + 0.5 / r.dpr;
-      const bar = ((n - down) % g.beatsPerBar + g.beatsPerBar) % g.beatsPerBar === 0;
+      const rel = n - down, bar = (rel % g.beatsPerBar + g.beatsPerBar) % g.beatsPerBar === 0;
+      const phrase = bar && (((rel / g.beatsPerBar) % 8) + 8) % 8 === 0;
       ctx.beginPath();
       if (r.variant === "b") { // Teenage-Engineering style ticks: short marks at top and bottom edges, taller on the bar
         const t = bar ? 9 : 4;
         ctx.moveTo(x, 1); ctx.lineTo(x, 1 + t); ctx.moveTo(x, h - 1); ctx.lineTo(x, h - 1 - t);
       } else {
-        const inset = bar ? 3 : 8;
+        const inset = phrase ? 1 : bar ? 4 : 11;
         ctx.moveTo(x, inset); ctx.lineTo(x, h - inset);
       }
-      ctx.strokeStyle = bar ? r.colors.barLine : r.colors.line;
-      ctx.lineWidth = bar ? 1.4 : 1;
+      ctx.strokeStyle = phrase ? r.colors.accent : bar ? r.colors.barLine : r.colors.line;
+      ctx.lineWidth = phrase ? 1.6 : bar ? 1.3 : 1;
       ctx.lineCap = "round";
       ctx.stroke();
     }
@@ -98,6 +101,7 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
     ctx.closePath(); ctx.fillStyle = grad; ctx.fill();
     ctx.beginPath(); pts.forEach((a, i) => (i ? ctx.lineTo(i * step, mid - a) : ctx.moveTo(0, mid - a)));
     ctx.strokeStyle = withAlpha(r.colors.accent, 0.9); ctx.lineWidth = 1; ctx.lineJoin = "round"; ctx.stroke();
+    drawTileBookmarks(ctx, r, h);
     return;
   }
   const pitch = r.variant === "b" ? 2.2 : 3.8, width = r.variant === "b" ? 1.1 : 2.3;
@@ -110,10 +114,47 @@ export function drawTile(canvas: HTMLCanvasElement, r: TileRequest): void {
     ctx.moveTo(x, mid - half); ctx.lineTo(x, mid + half);
   }
   ctx.stroke();
+  drawTileBookmarks(ctx, r, h);
+}
+
+function drawTileBookmarks(ctx: CanvasRenderingContext2D, r: TileRequest, h: number) {
+  for (const b of r.bookmarks ?? []) {
+    if (b < r.startSec || b > r.startSec + TILE_SECONDS) continue;
+    const x = (b - r.startSec) * r.pps;
+    ctx.beginPath(); ctx.arc(x, h - 6, 3.4, 0, 7); ctx.fillStyle = "rgba(255,255,255,.9)"; ctx.fill();
+    ctx.beginPath(); ctx.arc(x, h - 6, 2, 0, 7); ctx.fillStyle = r.colors.accent; ctx.fill();
+  }
 }
 
 /** "#rrggbb" + alpha as rgba(). */
 export function withAlpha(hex: string, alpha: number): string {
   const n = Number.parseInt(hex.slice(1), 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+export interface WholeRequest { width: number; height: number; dpr: number; waveform: WaveformSnapshot | null; gain: number; duration: number; color: string; lines: number[]; lineColor: string; phraseKind: "bar" | "phrase8" | "phrase16" | "none" }
+/** The whole track at once, drawn once per size/waveform/colour: peak bars every 2 px plus bar or phrase marks. Drawn twice (dim and accent) for the played tint. */
+export function drawWhole(canvas: HTMLCanvasElement, r: WholeRequest): void {
+  const w = Math.max(1, Math.round(r.width)), h = r.height;
+  canvas.width = Math.ceil(w * r.dpr); canvas.height = Math.ceil(h * r.dpr);
+  canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+  const ctx = canvas.getContext("2d"); if (!ctx) return;
+  ctx.setTransform(r.dpr, 0, 0, r.dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  const mid = h / 2, usableH = h * 0.5 - 5;
+  ctx.strokeStyle = r.lineColor; ctx.lineWidth = r.phraseKind === "bar" ? 1 : 1.4;
+  ctx.beginPath();
+  for (const t of r.lines) { const x = Math.round(t / r.duration * w) + 0.5; ctx.moveTo(x, r.phraseKind === "bar" ? h * 0.3 : 6); ctx.lineTo(x, r.phraseKind === "bar" ? h * 0.7 : h - 6); }
+  ctx.stroke();
+  const wf = r.waveform;
+  ctx.strokeStyle = r.color; ctx.lineWidth = 1.3; ctx.lineCap = "round"; ctx.beginPath();
+  for (let x = 1; x < w; x += 2) {
+    let peak = 0;
+    if (wf && wf.bins.length) {
+      const a = Math.floor((x - 1) / w * wf.bins.length), b = Math.max(a + 1, Math.ceil((x + 1) / w * wf.bins.length));
+      for (let i = a; i < b && i < wf.bins.length; i++) { const bin = wf.bins[i]; if (bin && usable(bin)) peak = Math.max(peak, Math.abs(bin.min), Math.abs(bin.max)); }
+    }
+    const half = Math.max(0.8, Math.min(1, peak * r.gain) ** 0.85 * usableH);
+    ctx.moveTo(x, mid - half); ctx.lineTo(x, mid + half);
+  }
+  ctx.stroke();
 }

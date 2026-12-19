@@ -13,9 +13,10 @@ const URL_BASE = arg("url", "http://127.0.0.1:14203");
 const sizes = arg("sizes", "1640x900,1140x500,390x844").split(",").map(s => s.split("x").map(Number));
 const themes = arg("themes", "dark,light").split(",");
 const LOOK = arg("look", "a"), COVER = arg("cover", "warm"), PLACEMENT = arg("placement", "artwork");
-const effects = arg("effects", "pulse,ring,grid").split(",").filter(Boolean), STRENGTH = arg("strength", "strong");
+const effects = arg("effects", "pulse,ring").split(",").filter(Boolean), STRENGTH = arg("strength", "strong");
+const GRIDBAR = arg("gridbar", "1") === "1", ZOOM = arg("zoom", "12"), REVEALED = arg("revealed", "0") === "1", SLIM = arg("slim", "1"), SNAP = arg("snap", "0");
 const BEAT = Number(arg("beat", "82")), RECORD = arg("record", "0") === "1", MEASURE = arg("measure", "");
-const TAG = arg("tag", `${LOOK}-${COVER}${PLACEMENT === "screen" ? "-screen" : ""}${RECORD ? "-record" : ""}`);
+const TAG = arg("tag", `${COVER}-z${ZOOM}${REVEALED ? "-revealed" : ""}${RECORD ? "-record" : ""}`);
 const BPM = 124, FIRST_MS = 480, PERIOD = 60000 / BPM;
 const freezeSec = (FIRST_MS + BEAT * PERIOD + 40) / 1000;
 fs.mkdirSync(OUT, { recursive: true });
@@ -36,12 +37,12 @@ const playing = `(() => {
   // Synthetic waveform: sections (quiet intro, build, drop) with a kick on every beat, 4096 bins like the real command.
   const bins = Array.from({ length: 4096 }, (_, i) => { const t = i * 337 / 4096, sec = t < 24 ? 0.35 : t < 60 ? 0.6 : t < 90 ? 0.95 : t < 110 ? 0.5 : 0.9; const beat = ((t - 0.48) / (60 / ${BPM})) % 1, kick = Math.exp(-Math.max(0, beat) * 5); const a = Math.min(1, sec * (0.38 + 0.62 * kick) * (0.85 + 0.15 * Math.sin(t * 7.3))); return { min: -a * 0.96, max: a }; });
   window.__TAURI__.core.invoke = async (cmd, a) => (["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(cmd)) ? null
+    : cmd === "list_track_bookmarks" ? [48, 131, 214, 268].map((t, i) => ({ id: "b" + i, recordingId: null, sourceKey: "k", track, positionSeconds: t, name: "Mark " + (i + 1), note: "", createdAt: "2026-01-01T00:00:00Z" }))
     : cmd === "get_playback_waveform" ? { generation: 1, durationSeconds: 337, bins, observedFraction: 1, continuousFromZero: true, observedEndSeconds: 337, complete: true }
     : (["get_playback_snapshot", "playback_state", "migrate_native_playback"].includes(cmd) || ["get_playback_snapshot", "migrate_native_playback"].includes(a?.name)) ? snap : inv(cmd, a);
 })();`;
 const setting = (effect) => effects.includes(effect) ? (effect === "pulse" && STRENGTH === "strong" ? "subtle" : STRENGTH) : "off";
-const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-beat-grid.v1", "${setting("grid")}");
-  localStorage.setItem("burrata.np-beat-grid-placement.v1", "${PLACEMENT}"); localStorage.setItem("burrata.np-beat-ring-variant.v1", "${arg("ring", LOOK)}"); localStorage.setItem("burrata.np-beat-grid-variant.v1", "${arg("grid", LOOK)}");
+const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR ? "1" : "0"}"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
   localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still");
   ${arg("waveform", "") ? 'localStorage.setItem("burrata.waveform-enabled.v1", "true");' : ""}
   ${MEASURE ? "" : `globalThis.__burrataBeatFreeze = ${freezeSec};`}`;
@@ -57,6 +58,7 @@ for (const theme of themes) for (const [w, h] of sizes) {
   }
   await sleep(2800);
   if (!(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; p.close(); continue; }
+  if (REVEALED) { if (desktop) await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 20, pointerType: "mouse" }); else await p.eval(`document.querySelector(".bgs .g-cur")?.click()`); await sleep(700); }
   if (arg("inject", "")) await p.eval(`(() => { const st = document.createElement("style"); st.textContent = ${JSON.stringify(arg("inject", ""))}; document.head.append(st); })()`);
   if (MEASURE) {
     await p.s("Performance.enable");
@@ -68,7 +70,7 @@ for (const theme of themes) for (const [w, h] of sizes) {
   if (MEASURE) console.log("tile draws", await p.eval(`globalThis.__bvDraws`));
   const file = path.join(OUT, `beat-${TAG}-${w}x${h}-${theme}.png`);
   await p.shot(file);
-  console.log(await p.eval(`JSON.stringify({ bv: Boolean(document.querySelector(".bv")), strip: Boolean(document.querySelector(".bv-strip")), tiles: document.querySelectorAll(".bv-trackline canvas").length, segs: document.querySelectorAll(".bv-dot-beat").length })`), file);
+  console.log(await p.eval(`JSON.stringify({ bv: Boolean(document.querySelector(".bv")), grid: Boolean(document.querySelector(".bgs")), revealed: Boolean(document.querySelector(".bgs.revealed")), shell: document.querySelector(".app-shell")?.className.includes("np-gridbar"), tiles: document.querySelectorAll(".trackline canvas").length, segs: document.querySelectorAll(".bv-dot-beat").length })`), file);
   if (p.errors().length) console.log("page errors", p.errors().slice(0, 3));
   p.close();
 }
