@@ -32,8 +32,9 @@ class Contracts(unittest.TestCase):
         handler=core.split('tauri::generate_handler![',1)[1].split('])',1)[0]
         registered=registered_command_names(handler)
         build=set(re.findall(r'"([a-z0-9_]+)"',(ROOT/'src-tauri/build.rs').read_text(encoding='utf-8').split('fn main',1)[0]))
+        # Every capability file counts: the Monochrome verification window has its own narrow one.
         capability=json.loads((ROOT/'src-tauri/capabilities/main.json').read_text(encoding='utf-8'))
-        allowed={p.removeprefix('allow-').replace('-','_') for p in capability['permissions'] if p.startswith('allow-')}
+        allowed={p.removeprefix('allow-').replace('-','_') for f in sorted((ROOT/'src-tauri/capabilities').glob('*.json')) for p in json.loads(f.read_text(encoding='utf-8'))['permissions'] if isinstance(p,str) and p.startswith('allow-')}
         self.assertEqual(declared,registered)
         self.assertEqual(registered,build)
         self.assertEqual(registered,allowed)
