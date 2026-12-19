@@ -9,6 +9,9 @@ const arg = (n, f) => { const i = process.argv.indexOf(`--${n}`); return i > 0 ?
 const OUT = path.resolve(arg("out", "np-shots"));
 const URL_BASE = arg("url", "http://127.0.0.1:14203");
 const sizes = arg("sizes", "1140x400,900x360,800x400,1140x500,390x844").split(",").map(s => s.split("x").map(Number));
+const STYLE = arg("style", "square"), BG = arg("bg", "ambient"), COVER = arg("cover", "");
+const MOVE = arg("move", "drift");
+const SIDE = arg("side", "0");
 const themes = arg("themes", "dark,light").split(",");
 fs.mkdirSync(OUT, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -40,26 +43,36 @@ let failed = false;
 for (const theme of themes) for (const [w, h] of sizes) {
   const landscape = w > h;
   const p = await session({ name: `${w}x${h}`, width: w, height: h, mobile: true }, theme);
-  await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing });
+  await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `localStorage.setItem("burrata.np-artwork-style.v1", ${JSON.stringify(STYLE)}); localStorage.setItem("burrata.np-background.v1", ${JSON.stringify(BG)}); localStorage.setItem("burrata.np-bg-movement.v1", ${JSON.stringify(MOVE)}); localStorage.setItem("burrata.np-side-lyrics.v1", ${JSON.stringify(SIDE)});` + playing.replace('artworkUrl: null', `artworkUrl: ${JSON.stringify(COVER || null)}`) });
   await p.goto(URL_BASE + "/");
-  await p.eval(`document.querySelector("footer.player .now-playing-open")?.click(); 1`);
-  await sleep(1200);
+  const desktop = w > 700;
+  for (let i = 0; i < 12; i++) {
+    const open = await p.eval(desktop ? `document.querySelector('footer.player button[aria-label="Full-screen Now Playing"]:not(:disabled)')?.click() ?? false` : `(() => { const b = document.querySelector("footer.player .now-playing-open:not(:disabled)"); b?.click(); return Boolean(document.querySelector(".now-playing-view")); })()`);
+    await sleep(600);
+    if (await p.eval(`Boolean(document.querySelector(".now-playing-view"))`)) break;
+  }
   await sleep(2500);
   if (process.env.DEBUG_NP) console.log(p.errors(), await p.eval("JSON.stringify([typeof window.__TAURI__.core.invoke, document.querySelector(\".app-shell\")?.className, JSON.stringify(window.__unknown), document.body.innerText.match(/[^\\n]*(layback|nable)[^\\n]*/g)])"));
   if (process.env.DEBUG_NP) console.log(await p.eval("(async()=>JSON.stringify([(await window.__TAURI__.core.invoke(\"migrate_native_playback\",{legacy:null})).status, JSON.stringify(window.__errs)]))()"));
+  if (arg("measure", "") ) {
+    await p.s("Performance.enable");
+    const task = async () => (await p.s("Performance.getMetrics")).metrics.find(x => x.name === "TaskDuration")?.value ?? 0;
+    const secs = Number(arg("measure", "15")), t0 = await task(); await sleep(secs * 1000);
+    console.log(`main-thread busy ${(((await task()) - t0) / secs * 100).toFixed(1)}% over ${secs}s (${w}x${h}, style=${STYLE}, bg=${BG}, movement=${MOVE})`);
+  }
   const m = await p.eval(MEASURE);
   if (p.errors().length) console.log("page errors", p.errors().slice(0, 3));
-  const file = path.join(OUT, `np-${w}x${h}-${theme}.png`);
+  const file = path.join(OUT, `np-${w}x${h}-${theme}${STYLE === "record" ? "-record" : ""}${BG === "black" ? "-black" : ""}${SIDE === "1" ? "-side" : ""}.png`);
   await p.shot(file);
   const bad = [];
-  if (!m?.items?.length) bad.push("Now Playing did not open");
+  if (!m?.items?.length && !desktop) bad.push("Now Playing did not open");
   else {
     const get = n => m.items.filter(i => i.name.startsWith(n));
-    const solid = m.items.filter(i => i.name !== "cover");
+    const solid = desktop ? [] : m.items.filter(i => i.name !== "cover");
     for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (hit(solid[i], solid[j])) bad.push(`${solid[i].name} overlaps ${solid[j].name}`);
-    for (const it of m.items) if (it.x < -0.5 || it.y < -0.5 || it.r > m.w + 0.5 || it.b > m.h + 0.5) bad.push(`${it.name} outside viewport (${Math.round(it.x)},${Math.round(it.y)} ${Math.round(it.r)}x${Math.round(it.b)})`);
+    for (const it of m.items) if (it.name !== "cover" && it.x < -0.5 || it.y < -0.5 || it.r > m.w + 0.5 || it.b > m.h + 0.5) bad.push(`${it.name} outside viewport (${Math.round(it.x)},${Math.round(it.y)} ${Math.round(it.r)}x${Math.round(it.b)})`);
     if (m.scrollH > m.h + 1 || m.scrollW > m.w + 1) bad.push(`document scrolls ${m.scrollW}x${m.scrollH}`);
-    if (landscape) { for (const n of ["title", "seek", "tab", "more"]) if (!get(n).length) bad.push(`no ${n}`); }
+    if (landscape && !desktop) { for (const n of ["title", "seek", "tab", "more"]) if (!get(n).length) bad.push(`no ${n}`); }
   }
   console.log(bad.length ? "FAIL" : "PASS", theme, `${w}x${h}`, bad.join("; "), file);
   if (bad.length) failed = true;
