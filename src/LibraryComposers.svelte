@@ -10,6 +10,8 @@ import { compareTrackText } from "./lib/track-sort";
   import ActionMenu from "./ActionMenu.svelte";
   import TrackMenu from "./TrackMenu.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
+  import EntityCard from "./EntityCard.svelte";
   import NoteCard from "./NoteCard.svelte";
   import { openNoteEditor } from "./lib/note-editor";
   import { NOTES_CHANGED_EVENT, notedTargetKeys } from "./lib/notes";
@@ -442,19 +444,18 @@ import { compareTrackText } from "./lib/track-sort";
       {@render membershipStatus()}
     {:else if visibleComposers.length}
       <small>{visibleComposers.length} {visibleComposers.length === 1 ? "composer" : "composers"}</small>
-      <div class="entity-grid" class:entity-list={layout === "list"}>
+      <div class="entity-grid" style:--grid-card-min={`${gridCardPrefs.minWidth}px`} class:entity-list={layout === "list"}>
         {#each visibleComposers as entry (entry.key)}
           {@const artwork = composerArtwork(entry)}
           {@const matchingWorks = classicalTextMatches(browserState.query, entry.name, ...entry.aliases)
             ? entry.works
             : entry.works.filter(item => classicalTextMatches(browserState.query, entry.name, item.title, item.catalogue))}
           {@const action = composerActions(entry, matchingWorks)}
-          <div class="classical-action-row"><button class="entity-card composer-card" onclick={() => openComposer(entry.key)}
-            oncontextmenu={event => showActions(event, action)} onkeydown={event => showActions(event, action)}>
-            <div class="card-art">{#if artwork}<ArtworkImage artworkLookup={artwork} />{:else}<span class="monogram" aria-hidden="true">{initials(entry.name)}</span>{/if}</div>
-            <strong>{entry.name || "Unknown composer"}</strong>
-            <small>{count(entry.works.length, "work")} · {count(entry.recordingCount, "recording")}</small>
-          </button>{@render moreActions(action)}</div>
+          <EntityCard class="composer-card" {layout} round={false} title={entry.name || "Unknown composer"} icon={initials(entry.name)}
+            meta={`${count(entry.works.length, "work")} · ${count(entry.recordingCount, "recording")}`}
+            onOpen={() => openComposer(entry.key)} onmenu={point => { menu = { action, anchor: { x: point.rect ? point.rect.left : point.x, y: point.rect ? point.rect.bottom : point.y } }; }}>
+            {#snippet art()}{#if artwork}<ArtworkImage artworkLookup={artwork} />{:else}<span class="monogram" aria-hidden="true">{initials(entry.name)}</span>{/if}{/snippet}
+          </EntityCard>
         {/each}
       </div>
     {:else if browserState.query.trim() || availability !== "all" || origin || locations !== null}
@@ -516,19 +517,11 @@ import { compareTrackText } from "./lib/track-sort";
   .controls :global(.list-filter){flex:1 1 9rem;min-width:8rem;max-width:18rem}
   .controls select,.controls button{flex:none;white-space:nowrap}
   /* Entity cards mirror LibraryBrowser's Artists/Albums grid and list. */
-  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:1rem}
-  .entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}
-  .entity-card>strong,.entity-card>small{display:block;min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.4}
-  .entity-card small{color:var(--muted)}
-  .card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px;flex:none}
+  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,155px),100%),1fr));gap:1rem}
   .entity-list{display:flex;flex-direction:column;gap:.4rem}
   /* Same row metrics as the Artists list in LibraryBrowser.svelte. */
-  .entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}
-  .entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1}
   .monogram{display:grid;place-items:center;width:100%;height:100%;background:color-mix(in srgb,var(--accent) 16%,var(--raised));color:var(--accent);font-weight:700;font-size:2rem;letter-spacing:.02em}
   .entity-list .monogram{font-size:.85rem}
-  .entity-list .entity-card>strong{flex:1 1 9rem}
-  .entity-list .entity-card>small{flex:0 1 auto}
   .composer-counts,.work-details{color:var(--muted)}
   .work-details{display:flex;flex-wrap:wrap;align-items:baseline;gap:.3rem .6rem}
   .composer-link{padding:0;border:0;background:transparent;color:var(--text);font:inherit;font-weight:600;text-decoration:underline;text-underline-offset:2px;cursor:pointer}

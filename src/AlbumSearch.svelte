@@ -1,4 +1,6 @@
 <script lang="ts">
+  import EntityCard from "./EntityCard.svelte";
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import ListHeader from "./ListHeader.svelte";
   import type { AlbumSearchPage, ArtistReleaseRef } from "./lib/artist-types";
 
@@ -57,16 +59,13 @@
   </form>
   {#if error}<p class="notice error" role="alert">{error} <button class="secondary" onclick={() => void runSearch()}>Retry</button></p>{/if}
   {#each warnings as warning}<p class="notice">{warning}</p>{/each}
-  <div class="albums" aria-live="polite">
+  <div class="albums" aria-live="polite" style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
     {#each results as album (`${album.release.provider}:${album.sourceUrl}`)}
-      <article>
-        <div><small>{album.release.provider === "musicbrainz" ? "MusicBrainz release group" : "Discogs release"}</small>
-          <h3>{album.title}</h3><p>{album.credits.map((credit) => credit.name).filter(Boolean).join(", ") || "Artist credit unavailable"}</p>
-          <small>{album.primaryType ?? album.format ?? "Release type unavailable"}{#if album.year} · {album.year}{/if}{#if album.trackCount} · {album.trackCount} tracks{/if}</small>
-          <details><summary>Show editions and details</summary><p class="muted">Edition and track details are available from the catalog source.</p><a href={album.sourceUrl} target="_blank" rel="noreferrer">Open source ↗</a></details>
-        </div>
-        <a class="source-link" href={album.sourceUrl} target="_blank" rel="noreferrer">Open source ↗</a>
-      </article>
+      <EntityCard class="album-result" layout="grid" title={album.title} subtitle={album.credits.map(credit => credit.name).filter(Boolean).join(", ") || "Artist credit unavailable"} icon="♪"
+        sourceBadge={album.release.provider === "musicbrainz" ? "MusicBrainz" : "Discogs"}
+        meta={[album.primaryType ?? album.format ?? "Release type unavailable", album.year, album.trackCount ? `${album.trackCount} tracks` : ""].filter(Boolean).join(" · ")}
+        detail={[album.release.provider === "musicbrainz" ? "MusicBrainz release group" : "Discogs release", album.primaryType ?? album.format ?? "Release type unavailable", album.year, album.trackCount ? `${album.trackCount} tracks` : ""].filter(Boolean).join(" · ")}
+        label={`Open ${album.title} source`} onOpen={() => window.open(album.sourceUrl, "_blank", "noopener,noreferrer")} />
     {/each}
   </div>
   {#if submittedQuery && !results.length && !busy && !error}<p class="muted">No albums found.</p>{/if}
@@ -80,5 +79,5 @@
   form { margin-inline: calc(-1 * var(--album-search-inset,1.25rem)); padding-inline: var(--album-search-inset,1.25rem); gap: .5rem; }
   form > button { flex: none; min-height: 40px; }
   button{font:inherit;padding:.65rem .8rem;border:1px solid var(--border,#454a50);border-radius:8px;background:var(--surface,#202328);color:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
-  .albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,18rem),1fr));gap:.75rem}article{align-items:flex-start;border:1px solid var(--border,#454a50);border-radius:10px;padding:1rem}h2,h3,p{margin:.25rem 0}h2{font-size:1.4rem}h3{font-size:1rem}.eyebrow,small,.muted{color:var(--muted,#a3a8ae);font-size:.82rem}.eyebrow{font-weight:700;letter-spacing:.09em}.source-link{white-space:nowrap}a{color:var(--accent,#9dbfff)}details{margin-top:.6rem}
+  .albums{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr));gap:1rem}article{align-items:flex-start;border:1px solid var(--border,#454a50);border-radius:10px;padding:1rem}h2,h3,p{margin:.25rem 0}h2{font-size:1.4rem}h3{font-size:1rem}.eyebrow,small,.muted{color:var(--muted,#a3a8ae);font-size:.82rem}.eyebrow{font-weight:700;letter-spacing:.09em}.source-link{white-space:nowrap}a{color:var(--accent,#9dbfff)}details{margin-top:.6rem}
 </style>

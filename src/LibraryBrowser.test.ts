@@ -164,7 +164,7 @@ describe('saved library views', () => {
     const artistCall = vi.fn(async () => ({ items: profiles, total: profiles.length }));
     const artistView = render({ showCatalogProviderFilter: true, browserState: { ...initialLibraryBrowserState(), tab: 'artists' }, call: artistCall }); await settle();
     const artistCard = artistView.target.querySelector<HTMLElement>('.artist-family')!;
-    expect(artistCard.querySelector(':scope > .family-open > strong')?.textContent).toBe(longName);
+    expect(artistCard.querySelector('.ec-title strong')?.textContent).toBe(longName);
     expect(artistCard.querySelectorAll('.version-choice')).toHaveLength(2);
     expect(artistCard.querySelector('details')?.hasAttribute('open')).toBe(false);
     expect(artistView.target.querySelector<HTMLSelectElement>('[aria-label="Filter artists by source"]')?.innerHTML).toContain('value="beatport"');
@@ -185,9 +185,6 @@ describe('saved library views', () => {
     expect(albumCard.querySelector('.album-artist')?.textContent).toBe(longName);
     expect(albumCard.textContent).toContain('1 saved track');
     expect(albumCard.textContent).not.toContain('1 of 1 track');
-    expect(libraryBrowserSource).toContain('.entity-grid .entity-card>strong,.entity-grid .entity-card>small');
-    expect(libraryBrowserSource).toContain('overflow-wrap:anywhere');
-    expect(libraryBrowserSource).toContain('.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}');
   });
 
   it('renders artist source profile disclosures in list layout', async () => {
@@ -205,7 +202,7 @@ describe('saved library views', () => {
     const saved = { ...artist, id: 'artist:ref:spotify:saved', providerId: 'saved', explicitlySaved: true, trackCount: 1 };
     const call = vi.fn(async () => ({ items: [discogs, saved], total: 2 }));
     const { target, props } = render({ call }); await settle();
-    target.querySelector<HTMLButtonElement>('.artist-family .family-open')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.artist-family .ec-title')!.click(); await settle();
     expect(props.onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ entity: expect.objectContaining({ id: 'artist:ref:spotify:saved' }) }));
   });
 
@@ -255,7 +252,7 @@ describe('saved library views', () => {
       expect(chooser.open).toBe(false);
     }
     const soloClick = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
-    target.querySelector('button.entity-card')!.dispatchEvent(soloClick);
+    target.querySelector('.entity-card:not(.artist-family) .ec-title, .entity-card:not(.artist-family) .phone-row-main')!.dispatchEvent(soloClick);
     expect(soloClick.defaultPrevented).toBe(false);
     expect(props.onNavigate).not.toHaveBeenCalled();
 
@@ -268,7 +265,7 @@ describe('saved library views', () => {
   it('loads paginated saved artists and opens their library albums', async () => {
     const { target, props } = render(); await settle();
     expect(props.call).toHaveBeenCalledWith('list_library_entities', expect.objectContaining({ kind: 'artist', artistId: null, artistGrouping: 'individual', offset: 0, limit: 200 }));
-    target.querySelector<HTMLButtonElement>('.entity-card')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click(); await settle();
     expect(props.onNavigate).toHaveBeenCalledWith(expect.objectContaining({ entity: artist, section: 'albums', tab: 'artists' }));
   });
 
@@ -303,7 +300,7 @@ describe('saved library views', () => {
     expect(model.current).toMatchObject({ artistLayout: 'list', loadedCount: 200, scroll: 0 });
     expect(initialLibraryBrowserState().artistGrouping).toBe('credited');
     expect(target.textContent).toContain('1 of 1 credited combinations');
-    target.querySelector<HTMLButtonElement>('.entity-card')!.click();
+    target.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click();
     await settle();
 
     expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ entity: combination, artistGrouping: 'credited' }));
@@ -337,7 +334,7 @@ describe('saved library views', () => {
     await settle();
     expect(target.textContent).toContain('1 of 1 artists');
     expect(model.current.scroll).toBe(0);
-    target.querySelector<HTMLButtonElement>('button.entity-card')!.click();
+    target.querySelector<HTMLButtonElement>('.entity-card .ec-title, .entity-card .phone-row-main')!.click();
     await settle();
     finishOld({ items: [old], total: 2469 });
     await settle();

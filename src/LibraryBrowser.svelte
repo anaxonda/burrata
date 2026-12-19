@@ -13,6 +13,7 @@
   import { isPhone } from "./lib/phone.svelte";
   const phone = $derived(isPhone());
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
+  import EntityCard from "./EntityCard.svelte";
   import { tick, onMount, onDestroy, untrack, type Snippet } from 'svelte';
   import ArtworkImage from './ArtworkImage.svelte';
   import type { ArtworkLookup } from './lib/visible-artwork';
@@ -298,7 +299,7 @@
     if (event instanceof KeyboardEvent && !close && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
 
     const target = event.currentTarget as HTMLElement;
-    const chooser = target instanceof HTMLDetailsElement ? target : target.querySelector<HTMLDetailsElement>(':scope > details');
+    const chooser = target instanceof HTMLDetailsElement ? target : target.querySelector<HTMLDetailsElement>('details');
     if (!chooser || (close && !chooser.open)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -659,13 +660,13 @@
           {/snippet}
         </CompactAlbumCard>
       {:else if entry.kind === 'artist' && group.entries.length > 1}
-      <article class="entity-card artist-family" oncontextmenu={handleArtistProfileChooser}>
+      <div class="artist-family-host" oncontextmenu={handleArtistProfileChooser}>
         <!-- Tapping the card opens the best profile (explicitly saved first, then the one with most tracks); the other profiles stay in the chooser below. -->
-        <button type="button" class="family-open" aria-label={`Open ${entry.name}`} onclick={() => open(bestArtistProfile(group.entries))}>
-          <div class="card-art"><ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} /></div>
-          <strong>{entry.name}</strong>
-          <small>{countLabel(group.entries.length, 'profile')} · {countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}</small>
-        </button>
+        <EntityCard class="artist-family" layout={entityLayout} round title={entry.name} label={`Open ${entry.name}`}
+          meta={`${countLabel(group.entries.length, 'profile')} · ${countLabel(new Set(group.entries.map(profile => artistSourceLabel(profile.provider))).size, 'source')}`}
+          onOpen={() => open(bestArtistProfile(group.entries))}>
+          {#snippet art()}<ArtworkImage urls={group.entries.map(profile => profile.artworkUrl)} artworkLookup={group.entries.map(entityArtworkLookup).find(Boolean)} />{/snippet}
+          {#snippet extra()}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard shortcuts delegate from the summary and source profile buttons.) -->
         <details onkeydown={handleArtistProfileChooser}>
           <summary aria-keyshortcuts="Shift+F10 ContextMenu">Choose a source profile</summary>
@@ -683,8 +684,17 @@
             {/each}
           </div>
         </details>
-      </article>
-    {:else}<button class="entity-card" onclick={() => open(entry)}><div class="card-art"><ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} /></div><strong>{entry.name}</strong>{#if phone && entityLayout === 'list'}<small>{artistSecondary(entry)}</small>{:else}<small>{countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · {countLabel(entry.albumCount, 'album')}</small>{/if}{#if entry.explicitlySaved}<small>Saved artist</small>{/if}<small>{artistSourceLabel(entry.provider)}</small></button>{/if}{/each}</div>{/if}
+          {/snippet}
+        </EntityCard>
+      </div>
+    {:else}
+      <EntityCard layout={entityLayout} round title={entry.name} subtitle={entityLayout === 'list' ? artistSecondary(entry) : ''}
+        meta={`${countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · ${countLabel(entry.albumCount, 'album')}`}
+        detail={[entry.explicitlySaved ? 'Saved artist' : '', artistSourceLabel(entry.provider)].filter(Boolean).join(' · ')}
+        sourceBadge={entry.provider && entry.provider !== 'local' ? artistSourceLabel(entry.provider) : ''} onOpen={() => open(entry)}>
+        {#snippet art()}<ArtworkImage artworkLookup={entityArtworkLookup(entry)} urls={[entry.artworkUrl]} />{/snippet}
+      </EntityCard>
+    {/if}{/each}</div>{/if}
   {#if letterIndexOn && letterList.length > 1}<LetterScrubber letters={letterList} onJump={jumpToLetter} />{/if}
   {#if (trackView ? tracks.length : items.length) < total}<button disabled={loading} onclick={() => { onStateChange({ ...browserState, loadedCount: (trackView ? tracks.length : items.length) + 200 }); void load({ ...browserState }, true); }}>Load more</button>{/if}
   {/if}
@@ -713,20 +723,18 @@
   .library-filter-bar :global(.layout-toggle button) { min-width: 44px; min-height: 44px; }
   .entity-grid.album-grid { grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); }
   .album-card-meta,.album-status { color:var(--muted); }
-  .family-open { all:unset; box-sizing:border-box; display:grid; gap:inherit; width:100%; cursor:pointer; }
-  .family-open>strong,.family-open>small { min-width:0; overflow-wrap:anywhere; }
-  .family-open:focus-visible { outline:2px solid var(--accent, currentColor); outline-offset:2px; }
   .album-status { margin:0; }
   .album-status[role="alert"] { color:var(--danger); }
   .album-edition-select { display:grid; gap:.2rem; min-width:0; }
   .album-edition-select select { max-width:100%; min-width:0; }
-  .library-browser{min-height:0;flex:1;overflow:auto;padding:0 var(--library-inline-inset) 1rem;display:flex;flex-direction:column;gap:1rem}.controls,nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.controls :global(.list-filter input){min-width:160px}.entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr));gap:1rem}.entity-card{display:flex;flex-direction:column;gap:.4rem;padding:.7rem;text-align:left;min-width:0;max-width:100%;box-sizing:border-box;white-space:normal}.entity-grid .entity-card>strong,.entity-grid .entity-card>small{display:block;width:100%;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.4}.entity-grid .card-art{flex:none}.entity-grid .entity-card>details{min-width:0;max-width:100%;box-sizing:border-box}.entity-grid .entity-card>details>summary{white-space:normal;overflow-wrap:anywhere}.artist-family{border:1px solid var(--border);border-radius:8px}.card-art{width:100%;aspect-ratio:1;overflow:hidden;border-radius:6px}.entity-card small{color:var(--muted);overflow-wrap:anywhere}.family-versions{display:flex;flex-direction:column;gap:.4rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin-top:.5rem}.version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}.entity-list{display:flex;flex-direction:column;gap:.4rem}.entity-list .entity-card{width:100%;min-height:4.25rem;flex-direction:row;align-items:center;gap:.75rem;padding:.45rem .65rem}.entity-list .card-art{width:3.25rem;height:3.25rem;aspect-ratio:1;flex:none}.entity-list .entity-card>strong{min-width:9rem;flex:1 1 12rem}.entity-list .entity-card>small{flex:0 1 auto}.entity-list .artist-family{flex-wrap:wrap}.entity-list .family-versions{flex:1 1 calc(100% - 4rem);width:calc(100% - 4rem);min-width:0;max-width:100%;box-sizing:border-box;margin:.2rem 0 0 4rem}.entity-list .version-choice{max-width:100%}
-  .entity-list .entity-card{box-sizing:border-box;flex-wrap:wrap}
-  .entity-list .entity-card>strong,.entity-list .entity-card>small{width:auto}
-  .entity-list .entity-card>strong{min-width:0;flex-basis:9rem;white-space:normal;overflow-wrap:anywhere}
-  .entity-list .entity-card>small{min-width:0;white-space:normal}
-  /* Grid cards: nothing leaves the card; titles clamp to 2 lines, artist and meta lines to 1. */
-  .entity-grid:not(.entity-list) .entity-card{overflow:hidden}
-  .entity-grid:not(.entity-list) .entity-card>strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
-  .entity-grid:not(.entity-list) .entity-card>small,.entity-grid:not(.entity-list) .album-card-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .library-browser{min-height:0;flex:1;overflow:auto;padding:0 var(--library-inline-inset) 1rem;display:flex;flex-direction:column;gap:1rem}.controls,nav{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}.controls :global(.list-filter input){min-width:160px}
+  .entity-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,155px),100%),1fr));gap:1rem}
+  .entity-list{display:flex;flex-direction:column;gap:.1rem}
+  .artist-family-host{min-width:0}
+  .artist-family-host :global(.ec-grid){overflow:hidden}
+  .entity-list .artist-family-host{display:grid}
+  .family-versions{display:flex;flex-direction:column;gap:.4rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;margin-top:.5rem}
+  .version-choice{display:flex;flex-direction:column;gap:.25rem;width:100%;min-width:0;max-width:100%;box-sizing:border-box;text-align:left;white-space:normal;overflow-wrap:anywhere}
+  .artist-family-host :global(details){min-width:0;max-width:100%;box-sizing:border-box}
+  .artist-family-host :global(summary){white-space:normal;overflow-wrap:anywhere}
 </style>

@@ -65,7 +65,7 @@ describe("RadioView", () => {
     expect(document.querySelector('.radio-track-card img[alt="Album artwork for Live Song"]')).toBeNull();
     expect(document.querySelector('[aria-label="No artwork available for Live Song"]')?.textContent).toBe("♫");
 
-    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card')[1]!.click();
+    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     await tick();
     expect(document.querySelector<HTMLImageElement>(".station-favicon")?.getAttribute("src")).toBe("https://images.example/valid");
     expect(document.querySelector('[aria-label="Mellow Mix station artwork"]')).toBeNull();
@@ -112,7 +112,7 @@ describe("RadioView", () => {
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
     expect(mocks.call).toHaveBeenCalledWith("resolve_radio_station_artwork", { stationId: "main" });
-    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card')[1]!.click();
+    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     await tick();
     finish("data:image/png;base64,b2xkLXN0YXRpb24=");
     for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -202,7 +202,7 @@ describe("RadioView", () => {
       id: `radio_song:${liveId}`, provider: "radio_song", artist: "Radio Artist", title: "Live Song",
       provenance: expect.objectContaining({ identity: "unverified station metadata", radioStationId: "main" }),
     }));
-    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card')[1]!.click();
+    document.querySelectorAll<HTMLButtonElement>('[aria-label="Radio stations"] .station-card :is(.ec-title, .phone-row-main)')[1]!.click();
     for (let i = 0; i < 8; i++) await Promise.resolve();
     await tick();
     expect(onPlayStation).not.toHaveBeenCalled();
@@ -443,7 +443,7 @@ describe("RadioView", () => {
     expect(document.querySelector(".history")?.textContent).toContain("Saved song 50");
     expect(document.querySelector(".history-pagination")?.textContent).toContain("51–100 of 125 tracks");
     next().click(); await flush();
-    document.querySelectorAll<HTMLButtonElement>(".station-card")[1]!.click(); await flush();
+    document.querySelectorAll<HTMLButtonElement>(".station-card :is(.ec-title, .phone-row-main)")[1]!.click(); await flush();
     expect(document.querySelector(".history")?.textContent).toContain("Saved song 999");
     finishOld?.({items: [entry(100)], total: 125}); await flush();
     expect(document.querySelector(".history")?.textContent).toContain("Saved song 999");

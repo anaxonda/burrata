@@ -64,7 +64,7 @@ async function render(patch: Partial<LibraryBrowserState> = {}, rows: Track[] = 
   const setSource = (entitySource: string) => set(state, { ...browserState, entitySource });
   return { target, call, onNavigate, onStateChange, onPlay, onOpenComposerArtist, setSource };
 }
-const cardNames = (target: HTMLElement) => [...target.querySelectorAll(".composer-card strong")].map(node => node.textContent);
+const cardNames = (target: HTMLElement) => [...target.querySelectorAll(".composer-card strong, .composer-card .phone-row-title")].map(node => node.textContent);
 
 it("lists one row per composer, merging spellings, with works and recordings counts and the shared list controls", async () => {
   const { target, call, onStateChange, onNavigate } = await render();
@@ -81,7 +81,7 @@ it("lists one row per composer, merging spellings, with works and recordings cou
   input.value = "Sonata";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   expect(onStateChange).toHaveBeenCalledWith(expect.objectContaining({ query: "Sonata" }));
-  (bach as HTMLButtonElement).click();
+  bach.querySelector<HTMLButtonElement>(".ec-title, .phone-row-main")!.click();
   expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ composerKey: "bach", workKey: null, query: "" }));
 });
 
