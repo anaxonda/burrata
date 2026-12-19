@@ -179,6 +179,10 @@ export interface LiveBpmEstimate {
   confidence: number;
   relatedTempoAlternativeBpm?: number | null;
   windowSeconds: number;
+  /** Ms between the most recent beat and the end of the analysed window (add output latency). */
+  lastBeatAgoMs?: number | null;
+  /** 0..1 concentration of onsets at one beat phase; low for speech/tempo change. */
+  beatPhaseConfidence?: number | null;
 }
 export interface LiveKeyEstimate {
   generation: number;

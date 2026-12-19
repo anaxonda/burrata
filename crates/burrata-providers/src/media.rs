@@ -170,9 +170,33 @@ pub trait KeyAnalyzer: Send + Sync {
 /// Estimate a tempo from decoded audio. Returns no estimate when the signal does
 /// not contain a sufficiently regular beat pattern.
 pub async fn detect_bpm(path: &Path, settings: &Settings) -> Result<Option<BpmAnalysis>, String> {
-    Ok(detect_bpm_with_diagnostics(path, settings).await?.0)
+    Ok(detect_tempo(path, settings).await?.map(|t| BpmAnalysis {
+        bpm: t.bpm,
+        confidence: t.confidence,
+        related_tempo_bpm: t.octave_alternative_bpm,
+    }))
 }
 
+/// Minimum tempo confidence to store a BPM. Measured: below 0.6 fewer than half
+/// of estimates were within 4% of the reference (docs/bpm-key-detection.md).
+pub const TEMPO_MIN_CONFIDENCE: f64 = 0.55;
+
+/// Tempo, beat grid and downbeat from decoded audio (burrata-tempo).
+pub async fn detect_tempo(
+    path: &Path,
+    settings: &Settings,
+) -> Result<Option<burrata_tempo::TempoAnalysis>, String> {
+    let decoded = decode_analysis_pcm(path, settings, true).await?;
+    tokio::task::spawn_blocking(move || tempo_from_pcm(&decoded))
+        .await
+        .map_err(|e| format!("BPM analysis worker failed: {e}"))
+}
+
+fn tempo_from_pcm(samples: &[f32]) -> Option<burrata_tempo::TempoAnalysis> {
+    burrata_tempo::analyze_tempo(samples).filter(|t| t.confidence >= TEMPO_MIN_CONFIDENCE)
+}
+
+#[allow(dead_code)]
 async fn detect_bpm_with_diagnostics(
     path: &Path,
     settings: &Settings,
@@ -276,11 +300,13 @@ pub async fn detect_key(
         .0)
 }
 
-async fn detect_key_with_diagnostics(
+/// Decode up to 15 minutes of mono 22.05 kHz f32 PCM. One decode feeds both
+/// the tempo/beat-grid and key detectors.
+async fn decode_analysis_pcm(
     path: &Path,
     settings: &Settings,
-    analyzer: Arc<dyn KeyAnalyzer>,
-) -> Result<(Option<KeyAnalysis>, KeyDiagnostics), String> {
+    truncate_long: bool,
+) -> Result<Vec<f32>, String> {
     let mut command = Command::new(crate::tools::executable(&settings.ffmpeg_path, "ffmpeg"));
     crate::tools::configure_no_console_tokio(&mut command);
     command
@@ -320,7 +346,7 @@ async fn detect_key_with_diagnostics(
         .stdout
         .take()
         .ok_or("FFmpeg key analysis has no audio output")?;
-    let decoded = tokio::time::timeout(Duration::from_secs(600), async {
+    tokio::time::timeout(Duration::from_secs(600), async {
         let max_bytes = KEY_SAMPLE_RATE as usize * KEY_MAX_SECONDS * 4;
         let mut bytes = Vec::with_capacity((KEY_SAMPLE_RATE as usize * 60).min(max_bytes));
         let mut chunk = [0u8; 64 * 1024];
@@ -335,6 +361,13 @@ async fn detect_key_with_diagnostics(
             if bytes.len().saturating_add(count) > max_bytes {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if truncate_long {
+                    // Tempo/beat analysis of a long mix uses its first 15 minutes.
+                    return Ok(bytes
+                        .chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect::<Vec<_>>());
+                }
                 return Err("Key analysis is limited to audio up to 15 minutes".to_string());
             }
             bytes.extend_from_slice(&chunk[..count]);
@@ -353,7 +386,15 @@ async fn detect_key_with_diagnostics(
         Ok::<_, String>(samples)
     })
     .await
-    .map_err(|_| "Key analysis timed out after 10 minutes".to_string())??;
+    .map_err(|_| "Audio analysis decode timed out after 10 minutes".to_string())?
+}
+
+async fn detect_key_with_diagnostics(
+    path: &Path,
+    settings: &Settings,
+    analyzer: Arc<dyn KeyAnalyzer>,
+) -> Result<(Option<KeyAnalysis>, KeyDiagnostics), String> {
+    let decoded = decode_analysis_pcm(path, settings, false).await?;
     tokio::task::spawn_blocking(move || estimate_key_with_diagnostics(analyzer.as_ref(), &decoded))
         .await
         .map_err(|e| format!("Key analysis worker failed: {e}"))
@@ -539,8 +580,11 @@ pub fn estimate_key_with_diagnostics(
         diagnostics.rejection_reason = Some("window_consensus_no_qualified_keys");
         return (None, diagnostics);
     };
-    if votes < 3 {
-        diagnostics.rejection_reason = Some("window_consensus_under_3_of_5");
+    // Measured on a mixed-genre reference set: requiring 3 of 5 rejected 90% of
+    // tracks that the detector classifies correctly; 2 of 5 plus agreement with
+    // the whole-track key keeps accuracy while answering far more tracks.
+    if votes < 2 {
+        diagnostics.rejection_reason = Some("window_consensus_under_2_of_5");
         return (None, diagnostics);
     }
     if key != whole_track_key {
@@ -926,6 +970,61 @@ fn add_bpm_analysis(
     track
 }
 
+/// Store a tempo/beat-grid result in `provenance.bpmAnalysis` (no schema change).
+/// The compact grid keeps the first beat, tempo sections and downbeat anchor;
+/// per-beat jitter is not persisted (see docs/bpm-key-detection.md).
+pub fn add_tempo_analysis(
+    track: &Track,
+    analysis: Option<&burrata_tempo::TempoAnalysis>,
+    error: Option<&str>,
+) -> Track {
+    if track.bpm.is_some() {
+        return track.clone();
+    }
+    let mut track = track.clone();
+    if !track.provenance.is_object() {
+        track.provenance = serde_json::json!({});
+    }
+    let method = "burrata-tempo-v1: multi-band log spectral flux, comb tempogram, DP beat tracking";
+    if let Some(t) = analysis {
+        let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let ms = |s: f64| (s * 1000.0).round();
+        track.bpm = Some(round2(t.bpm));
+        let first = t.first_beat_seconds().unwrap_or(0.0);
+        track.provenance["bpmAnalysis"] = serde_json::json!({
+            "source": "decoded audio",
+            "method": method,
+            "status": "complete",
+            "bpm": round2(t.bpm),
+            "confidence": round2(t.confidence),
+            "confidenceMeaning": "agreement of tempogram peak and beat-grid regularity; below 0.6 fewer than half of measured tracks were within 4% of reference",
+            "relatedTempoAlternativeBpm": t.octave_alternative_bpm.map(round2),
+            "tempoAmbiguity": t.octave_alternative_bpm.is_some() && t.octave_confidence < 0.5,
+            "octaveConfidence": round2(t.octave_confidence),
+            "beatGrid": {
+                "version": 1,
+                "firstBeatMs": ms(first),
+                "beatsPerBar": t.beats_per_bar,
+                "downbeatOffsetMs": t.first_downbeat_seconds().map(ms),
+                "downbeatConfidence": round2(t.downbeat_confidence),
+                "beatCount": t.beats.len(),
+                "sections": t.sections.iter().map(|s| serde_json::json!({
+                    "startMs": ms(s.start_seconds), "bpm": round2(s.bpm)
+                })).collect::<Vec<_>>(),
+            },
+        });
+    } else if let Some(error) = error {
+        track.provenance["bpmAnalysis"] = serde_json::json!({
+            "source": "decoded audio", "method": method, "status": "unavailable", "reason": error
+        });
+    } else {
+        track.provenance["bpmAnalysis"] = serde_json::json!({
+            "source": "decoded audio", "method": method, "status": "no confident estimate"
+        });
+    }
+    track
+}
+
 pub fn add_key_analysis(
     track: &Track,
     analysis: Option<KeyAnalysis>,
@@ -943,19 +1042,20 @@ pub fn add_key_analysis(
     if !track.provenance.is_object() {
         track.provenance = serde_json::json!({});
     }
-    let method = "LibKeyFinder 2.2.8; whole track and five distributed excerpts";
+    let method = "burrata-chroma-v1: tuning-corrected harmonic chroma, key-profile blend; whole track and five distributed excerpts";
     if let Some(analysis) = analysis {
         track.key = Some(analysis.key.clone());
         let agreement_count = (analysis.confidence * 5.0).round() as usize;
         track.provenance["keyAnalysis"] = serde_json::json!({
             "source": "decoded audio",
             "method": method,
-            "version": "libkeyfinder-2.2.8",
+            "version": "burrata-chroma-v1",
             "status": "complete",
             "confidence": analysis.confidence,
             "confidenceMeaning": "fraction of five windows agreeing with the accepted key; not a calibrated probability",
             "diagnosticsMeaning": "profile fit is cosine similarity and margin is the winner-minus-runner-up difference; neither is a calibrated probability",
             "agreementCount": agreement_count,
+            "camelot": burrata_tempo::key::camelot_for_name(&analysis.key),
             "wholeTrackKey": analysis.whole_track_key,
             "windowKeys": analysis.window_keys,
             "diagnostics": diagnostics
@@ -964,7 +1064,7 @@ pub fn add_key_analysis(
         track.provenance["keyAnalysis"] = serde_json::json!({
             "source": "decoded audio",
             "method": method,
-            "version": "libkeyfinder-2.2.8",
+            "version": "burrata-chroma-v1",
             "status": "unavailable",
             "reason": error
         });
@@ -972,7 +1072,7 @@ pub fn add_key_analysis(
         track.provenance["keyAnalysis"] = serde_json::json!({
             "source": "decoded audio",
             "method": method,
-            "version": "libkeyfinder-2.2.8",
+            "version": "burrata-chroma-v1",
             "status": "no_confident_estimate",
             "diagnostics": diagnostics
         });
@@ -1006,26 +1106,54 @@ async fn analyze_missing_fields(
             provenance.remove("keyAnalysis");
         }
     }
-    if !manual_bpm && analyzed.bpm.is_none() {
-        analyzed = match detect_bpm_with_diagnostics(path, settings).await {
-            Ok((analysis, diagnostics)) => {
-                add_bpm_analysis(&analyzed, analysis, Some(diagnostics), None)
-            }
-            Err(error) => add_bpm_analysis(&analyzed, None, None, Some(&error)),
-        };
-    }
-    if !manual_key
+    let need_bpm = !manual_bpm && analyzed.bpm.is_none();
+    let need_key = !manual_key
         && analyzed
             .key
             .as_deref()
-            .is_none_or(|key| key.trim().is_empty())
-    {
-        analyzed = match detect_key_with_diagnostics(path, settings, Arc::clone(analyzer)).await {
-            Ok((analysis, diagnostics)) => {
-                add_key_analysis(&analyzed, analysis, Some(diagnostics), None)
+            .is_none_or(|key| key.trim().is_empty());
+    if need_bpm || need_key {
+        // One decode feeds both detectors.
+        match decode_analysis_pcm(path, settings, need_bpm && !need_key).await {
+            Ok(decoded) => {
+                let decoded = Arc::new(decoded);
+                if need_bpm {
+                    let pcm = Arc::clone(&decoded);
+                    match tokio::task::spawn_blocking(move || tempo_from_pcm(&pcm)).await {
+                        Ok(tempo) => analyzed = add_tempo_analysis(&analyzed, tempo.as_ref(), None),
+                        Err(e) => {
+                            let error = format!("BPM analysis worker failed: {e}");
+                            analyzed = add_tempo_analysis(&analyzed, None, Some(&error));
+                        }
+                    }
+                }
+                if need_key {
+                    let (pcm, analyzer) = (Arc::clone(&decoded), Arc::clone(analyzer));
+                    match tokio::task::spawn_blocking(move || {
+                        estimate_key_with_diagnostics(analyzer.as_ref(), &pcm)
+                    })
+                    .await
+                    {
+                        Ok((analysis, diagnostics)) => {
+                            analyzed =
+                                add_key_analysis(&analyzed, analysis, Some(diagnostics), None)
+                        }
+                        Err(e) => {
+                            let error = format!("Key analysis worker failed: {e}");
+                            analyzed = add_key_analysis(&analyzed, None, None, Some(&error));
+                        }
+                    }
+                }
             }
-            Err(error) => add_key_analysis(&analyzed, None, None, Some(&error)),
-        };
+            Err(error) => {
+                if need_bpm {
+                    analyzed = add_tempo_analysis(&analyzed, None, Some(&error));
+                }
+                if need_key {
+                    analyzed = add_key_analysis(&analyzed, None, None, Some(&error));
+                }
+            }
+        }
     }
     analyzed
 }
@@ -5509,7 +5637,7 @@ pub async fn verify_asset(asset: &LocalAsset) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-pub const ANALYSIS_VERSION: &str = "burrata-media-analysis-v1-keyfinder-2.2.8-bpm-v4";
+pub const ANALYSIS_VERSION: &str = "burrata-media-analysis-v2-chroma-key-tempo-grid";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RetagJournal {

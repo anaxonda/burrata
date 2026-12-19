@@ -1,0 +1,113 @@
+//! Multi-band, log-compressed spectral-flux onset strength at ~110 Hz.
+
+use crate::fft::Fft;
+
+pub const SAMPLE_RATE: u32 = 22_050;
+/// Analysis runs on the input decimated by 2 (11.025 kHz) to halve the cost.
+pub const ANALYSIS_RATE: f64 = SAMPLE_RATE as f64 / 2.0;
+pub const FFT_SIZE: usize = 512;
+pub const HOP: usize = 100;
+/// Onset frames per second.
+pub const FRAME_RATE: f64 = ANALYSIS_RATE / HOP as f64;
+/// Band edges in Hz: sub/kick, bass, low-mid, mid, presence, air.
+const BAND_EDGES_HZ: [f64; 7] = [30.0, 100.0, 250.0, 600.0, 1500.0, 3000.0, 5000.0];
+pub const BANDS: usize = 6;
+const LOG_GAIN: f32 = 1000.0;
+
+pub struct Onsets {
+    /// Per-band half-wave-rectified log-spectral flux, normalised per band.
+    pub bands: Vec<Vec<f32>>,
+    /// Weighted combination of all bands.
+    pub combined: Vec<f32>,
+}
+
+/// Halve the sample rate with a [1 2 1]/4 low-pass (cheap, adequate for envelopes).
+pub fn decimate2(x: &[f32]) -> Vec<f32> {
+    (0..x.len() / 2)
+        .map(|i| {
+            let c = 2 * i;
+            let l = if c > 0 { x[c - 1] } else { x[c] };
+            let r = x.get(c + 1).copied().unwrap_or(x[c]);
+            0.25 * l + 0.5 * x[c] + 0.25 * r
+        })
+        .collect()
+}
+
+pub fn onset_strength(samples: &[f32]) -> Onsets {
+    let x = decimate2(samples);
+    let fft = Fft::new(FFT_SIZE);
+    let window: Vec<f32> = (0..FFT_SIZE)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / FFT_SIZE as f32).cos())
+        .collect();
+    let bin_hz = ANALYSIS_RATE / FFT_SIZE as f64;
+    let ranges: Vec<(usize, usize)> = (0..BANDS)
+        .map(|b| {
+            let lo = (BAND_EDGES_HZ[b] / bin_hz).ceil() as usize;
+            let hi = ((BAND_EDGES_HZ[b + 1] / bin_hz).ceil() as usize).max(lo + 1);
+            (lo, hi.min(FFT_SIZE / 2))
+        })
+        .collect();
+    let frames = if x.len() >= FFT_SIZE {
+        (x.len() - FFT_SIZE) / HOP + 1
+    } else {
+        0
+    };
+    let mut levels = vec![vec![0.0f32; frames]; BANDS];
+    let (mut re, mut im) = (vec![0.0f32; FFT_SIZE], vec![0.0f32; FFT_SIZE]);
+    let norm = LOG_GAIN * 2.0 / FFT_SIZE as f32;
+    let mut f = 0;
+    while f < frames {
+        // Two real frames per complex FFT: frame f in re, frame f+1 in im.
+        let g = (f + 1).min(frames - 1);
+        let (o1, o2) = (f * HOP, g * HOP);
+        for i in 0..FFT_SIZE {
+            re[i] = x[o1 + i] * window[i];
+            im[i] = x[o2 + i] * window[i];
+        }
+        fft.forward(&mut re, &mut im);
+        for (b, &(lo, hi)) in ranges.iter().enumerate() {
+            let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            for k in lo..hi {
+                let (zr, zi) = (re[k], im[k]);
+                let (cr, ci) = (re[FFT_SIZE - k], -im[FFT_SIZE - k]);
+                s1 += 0.5 * (zr + cr).hypot(zi + ci);
+                s2 += 0.5 * (zr - cr).hypot(zi - ci);
+            }
+            levels[b][f] = (1.0 + norm * s1).ln();
+            if f + 1 < frames {
+                levels[b][f + 1] = (1.0 + norm * s2).ln();
+            }
+        }
+        f += 2;
+    }
+    let mut bands = Vec::with_capacity(BANDS);
+    for lv in &levels {
+        let mut flux = vec![0.0f32; frames];
+        for f in 1..frames {
+            // Compare with the max of the two previous frames so sustained
+            // vibrato/tremolo does not read as onsets.
+            let prev = if f >= 2 {
+                lv[f - 1].max(lv[f - 2])
+            } else {
+                lv[f - 1]
+            };
+            flux[f] = (lv[f] - prev).max(0.0);
+        }
+        // Per-band normalisation: divide by mean flux (floor avoids boosting silence).
+        let mean = flux.iter().sum::<f32>() / frames.max(1) as f32;
+        let scale = 1.0 / mean.max(0.02);
+        for v in &mut flux {
+            *v = (*v * scale).min(12.0);
+        }
+        bands.push(flux);
+    }
+    // Weights favour percussive low/mid bands slightly.
+    const W: [f32; BANDS] = [1.0, 1.2, 1.0, 1.0, 0.8, 0.6];
+    let mut combined = vec![0.0f32; frames];
+    for (b, flux) in bands.iter().enumerate() {
+        for f in 0..frames {
+            combined[f] += W[b] * flux[f];
+        }
+    }
+    Onsets { bands, combined }
+}
