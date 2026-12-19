@@ -22,6 +22,8 @@ export interface TrackArtistInformationLoaderOptions {
   /** Optional read-only recording lookup for tracks without a direct artist ref. */
   lookupSpotifyArtist?: (id: string) => Promise<ArtistRef | null>;
   lookupRecordingArtist?: (track: Track, artistName: string) => Promise<ArtistRef | null>;
+  /** Choose among same-name catalog artists by the song's album/release; null when none or several agree. */
+  corroborateArtist?: (track: Track, candidates: ArtistRef[]) => Promise<ArtistRef | null>;
   positiveCacheMs?: number;
   negativeCacheMs?: number;
   maxCacheEntries?: number;
@@ -137,6 +139,25 @@ function primaryCredit(credits: TrackArtistCredit[]): TrackArtistCredit | null {
   return credits.find(credit => /artist/i.test(credit.role)) ?? credits[0] ?? null;
 }
 
+/** Every distinct catalog artist whose name is exactly the requested name. */
+export function exactArtistCandidates(page: ArtistSearchPage, name: string): ArtistRef[] {
+  const wanted = normalizedName(name);
+  const found = new Map<string, ArtistRef>();
+  for (const result of page.results ?? []) {
+    if (!result || typeof result.name !== "string" || normalizedName(result.name) !== wanted || !isArtistRef(result.artist)) continue;
+    found.set(`${result.artist.provider}:${result.artist.id}`, result.artist);
+  }
+  return [...found.values()];
+}
+
+/** The one candidate whose release titles include the song's album; null when none or several do. */
+export function artistCorroboratedByAlbum(album: string | undefined | null, releasesByArtist: Array<{ artist: ArtistRef; titles: string[] }>): ArtistRef | null {
+  const wanted = normalizedName(album ?? "");
+  if (!wanted) return null;
+  const hits = releasesByArtist.filter(entry => entry.titles.some(title => normalizedName(title) === wanted));
+  return hits.length === 1 ? hits[0]!.artist : null;
+}
+
 function chooseExactArtist(page: ArtistSearchPage, name: string): ArtistRef | null {
   const wanted = normalizedName(name);
   const byProvider = new Map<ArtistProvider, Map<string, ArtistRef>>();
@@ -175,9 +196,14 @@ export function createTrackArtistInformationLoader(options: TrackArtistInformati
       if (catalog.verified === true && catalog.provider === "spotify" && matching.length === 1) artist = await options.lookupSpotifyArtist(record(matching[0]).id as string);
     }
     if (!artist) {
-      const page = await options.searchArtists(primary.name);
+      // One quick retry: a busy catalog must not turn into a permanent name-only page.
+      const page = await options.searchArtists(primary.name).catch(() => options.searchArtists(primary.name));
       artist = chooseExactArtist(page, primary.name);
-      if (!artist && options.lookupRecordingArtist) artist = await options.lookupRecordingArtist(track, primary.name);
+      if (!artist && options.lookupRecordingArtist) artist = await options.lookupRecordingArtist(track, primary.name).catch(() => null);
+      if (!artist && options.corroborateArtist) {
+        const candidates = exactArtistCandidates(page, primary.name).filter(ref => ref.provider === "musicbrainz").slice(0, 4);
+        if (candidates.length > 1) artist = await options.corroborateArtist(track, candidates).catch(() => null);
+      }
     }
     if (!artist || !isArtistRef(artist)) return null;
     const profile = await options.getArtistProfile(artist);

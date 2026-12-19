@@ -1448,7 +1448,9 @@ impl ArtistService {
             .await
             .ok()?;
         let rows = result["releases"].as_array()?;
-        if result["count"].as_u64() != Some(rows.len() as u64)
+        // A famous album has dozens of editions; the first page is enough because
+        // every row is still checked against its exact title and credit.
+        if result["count"].as_u64().is_none_or(|count| count < rows.len() as u64)
             || result["offset"].as_u64() != Some(0)
             || rows.len() > 12
         {

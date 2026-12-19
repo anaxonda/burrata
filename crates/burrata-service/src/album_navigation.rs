@@ -119,13 +119,30 @@ fn radio_without_duration(track: &Track) -> bool {
         && track.duration_seconds.is_none()
 }
 
+// Station and catalogue titles differ by edition labels that do not change the
+// song ("Wild Horses - 2009 Remaster"). Compare the base title and any real
+// version label (live, acoustic, remix) but ignore remaster/stereo/mono labels.
+fn radio_title_parts(title: &str, version: Option<&str>) -> (String, Option<String>) {
+    let parsed = burrata_core::recording_identity::parse_title(title);
+    let version = version
+        .map(str::to_owned)
+        .or(parsed.version)
+        .map(|label| key(&label))
+        .filter(|label| {
+            !label.is_empty()
+                && !label.contains("remaster")
+                && !matches!(label.as_str(), "stereo" | "mono")
+        });
+    (key(&parsed.title), version)
+}
+
 pub fn radio_album_member(
     request: &Track,
     album_title: &str,
     edition_artist: Option<&ArtistRef>,
     tracks: &[Track],
 ) -> bool {
-    let title = key(&request.title);
+    let (title, request_version) = radio_title_parts(&request.title, request.version.as_deref());
     let artist = key(&request.artist);
     let identity = burrata_core::recording_identity::RecordingIdentity::from_track(request);
     if !radio_without_duration(request)
@@ -142,7 +159,9 @@ pub fn radio_album_member(
     tracks
         .iter()
         .filter(|member| {
-            key(&member.title) == title
+            let (member_title, member_version) =
+                radio_title_parts(&member.title, member.version.as_deref());
+            member_title == title
                 && (key(&member.artist) == artist
                     || edition_artist.is_some_and(|edition_artist| {
                         // MusicBrainz can credit the same performer differently on
@@ -157,7 +176,7 @@ pub fn radio_album_member(
                                         && credit["artist"]["id"].as_str() == Some(edition_artist.id.as_str()))
                             })
                     }))
-                && member.version.as_deref().map(key) == request.version.as_deref().map(key)
+                && member_version == request_version
                 && match (request.isrc.as_deref(), member.isrc.as_deref()) {
                     (Some(a), Some(b)) => burrata_core::recording_identity::normalize_isrc(a)
                         .zip(burrata_core::recording_identity::normalize_isrc(b))
@@ -1043,6 +1062,178 @@ mod tests {
                 .is_none()
         );
     }
+    fn sticky_fingers_fixture(
+        titles: &[&str],
+        credit_artist: &str,
+    ) -> (
+        tempfile::TempDir,
+        burrata_providers::artists::ArtistService,
+        Track,
+    ) {
+        use serde_json::json;
+        let temp = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            burrata_engine::storage_open::open_store(&temp.path().join("sticky.sqlite")).unwrap(),
+        );
+        let artists = burrata_providers::artists::ArtistService::new(store.clone()).unwrap();
+        let artist_id = "b071f9fa-14b0-4217-8e97-eb41da73f598";
+        let group = "4a4213d0-1111-4111-8111-111111111111";
+        let credit = json!([{"name":credit_artist,"artist":{"id":artist_id}}]);
+        // Famous album: MusicBrainz reports far more editions than the 12 returned.
+        let rows = [
+            "00000000-0000-4000-8000-0000000000a1",
+            "00000000-0000-4000-8000-0000000000a2",
+        ];
+        let search = json!({"count":58,"offset":0,"releases":[
+            {"id":rows[0],"title":"Sticky Fingers","status":"Official","date":"1971","artist-credit":credit,"release-group":{"id":group}},
+            {"id":rows[1],"title":"Sticky Fingers","status":"Official","date":"2015","artist-credit":credit,"release-group":{"id":group}}
+        ]});
+        let query = "release:\"Sticky Fingers\" AND creditname:\"The Rolling Stones\"";
+        store
+            .set_provider_cache(
+                "navigation.credited-edition.musicbrainz.v2",
+                query,
+                &search,
+                60,
+            )
+            .unwrap();
+        for (index, id) in rows.iter().enumerate() {
+            // The deluxe edition (second) carries extra alternate-take rows.
+            let mut names = titles.to_vec();
+            if index == 1 {
+                names.extend([
+                    "Wild Horses (Acoustic Version)",
+                    "Brown Sugar (Alternate Version)",
+                ]);
+            }
+            let tracks = names
+                .iter()
+                .enumerate()
+                .map(|(n, title)| {
+                    json!({"position":n + 1,"title":title,"recording":{
+                    "id":format!("00000000-0000-4000-8000-00000000b{index}{n:02}"),
+                    "length":342000,"artist-credit":credit}})
+                })
+                .collect::<Vec<_>>();
+            let edition = json!({"id":id,"title":"Sticky Fingers","artist-credit":credit,
+                "release-group":{"id":group},
+                "media":[{"position":1,"track-count":tracks.len(),"tracks":tracks}]});
+            store
+                .set_provider_cache("artists.release-tracks.musicbrainz", id, &edition, 60)
+                .unwrap();
+        }
+        let request = Track {
+            provider: "radio_song".into(),
+            title: "Wild Horses".into(),
+            artist: "The Rolling Stones".into(),
+            album: Some("Sticky Fingers".into()),
+            provenance: json!({"sourceKind":"radioSong"}),
+            ..Track::default()
+        };
+        (temp, artists, request)
+    }
+
+    #[tokio::test]
+    async fn radio_wild_horses_resolves_sticky_fingers_despite_truncated_edition_search() {
+        let credentials = burrata_providers::artists::ArtistCredentials::default();
+        for titles in [
+            vec![
+                "Brown Sugar",
+                "Sway",
+                "Wild Horses",
+                "Can't You Hear Me Knocking",
+            ],
+            // Remaster suffix on the catalogue title.
+            vec!["Brown Sugar", "Wild Horses - 2009 Remaster", "Sway"],
+            vec!["Brown Sugar", "Wild Horses (2009 Remastered)", "Sway"],
+        ] {
+            let (_temp, artists, request) = sticky_fingers_fixture(&titles, "The Rolling Stones");
+            let result =
+                resolve_credited_radio_edition(&artists, &credentials, &request, "Sticky Fingers")
+                    .await;
+            let Some(AlbumResolution::Resolved { destination }) = result else {
+                panic!("expected Sticky Fingers to resolve for {titles:?}");
+            };
+            assert_eq!(
+                destination.release.release.id,
+                "00000000-0000-4000-8000-0000000000a1"
+            );
+            assert!(destination.evidence == AlbumMembershipEvidence::RadioTracklistMatch);
+        }
+    }
+
+    #[tokio::test]
+    async fn radio_same_title_album_by_another_artist_is_not_a_member() {
+        let credentials = burrata_providers::artists::ArtistCredentials::default();
+        let (_temp, artists, mut request) =
+            sticky_fingers_fixture(&["Brown Sugar", "Wild Horses", "Sway"], "A Tribute Band");
+        // The credited search only returns editions credited to the station's artist.
+        assert!(
+            resolve_credited_radio_edition(&artists, &credentials, &request, "Sticky Fingers")
+                .await
+                .is_none()
+        );
+        // A live variant of the song never proves the studio album.
+        let (_temp, artists, _) = sticky_fingers_fixture(
+            &["Brown Sugar", "Wild Horses (Live)", "Sway"],
+            "The Rolling Stones",
+        );
+        request.title = "Wild Horses".into();
+        assert!(
+            resolve_credited_radio_edition(&artists, &credentials, &request, "Sticky Fingers")
+                .await
+                .is_none()
+        );
+    }
+
+    fn single_choice_for_tests() -> AlbumChoice {
+        let release: ArtistReleaseRef = serde_json::from_value(serde_json::json!({
+            "release": {"provider": "musicbrainz", "id": "00000000-0000-4000-8000-0000000000a1"},
+            "title": "Sticky Fingers", "credits": [], "sourceUrl": "",
+        }))
+        .unwrap();
+        AlbumChoice {
+            release,
+            artist: ArtistRef {
+                provider: "musicbrainz".into(),
+                id: "b071f9fa-14b0-4217-8e97-eb41da73f598".into(),
+            },
+            reason: String::new(),
+            evidence: AlbumMembershipEvidence::RadioTracklistMatch,
+        }
+    }
+
+    #[test]
+    fn unavailable_results_are_never_cached_so_a_timeout_cannot_stick() {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            burrata_engine::storage_open::open_store(&temp.path().join("c.sqlite")).unwrap();
+        let request = track();
+        let result = cache_resolution(
+            &store,
+            &cache_key(&request),
+            AlbumResolution::Unavailable {
+                reason: "Album catalogs are temporarily unavailable".into(),
+                source_album_url: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(result, AlbumResolution::Unavailable { .. }));
+        assert!(cached_lookup(&store, &request).unwrap().is_none());
+        // A later call that succeeds is cached normally: the timeout left no residue.
+        let destination = single_choice_for_tests();
+        cache_resolution(
+            &store,
+            &cache_key(&request),
+            AlbumResolution::Resolved { destination },
+        )
+        .unwrap();
+        assert!(matches!(
+            cached_lookup(&store, &request).unwrap(),
+            Some(AlbumResolution::Resolved { .. })
+        ));
+    }
+
     #[tokio::test]
     async fn recording_fallback_verifies_diaraby_on_the_original_album() {
         use serde_json::json;
@@ -1817,9 +2008,12 @@ pub async fn resolve(state: &crate::ServiceCtx, track: &Track) -> Result<AlbumRe
             && source_timeline
                 .as_ref()
                 .is_some_and(|source| same_album_timeline(source, &tracks));
-        if release
-            .track_count
-            .is_some_and(|count| count as usize != tracks.len())
+        // A search summary's count may describe a different disc layout than the
+        // fetched edition; a complete fetched timeline is authoritative.
+        if !complete_catalog_timeline(&tracks)
+            && release
+                .track_count
+                .is_some_and(|count| count as usize != tracks.len())
         {
             continue;
         }
