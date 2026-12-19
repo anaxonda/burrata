@@ -1,8 +1,15 @@
 <script lang="ts">
   import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
+  import SettingsCategoryIcon from "./SettingsCategoryIcon.svelte";
 
-  let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, onchange }: {
+  let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onback, onchange }: {
     active: SettingsCategory;
+    /** Phone: the Settings home list (search, then one row per category with a live summary) instead of a rail. */
+    phone?: boolean;
+    /** Phone only: true shows the list; false shows the open category's title bar with a back arrow. */
+    home?: boolean;
+    summaries?: Partial<Record<SettingsCategory, string>>;
+    onback?: () => void;
     desktop?: boolean;
     soulseekConfigured?: boolean;
     /** YouTube support has an update (or looks outdated): mark Troubleshooting. */
@@ -26,6 +33,7 @@
   }
 </script>
 
+{#if !phone || home}
 <form class="settings-search" role="search" aria-label="Settings" onsubmit={event => {
   event.preventDefault();
   if (results[0]) openSetting(results[0]);
@@ -45,6 +53,7 @@
     <button class="clear-search" type="button" onclick={() => { query = ""; searchInput.focus(); }}>Clear</button>
   {/if}
 </form>
+{/if}
 {#if query.trim()}
   {#if results.length}
     <p class="sr-only" role="status">{results.length} {results.length === 1 ? "setting" : "settings"} found.</p>
@@ -61,17 +70,32 @@
   {/if}
 {/if}
 
-<nav class="settings-nav section-switcher" aria-label="Settings categories">
-  <label class="category-picker"><span class="sr-only">Settings category</span>
-    <select value={current} onchange={event => changeCategory(event.currentTarget.value as SettingsCategory)}>
-      {#each settingsCategories as category}<option value={category.id}>{category.label}{category.id === "advanced" && troubleshootingBadge ? " (update available)" : ""}</option>{/each}
-    </select>
-  </label>
-  {#each settingsCategories as category}
-    <button type="button" aria-current={current === category.id ? "page" : undefined}
-      onclick={() => changeCategory(category.id)}>{category.label}{#if category.id === "advanced" && troubleshootingBadge}<span class="nav-badge" role="img" aria-label="update available"></span>{/if}</button>
-  {/each}
-</nav>
+{#if phone && home}
+  {#if !query.trim()}<ul class="settings-home" aria-label="Settings categories">
+    {#each settingsCategories as category (category.id)}
+      <li><button type="button" class="settings-home-row" onclick={() => changeCategory(category.id)}>
+        <span class="settings-home-icon"><SettingsCategoryIcon name={category.icon} /></span>
+        <span class="settings-home-text">
+          <span class="settings-home-name">{category.label}{#if category.id === "advanced" && troubleshootingBadge}<span class="nav-badge" role="img" aria-label="update available"></span>{/if}</span>
+          <small>{summaries[category.id] || category.blurb}</small>
+        </span>
+        <span class="settings-home-chevron" aria-hidden="true">›</span>
+      </button></li>
+    {/each}
+  </ul>{/if}
+{:else if phone}
+  <header class="settings-page-header">
+    <button type="button" class="icon-button" aria-label="Back to Settings" onclick={() => onback?.()}>←</button>
+    <h2>{settingsCategories.find(category => category.id === current)?.label}</h2>
+  </header>
+{:else}
+  <nav class="settings-nav" aria-label="Settings categories">
+    {#each settingsCategories as category}
+      <button type="button" aria-current={current === category.id ? "page" : undefined}
+        onclick={() => changeCategory(category.id)}><span class="settings-nav-icon"><SettingsCategoryIcon name={category.icon} size={18} /></span>{category.label}{#if category.id === "advanced" && troubleshootingBadge}<span class="nav-badge" role="img" aria-label="update available"></span>{/if}</button>
+    {/each}
+  </nav>
+{/if}
 
 <style>
   .settings-search { display: flex; align-items: end; gap: 8px; margin: 0 0 12px; max-width: 34rem; }
@@ -102,23 +126,26 @@
     border-color: transparent;
   }
   .settings-search-results small, .settings-search-empty { color: var(--muted); }
-  .settings-nav {
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 12px;
-    margin-bottom: 18px;
-  }
+  .settings-nav { display: grid; gap: 2px; align-content: start; }
+  .settings-nav > button { display: flex; align-items: center; gap: 10px; justify-content: flex-start; text-align: left; width: 100%; background: transparent; color: var(--muted); font-size: 13px; }
+  .settings-nav > button:hover:not(:disabled) { background: var(--raised); color: var(--text); }
+  .settings-nav > button[aria-current="page"] { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 650; }
+  .settings-nav-icon { display: inline-grid; place-items: center; opacity: .85; }
   .nav-badge { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
-  .category-picker { display: none; }
-  @container settings-pane (max-width: 36rem) {
-    .settings-nav > button { display: none; }
-    .category-picker { display: grid; gap: 6px; margin: 0; width: 100%; font-size: 12px; }
-    .category-picker select { min-height: 40px; width: 100%; box-sizing: border-box; margin: 0; }
-  }
-  /* Short screens (phone landscape): keep the search and the category strip to two slim rows; the strip scrolls sideways instead of clipping. */
+  .settings-home { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 2px; }
+  .settings-home-row { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 8px 12px; text-align: left; white-space: normal; background: transparent; border-radius: 12px; font-weight: 400; }
+  .settings-home-row:hover:not(:disabled) { background: var(--raised); }
+  .settings-home-icon { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--button-fill); color: var(--accent); }
+  .settings-home-text { flex: 1; min-width: 0; display: grid; gap: 2px; }
+  .settings-home-name { font-size: 15px; font-weight: 600; }
+  .settings-home-text small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-home-chevron { flex: none; color: var(--muted); font-size: 22px; }
+  .settings-page-header { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
+  .settings-page-header h2 { margin: 0; font-size: 18px; }
+  .settings-page-header .icon-button { min-width: 44px; min-height: 44px; font-size: 20px; }
   @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .settings-search { margin-bottom: 6px; max-width: none; }
     .settings-search input, .clear-search { min-height: 34px; }
-    .settings-nav { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: thin; }
-    .settings-nav > button { flex: none; white-space: nowrap; min-height: 34px; }
+    .settings-home-row { min-height: 52px; }
   }
 </style>

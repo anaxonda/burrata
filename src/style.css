@@ -2565,7 +2565,18 @@ select optgroup {
 }
 
 /* Settings: keep source policies together and secondary configuration quiet. */
-.settings { width:100%; min-width:0; max-width: 1000px; padding-top: 16px; container-type:inline-size;container-name:settings-pane; }
+.settings { width:100%; min-width:0; max-width: 1100px; padding-top: 16px; container-type:inline-size;container-name:settings-pane; }
+/* Settings: category rail on the left, content on the right (wide); a single column on narrow panes and on phone, where
+   the category list is its own home page and each category opens as a page. */
+.settings-layout { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 8px 28px; align-items: start; }
+.settings-side { position: sticky; top: 0; min-width: 0; }
+.settings-content { min-width: 0; max-width: 820px; }
+@container settings-pane (max-width: 640px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-side { position: static; }
+  .settings-side .settings-nav { display: flex; overflow-x: auto; gap: 6px; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+  .settings-side .settings-nav > button { flex: none; width: auto; white-space: nowrap; }
+}
 .settings-heading { display:block; padding:0; margin:0; }
 .settings-heading p { color:var(--muted); font-size:12px; margin:0 0 22px; }
 .settings-section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }

@@ -1058,6 +1058,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     };
   });
   let settingsCategory = $state<SettingsCategory>("general");
+  /** Phone Settings: true shows the category list; opening a category (tap, search, deep link) sets it false and Back returns to the list. */
+  let settingsHome = $state(true);
+  $effect(() => { if (view !== "settings") settingsHome = true; });
   /** Phone Settings: the Tab bar editor is its own page, opened from a row. */
   let phoneTabPage = $state(false);
   /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
@@ -2826,6 +2829,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let ytSupport = $state<YoutubeSupportStatus | null>(null);
   let ytUpdateBusy = $state(false);
   let ytUpdateProgress = $state<YoutubeUpdateProgress | null>(null);
+  const settingsSummaries = $derived.by((): Partial<Record<SettingsCategory, string>> => {
+    const on = (value: boolean | undefined, name: string) => `${name} ${value ? "on" : "off"}`;
+    return {
+      general: `Theme ${settings.theme ?? "system"}`,
+      playback: [on(settings.crossfadeEnabled, "crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
+      library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
+      downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
+      connections: soulseekConfigured ? "Devices & Sharing, Soulseek connected" : "Devices & Sharing, accounts, services",
+      integrations: automationPermissions.control || automationPermissions.manage || automationPermissions.uiControl ? "Assistant access on" : "Assistant access off",
+      advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
+    };
+  });
   const ytSupportBadge = $derived(youtubeSupportNeedsAttention(ytSupport));
   const ytUpdateLabel = $derived(ytUpdateBusy ? youtubeProgressLabel(ytUpdateProgress) : "Update YouTube support");
   onMount(() => {
@@ -2857,7 +2872,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function openYtDlpTroubleshooting() {
     showFullNowPlaying = false;
-    settingsCategory = "advanced";
+    settingsCategory = "advanced"; settingsHome = false;
     void navigate("settings");
   }
   function applyNativeSnapshot(snapshot: NativePlaybackSnapshot) {
@@ -4194,7 +4209,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
       if (phone) { phoneListing = route.phoneListing ?? "tracks"; phoneHome = route.phoneHome ?? false; }
       if (route.radioStationId !== undefined) selectedRadioStationId = route.radioStationId;
-      if (route.settingsCategory) settingsCategory = route.settingsCategory;
+      if (route.settingsCategory) { settingsCategory = route.settingsCategory; settingsHome = false; }
       spotifyNavigationSnapshotKey = route.spotifyNavigationSnapshotKey ?? null;
       searchNavigationSnapshotKey = route.searchNavigationSnapshotKey ?? null;
       searchReleaseRequest++;
@@ -9851,6 +9866,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   async function openSettingsCategory(category: SettingsCategory, targetId?: string) {
     settingsCategory = category;
+    settingsHome = false;
     if (category === "connections") connectionsVisited = true;
     if (!targetId) return;
     await tick();
@@ -10317,7 +10333,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (target.kind === "view") {
               if (target.settingsCategory !== undefined) {
                 if (target.view !== "settings" || !["general","playback","library","downloads","connections","integrations","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
-                settingsCategory = target.settingsCategory;
+                settingsCategory = target.settingsCategory; settingsHome = false;
               }
               if (target.settingsTarget !== undefined) {
                 const setting = settingForTarget(target.settingsTarget, desktop());
@@ -11307,6 +11323,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen ||
     (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
+    if (phone && view === "settings" && !settingsHome) { settingsHome = true; return; }
     if (backRoutes.length) { await travelRoute("back"); return; }
     if (remotePlaylistOpen) { remotePlaylistUrl = ""; return; }
     if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
@@ -11563,7 +11580,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if view === "library" && !phone}
           <details use:dismissDetails class="library-tools header-library-tools"><summary class="dropdown-trigger" aria-label="Library options" title="Library options">Library options</summary><div class="dropdown-menu"><button class="dropdown-option" onclick={openPlaylistImport}>Import charts or playlists</button>
             {#if settings.playlistMirroringEnabled === false}
-              <button onclick={() => { settingsCategory = "library"; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
+              <button onclick={() => { settingsCategory = "library"; settingsHome = false; void navigate("settings"); }}>M3U mirroring is off · Settings</button>
             {:else}
               <button onclick={() => void syncMirrors()}>Sync M3U files</button>
             {/if}
@@ -11795,7 +11812,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </section>
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
-        <SettingsNavigation active={settingsCategory} desktop={desktop()} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} />
+        <div class="settings-layout" class:phone-home={phone && settingsHome}>
+        <div class="settings-side"><SettingsNavigation active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} onback={() => { settingsHome = true; }} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
+        {#if !(phone && settingsHome)}<div class="settings-content">
         {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
         {#if phone}
@@ -12096,6 +12115,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             </div>
           </BrowserConnections>
         </div>{/if}
+        </div>{/if}
+        </div>
       </section>
     {:else if view === "search"}
       {#if searchRelease}<ReleaseView onSaveCompleteAlbum={saveReleaseToLibrary} onSaveToLibrary={saveTracksToLibrary} bind:this={searchReleaseComponent} playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} {paused} release={searchRelease} tracks={searchReleaseTracks} loading={searchReleaseBusy} error={searchReleaseError} onAddAlbumToPlaylist={addAlbumToPlaylist} onAnalyzeLoudness={prepareReleaseLoudnessAnalysis} onPlayAlbum={playReleaseAlbum} onQueueAlbum={(items,resource)=>queueArtistTracks(items,"append",resource)} onPlay={playArtistTrack} onQueue={queueArtistTracks} onDownload={(track)=>void openDownloadChooser(track)} onDownloadAlbum={(items,onReceipt)=>queueReleaseDownload(items,searchRelease!,onReceipt as ((receipt:AlbumBatchReceipt)=>void|Promise<void>)|undefined)} onSearchAlbumYouTube={() => { const release = searchRelease; if (release) void openRegularYouTubeSearch(youtubeSearchText(release.title, release.credits.map(credit => credit.name).join(" "))); }} onSearchAlbumSoulseek={() => openSoulseekAlbumSearch(searchRelease!)} soulseekSearchAvailable={soulseekAlbumSearchAvailable} onFavorite={(track)=>void favorite(track)} onArtist={(track)=>void discoverArtist(track)} onReleaseArtist={(name, artist) => artist ? discoverRelatedArtist(artist, name) : browseArtistProvider(name, "musicbrainz")} onPlaylist={(track)=>void addArtistTrack(track)} onAddSelectedToPlaylist={addTracksToPlaylist} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} />{:else}

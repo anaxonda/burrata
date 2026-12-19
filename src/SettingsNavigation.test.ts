@@ -24,7 +24,7 @@ it("shows Integrations as its own category", () => {
   const onchange = vi.fn();
   const instance = mount(SettingsNavigation, { target, props: { active: "integrations", onchange } });
   const buttons = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")];
-  expect(buttons.map(button => button.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Integrations", "Troubleshooting"]);
+  expect(buttons.map(button => button.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
   expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Integrations");
   buttons.find(button => button.textContent === "Connections")!.click();
   expect(onchange).toHaveBeenCalledWith("connections");
@@ -47,7 +47,6 @@ it("marks Troubleshooting when YouTube support needs attention", () => {
   const instance = mount(SettingsNavigation, { target, props: { active: "general", troubleshootingBadge: true, onchange: vi.fn() } });
   const button = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")].find(item => item.textContent === "Troubleshooting")!;
   expect(button.querySelector('[aria-label="update available"]')).not.toBeNull();
-  expect(target.querySelector("select")!.textContent).toContain("Troubleshooting (update available)");
   expect([...target.querySelectorAll(".settings-nav > button")].filter(item => item.querySelector(".nav-badge"))).toHaveLength(1);
   unmount(instance);
 });
@@ -74,4 +73,25 @@ it("keeps a settings section closed initially and preserves inputs across toggle
   expect(details.open).toBe(true);
   expect(input.value).toBe("Edited");
   unmount(instance);
+});
+
+it("phone: home is a list of categories with live summaries; a category opens as a page with a back arrow", () => {
+  const target = document.createElement("div");
+  const onchange = vi.fn(), onback = vi.fn();
+  const home = mount(SettingsNavigation, { target, props: { active: "general", phone: true, home: true, summaries: { playback: "crossfade on, matching strict" }, troubleshootingBadge: true, onchange } });
+  expect(target.querySelector("select")).toBeNull();
+  const rows = [...target.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
+  expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
+  expect(rows[2]!.querySelector("small")!.textContent).toBe("crossfade on, matching strict");
+  expect(rows[6]!.querySelector('[aria-label="update available"]')).not.toBeNull();
+  rows[2]!.click();
+  expect(onchange).toHaveBeenCalledWith("playback");
+  unmount(home);
+  const page = document.createElement("div");
+  const open = mount(SettingsNavigation, { target: page, props: { active: "playback", phone: true, home: false, onback, onchange } });
+  expect(page.querySelector(".settings-page-header h2")!.textContent).toBe("Playback");
+  expect(page.querySelector(".settings-search")).toBeNull();
+  page.querySelector<HTMLButtonElement>('[aria-label="Back to Settings"]')!.click();
+  expect(onback).toHaveBeenCalled();
+  unmount(open);
 });

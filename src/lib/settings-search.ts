@@ -1,15 +1,16 @@
 export type SettingsCategory = "general" | "playback" | "library" | "downloads" | "connections" | "integrations" | "advanced";
 
+/** Order matters: Devices & Sharing / Connections sit near the top, Troubleshooting last. */
 export const settingsCategories = [
-  { id: "general", label: "General" },
-  { id: "playback", label: "Playback" },
-  { id: "library", label: "Library" },
-  { id: "downloads", label: "Downloads" },
-  { id: "connections", label: "Connections" },
-  { id: "integrations", label: "Integrations" },
+  { id: "connections", label: "Connections", icon: "link", blurb: "Devices & Sharing, accounts, services" },
+  { id: "general", label: "General", icon: "sliders", blurb: "Appearance and layout" },
+  { id: "playback", label: "Playback", icon: "play", blurb: "Sources, matching, crossfade, volume" },
+  { id: "library", label: "Library", icon: "library", blurb: "Playlists, favorites, backup" },
+  { id: "downloads", label: "Downloads", icon: "download", blurb: "Folder, layout, sources" },
+  { id: "integrations", label: "Integrations", icon: "plug", blurb: "Assistants and automation" },
   // The id stays "advanced" because automation navigation targets use it.
-  { id: "advanced", label: "Troubleshooting" },
-] as const satisfies readonly { id: SettingsCategory; label: string }[];
+  { id: "advanced", label: "Troubleshooting", icon: "wrench", blurb: "Tools, diagnostics, support" },
+] as const satisfies readonly { id: SettingsCategory; label: string; icon: string; blurb: string }[];
 
 type SearchCategory = typeof settingsCategories[number]["id"];
 
