@@ -658,7 +658,7 @@ describe("DirectoryBrowser", () => {
         target.querySelectorAll<HTMLButtonElement>(".phone-folder-row")[0].click();
         await settle();
         expect(target.querySelector(".directory-view-tools")).toBeNull();
-        expect(target.querySelector(".start-selection")).toBeNull() ;
+        const startSelection = target.querySelector(".start-selection"); expect(startSelection === null || startSelection.classList.contains("sr-only")).toBe(true); // keyboard/screen-reader only, never a visible control
         const bar = [...target.querySelectorAll(".phone-folder-bar > button, .phone-folder-bar .phone-folder-more")];
         expect(bar.length).toBe(2);
         target.querySelector<HTMLButtonElement>(".phone-folder-more")!.click();

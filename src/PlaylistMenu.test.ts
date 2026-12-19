@@ -67,7 +67,7 @@ describe("PlaylistMenu", () => {
     await tick();
     const menu = target.querySelector("dialog")!;
     expect(showModal).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(target.querySelector(".primary-action"));
+    expect(document.activeElement).toBe(target.querySelector("dialog button[data-action]"));
     const appShortcut = vi.fn(); window.addEventListener("keydown", appShortcut);
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     menu.dispatchEvent(escape);

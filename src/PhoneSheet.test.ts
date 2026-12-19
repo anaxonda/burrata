@@ -40,30 +40,33 @@ describe("phone album action sheet", () => {
     expect(document.querySelector(".track-controls")).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
     expect(sheet()).not.toBeNull();
-    expect(rows()).toEqual(["Queue album", "Add to playlist", "Save album", "Save all tracks", "Download album", "Select tracks", "Open Spotify source"]);
+    expect(rows()).toEqual(["Add to queue", "Add to playlist…", "Save to Library", "Select tracks", "Open Spotify source", "Download album"]);
     expect(document.querySelector(".hero-actions")).toBeNull();
   });
   it("runs queue, playlist and save actions with the album tracks and closes the sheet", async () => {
     const calls = render(); await tick();
-    for (const [label, key] of [["Queue album", "queue"], ["Add to playlist", "playlist"], ["Save album", "save"], ["Save all tracks", "saveAll"]] as const) {
+    for (const [label, key] of [["Add to queue", "queue"], ["Add to playlist…", "playlist"], ["Save to Library", "save"]] as const) {
       document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
       row(label).click(); await flush();
       expect(calls[key], label).toHaveLength(1);
       expect(sheet()).toBeNull();
     }
   });
-  it("shows the download choice as a second step in the same sheet, with Back", async () => {
+  it("offers Save loaded tracks only for a partial album", async () => {
+    const calls = render({ analysisScopeComplete: false }); await tick();
+    document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
+    expect(rows()).toContain("Save all tracks");
+    row("Save all tracks").click(); await flush();
+    expect(calls.saveAll).toHaveLength(1);
+    expect(sheet()).toBeNull();
+  });
+  it("runs Download album directly with the album tracks and closes the sheet", async () => {
     const calls = render(); await tick();
     document.querySelector<HTMLButtonElement>('[aria-label="Album actions"]')!.click(); await tick();
-    row("Download album").click(); await tick();
-    expect(document.querySelectorAll("dialog.phone-sheet")).toHaveLength(1);
-    expect(sheet()!.querySelector("h2")?.textContent).toBe("Download album");
-    expect(rows()).toEqual(["Download to this device"]);
-    sheet()!.querySelector<HTMLButtonElement>('[aria-label="Back"]')!.click(); await tick();
-    expect(sheet()!.querySelector("h2")?.textContent).toBe("Album actions");
-    row("Download album").click(); await tick();
-    row("Download to this device").click(); await flush();
+    row("Download album").click(); await flush();
     expect(calls.download).toHaveLength(1);
+    expect(calls.download[0]).toHaveLength(2);
+    expect(sheet()).toBeNull();
   });
   it("moves Select into the sheet and starts selecting", async () => {
     render(); await tick();

@@ -306,7 +306,7 @@
     soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { run: () => void searchSoulseek(), ariaLabel: `Search album ${metadata.title} on Soulseek` } : undefined,
     source: metadata.sourceUrl ? { run: () => { window.open(metadata.sourceUrl!, "_blank", "noopener,noreferrer"); }, label: metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source" } : undefined,
     analyze: onAnalyzeLoudness ? { run: () => void analyzeAlbumLoudness(), label: loudnessAnalysisState === "running" ? "Analyzing album…" : loudnessAlbumResource ? "Reanalyze album loudness" : "Analyze album loudness", disabled: !analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running", reason: !analysisScopeComplete ? analysisUnavailableReason : undefined } : undefined,
-  }, { hideDisabled: true }));
+  }, { hideDisabled: true, contexts: onSaveLoadedTracks && !analysisScopeComplete ? ["partial"] : [] }));
 </script>
 
 {#snippet albumActions()}

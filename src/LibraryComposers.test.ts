@@ -338,7 +338,7 @@ it("gives a recording row the shared track menu applied to all its movements, wi
   more.click(); await settle();
   // The same action vocabulary as a Library track row (TrackMenu), not a separate hand-built menu.
   expect(menuLabels()).toEqual(expect.arrayContaining(
-    ["Play", "Play next", "Add to queue", "Add to playlist…", "Add to Liked Songs", "Download options…", "Add note…"]));
+    ["Play", "Play next", "Add to queue", "Add to playlist…", "Add to Liked Songs", "Download…", "Add note…"]));
   const click = (label: string) => { [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(button => button.textContent?.trim() === label)!.click(); };
   click("Add to queue"); await settle();
   expect(onQueueRecordings).toHaveBeenCalledWith(expect.any(Array), "append");
