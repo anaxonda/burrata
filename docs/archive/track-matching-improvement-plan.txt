@@ -284,7 +284,7 @@ defaults, and a one-pair --smoke path. The allowlisted aggregate retains failure
 in denominators, only emits p95 with at least 20 timing samples, records paired
 resolved provider-ID changes, and freezes binary/input/diagnostic-source hashes
 and provider policy. Raw reports and process logs are retained as owner-only
-files; see docs/matching-performance-cohort.md. Four focused Python tests cover
+files; see docs/archive/matching-performance-cohort.md. Four focused Python tests cover
 failure accounting, p95 sample requirements, paired identity changes, secret
 setting rejection, and failed child process preservation. This implementation
 is not a live cohort result: no built-binary cohort has run, and phase/request
@@ -359,7 +359,7 @@ implemented; synthetic larger-cache timings remain separate from production data
 
 Broader lossless resolver follow-up — 2026-10-21
 ----------------------------------------------
-See docs/monochrome-broader-resolver-plan.txt for the Alvafro investigation,
+See docs/archive/monochrome-broader-resolver-plan.txt for the Alvafro investigation,
 upstream metadata-resolver access contract, authorization/transport integration,
 quality-aware scheduling proposal and required live acceptance evidence.
 This is a coverage/access issue in addition to matching correctness. The live

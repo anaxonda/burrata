@@ -1,6 +1,6 @@
 # Playback resolver cache audit
 
-This is an implementation snapshot of the resolver paths in `acquisition.rs` and `playback_sources.rs`, compared with the investigation goals in [playback-performance.md](playback-performance.md). It does not measure latency or establish that a persistent client would improve playback.
+This is an implementation snapshot of the resolver paths in `acquisition.rs` and `playback_sources.rs`, compared with the investigation goals in [playback-performance.md](../playback-performance.md). It does not measure latency or establish that a persistent client would improve playback.
 
 ## Existing reuse
 

@@ -8,7 +8,7 @@ The reported failures have different causes. These changes do not relax known-du
 
 Missing-duration failures now receive a specific explanation instead of implying no audio exists. The complete native suite including the music-catalog extension passes **1,108 tests with 21 ignored**. Earlier runs caught an effective-duration regression in the Sasa fixture and an invalid test video ID; both are corrected. Three focused mounted UI tests pass, Svelte reports zero errors/warnings, and the production frontend builds.
 
-The current Meld comparison is separate: [matching and caches](../../meld-matching-current-review.md), [Spotify client and daily registry CI](../../meld-spotify-current-review.md), and [Qobuz source/host feasibility](../2026-10-18-meld-qobuz-recheck/README.md). No Qobuz backend has been promoted.
+The current Meld comparison is separate: [matching and caches](../../archive/meld-matching-current-review.md), [Spotify client and daily registry CI](../../archive/meld-spotify-current-review.md), and [Qobuz source/host feasibility](../2026-10-18-meld-qobuz-recheck/README.md). No Qobuz backend has been promoted.
 
 
 ## Live diagnostic checkpoints

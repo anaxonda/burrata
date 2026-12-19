@@ -66,4 +66,4 @@ The [original Linux failure](installed-gates/linux-original-failure.json) and [d
 
 These hosted-runner installed gates use temporary app data and generated local media. They do not qualify public provider identity/availability, native output on macOS/Windows, physical speakers or USB/Bluetooth devices, sleep/wake, downloaded-app security prompts, or the affected French Mac. Linux installed smoke covers DEB; RPM/AppImage remain build artifacts rather than separately installed/runtime-qualified packages. Broader live research and physical-device acceptance remain open; passing these gates does not lift the publication hold.
 
-The parallel Luna audits are incorporated in [startup research](../../playback-startup-research.md), with upstream references and falsifiable experiments. No additional production startup optimization is promoted.
+The parallel Luna audits are incorporated in [startup research](../../archive/playback-startup-research.md), with upstream references and falsifiable experiments. No additional production startup optimization is promoted.

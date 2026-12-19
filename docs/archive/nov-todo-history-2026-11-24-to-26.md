@@ -1,6 +1,6 @@
 # November todo history (November 24–26)
 
-Historical record. The checkboxes below describe the state at the time. See the [active plan](nov-todo-plan.md) for current decisions.
+Historical record. The checkboxes below describe the state at the time. See the [active plan](../nov-todo-plan.md) for current decisions.
 
 Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [ ] open, [~] in progress, [x] done and verified in the running app.
 
@@ -121,4 +121,4 @@ Source: `nov-todo` plus items raised while working on it (2026-11-24). Status: [
 
 ## Status 2026-11-26 (commits 23586e2 … 39fe6dd)
 Done and verified live: Composers/Bookmarks redesign; matched-playback latency (cold ~5–6 s → median cold ~1.3 s in the corpus sweep, warm ~0.55 s); Flexible same-release; Strict/Flexible modes (Flexible default); classical fence; 137-case regression corpus (0 differences) with live sweeps showing 0 regressions and cold failures 34 → 27/142; MusicBrainz round (Deezer ISRC crosswalk, YouTube Music album position, AcoustID fingerprint with built-in key — Kunzel confirmed and plays, Totem "-M-" fix); Play anyway (offered for metadata-only near misses, choose/clear verified); prepared MusicBrainz results reused (0.3 s vs 9.5 s); queue Next up + Undo + persistence; playlist enrichment (user playlists only; running, pausable); fast whole-word Search library results ("bach" 3.1 s → 0.29 s backend, no mid-word noise); MCP reach for queue/composers/bookmarks/settings targets; UI polish round.
-Commit `5e73877` subsequently added the horizontal overflow cue for the Library tabs and fixed the Backup & restore card sizing with the queue panel open. `navigate_ui` still expects the full composer name. See the [active plan](nov-todo-plan.md#musicbrainz-playback-failures) for the remaining MusicBrainz playback failures.
+Commit `5e73877` subsequently added the horizontal overflow cue for the Library tabs and fixed the Backup & restore card sizing with the queue panel open. `navigate_ui` still expects the full composer name. See the [active plan](../nov-todo-plan.md#musicbrainz-playback-failures) for the remaining MusicBrainz playback failures.

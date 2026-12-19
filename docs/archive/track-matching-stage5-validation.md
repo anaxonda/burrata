@@ -63,9 +63,9 @@ Case-by-case disposition:
 
 The former `/tmp/burrata-matching-audit` results and resolved-only reproducer
 have been preserved at
-[`results.txt`](performance-results/2026-10-21-stage5-matching-audit/results.txt),
-[`isolated-test-output.txt`](performance-results/2026-10-21-stage5-matching-audit/isolated-test-output.txt),
-and [`legacy-resolved-reproducer.rs`](../scripts/matching-audit/legacy-resolved-reproducer.rs).
+[`results.txt`](../performance-results/2026-10-21-stage5-matching-audit/results.txt),
+[`isolated-test-output.txt`](../performance-results/2026-10-21-stage5-matching-audit/isolated-test-output.txt),
+and [`legacy-resolved-reproducer.rs`](../../scripts/matching-audit/legacy-resolved-reproducer.rs).
 The retained results are a historical implementation audit snapshot, not a new
 source of labels. They record these
 behaviors across all three modes at Resolved: `[432Hz]` and `[Slowed + Reverb]`
@@ -84,7 +84,7 @@ provider. The accompanying `main.rs` shows the fixture construction.
 
 ## Independent matrix
 
-[`recording-match-stage5-matrix-v1.json`](../src-tauri/tests/fixtures/recording-match-stage5-matrix-v1.json)
+[`recording-match-stage5-matrix-v1.json`](../../src-tauri/tests/fixtures/recording-match-stage5-matrix-v1.json)
 is a new contract fixture, deliberately separate from the existing corpus. It
 has 14 cases and six expected cells per case: three modes at Search and three at
 Resolved. Its labels describe evidence basis, candidate proof, uncertainty, and
@@ -188,7 +188,7 @@ does not infer a speedup or accuracy improvement.
 
 ## Expanded source-backed catalog set, v3
 
-The separate [`v3 catalog fixture`](fixtures/recording-match-stage5-heldout-catalog-v3.json)
+The separate [`v3 catalog fixture`](../fixtures/recording-match-stage5-heldout-catalog-v3.json)
 adds five primary-source-supported metadata cases and one synthetic missing-
 duration policy mutation. It covers same-title/different-artist identity,
 credited guests, an explicit live performance, a radio edit, a scoped artist
@@ -198,7 +198,7 @@ provider retrieval, audio identity, or population precision/recall. See
 [`v3 provenance and label notes`](track-matching-stage5-catalog-v3.md).
 
 The first v3 evaluator run is retained at
-[`v3-initial-evaluator-output.log`](performance-results/2026-10-22-stage5-heldout-v3/v3-initial-evaluator-output.log).
+[`v3-initial-evaluator-output.log`](../performance-results/2026-10-22-stage5-heldout-v3/v3-initial-evaluator-output.log).
 It evaluated 30 held-out cells and differed in two Flexible cells for the U2
 radio edit. The fixture generator had generalized “identified alternative” to
 all Flexible alternatives, while the plan's current eligibility rule names only
@@ -206,7 +206,7 @@ live, remix, and cover alternatives. This was a policy-label overgeneralization,
 not an audio-identity finding. The source metadata continues to identify a
 different catalog recording. No v3 label or result was overwritten.
 
-The [`v4 catalog fixture`](fixtures/recording-match-stage5-heldout-catalog-v4.json)
+The [`v4 catalog fixture`](../fixtures/recording-match-stage5-heldout-catalog-v4.json)
 keeps the same source metadata and ground-truth label: the U2 radio edit is a
 distinct catalog edit/alternative recording. Its separate
 `flexiblePolicyEligible=false` policy field records that the current written

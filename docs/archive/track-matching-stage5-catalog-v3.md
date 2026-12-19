@@ -1,6 +1,6 @@
 # Stage 5 source-backed catalog regression set, v3
 
-[`recording-match-stage5-heldout-catalog-v3.json`](fixtures/recording-match-stage5-heldout-catalog-v3.json)
+[`recording-match-stage5-heldout-catalog-v3.json`](../fixtures/recording-match-stage5-heldout-catalog-v3.json)
 adds five held-out metadata comparisons and one separately counted synthetic
 mutation. Expected labels are frozen before the first v3 evaluator run. The
 dataset broadens category coverage; it remains a selected, small regression set

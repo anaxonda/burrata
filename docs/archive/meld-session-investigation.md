@@ -1,8 +1,8 @@
 # Meld session and provider architecture
 
-Fresh Qobuz recheck (2026-10-18): [current pinned source, new host observations and opt-in architecture recommendation](performance-results/2026-10-18-meld-qobuz-recheck/README.md). Meld HEAD is now `1ded7122ee0bd166bd703bfe3b63d233af8b7dcd`, but the provider file hash is unchanged from the Oct 16 review. Four fresh metadata-only checks supplied no catalog JSON; this is a time/location observation, not proof of permanent host failure. A pinned MIT API implementation is available for a separately authorized self-hosted experiment; no live deployment or playback is qualified.
+Fresh Qobuz recheck (2026-10-18): [current pinned source, new host observations and opt-in architecture recommendation](../performance-results/2026-10-18-meld-qobuz-recheck/README.md). Meld HEAD is now `1ded7122ee0bd166bd703bfe3b63d233af8b7dcd`, but the provider file hash is unchanged from the Oct 16 review. Four fresh metadata-only checks supplied no catalog JSON; this is a time/location observation, not proof of permanent host failure. A pinned MIT API implementation is available for a separately authorized self-hosted experiment; no live deployment or playback is qualified.
 
-Follow-up: the newer Meld Qobuz provider is separately pinned to commit `dc7a27224acee33fa475ab70e1935dc03d3ef4ef`, with its source hash and four bounded catalog outcomes in [the Qobuz investigation](performance-results/2026-10-16-meld-qobuz-source/README.md). It relies on community resolver hosts rather than a Qobuz login renderer. None of those four checks returned catalog JSON, so no new playback source is qualified. The session architecture review below retains its original, separate revision pin.
+Follow-up: the newer Meld Qobuz provider is separately pinned to commit `dc7a27224acee33fa475ab70e1935dc03d3ef4ef`, with its source hash and four bounded catalog outcomes in [the Qobuz investigation](../performance-results/2026-10-16-meld-qobuz-source/README.md). It relies on community resolver hosts rather than a Qobuz login renderer. None of those four checks returned catalog JSON, so no new playback source is qualified. The session architecture review below retains its original, separate revision pin.
 
 This review is pinned to [Meld commit `e0af26953c315e6d8dfcef25b6436f7747fb34c6`](https://github.com/FrancescoGrazioso/Meld/tree/e0af26953c315e6d8dfcef25b6436f7747fb34c6), confirmed as the repository HEAD during this investigation (2026-10-15). The conclusions below concern the inspected Android Spotify implementation; they do not establish that Meld's private-provider techniques are stable or supported by Spotify.
 
@@ -24,15 +24,15 @@ The Linux lifecycle has an additional source-level constraint: the locked `tauri
 
 The earlier REST artist/release/album adapter returned a confirmed HTTP 429 at `catalog_rest` in an isolated live read; that observation does not qualify paging or establish a permanent denial. The source now includes a session-native Pathfinder path, described below; it has deterministic coverage but no authenticated runtime qualification.
 
-The exact pinned Spotifly request and type files were fetched and hashed in [the source manifest](performance-results/2026-10-15-spotify-artist-readonly/public-source-manifest.json). They establish web-session overview/album query shapes, but not a complete artist-release pager. The overview artist envelope is `data.artistUnion`; album details use `data.albumUnion`. Category arrays with totals alone do not establish pagination.
+The exact pinned Spotifly request and type files were fetched and hashed in [the source manifest](../performance-results/2026-10-15-spotify-artist-readonly/public-source-manifest.json). They establish web-session overview/album query shapes, but not a complete artist-release pager. The overview artist envelope is `data.artistUnion`; album details use `data.albumUnion`. Category arrays with totals alone do not establish pagination.
 
 The public [desktop client snapshot](https://open.spotifycdn.com/cdn/build/web-player/web-player.6b816267.js), SHA-256 `1b9dcc42aeb9c4a7abfc673da946478b100d9fb62acb8bf7f27aa63ef8769602`, contains `queryArtistOverview` (module 22516). Its hash matches the [Meld registry](https://francescograzioso.github.io/Meld/spotify-gql-hashes.json) reviewed in this pass. Modules 8272/23339 expose `getArtistNameAndTracks` with URI/offset/limit and top-track next-offset handling. Modules 70554/98385 expose `getAlbumNameAndTracks` with URI/offset/limit and album next-offset handling. Those adapters consume track URIs; they do not prove full track metadata hydration or a release pager.
 
-A subsequent source review located the current artist route chunk and verified `queryArtistDiscographyAll` with URI/offset/limit and the exact `DATE_DESC` wire value, plus detailed album-track metadata. These request shapes are implemented with passing adapter/worker fixtures. See [the pinned follow-up and limits](performance-results/2026-10-15-spotify-artist-readonly/session-native-followup.md). Actual account reads and UI validation remain required, and detailed album pages beyond offset 50 are explicitly experimental.
+A subsequent source review located the current artist route chunk and verified `queryArtistDiscographyAll` with URI/offset/limit and the exact `DATE_DESC` wire value, plus detailed album-track metadata. These request shapes are implemented with passing adapter/worker fixtures. See [the pinned follow-up and limits](../performance-results/2026-10-15-spotify-artist-readonly/session-native-followup.md). Actual account reads and UI validation remain required, and detailed album pages beyond offset 50 are explicitly experimental.
 
 ## Native worker request-count follow-up (2026-10-16)
 
-At the historical baseline below, Burrata's native worker repeated token acquisition and registry setup for each provider job; the subsequent implementation checkpoint describes the promoted token coordinator. An instrumented mocked two-page artist-release fixture observed two requests to each auth/registry endpoint and two profile reads, in addition to the two page queries. [The request-count evidence and safe cache requirements](performance-results/2026-10-16-spotify-worker-auth-requests/README.md) distinguish this measured duplication from Meld's expiry-aware token manager. These are mocked counts, not live provider latency or a completed cache implementation.
+At the historical baseline below, Burrata's native worker repeated token acquisition and registry setup for each provider job; the subsequent implementation checkpoint describes the promoted token coordinator. An instrumented mocked two-page artist-release fixture observed two requests to each auth/registry endpoint and two profile reads, in addition to the two page queries. [The request-count evidence and safe cache requirements](../performance-results/2026-10-16-spotify-worker-auth-requests/README.md) distinguish this measured duplication from Meld's expiry-aware token manager. These are mocked counts, not live provider latency or a completed cache implementation.
 
 ## Isolated implementation follow-up (2026-10-16)
 
@@ -55,7 +55,7 @@ renderer teardown or proof of durable cookie recovery.
 
 Burrata follows the same separation after confirmation. On Linux,
 `confirm_native_youtube_account` in
-[`managed_provider_session.rs`](../src-tauri/src/managed_provider_session.rs)
+[`managed_provider_session.rs`](../../src-tauri/src/managed_provider_session.rs)
 first requires the owned login window to be at the exact Music origin, then
 captures only page config fields through a bounded WebKit callback and reads
 the allowlisted cookies. It bootstraps and verifies the channel, presents a
@@ -102,13 +102,13 @@ from Meld's Spotify token manager, which clears its expired Spotify cookie
 session and requests login again; it is not evidence that Meld has equivalent
 YouTube expiry handling. The combined native suite and focused UI/worker tests
 pass, but live expiry recovery remains unqualified. See the
-[744-test checkpoint](performance-results/2026-10-16-youtube-reconnect-verification/README.md).
+[744-test checkpoint](../performance-results/2026-10-16-youtube-reconnect-verification/README.md).
 
 ## Browsing and writeback scope follow-up (2026-10-16)
 
-The read-only source comparison did not reveal a justified cursor fix for the incomplete Spotify profile. The reviewed Spotifly `getUser(id, {playlistLimit, ...})` interface issues one `user-profile-view/v3/profile` request with a prefix limit and no offset/cursor loop. Burrata's retained live prefix evidence reports 30, 29, 18, then zero new rows, while the exposed total remains 136. This supports the current no-growth stop and incomplete label; it does not explain the unseen rows or prove that another undocumented continuation is impossible. See the [prefix evidence](performance-results/2026-10-15-spotify-profile-prefix/README.md).
+The read-only source comparison did not reveal a justified cursor fix for the incomplete Spotify profile. The reviewed Spotifly `getUser(id, {playlistLimit, ...})` interface issues one `user-profile-view/v3/profile` request with a prefix limit and no offset/cursor loop. Burrata's retained live prefix evidence reports 30, 29, 18, then zero new rows, while the exposed total remains 136. This supports the current no-growth stop and incomplete label; it does not explain the unseen rows or prove that another undocumented continuation is impossible. See the [prefix evidence](../performance-results/2026-10-15-spotify-profile-prefix/README.md).
 
-Pinned Meld's album facade requests detailed `getAlbum` tracks at offset 0 / limit 50. The separately reviewed web `getAlbumNameAndTracks` continuation carries track URIs rather than complete metadata. Neither establishes that detailed album pages beyond 50 work; Burrata retains the experimental offset label described in the [source-pinned follow-up](performance-results/2026-10-15-spotify-artist-readonly/session-native-followup.md).
+Pinned Meld's album facade requests detailed `getAlbum` tracks at offset 0 / limit 50. The separately reviewed web `getAlbumNameAndTracks` continuation carries track URIs rather than complete metadata. Neither establishes that detailed album pages beyond 50 work; Burrata retains the experimental offset label described in the [source-pinned follow-up](../performance-results/2026-10-15-spotify-artist-readonly/session-native-followup.md).
 
 Meld's YouTube `library(browseId)` reads music-library shelves with continuation. Its owned-library add/remove flow fetches a fresh token through `next(WatchEndpoint(videoId))`, then sends `feedback(tokens)`. This differs from `/browse/edit_playlist`. Burrata's present experimental API deliberately covers playlist reads/edits with exact ownership, complete-snapshot and preview gates. Owned-library mutations are not implemented and must not be inferred from playlist write support. They are outside the current playlist-sync request.
 

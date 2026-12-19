@@ -1,6 +1,6 @@
 # Provider backend investigation
 
-Meld/Qobuz follow-up (2026-10-16): a separately pinned provider client and four anonymous catalog checks are recorded in [the source/host evidence](performance-results/2026-10-16-meld-qobuz-source/README.md). Community resolver source orchestration is inspectable, deployed server source remains unidentified, and no checked host returned usable catalog data. Separate credentialed MIT Qobuz clients were located but not run without their required access. These findings extend the backend research; they do not qualify a new default or fallback.
+Meld/Qobuz follow-up (2026-10-16): a separately pinned provider client and four anonymous catalog checks are recorded in [the source/host evidence](../performance-results/2026-10-16-meld-qobuz-source/README.md). Community resolver source orchestration is inspectable, deployed server source remains unidentified, and no checked host returned usable catalog data. Separate credentialed MIT Qobuz clients were located but not run without their required access. These findings extend the backend research; they do not qualify a new default or fallback.
 
 Research snapshot: 2026-10-15. Monochrome source references below are pinned
 to `a3c86df0436a3eedc341ab5163fc5ee6b1688b5d` (the commit reported by the
@@ -19,7 +19,7 @@ the separate unified frontend API in
 which handles bearer tokens, Turnstile JWTs, and `/api/v2/track/` requests. The
 two integrations must not be treated as aliases for a single service.
 
-The implementation in [`monochrome.rs`](../src-tauri/src/monochrome.rs)
+The implementation in [`monochrome.rs`](../../src-tauri/src/monochrome.rs)
 confirms the boundary: playback candidate search asks for at most 12 entries,
 while interactive catalog search requests 30. The observed server ignores offset,
 so Burrata labels catalog coverage as unknown rather than inventing a next cursor.
@@ -104,7 +104,7 @@ expiry and fallback ideas; reproducible self-hosting of the current Tracks or
 unified service remains unsupported by the located public source; direct
 Tracks use remains an existing, unqualified playback candidate. The bounded
 host-network request returned HTTP 403 before catalog data or audio bytes
-([sanitized result](performance-results/2026-10-15-monochrome-bounded/host-network.json)).
+([sanitized result](../performance-results/2026-10-15-monochrome-bounded/host-network.json)).
 That request establishes neither a permanent outage nor the reason for denial.
 No recording match, codec, range seek or backend performance claim follows
 from it. No paid infrastructure was provisioned.
@@ -164,7 +164,7 @@ not qualify the requested end-to-end provider or application performance:
   optional download acceptance procedure. A procedure is not a result: no
   checked-in run report demonstrates repeated, correctly matched Monochrome
   playback or a controlled performance comparison.
-- [`release-qualification.md`](release-qualification.md) requires clean-machine
+- [`release-qualification.md`](../release-qualification.md) requires clean-machine
   checks of public release installers. Hosted CI and the current Linux decoder
   microbenchmark do not satisfy that checklist.
 
@@ -226,8 +226,8 @@ Repeating the same bounded request with host networking reached the server and
 returned HTTP 403. No catalog response body or stream bytes were retained, and
 no stream request or decoder run occurred. This is one forbidden request, not
 a claim that the service is permanently unavailable. The sanitized
-[host-network record](performance-results/2026-10-15-monochrome-bounded/host-network.json)
-and separate [sandbox record](performance-results/2026-10-15-monochrome-bounded/sandbox-network.json)
+[host-network record](../performance-results/2026-10-15-monochrome-bounded/host-network.json)
+and separate [sandbox record](../performance-results/2026-10-15-monochrome-bounded/sandbox-network.json)
 retain the failure and reviewed source revisions. Matching, expiry, range seeking,
 actual decoding and repeated latency remain unqualified. The default stays Tracks;
 this result does not qualify a new provider or justify bypassing access controls.
@@ -242,8 +242,8 @@ YouTube/SoundCloud fallback enabled. Its first mixer-consumed audio arrived at
 2,613 ms (source ready at 1,406 ms). A clean repetition passed three warmups,
 20 starts, 60 seeks and paused seek/resume with zero failures. Warm observed
 startup p95 was 922 ms; seek-to-first-audio p95 was 126 ms. See the
-[gate](performance-results/2026-10-15-monochrome-primary-native/isolated-playback-gate.json)
-and [clean repetition](performance-results/2026-10-15-monochrome-primary-native/repeated-qualification-clean-escalated.json).
+[gate](../performance-results/2026-10-15-monochrome-primary-native/isolated-playback-gate.json)
+and [clean repetition](../performance-results/2026-10-15-monochrome-primary-native/repeated-qualification-clean-escalated.json).
 
 This establishes usable direct Tracks playback for one correctly selected
 recording on this build, not universal coverage or a hosted-backend comparison.
@@ -261,22 +261,22 @@ The primary [Sasa track page](https://www.traxsource.com/track/15044160/sasa-mai
 
 The official [Ergo track page](https://cuneiformrecords.bandcamp.com/track/sorrows-of-the-moon-featuring-mary-halvorson-2) exposes track ID 292222166, title Sorrows Of The Moon (featuring Mary Halvorson), artist Ergo and duration 310.254 seconds. Its album is [If Not Inertia](https://cuneiformrecords.bandcamp.com/album/if-not-inertia-2). A bounded credential-free page fetch succeeded without a challenge interstitial. Installed yt-dlp 2026.08.19 failed to decode the HTML-entity-escaped `data-tralbum` attribute; Burrata's existing native album parser decoded that static JSON correctly. No provider JavaScript or login material was used.
 
-Exactly one bounded media GET to the observed Bandcamp audio host succeeded: 5,098,066 bytes of MP3, 44.1 kHz stereo, with redirects disabled. Local FFmpeg probing reported 310.253333 seconds and complete decoding returned exit code 0. This proves full-length delivery and external decoder acceptance for that request, not Burrata mixer startup, seeking, signed-URL recovery or platform qualification. The [redacted fixture](../tests/fixtures/playback/ergo-bandcamp-source.json) contains metadata and result summaries; live media URLs, query tokens and the copyrighted audio are excluded.
+Exactly one bounded media GET to the observed Bandcamp audio host succeeded: 5,098,066 bytes of MP3, 44.1 kHz stereo, with redirects disabled. Local FFmpeg probing reported 310.253333 seconds and complete decoding returned exit code 0. This proves full-length delivery and external decoder acceptance for that request, not Burrata mixer startup, seeking, signed-URL recovery or platform qualification. The [redacted fixture](../../tests/fixtures/playback/ergo-bandcamp-source.json) contains metadata and result summaries; live media URLs, query tokens and the copyrighted audio are excluded.
 
 A direct, pinned Bandcamp track-URL playback prototype is being implemented behind an internal opt-in flag; broad Bandcamp search and default-provider changes are out of its scope. [Bandcamp's own help](https://get.bandcamp.help/en/articles/15263228-does-bandcamp-support-30-second-snippets) describes full public plays followed by a purchase prompt. Qualification must honor that gating rather than repeatedly fetching or bypassing it. Current Tracks remains the default, and no new backend is promoted by the single request.
 
 ### Bounded range checkpoint (2026-10-16)
 
-A fresh anonymous fetch of the same official Ergo track page resolved the expected public mp3-128 descriptor. First, middle, and final bounded range requests each returned HTTP 206 with valid `audio/mpeg` ranges and a consistent 5,098,066-byte object length. The previously retained full MP3 was reused and decoded completely; the middle and final range fragments also decoded. The first fragment was checked at the response level but was not retained for local decoding. Details are in the [redacted aggregate](performance-results/2026-10-16-bandcamp-ergo-ranges/aggregate-redacted.json) and [checkpoint notes](performance-results/2026-10-16-bandcamp-ergo-ranges/README.md).
+A fresh anonymous fetch of the same official Ergo track page resolved the expected public mp3-128 descriptor. First, middle, and final bounded range requests each returned HTTP 206 with valid `audio/mpeg` ranges and a consistent 5,098,066-byte object length. The previously retained full MP3 was reused and decoded completely; the middle and final range fragments also decoded. The first fragment was checked at the response level but was not retained for local decoding. Details are in the [redacted aggregate](../performance-results/2026-10-16-bandcamp-ergo-ranges/aggregate-redacted.json) and [checkpoint notes](../performance-results/2026-10-16-bandcamp-ergo-ranges/README.md).
 
 This supports explicit-page transport feasibility only. A previously captured signed URL also returned 206, but its timestamp was not expired, so expiry and refresh behavior remain unverified. Burrata playback, seeking, cancellation and cross-platform behavior remain unqualified. The backend still requires `BURRATA_EXPERIMENTAL_BANDCAMP_PLAYBACK=1`, and Bandcamp remains absent from the default source fallback; no general catalog/search integration or default availability follows from this checkpoint.
 
 
 ### Later actual mixer checkpoint (2026-10-17)
 
-The [isolated Ergo native proof](performance-results/2026-10-17-directory-identification/ergo-native-proof.json) supersedes the earlier playback-only open gate above: one opt-in exact-source start reached the mixer in1793ms, agreed with the independent310.254-second duration, consumed five seconds, preserved the occurrence through paused seek10, then consumed another5.01seconds. This is a single exploratory functional pass; late95% seek, backward seek, expiry/refresh, acoustic recording identity and cross-platform behavior remain unqualified. The experiment remains default-off, with no broad Bandcamp catalog/fallback promotion.
+The [isolated Ergo native proof](../performance-results/2026-10-17-directory-identification/ergo-native-proof.json) supersedes the earlier playback-only open gate above: one opt-in exact-source start reached the mixer in1793ms, agreed with the independent310.254-second duration, consumed five seconds, preserved the occurrence through paused seek10, then consumed another5.01seconds. This is a single exploratory functional pass; late95% seek, backward seek, expiry/refresh, acoustic recording identity and cross-platform behavior remain unqualified. The experiment remains default-off, with no broad Bandcamp catalog/fallback promotion.
 
-The scripts-only `--one-shot-bandcamp` mode is implemented with 26 merged helper/imported-case/sustained-playback checks passing. On the isolated53 build, one fresh source attachment reached the mixer in1495ms, then95% (294.7413s) and1% (3.10254s) seeks each passed five seconds of mixer-consumed progress with the same occurrence; measured decoder seek times were48ms and44ms. Final pause passed. [Late/backseek proof](performance-results/2026-10-17-storage-recognition/ergo-late-backseek.json). This reused an isolated fixture profile, not a fresh database, and does not qualify expiry, acoustic identity, twenty-repeat reliability, resource use or other platforms. The existing3+20matrix default remains unchanged.
+The scripts-only `--one-shot-bandcamp` mode is implemented with 26 merged helper/imported-case/sustained-playback checks passing. On the isolated53 build, one fresh source attachment reached the mixer in1495ms, then95% (294.7413s) and1% (3.10254s) seeks each passed five seconds of mixer-consumed progress with the same occurrence; measured decoder seek times were48ms and44ms. Final pause passed. [Late/backseek proof](../performance-results/2026-10-17-storage-recognition/ergo-late-backseek.json). This reused an isolated fixture profile, not a fresh database, and does not qualify expiry, acoustic identity, twenty-repeat reliability, resource use or other platforms. The existing3+20matrix default remains unchanged.
 
 
 ## Credentialed Qobuz server source pin (2026-10-17)

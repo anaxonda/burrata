@@ -1,6 +1,6 @@
 # November todo history: 2026-11-26 to 2026-11-28
 
-Measurements, build records, and completed checklist entries moved out of [nov-todo-plan.md](nov-todo-plan.md) on 2026-11-28. The plan as it stood before the move is commit `ef688e2`. Status markers are as recorded at the time.
+Measurements, build records, and completed checklist entries moved out of [nov-todo-plan.md](../nov-todo-plan.md) on 2026-11-28. The plan as it stood before the move is commit `ef688e2`. Status markers are as recorded at the time.
 
 ## Agreed implementation round (2026-11-26)
 
@@ -103,7 +103,7 @@ The first library-copy launch corroborates the roughly 1.7 s page-to-interactive
 
 ### MusicBrainz playback failures
 
-The [frozen baseline](fixtures/matching-corpus/corpus-v1.live-stats.json) recorded 22 cold playback failures from 58 MusicBrainz Search results. Claude's intermediate sweep had 19, and the recovered final live sweep from the `9f589bc` debug build had **18 of 58**. Across all sources the final sweep had 27 failures in 142 attempts, down from 34. The 138 rows with matching track IDs and entry points had no new cold failures. Four Subsonic and Jellyfin fixture IDs changed, and all four final attempts played. These are playback attempts from returned Search rows. Separately, the [November 23 audit](playback-audit-2026-11-23.md) records intermittent MusicBrainz provider search errors on the installed app.
+The [frozen baseline](../fixtures/matching-corpus/corpus-v1.live-stats.json) recorded 22 cold playback failures from 58 MusicBrainz Search results. Claude's intermediate sweep had 19, and the recovered final live sweep from the `9f589bc` debug build had **18 of 58**. Across all sources the final sweep had 27 failures in 142 attempts, down from 34. The 138 rows with matching track IDs and entry points had no new cold failures. Four Subsonic and Jellyfin fixture IDs changed, and all four final attempts played. These are playback attempts from returned Search rows. Separately, the [November 23 audit](playback-audit-2026-11-23.md) records intermittent MusicBrainz provider search errors on the installed app.
 
 | Final outcome | Count | Examples |
 | --- | ---: | --- |
@@ -111,7 +111,7 @@ The [frozen baseline](fixtures/matching-corpus/corpus-v1.live-stats.json) record
 | No match | 5 | *Running Up That Hill*, *Porcelain*, *Opus*, *Naima*, *Master of Puppets* |
 | Startup timeout | 2 | Max Richter's *On the Nature of Daylight*, Fela Kuti's *Water No Get Enemy* |
 
-The BLACKPINK ISRC was found and added to the search, but the available candidate still failed verification for the requested live version. No Deezer crosswalk was found for the Bad Bunny DJ-mix recording. These support specific version mismatches. The other failure codes alone are insufficient to establish whether the exact upload exists. The final sweep fixed Kunzel's *Clair de lune* with AcoustID and the Spotify Library entry for *Totem*. The MusicBrainz Search entry for *Totem* still failed. The [matching-engine notes](matching-engine.md#9-evidence-added-after-the-matching-corpus-playback-reliability) describe the identity checks in use.
+The BLACKPINK ISRC was found and added to the search, but the available candidate still failed verification for the requested live version. No Deezer crosswalk was found for the Bad Bunny DJ-mix recording. These support specific version mismatches. The other failure codes alone are insufficient to establish whether the exact upload exists. The final sweep fixed Kunzel's *Clair de lune* with AcoustID and the Spotify Library entry for *Totem*. The MusicBrainz Search entry for *Totem* still failed. The [matching-engine notes](../matching-engine.md#9-evidence-added-after-the-matching-corpus-playback-reliability) describe the identity checks in use.
 
 ### Planned MusicBrainz playback follow-up
 

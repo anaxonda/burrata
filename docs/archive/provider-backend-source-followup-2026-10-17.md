@@ -2,7 +2,7 @@
 
 ## Result
 
-No newly identified source closes the actual Tracks or unified playback server/deployment provenance gap, and no documented hosted endpoint is qualified for a Burrata prototype. The existing frontend pin remains `a3c86df0436a3eedc341ab5163fc5ee6b1688b5d`; its client contracts and the absence of their server handlers are already documented in `docs/provider-backend-investigation.md`.
+No newly identified source closes the actual Tracks or unified playback server/deployment provenance gap, and no documented hosted endpoint is qualified for a Burrata prototype. The existing frontend pin remains `a3c86df0436a3eedc341ab5163fc5ee6b1688b5d`; its client contracts and the absence of their server handlers are already documented in `docs/archive/provider-backend-investigation.md`.
 
 ## New lead checked: `hifi-api-workers`
 

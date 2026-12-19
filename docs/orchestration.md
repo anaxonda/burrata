@@ -75,7 +75,7 @@ Disk on the development host is nearly full; a source-only worktree is ~180 MB. 
 ## 6. Builds, CI and local checks
 
 See [`docs/ci-builds.md`](ci-builds.md). In summary:
-- Heavy builds and full suites run on GitHub CI. Ordinary branch pushes run Linux Checks (native tests, frontend tests, the direct-compat check and the matching preflight as parallel jobs). Use `full_matrix=true` before merging to main and before a release.
+- Heavy builds and full suites run on GitHub CI. Ordinary branch pushes run Linux Checks (native tests, frontend tests and the matching preflight as parallel jobs). Use `full_matrix=true` before merging to main and before a release.
 - **Before every Rust push request:** run `scripts/burrata-dev check --worktree <path>`, a capped `cargo check --tests` (~2 min, 5 GB peak, `-j1`, serialized by a flock, one shared target dir). Exit 1 means compile errors; exit 3 means insufficient resources, so fall back to a CI `test_filter` dispatch.
 - `scripts/burrata-dev` also dispatches CI against an exact SHA, summarizes failures, and downloads artifacts.
 - `release.yml` with `linux_only=true`, no tag, and `source_ref` set to the SHA builds the installable Linux AppImage for live checks.

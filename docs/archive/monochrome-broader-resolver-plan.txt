@@ -597,6 +597,6 @@ the helper can no longer be launched by Firefox through that registration.
 The temporary companion itself remains loaded and can be removed from Firefox's
 about:debugging page. Its generated extension manifest was not deleted.
 
-Related plan: docs/track-matching-improvement-plan.txt
+Related plan: docs/archive/track-matching-improvement-plan.txt
 
-Further backend/alternative-route research: docs/monochrome-backend-alternatives-research.txt. Independent public Apple lookup/search now verified for the target album and both reported recordings; alternate lossless acquisition remains unverified.
+Further backend/alternative-route research: docs/archive/monochrome-backend-alternatives-research.txt. Independent public Apple lookup/search now verified for the target album and both reported recordings; alternate lossless acquisition remains unverified.

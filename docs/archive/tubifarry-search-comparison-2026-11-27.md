@@ -34,7 +34,7 @@ These are single request observations. The two recovered album candidates also a
 
 The implementation targets one album-filtered retry when the existing exact release search and the song's own album-link route have found no usable album. A qualifying candidate still needs the existing artist, album, position, version, and fresh audio evidence. The Soulseek trials favor keeping the original edition as the first query and using broader strings only for discovery.
 
-Burrata already uses Deezer's public ISRC lookup during eligible MusicBrainz playback. Distributor titles, artist credits, duration and album position can supply a better query. The ISRC lookup requires one usable code, and Deezer may have no matching entry. The query experiments are most relevant to such gaps. [Burrata's ISRC crosswalk](../src-tauri/src/isrc_crosswalk.rs)
+Burrata already uses Deezer's public ISRC lookup during eligible MusicBrainz playback. Distributor titles, artist credits, duration and album position can supply a better query. The ISRC lookup requires one usable code, and Deezer may have no matching entry. The query experiments are most relevant to such gaps. [Burrata's ISRC crosswalk](../../src-tauri/src/isrc_crosswalk.rs)
 
 ## Bounded Burrata app search sample (2026-11-28)
 
