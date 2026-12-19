@@ -34,7 +34,7 @@
 {#if desktop}
   <SettingRow id="playlist-enrichment-setting" label="Enrich playlist tracks" hint={summary || "Fills missing details from exact catalog matches."} infoLabel="About playlist track enrichment"
     info="For tracks in playlists you created (not account-linked or imported playlists), Burrata looks up an exact match — same title, artist and runtime — in public catalogs and fills a missing duration, ISRC, album or artist credits. It never replaces values you edited and skips ambiguous results. Runs slowly in the background.">
-    <input type="checkbox" class="setting-switch" aria-label="Enrich playlist tracks" disabled={busy || !status} checked={status?.enabled ?? true}
+    <input type="checkbox" class="setting-switch" role="switch" aria-label="Enrich playlist tracks" disabled={busy || !status} checked={status?.enabled ?? true}
       onchange={(event) => void toggle(event.currentTarget.checked)} />
   </SettingRow>
   {#if message}<p role="status" class="playlist-enrichment-message">{message}</p>{/if}

@@ -6416,11 +6416,10 @@ describe("saved recording navigation", () => {
     }});
     await settle(); await settle();
 
-    const control = document.querySelector<HTMLSelectElement>('[aria-label="Recording match level"]')!;
-    expect(control.value).toBe("balanced");
-    expect([...control.options].map(option => [option.value, option.textContent])).toEqual([
-      ["balanced", "Strict"], ["flexible", "Flexible"],
-    ]);
+    const control = document.querySelector<HTMLButtonElement>('#recording-matching')!;
+    expect(control.getAttribute("aria-label")).toBe("Recording match level: Strict");
+    control.click(); await settle();
+    expect([...document.querySelectorAll<HTMLButtonElement>("button")].filter(item => item !== control && /^(Strict|Flexible)/.test(item.textContent?.trim() ?? "")).map(item => item.textContent?.trim().replace(/Current$/, ""))).toEqual(["Strict", "Flexible"]);
     expect(document.body.textContent).toContain("Plays only the requested recording; metadata may differ.");
     expect(document.body.textContent).toContain("Strict plays only the requested recording, allowing metadata and credit variations.");
   });
@@ -6434,9 +6433,9 @@ describe("saved recording navigation", () => {
     }});
     await settle(); await settle();
 
-    const control = document.querySelector<HTMLSelectElement>('[aria-label="Recording match level"]')!;
-    control.value = "flexible";
-    control.dispatchEvent(new Event("change", { bubbles: true }));
+    const control = document.querySelector<HTMLButtonElement>('#recording-matching')!;
+    control.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item !== control && item.textContent?.trim().startsWith("Flexible"))!.click();
     await settle();
     const getSettingsIndex = mocks.call.mock.calls.findIndex(([command]) => command === "get_settings");
     const saveIndex = mocks.call.mock.calls.findIndex(([command]) => command === "save_settings");
@@ -6453,12 +6452,12 @@ describe("saved recording navigation", () => {
 
     expect(document.querySelector("#recording-matching")?.closest(".setting-row")?.textContent).toContain("Also uses the alternatives you allow under Advanced.");
     expect(document.querySelector("#playback-advanced #flexible-matching-settings")).not.toBeNull();
-    expect(document.querySelectorAll('[aria-label="Recording match level"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-label^="Recording match level"]')).toHaveLength(1);
 
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
       .find(button => button.textContent?.trim() === "Downloads")!.click();
     await settle();
-    expect(document.querySelector('[aria-label="Recording match level"]')).toBeNull();
+    expect(document.querySelector('[aria-label^="Recording match level"]')).toBeNull();
     const downloadsMatching = document.querySelector<HTMLButtonElement>("#download-recording-matching")!;
     expect(downloadsMatching.textContent).toBe("Flexible");
     const previousScrollIntoView = HTMLElement.prototype.scrollIntoView;
@@ -6467,8 +6466,8 @@ describe("saved recording navigation", () => {
       downloadsMatching.click();
       await settle();
       expect(document.querySelector('.settings-nav [aria-current="page"]')?.textContent).toBe("Playback");
-      expect(document.activeElement).toBe(document.querySelector('[aria-label="Recording match level"]'));
-      expect(document.querySelector<HTMLSelectElement>('[aria-label="Recording match level"]')?.value).toBe("flexible");
+      expect(document.activeElement).toBe(document.querySelector('[aria-label^="Recording match level"]'));
+      expect(document.querySelector<HTMLButtonElement>('[aria-label^="Recording match level"]')?.getAttribute("aria-label")).toBe("Recording match level: Flexible");
     } finally {
       if (previousScrollIntoView) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: previousScrollIntoView });
       else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;

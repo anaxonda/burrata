@@ -15,7 +15,7 @@
     </select>
   </SettingRow>
   <SettingRow label="Keep looking for a lossless copy" infoLabel="About lossless upgrade checks" info="After a permitted lossy download, check Soulseek for a lossless copy of the same recording, independently of source order. Your saved copy stays playable until a validated upgrade is ready. Uncertain matches need review. MP3 output and chapter downloads are excluded. Checks pause when Burrata closes; you can pause or cancel them in Downloads. Checks use your configured slskd connection.">
-    <input type="checkbox" class="setting-switch" checked={upgrade}
+    <input type="checkbox" class="setting-switch" role="switch" checked={upgrade}
       onchange={(event) => onchange(unavailable, event.currentTarget.checked)} />
   </SettingRow>
 </div>

@@ -1,0 +1,40 @@
+<script lang="ts">
+  // A choice setting as a button showing the current value; it opens the shared menu (popover on desktop, bottom sheet
+  // on phone) instead of a native <select>. Use inside SettingRow.
+  import ActionSheet from "./ActionSheet.svelte";
+  import type { ActionGroup } from "./lib/track-actions";
+
+  let { id = undefined, label, value, options, onchange }: {
+    id?: string;
+    /** Accessible name of the setting ("Theme"); the button reads "Theme: Dark". */
+    label: string;
+    value: string | number;
+    options: readonly { value: string | number; label: string }[];
+    onchange: (value: string) => void;
+  } = $props();
+  let open = $state(false);
+  let button = $state<HTMLButtonElement>();
+  let anchorRect = $state<{ left: number; top: number; right: number; bottom: number } | null>(null);
+  const current = $derived(options.find(option => String(option.value) === String(value))?.label ?? String(value));
+  const groups = $derived<ActionGroup[]>([{ id: "play", title: label, entries: options.map(option => ({
+    id: String(option.value), label: option.label, icon: "select", destructive: false, primary: false, disabled: false,
+    pressed: String(option.value) === String(value), detail: String(option.value) === String(value) ? "Current" : undefined,
+    run: () => onchange(String(option.value)),
+  })) }]);
+  function show() {
+    const box = button?.getBoundingClientRect();
+    anchorRect = box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom } : null;
+    open = true;
+  }
+</script>
+<button type="button" class="setting-choice" {id} bind:this={button} aria-haspopup="dialog" aria-expanded={open} aria-label={`${label}: ${current}`} onclick={show}>
+  <span>{current}</span><span class="setting-choice-caret" aria-hidden="true">▾</span>
+</button>
+{#if open}
+  <ActionSheet class="setting-choice-menu" {label} title={label} closeLabel={`Close ${label}`} {anchorRect} anchorAlign="end" {groups} onClose={() => { open = false; button?.focus(); }} />
+{/if}
+<style>
+  .setting-choice { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 7.5rem; max-width: 100%; }
+  .setting-choice > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .setting-choice-caret { color: var(--muted); font-size: 11px; }
+</style>

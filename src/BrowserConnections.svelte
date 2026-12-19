@@ -240,7 +240,7 @@
           {/if}
         </div>
         {#if onSidebarPlaylistsChange}<SettingRow label="Show playlists in sidebar">
-          <input type="checkbox" class="setting-switch" aria-label={`Show ${providerName(provider as Provider)} playlists in the sidebar`} checked={Boolean(sidebarPlaylists[provider as Provider])} onchange={event => setSidebarPlaylists(provider as Provider, event.currentTarget.checked)} />
+          <input type="checkbox" class="setting-switch" role="switch" aria-label={`Show ${providerName(provider as Provider)} playlists in the sidebar`} checked={Boolean(sidebarPlaylists[provider as Provider])} onchange={event => setSidebarPlaylists(provider as Provider, event.currentTarget.checked)} />
         </SettingRow>{/if}
         {#if account}<details class="playlist-sync-options"><summary>Playlist sync · {account.writeSyncEnabled ? "On" : "Off"}</summary><label class="write-sync-setting"><input type="checkbox" checked={account.writeSyncEnabled === true} disabled={busy !== null || (provider === "youtube" && !account.connected && account.writeSyncEnabled !== true)} onchange={(event)=>void setWriteSync(provider as Provider, event.currentTarget.checked, event.currentTarget)}/><span>Allow writing playlist changes to {providerName(provider as Provider)}</span></label><p class="remote-account-hint">{provider === "youtube" ? "Writes are experimental. They run only after opt-in and review of a complete, editable preview." : "Changes are sent only after you choose Sync and review them."}</p></details>{/if}
         {#if message[provider as Provider] && !pausedAccount}<p class="remote-account-message" role="status">{message[provider as Provider]}</p>{/if}

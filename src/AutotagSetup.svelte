@@ -52,13 +52,13 @@
 
 {#if part === "all" || part === "main"}
   <SettingRow id="autotag-title" label="Tag new downloads" hint="Fills missing artist, title and date." infoLabel="About automatic tagging" info="When a new download finishes, Burrata can fill artist, title, and recording date from a strong match. Uncertain matches stay in review, and manual edits are protected.">
-    <input type="checkbox" class="setting-switch" checked={enabled} disabled={busy} onchange={(event) => updateEnabled(event.currentTarget.checked)} />
+    <input type="checkbox" class="setting-switch" role="switch" checked={enabled} disabled={busy} onchange={(event) => updateEnabled(event.currentTarget.checked)} />
   </SettingRow>
   {#if !ready}<p class="autotag-note">Some fingerprint tools need setup. See Advanced.</p>{/if}
 {/if}
 {#if part === "all" || part === "advanced"}
   <SettingRow id="autotag-shazam-setting" label="Use Shazam as a fallback" hint="Fingerprint lookup when text matching is unsure.">
-    <input type="checkbox" class="setting-switch" checked={shazamFallback} disabled={!enabled || busy || (!onShazamChange && !onChanged)} onchange={(event) => updateFallback(event.currentTarget.checked)} />
+    <input type="checkbox" class="setting-switch" role="switch" checked={shazamFallback} disabled={!enabled || busy || (!onShazamChange && !onChanged)} onchange={(event) => updateFallback(event.currentTarget.checked)} />
   </SettingRow>
   <SettingRow label="AcoustID" hint={acoustIdConfigured ? "Connection configured" : acoustidBuiltinKeyAvailable ? "Built-in key available · Recognition off" : "Optional audio fingerprint lookup"} wrap={false}>
     <button type="button" onclick={onConfigureAcoustId} disabled={!onConfigureAcoustId}>{acoustIdConfigured ? "Manage connection" : acoustidBuiltinKeyAvailable ? "Configure recognition" : "Set up connection"}</button>

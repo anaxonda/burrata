@@ -253,7 +253,7 @@
     <button onclick={()=>void guide("https://acoustid.org/webservice")}>Get your own AcoustID key ↗</button>
   </details>
   <SettingRow id="credential-session-setting" label="Keep new keys for this session only" infoLabel="About credential storage" info="Keys normally use your operating system’s secure store. Turn this on if it is unavailable. Keys are never saved in the library database.">
-    <input type="checkbox" class="setting-switch" bind:checked={sessionOnly} />
+    <input type="checkbox" class="setting-switch" role="switch" bind:checked={sessionOnly} />
   </SettingRow>
   <div class="detail-actions"><button class="primary" disabled={busy || !status} onclick={() => void save()}>Save connections</button><button disabled={busy || !status} onclick={() => void test()}>Test saved connections</button></div>
   {#if message}<p role="status">{message}</p>{/if}

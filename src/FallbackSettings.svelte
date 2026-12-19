@@ -63,7 +63,7 @@
       <span class="source-order-actions">
         <button type="button" class="source-order-move" aria-label={`Move ${source.name} up`} disabled={!canMoveUp(index)} onclick={() => move(index, -1)}>↑</button>
         <button type="button" class="source-order-move" aria-label={`Move ${source.name} down`} disabled={!canMoveDown(index)} onclick={() => move(index, 1)}>↓</button>
-        <input type="checkbox" class="setting-switch" aria-label={`Use ${source.name} for ${actionName}`} checked disabled={!canDisable(value)} onchange={event => toggle(value, event.currentTarget.checked)} />
+        <input type="checkbox" class="setting-switch" role="switch" aria-label={`Use ${source.name} for ${actionName}`} checked disabled={!canDisable(value)} onchange={event => toggle(value, event.currentTarget.checked)} />
       </span>
     </li>
   {/each}
@@ -72,7 +72,7 @@
       <span class="source-order-position" aria-hidden="true">–</span>
       <span class="source-order-name">{source.name}<small>Off</small></span>
       <span class="source-order-actions">
-        <input type="checkbox" class="setting-switch" aria-label={`Use ${source.name} for ${actionName}`} checked={false} onchange={event => toggle(source.id, event.currentTarget.checked)} />
+        <input type="checkbox" class="setting-switch" role="switch" aria-label={`Use ${source.name} for ${actionName}`} checked={false} onchange={event => toggle(source.id, event.currentTarget.checked)} />
       </span>
     </li>
   {/each}

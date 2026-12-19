@@ -441,6 +441,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { virtualChapterTrack, identifiedChapterTrack, chapterPlaybackRange, chapterForRange, chapterAbsolutePosition, chapterRelativePosition, isPlaceholderChapterTitle } from "./lib/chapters";
   import ReleaseSetup from "./ReleaseSetup.svelte";
   import SettingsNavigation from "./SettingsNavigation.svelte";
+  import SettingChoice from "./SettingChoice.svelte";
   import { settingForTarget, type SettingsCategory } from "./lib/settings-search";
   import { AUTOMATION_LIBRARY_TABS, classicalLibraryState, classicalPageReceipt, resolveClassicalTarget, type ResolvedClassicalTarget } from "./lib/library-ui-automation";
   import PlaylistSettings from "./PlaylistSettings.svelte";
@@ -11823,10 +11824,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           {#if !phoneTabPage}<NarrowNavSettings />{/if}
         {/if}
         <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
-          <SettingRow label="Theme"><select id="appearance-theme" bind:value={settings.theme} onchange={()=>void saveSettingsFields(["theme"],"Appearance saved.")}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></SettingRow>
-          {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
-          <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
-          <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
+          <SettingRow label="Theme"><SettingChoice id="appearance-theme" label="Theme" value={settings.theme ?? "system"} options={[{value:"dark",label:"Dark"},{value:"light",label:"Light"},{value:"system",label:"System"}]} onchange={(value)=>{settings.theme=value as Settings["theme"];void saveSettingsFields(["theme"],"Appearance saved.");}} /></SettingRow>
+          {#if !phone}<SettingRow label="Compact playback bar" hint="Shrinks the bottom player."><input type="checkbox" class="setting-switch" role="switch" id="compact-playback-setting" aria-label="Compact playback bar" checked={settings.compactPlaybackBar !== false} onchange={(event) => { settings.compactPlaybackBar = event.currentTarget.checked; void saveSettingsFields(["compactPlaybackBar"], "Playback bar preference saved."); }} /></SettingRow>{/if}
+          <SettingRow label="Show play and view counts" hint="On artist pages and search results." info="Shows Spotify play counts and YouTube views where they are available."><input type="checkbox" class="setting-switch" role="switch" id="provider-counts-setting" aria-label="Show play and view counts" checked={showProviderCounts} onchange={(event) => { settings.showProviderCounts = event.currentTarget.checked; void saveSettingsFields(["showProviderCounts"], "Track count preference saved."); }} /></SettingRow>
+          <SettingRow label="Search suggestions" hint="Suggest artists as you type in online search."><input type="checkbox" class="setting-switch" role="switch" id="search-suggestions-setting" aria-label="Search suggestions" checked={settings.searchSuggestionsEnabled !== false} onchange={(event) => { settings.searchSuggestionsEnabled = event.currentTarget.checked; void saveSettingsFields(["searchSuggestionsEnabled"], "Search suggestion preference saved."); }} /></SettingRow>
         </SettingsDisclosure>
         {:else if settingsCategory === "playback"}
         {@const mediaResource = currentStreamMediaResource()}
@@ -11842,17 +11843,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="matching-settings-title" title="Matching">
           <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Also uses the alternatives you allow under Advanced." : "Plays only the requested recording; metadata may differ."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Strict plays only the requested recording, allowing metadata and credit variations. Flexible can also use the alternatives you allow under Advanced, such as another release, live version or remix, labeled when used.">
-            <select id="recording-matching" aria-label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} onchange={(event) => { settings.matchingLevel = event.currentTarget.value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }}>
-              <option value="balanced">Strict</option><option value="flexible">Flexible</option>
-            </select>
+            <SettingChoice id="recording-matching" label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} options={[{value:"balanced",label:"Strict"},{value:"flexible",label:"Flexible"}]} onchange={(value) => { settings.matchingLevel = value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }} />
           </SettingRow>
         </SettingsDisclosure>
         {#if phone}
         <SettingsDisclosure headingId="landscape-seek-title" title="Now Playing">
           <SettingRow label="Seek bar in landscape" hint="Full width puts the seek bar (or waveform) along the bottom or top of the whole screen.">
-            <select id="landscape-seek-layout" aria-label="Seek bar in landscape" value={landscapeSeek} onchange={(event) => { landscapeSeek = event.currentTarget.value as LandscapeSeek; }}>
-              <option value="compact">Compact</option><option value="bottom">Full width at the bottom</option><option value="top">Full width at the top</option>
-            </select>
+            <SettingChoice id="landscape-seek-layout" label="Seek bar in landscape" value={landscapeSeek} options={[{value:"compact",label:"Compact"},{value:"bottom",label:"Full width at the bottom"},{value:"top",label:"Full width at the top"}]} onchange={(value) => { landscapeSeek = value as LandscapeSeek; }} />
           </SettingRow>
         </SettingsDisclosure>
         {/if}
@@ -11879,18 +11876,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="listening-settings-title" title="Listening">
           <LoudnessSettings settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} playbackStatus={(nativeSnapshot as (NativePlaybackSnapshot & {loudnessNormalization?: LoudnessPlaybackStatus}) | null)?.loudnessNormalization ?? null} analysisJob={loudnessAnalysisJob} pendingAnalysisCount={pendingLoudnessAssetIds.length} analysisMessage={loudnessAnalysisMessage} onCancelAnalysis={cancelLoudnessAnalysis} onRetryAnalysis={retryQueuedLoudnessAnalysis} />
-          <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
+          <SettingRow label="Play on arrow-key selection" hint="Starts the selected song after a short pause."><input id="auto-preview-setting" class="setting-switch" role="switch" type="checkbox" bind:checked={settings.autoPreview} onchange={()=>void saveSettingsFields(["autoPreview"],"Playback preference saved.")} /></SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="radio-settings-title" title="Radio">
           <ReleaseSetup category="playback" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}/>
-          <SettingRow label="Play radio stations on click" hint="Start playback when opening a station."><input type="checkbox" class="setting-switch" id="radio-on-click-setting" aria-label="Play radio stations on click" bind:checked={settings.playRadioOnClick} onchange={()=>void saveSettingsFields(["playRadioOnClick"],"Radio playback preference saved.")} /></SettingRow>
-          <SettingRow label="Include radio songs in playback history" hint="Saves identified songs with their station and time."><input type="checkbox" class="setting-switch" id="radio-history-setting" bind:checked={includeRadioHistory} onchange={()=>void run(()=>call("set_radio_history_setting",{enabled:includeRadioHistory}))}/></SettingRow>
+          <SettingRow label="Play radio stations on click" hint="Start playback when opening a station."><input type="checkbox" class="setting-switch" role="switch" id="radio-on-click-setting" aria-label="Play radio stations on click" bind:checked={settings.playRadioOnClick} onchange={()=>void saveSettingsFields(["playRadioOnClick"],"Radio playback preference saved.")} /></SettingRow>
+          <SettingRow label="Include radio songs in playback history" hint="Saves identified songs with their station and time."><input type="checkbox" class="setting-switch" role="switch" id="radio-history-setting" bind:checked={includeRadioHistory} onchange={()=>void run(()=>call("set_radio_history_setting",{enabled:includeRadioHistory}))}/></SettingRow>
         </SettingsDisclosure>
         <SettingsAdvanced id="playback-advanced" summary="Timing, sources, matching and analysis">
           <SettingRow label="Playback startup timeout" hint="How long a source may take to start."><select id="playback-startup-timeout" bind:value={settings.playbackStartupTimeoutSeconds} onchange={()=>void saveSettingsFields(["playbackStartupTimeoutSeconds"],"Startup timeout saved.")}><option value={20}>20 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option></select></SettingRow>
-          <SettingRow label="Prefer matched sources over playlist links" info="Off tries the linked audio first, then verified alternatives if it fails. Explicit source choices stay locked."><input type="checkbox" class="setting-switch" id="playlist-source-preference-setting" bind:checked={settings.overridePlaylistTrackUrls} onchange={()=>void saveSettingsFields(["overridePlaylistTrackUrls"],"Playlist source preference saved.")} /></SettingRow>
-          <SettingRow label="Link albums to YouTube Music for faster, exact playback" hint="Matches an album once, then plays each track from its album audio."><input type="checkbox" class="setting-switch" id="album-youtube-music-linking-setting" aria-label="Link albums to YouTube Music for faster, exact playback" checked={settings.albumYoutubeMusicLinking !== false} onchange={(event) => { settings.albumYoutubeMusicLinking = event.currentTarget.checked; void saveSettingsFields(["albumYoutubeMusicLinking"], "Album linking saved."); }} /></SettingRow>
-          <SettingRow label="Prepare saved radio songs" hint="Caches playable sources in the background."><input type="checkbox" class="setting-switch" id="radio-source-preparation-setting" aria-label="Prepare saved radio songs" checked={settings.backgroundSourcePreparation !== false} onchange={(event) => { settings.backgroundSourcePreparation = event.currentTarget.checked; void saveSettingsFields(["backgroundSourcePreparation"], "Background preparation saved."); }} /></SettingRow>
+          <SettingRow label="Prefer matched sources over playlist links" info="Off tries the linked audio first, then verified alternatives if it fails. Explicit source choices stay locked."><input type="checkbox" class="setting-switch" role="switch" id="playlist-source-preference-setting" bind:checked={settings.overridePlaylistTrackUrls} onchange={()=>void saveSettingsFields(["overridePlaylistTrackUrls"],"Playlist source preference saved.")} /></SettingRow>
+          <SettingRow label="Link albums to YouTube Music for faster, exact playback" hint="Matches an album once, then plays each track from its album audio."><input type="checkbox" class="setting-switch" role="switch" id="album-youtube-music-linking-setting" aria-label="Link albums to YouTube Music for faster, exact playback" checked={settings.albumYoutubeMusicLinking !== false} onchange={(event) => { settings.albumYoutubeMusicLinking = event.currentTarget.checked; void saveSettingsFields(["albumYoutubeMusicLinking"], "Album linking saved."); }} /></SettingRow>
+          <SettingRow label="Prepare saved radio songs" hint="Caches playable sources in the background."><input type="checkbox" class="setting-switch" role="switch" id="radio-source-preparation-setting" aria-label="Prepare saved radio songs" checked={settings.backgroundSourcePreparation !== false} onchange={(event) => { settings.backgroundSourcePreparation = event.currentTarget.checked; void saveSettingsFields(["backgroundSourcePreparation"], "Background preparation saved."); }} /></SettingRow>
           <LoudnessSettings part="idle" settings={loudnessSettings} onSettingsSaved={refreshNormalizationSettings} />
           {#if settings.matchingLevel === "flexible"}
             <SettingsDisclosure headingId="flexible-matching-settings" title="Flexible matching" level={3}>
@@ -11898,11 +11895,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             </SettingsDisclosure>
           {/if}
           <SettingsDisclosure headingId="open-song-source-settings" title="Opening a song’s source" level={3}>
-            <SettingRow label="Pause playback" hint="When opening the playing track’s source."><input type="checkbox" class="setting-switch" bind:checked={settings.pauseOnSourceOpen} onchange={()=>void saveSettingsFields(["pauseOnSourceOpen"],"Playback preference saved.")} /></SettingRow>
-            <SettingRow label="Open at the current position" hint="YouTube and SoundCloud only."><input type="checkbox" class="setting-switch" bind:checked={settings.sourceOpenAtPosition} onchange={()=>void saveSettingsFields(["sourceOpenAtPosition"],"Playback preference saved.")} /></SettingRow>
+            <SettingRow label="Pause playback" hint="When opening the playing track’s source."><input type="checkbox" class="setting-switch" role="switch" bind:checked={settings.pauseOnSourceOpen} onchange={()=>void saveSettingsFields(["pauseOnSourceOpen"],"Playback preference saved.")} /></SettingRow>
+            <SettingRow label="Open at the current position" hint="YouTube and SoundCloud only."><input type="checkbox" class="setting-switch" role="switch" bind:checked={settings.sourceOpenAtPosition} onchange={()=>void saveSettingsFields(["sourceOpenAtPosition"],"Playback preference saved.")} /></SettingRow>
           </SettingsDisclosure>
           <SettingsDisclosure headingId="audio-analysis-settings" title="Audio analysis" level={3}>
-            <SettingRow label="Show live BPM and key" hint="Estimate tempo and key while listening." infoLabel="About live BPM and key" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" aria-label="Enable live BPM and key" checked={settings.liveBpmEnabled === true} onchange={(event) => { settings.liveBpmEnabled = event.currentTarget.checked; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} /></SettingRow>
+            <SettingRow label="Show live BPM and key" hint="Estimate tempo and key while listening." infoLabel="About live BPM and key" info="Uses recent audio while listening. Estimates may change as the song plays and do not update saved metadata. Enabling analysis uses additional processing power."><input type="checkbox" class="setting-switch" role="switch" aria-label="Enable live BPM and key" checked={settings.liveBpmEnabled === true} onchange={(event) => { settings.liveBpmEnabled = event.currentTarget.checked; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} /></SettingRow>
             <StreamMediaAnalysisSettings
               enabled={streamMediaAnalysisEnabled}
               status={streamMediaAnalysisStatus}
@@ -11931,7 +11928,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <PlaylistSettings part="favorites" preferences={playlistPreferences} collections={visibleCollections.filter(item=>!latestImports.some(imported=>imported.collectionId===item.id))} {call} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} oncollections={()=>refreshCollections()}/>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="playlist-files-settings-title" title="Playlist files">
-          <SettingRow label="Keep playlist files (M3U) in sync" hint="Written to Music/Playlists." infoLabel="About playlist files" info="Automatically read and update playlists, Liked Songs, and listening history as M3U8 files in your Music/Playlists folder. Off leaves existing files in place. Manual playlist import and export remain available."><input type="checkbox" class="setting-switch" id="playlist-mirroring-setting" disabled={Boolean(busy)} checked={settings.playlistMirroringEnabled !== false} onchange={(event) => { settings.playlistMirroringEnabled = event.currentTarget.checked; void saveSettingsFields(["playlistMirroringEnabled"], "Playlist mirroring preference saved."); }} /></SettingRow>
+          <SettingRow label="Keep playlist files (M3U) in sync" hint="Written to Music/Playlists." infoLabel="About playlist files" info="Automatically read and update playlists, Liked Songs, and listening history as M3U8 files in your Music/Playlists folder. Off leaves existing files in place. Manual playlist import and export remain available."><input type="checkbox" class="setting-switch" role="switch" id="playlist-mirroring-setting" disabled={Boolean(busy)} checked={settings.playlistMirroringEnabled !== false} onchange={(event) => { settings.playlistMirroringEnabled = event.currentTarget.checked; void saveSettingsFields(["playlistMirroringEnabled"], "Playlist mirroring preference saved."); }} /></SettingRow>
           <PlaylistFolderSetting {call} folderId={settings.playlistFolderId ?? ""} onChange={(id) => { settings.playlistFolderId = id; void saveSettingsFields(["playlistFolderId"], id ? "Playlist folder saved." : "Playlist files are no longer copied."); }} />
           <SettingRow label="Playlists to sync" hint="Per-playlist options for saved files." indent wrap={false}><button onclick={() => playlistMirrorSettingsTarget = { collectionId: null }}>Choose playlists to sync…</button></SettingRow>
           {#if mirrorStatus.includes("DJ XML")}<p role="status">{mirrorStatus}</p>{/if}
@@ -11941,14 +11938,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsAdvanced id="library-advanced" summary="Library view, shortcuts and playlist file details">
           <SettingRow label="Artist linking">
-            <select aria-label="Artist linking preset" value={artistLinkingPreset} onchange={(event) => {
-              settings.artistLinking = { preset: event.currentTarget.value as NonNullable<Settings["artistLinking"]>["preset"] };
-              void saveArtistLinking({});
-            }}>
-              <option value="strict">Strict</option>
-              <option value="balanced">Balanced</option>
-              <option value="relaxed">Relaxed</option>
-            </select>
+            <SettingChoice label="Artist linking" value={artistLinkingPreset} options={[{value:"strict",label:"Strict"},{value:"balanced",label:"Balanced"},{value:"relaxed",label:"Relaxed"}]} onchange={(value) => { settings.artistLinking = { preset: value as NonNullable<Settings["artistLinking"]>["preset"] }; void saveArtistLinking({}); }} />
           </SettingRow>
           <details>
             <summary>Advanced artist linking</summary>
@@ -11969,18 +11959,18 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               </SettingRow>
             {/each}
             <SettingRow label="Allow unique-name links">
-              <input type="checkbox" class="setting-switch" aria-label="Allow unique-name links"
+              <input type="checkbox" class="setting-switch" role="switch" aria-label="Allow unique-name links"
                 checked={settings.artistLinking?.allowUniqueName ?? artistLinkingPreset !== "strict"}
                 onchange={(event) => void saveArtistLinking({ allowUniqueName: event.currentTarget.checked })} />
             </SettingRow>
             <SettingRow label="Auto-unlink on contradiction">
-              <input type="checkbox" class="setting-switch" aria-label="Auto-unlink on contradiction"
+              <input type="checkbox" class="setting-switch" role="switch" aria-label="Auto-unlink on contradiction"
                 checked={settings.artistLinking?.autoUnlinkOnContradiction ?? true}
                 onchange={(event) => void saveArtistLinking({ autoUnlinkOnContradiction: event.currentTarget.checked })} />
             </SettingRow>
           </details>
           <SettingRow label="Group editions when a source doesn't specify the release type" hint="Compare editions with missing release types in artist discographies." info="Burrata still verifies the complete track lists and artist credits before grouping. This setting only affects discography grouping.">
-            <input id="group-unspecified-release-types-setting" class="setting-switch" type="checkbox"
+            <input id="group-unspecified-release-types-setting" class="setting-switch" role="switch" type="checkbox"
               aria-label="Group editions when a source doesn't specify the release type"
               checked={settings.groupUnspecifiedReleaseTypes !== false}
               onchange={event => {
@@ -11996,12 +11986,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <ArtistSourceOrder label="Artist photo source order" order={settings.artistImageSourceOrder} defaults={DEFAULT_IMAGE_ORDER}
               onchange={order => { settings.artistImageSourceOrder = order; void saveSettingsFields(["artistImageSourceOrder"], "Artist photo source order saved."); }} />
           </SettingRow>
-          <SettingRow label="Show catalog provider filter" hint="Adds a provider filter to Library." info="Filter Library artists and albums by providers such as MusicBrainz or Spotify."><input id="library-catalog-filter-setting" class="setting-switch" type="checkbox" checked={settings.showLibraryCatalogFilter === true}
+          <SettingRow label="Show catalog provider filter" hint="Adds a provider filter to Library." info="Filter Library artists and albums by providers such as MusicBrainz or Spotify."><input id="library-catalog-filter-setting" class="setting-switch" role="switch" type="checkbox" checked={settings.showLibraryCatalogFilter === true}
             onchange={event => {
               settings.showLibraryCatalogFilter = event.currentTarget.checked;
               void saveSettingsFields(["showLibraryCatalogFilter"], "Catalog provider filter preference saved.");
             }} /></SettingRow>
-          <SettingRow label="Mark radio songs that couldn't be played" hint="Shows “Needs a source” on a saved radio song after Burrata failed to play it." info="Off by default. The mark clears when the song plays."><input id="mark-unplayable-radio-setting" class="setting-switch" type="checkbox" checked={settings.markUnplayableRadioSongs === true}
+          <SettingRow label="Mark radio songs that couldn't be played" hint="Shows “Needs a source” on a saved radio song after Burrata failed to play it." info="Off by default. The mark clears when the song plays."><input id="mark-unplayable-radio-setting" class="setting-switch" role="switch" type="checkbox" checked={settings.markUnplayableRadioSongs === true}
             onchange={event => {
               settings.markUnplayableRadioSongs = event.currentTarget.checked;
               void saveSettingsFields(["markUnplayableRadioSongs"], "Radio song marking preference saved.");
@@ -12037,11 +12027,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             {/if}
           </SettingRow>
           <SettingRow label="Folder layout" hint={settings.downloadLayout === "flat" ? "Music/Artist - Title.ext (all files in one folder)" : settings.downloadLayout === "playlist" ? "Music/Playlists/Name/Artist - Title.ext (playlist folders)" : "Music/Album Artist/Album (Year)/01 - Title.ext · works with Lidarr, Jellyfin, Plex and Navidrome"} infoLabel="About folder layout" info="Playlist folders apply to downloads started from a saved local playlist. Organized folder layout applies when no playlist folder is active. This setting applies to new downloads.">
-            <select id="download-layout-setting" aria-label="Download folder layout" value={settings.downloadLayout === "artistAlbum" ? "lidarrJellyfin" : (settings.downloadLayout ?? "lidarrJellyfin")} onchange={(event) => { settings.downloadLayout = event.currentTarget.value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }}>
-              <option value="lidarrJellyfin">Artist / Album (Year) / Track</option>
-              <option value="playlist">Playlist folders</option>
-              <option value="flat">Flat (all files in one folder)</option>
-            </select>
+            <SettingChoice id="download-layout-setting" label="Download folder layout" value={settings.downloadLayout === "artistAlbum" ? "lidarrJellyfin" : (settings.downloadLayout ?? "lidarrJellyfin")} options={[{value:"lidarrJellyfin",label:"Artist / Album (Year) / Track"},{value:"playlist",label:"Playlist folders"},{value:"flat",label:"Flat (all files in one folder)"}]} onchange={(value) => { settings.downloadLayout = value as Settings["downloadLayout"]; void saveSettingsFields(["downloadLayout"], "Download folder layout saved."); }} />
           </SettingRow>
           {#if desktop()}
             <DownloadReorganizationPreview
@@ -12062,9 +12048,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             sources={downloadSourceOptions}
             onchange={(primary, enabled, sources) => void saveSourceOrder("download", primary, enabled, sources)} />
           <SettingRow label="Fallback quality" hint="When a lossless download falls back to another source." info="Lossless only keeps fallbacks lossless. Chapter downloads keep their selected source.">
-            <select id="allow-lossy-setting" aria-label="Fallback quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} onchange={(event) => { settings.downloadFallbackAllowLossy = event.currentTarget.value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download fallback preference saved."); }}>
-              <option value="lossless">Lossless only</option><option value="lossy">Allow lossy fallback</option>
-            </select>
+            <SettingChoice id="allow-lossy-setting" label="Fallback quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy fallback"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download fallback preference saved."); }} />
           </SettingRow>
           <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)}
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
@@ -12073,7 +12057,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           </SettingRow>
         </SettingsDisclosure>
         <SettingsDisclosure headingId="after-download-settings-title" title="After download">
-          <SettingRow label="Embed lyrics in downloaded files" hint="For offline lyrics." infoLabel="About embedded lyrics" info="Saves a remembered lyric choice or verified matching lyrics into the audio file for offline use. Downloads without suitable lyrics are saved normally."><input type="checkbox" class="setting-switch" id="embed-lyrics-setting" checked={settings.embedLyricsOnDownload === true} onchange={(event)=>{settings.embedLyricsOnDownload=event.currentTarget.checked;void saveSettingsFields(["embedLyricsOnDownload"],"Lyric embedding preference saved.");}} /></SettingRow>
+          <SettingRow label="Embed lyrics in downloaded files" hint="For offline lyrics." infoLabel="About embedded lyrics" info="Saves a remembered lyric choice or verified matching lyrics into the audio file for offline use. Downloads without suitable lyrics are saved normally."><input type="checkbox" class="setting-switch" role="switch" id="embed-lyrics-setting" checked={settings.embedLyricsOnDownload === true} onchange={(event)=>{settings.embedLyricsOnDownload=event.currentTarget.checked;void saveSettingsFields(["embedLyricsOnDownload"],"Lyric embedding preference saved.");}} /></SettingRow>
           <AutotagSetup part="main" {...autotagSettings} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
         </SettingsDisclosure>
         <SettingsAdvanced id="downloads-advanced" summary={soulseekConfigured ? "Soulseek behavior and tagging details" : "Tagging details"}>
@@ -12089,9 +12073,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {:else if settingsCategory === "integrations"}
         <ReleaseSetup category="integrations" {browserStatus}>
           <div id="assistant-permissions-settings">
-            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
           </div>
         </ReleaseSetup>
         {:else if settingsCategory === "advanced"}

@@ -22,7 +22,7 @@
 <SettingRow id="stream-media-analysis-setting" label="Analyze full streamed tracks in background" hint="Find BPM, key, and a full waveform while you listen." infoLabel="About streamed track analysis" info="One eligible stream at a time is analyzed locally, up to 15 minutes. This uses network and CPU. Audio is not saved and track metadata is unchanged.">
   <input
     type="checkbox"
-    class="setting-switch"
+    class="setting-switch" role="switch"
     aria-label="Analyze full streamed tracks in background"
     checked={enabled}
     onchange={(event) => onEnabledChange(event.currentTarget.checked)}

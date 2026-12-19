@@ -539,7 +539,7 @@
       {#snippet fallback()}
         <div class="setting-row">
           <label for="network-share-toggle"><strong>Visible on:</strong> Local network · {status.running ? "on" : "off"}</label>
-          <input type="checkbox" class="setting-switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
+          <input type="checkbox" class="setting-switch" role="switch" id="network-share-toggle" aria-label="Visible on your network" disabled={busy || status.offSavePending} checked={status.running} onchange={(event) => toggle(event.currentTarget.checked)} />
         </div>
       {/snippet}
       {#snippet advanced(visibilityTools)}
@@ -560,7 +560,7 @@
       {#if status.running && !visibilityTools}
         <label class="setting-row network-share-plain" for="network-share-plain-http">
           <span>Use plain HTTP for guest links <small>(no encryption; use only on a trusted local network)</small></span>
-          <input type="checkbox" class="setting-switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
+          <input type="checkbox" class="setting-switch" role="switch" id="network-share-plain-http" data-testid="plain-http-toggle" disabled={busy} checked={status.plainHttpEnabled !== false} onchange={(event) => void setPlainHttp(event.currentTarget.checked)} />
         </label>
       {/if}
       {#if plainLine}<p class="settings-error" role="alert" data-testid="plain-http-problem">{plainLine}</p>{/if}
@@ -595,7 +595,7 @@
           <p class="settings-group-hint">Existing sign-ins stay on this device.</p>
           {#each Object.entries(providerNames) as [id, name]}
             <label class="setting-row">{name}
-              <input type="checkbox" class="setting-switch" aria-label={`Receive ${name}`} checked={receiving.includes(id)}
+              <input type="checkbox" class="setting-switch" role="switch" aria-label={`Receive ${name}`} checked={receiving.includes(id)}
                 disabled={busy} onchange={(event) => void receiveProvider(id, event.currentTarget.checked)} />
             </label>
           {/each}

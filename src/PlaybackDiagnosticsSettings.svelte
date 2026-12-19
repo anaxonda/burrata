@@ -72,7 +72,7 @@
 <SettingsDisclosure class="playback-diagnostics" headingId="playback-diagnostics-title" title="Playback reports">
   <div class="heading"><p class="settings-group-hint">Record, reproduce the playback problem, then export before closing Burrata.</p><InfoPopover label="About playback reports">Reports include timestamps, public source links, playback stages and redacted errors. They exclude credentials, signed stream URLs, private-link tokens, titles and user-agent strings. Events stay in memory until exported. Export saves a file; it does not upload a report.</InfoPopover></div>
   <SettingRow label="Record playback problems">
-    <input type="checkbox" class="setting-switch" aria-label="Enable playback diagnostics" checked={enabled} disabled={working} onchange={event => void toggle(event.currentTarget.checked)} />
+    <input type="checkbox" class="setting-switch" role="switch" aria-label="Enable playback diagnostics" checked={enabled} disabled={working} onchange={event => void toggle(event.currentTarget.checked)} />
   </SettingRow>
   <SettingRow label="Report" hint="Saves a file; nothing is uploaded." wrap={false}>
     <button class="export" type="button" disabled={working} onclick={() => void exportReport()}>{working ? "Working…" : "Export report…"}</button>

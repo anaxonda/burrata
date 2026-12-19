@@ -63,7 +63,7 @@
   </SettingRow>
 {/if}
 <SettingRow label="Pick the source automatically" hint="Download the best matching source without asking." infoLabel="About automatic source picking" info="When on, Download chooses the best source that passes the recording match instead of opening the source picker. Turn it off to choose each source yourself.">
-  <input type="checkbox" class="setting-switch" id="auto-pick-download-source-setting" checked={autoPick} onchange={(event) => onAutoPick(event.currentTarget.checked)} />
+  <input type="checkbox" class="setting-switch" role="switch" id="auto-pick-download-source-setting" checked={autoPick} onchange={(event) => onAutoPick(event.currentTarget.checked)} />
 </SettingRow>
 {#each incoming as connection (connection.id)}
   <SettingRow label={connection.name} hint="Can send downloads to this server." wrap={false}>

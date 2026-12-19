@@ -59,11 +59,11 @@
     <p>{status.username} · {status.endpoint}{status.usesServerKey ? " · this server's Jellyfin key" : ""}</p>
     <div class="preferences">
       <SettingRow label={`Show ${providerName} in Library`} info={`Hiding ${providerName} keeps its tracks in your Burrata playlists and Liked Songs.`}>
-        <input type="checkbox" class="setting-switch" checked={status.visible} disabled={Boolean(busy)}
+        <input type="checkbox" class="setting-switch" role="switch" checked={status.visible} disabled={Boolean(busy)}
           onchange={event => changePreferences(event.currentTarget.checked, status!.allowFallback)} />
       </SettingRow>
       <SettingRow label="Use as fallback source" info="When the server is unavailable, try another source for the same recording.">
-        <input type="checkbox" class="setting-switch" checked={status.allowFallback} disabled={Boolean(busy)}
+        <input type="checkbox" class="setting-switch" role="switch" checked={status.allowFallback} disabled={Boolean(busy)}
           onchange={event => changePreferences(status!.visible, event.currentTarget.checked)} />
       </SettingRow>
     </div>
