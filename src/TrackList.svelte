@@ -455,6 +455,8 @@
     // While rows are being selected on a phone every tap on a row (title, art or blank) toggles it instead of playing or navigating.
     const onCapture = (event: MouseEvent) => {
       if (!(isPhone() && showSelection && selectable)) return;
+      // A mouse Shift/Ctrl/Cmd+click keeps range/toggle semantics (selectWithModifiers) even at phone width.
+      if (event.shiftKey || event.ctrlKey || event.metaKey) return;
       const row = (event.target as Element).closest<HTMLLIElement>("[data-track-index]");
       if (!row || !node.contains(row)) return;
       const index = Number(row.dataset.trackIndex);

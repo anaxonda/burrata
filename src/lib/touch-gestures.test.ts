@@ -70,7 +70,7 @@ describe("touchGestures", () => {
     touchGestures(node, { onLongPress: long });
     pointer("pointerdown", node, 50, 60);
     vi.advanceTimersByTime(600);
-    expect(long).toHaveBeenCalledWith({ x: 50, y: 60 });
+    expect(long).toHaveBeenCalledWith(expect.objectContaining({ x: 50, y: 60, rect: expect.anything() }));
     pointer("pointerup", node, 50, 60);
     node.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
     expect(click).not.toHaveBeenCalled();
