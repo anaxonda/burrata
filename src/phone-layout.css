@@ -803,7 +803,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions.phone-sheet .phone-sheet-title button { margin: 0; width: 44px; min-height: 44px; }
 .app-shell.phone .album-detail .phone-list-tools { padding-inline: 4px; }
 .app-shell.phone :is(.library-browser) .phone-list-tools { display: flex; align-items: center; gap: 4px; min-height: 44px; }
-.app-shell.phone .library-browser .phone-list-count { flex: 1; color: var(--muted); font-size: .9rem; }
+.app-shell.phone .library-browser .phone-list-count { flex: none; color: var(--muted); font-size: .9rem; }
 .app-shell.phone .library-browser .phone-list-tools button { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; border: 0; }
 .app-shell.phone .phone-actions.phone-sheet .controls { display: grid; gap: 10px; }
 .app-shell.phone .phone-actions.phone-sheet .controls > * { width: 100%; max-width: none; margin: 0; }
@@ -818,7 +818,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; width: 100%; min-height: 60px; box-sizing: border-box;
   padding: 6px 4px 6px 0; border: 0; border-radius: 0; background: transparent; text-align: left; position: relative;
 }
-.app-shell.phone .library-browser .entity-list .entity-card::after { content: ""; position: absolute; left: 60px; right: 0; bottom: 0; height: 1px; background: color-mix(in srgb, var(--line, #454a50) 45%, transparent); }
 .app-shell.phone .library-browser .entity-list .compact-album-card { display: block; }
 .app-shell.phone .library-browser .entity-list .album-head { flex-wrap: nowrap; gap: 12px; }
 .app-shell.phone .library-browser .entity-list .card-art { flex: none; width: 48px; height: 48px; aspect-ratio: 1; border-radius: 6px; }

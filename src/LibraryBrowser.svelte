@@ -233,7 +233,6 @@
     if (target && scrollElement) scrollElement.scrollTop = target.offsetTop - scrollElement.offsetTop;
   }
   const albumSecondary = (edition: LibraryEntity) => phone && entityLayout === 'list' ? [edition.artist, edition.releaseDate?.slice(0, 4)].filter(Boolean).join(' · ') : edition.artist;
-  const artistSecondary = (entry: LibraryEntity) => `${countLabel(entry.albumCount, 'album')} · ${countLabel(entry.trackCount, 'track')}`;
   function entityArtworkLookup(entry: LibraryEntity): ArtworkLookup | undefined {
     const provider = entry.provider;
     const id = entry.providerId;
@@ -716,7 +715,7 @@
         </EntityCard>
       </div>
     {:else}
-      <EntityCard layout={entityLayout} round title={entry.name} subtitle={entityLayout === 'list' ? artistSecondary(entry) : ''}
+      <EntityCard layout={entityLayout} round title={entry.name}
         meta={`${countLabel(entry.trackCount, entry.provider === 'subsonic' || entry.provider === 'jellyfin' ? 'track' : 'saved track')} · ${countLabel(entry.albumCount, 'album')}`}
         detail={[entry.explicitlySaved ? 'Saved artist' : '', artistSourceLabel(entry.provider)].filter(Boolean).join(' · ')}
         sourceBadge={entry.provider && entry.provider !== 'local' ? artistSourceLabel(entry.provider) : ''} onOpen={() => open(entry)}>
