@@ -75,9 +75,9 @@ it("keeps a settings section closed initially and preserves inputs across toggle
   unmount(instance);
 });
 
-it("phone: home is a list of categories with live summaries; a category opens as a page with a back arrow", () => {
+it("phone: home is a list of categories with live summaries; a category opens as a titled page", () => {
   const target = document.createElement("div");
-  const onchange = vi.fn(), onback = vi.fn();
+  const onchange = vi.fn();
   const home = mount(SettingsNavigation, { target, props: { active: "general", phone: true, home: true, summaries: { playback: "crossfade on, matching strict" }, troubleshootingBadge: true, onchange } });
   expect(target.querySelector("select")).toBeNull();
   const rows = [...target.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
@@ -88,10 +88,8 @@ it("phone: home is a list of categories with live summaries; a category opens as
   expect(onchange).toHaveBeenCalledWith("playback");
   unmount(home);
   const page = document.createElement("div");
-  const open = mount(SettingsNavigation, { target: page, props: { active: "playback", phone: true, home: false, onback, onchange } });
+  const open = mount(SettingsNavigation, { target: page, props: { active: "playback", phone: true, home: false, onchange } });
   expect(page.querySelector(".settings-page-header h2")!.textContent).toBe("Playback");
   expect(page.querySelector(".settings-search")).toBeNull();
-  page.querySelector<HTMLButtonElement>('[aria-label="Back to Settings"]')!.click();
-  expect(onback).toHaveBeenCalled();
   unmount(open);
 });

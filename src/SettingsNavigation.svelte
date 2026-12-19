@@ -2,14 +2,14 @@
   import { findSettings, settingsCategories, type SettingsCategory } from "./lib/settings-search";
   import SettingsCategoryIcon from "./SettingsCategoryIcon.svelte";
 
-  let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onback, onchange }: {
+  let { active, desktop = true, soulseekConfigured = false, troubleshootingBadge = false, phone = false, home = false, summaries = {}, onchange }: {
     active: SettingsCategory;
     /** Phone: the Settings home list (search, then one row per category with a live summary) instead of a rail. */
     phone?: boolean;
     /** Phone only: true shows the list; false shows the open category's title bar with a back arrow. */
     home?: boolean;
     summaries?: Partial<Record<SettingsCategory, string>>;
-    onback?: () => void;
+
     desktop?: boolean;
     soulseekConfigured?: boolean;
     /** YouTube support has an update (or looks outdated): mark Troubleshooting. */
@@ -85,7 +85,6 @@
   </ul>{/if}
 {:else if phone}
   <header class="settings-page-header">
-    <button type="button" class="icon-button" aria-label="Back to Settings" onclick={() => onback?.()}>←</button>
     <h2>{settingsCategories.find(category => category.id === current)?.label}</h2>
   </header>
 {:else}
@@ -142,7 +141,6 @@
   .settings-home-chevron { flex: none; color: var(--muted); font-size: 22px; }
   .settings-page-header { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
   .settings-page-header h2 { margin: 0; font-size: 18px; }
-  .settings-page-header .icon-button { min-width: 44px; min-height: 44px; font-size: 20px; }
   @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .settings-search { margin-bottom: 6px; max-width: none; }
     .settings-search input, .clear-search { min-height: 34px; }

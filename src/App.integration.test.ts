@@ -8471,8 +8471,9 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "Downloads")!.click(); await settle();
     [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")].find(button => button.textContent?.trim() === "General")!.click(); await settle();
-    const theme = [...document.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent?.trim().startsWith("Theme"))!.querySelector("select")!;
-    theme.value = "light"; theme.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    const theme = document.querySelector<HTMLButtonElement>("#appearance-theme")!;
+    theme.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>("button")].find(item => item !== theme && item.textContent?.trim().startsWith("Light"))!.click(); await settle();
     const compact = document.querySelector<HTMLInputElement>('[aria-label="Compact playback bar"]')!;
     compact.checked = false; compact.dispatchEvent(new Event("change", { bubbles: true })); await settle();
     expect(mocks.call.mock.calls.filter(([command]) => command === "save_settings")).toHaveLength(1);
@@ -14209,6 +14210,22 @@ describe("narrow phone navigation", () => {
   const homeRow = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".phone-library-home button")]
     .find(button => button.querySelector(".phone-home-name")?.textContent?.startsWith(name))!;
   async function openHome(name: string) { homeRow(name).click(); await settle(); }
+  it("opens Settings as a category list; a category is its own page and Back returns to the list", async () => {
+    await mountPhone();
+    document.querySelector<HTMLButtonElement>('.phone-tab[aria-label="Settings"], [aria-label="Library settings"]')!.click();
+    await settle(); await settle();
+    expect(document.querySelector("select")).toBeNull();
+    const rows = [...document.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
+    expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
+    expect(document.querySelector(".settings-content")).toBeNull();
+    rows.find(row => row.textContent?.includes("Playback"))!.click();
+    await settle(); await settle();
+    expect(document.querySelector(".settings-page-header h2")?.textContent).toBe("Playback");
+    expect(document.querySelector(".settings-home-row")).toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
+    await settle(); await settle();
+    expect(document.querySelectorAll(".settings-home-row")).toHaveLength(7);
+  });
   it("opens the Party screen even when the narrow Library home owns the header", async () => {
     await mountPhone();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
@@ -14353,6 +14370,8 @@ describe("narrow phone navigation", () => {
   const pinnedLabels = () => [...document.querySelectorAll(".phone-tabs .phone-tab")].map(tab => tab.getAttribute("aria-label"));
   async function openPhoneSettings() {
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".settings-home-row")].find(row => row.textContent?.includes("General"))?.click();
     await settle();
   }
   const tabBox = (label: string) => document.querySelector<HTMLInputElement>(`.phone-tab-editor input[aria-label="${label}"]`)!;
@@ -14691,6 +14710,7 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".settings")).toBeNull();
     document.querySelector<HTMLButtonElement>('.phone-tabs [aria-label="Settings"]')!.click();
     await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".settings-home-row")].find(row => row.textContent?.includes("General"))?.click(); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Edit the tab bar"]')!.click();
     await settle();
     tabBox("Radio").click();

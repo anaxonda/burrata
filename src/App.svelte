@@ -2834,7 +2834,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const on = (value: boolean | undefined, name: string) => `${name} ${value ? "on" : "off"}`;
     return {
       general: `Theme ${settings.theme ?? "system"}`,
-      playback: [on(settings.crossfadeEnabled, "crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
+      playback: [on(settings.crossfadeEnabled, "Crossfade"), `matching ${settings.matchingLevel === "flexible" ? "flexible" : "strict"}`].join(", "),
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
       downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: soulseekConfigured ? "Devices & Sharing, Soulseek connected" : "Devices & Sharing, accounts, services",
@@ -11138,8 +11138,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }
     });
   });
-  async function phoneSettings(category: SettingsCategory = "general", target?: string) {
-    await phoneOpen("settings", async () => { await navigate("settings"); await openSettingsCategory(category, target); });
+  async function phoneSettings(category?: SettingsCategory, target?: string) {
+    // No category = the Settings home list; a category (deep link) opens that page.
+    await phoneOpen("settings", async () => { await navigate("settings"); if (category) await openSettingsCategory(category, target); else settingsHome = true; });
   }
   /** The one place sharing and parties are controlled: Settings → Devices and Sharing. */
   function openShareSettings() {
@@ -11814,7 +11815,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {:else if view === "settings"}
       <section class="settings" class:tab-page={phone && phoneTabPage} aria-label="Settings">
         <div class="settings-layout" class:phone-home={phone && settingsHome}>
-        <div class="settings-side"><SettingsNavigation active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} onback={() => { settingsHome = true; }} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
+        <div class="settings-side"><SettingsNavigation active={settingsCategory} desktop={desktop()} {phone} home={settingsHome} summaries={settingsSummaries} {soulseekConfigured} troubleshootingBadge={ytSupportBadge} onchange={(category, target) => void openSettingsCategory(category, target)} /></div>
         {#if !(phone && settingsHome)}<div class="settings-content">
         {#if phone && settingsCategory === "advanced"}<h2>About Burrata · {WEB_CLIENT.appVersion}</h2>{/if}
         {#if settingsCategory === "general"}
