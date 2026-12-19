@@ -57,6 +57,18 @@ class Contracts(unittest.TestCase):
         self.assertIn('commands.deny = ["ack_backup_frontend_preferences"]',frontend_ack)
         self.assertNotIn('clear_backup_frontend_preferences',registered)
         self.assertEqual(capability['windows'],['main'])
+        # The Monochrome check window is the only remote-capable window, and it may hand back one proof command and nothing else.
+        caps={f.name:json.loads(f.read_text(encoding='utf-8')) for f in (ROOT/'src-tauri/capabilities').glob('*.json')}
+        holders=[name for name,c in caps.items() if 'allow-submit-monochrome-verification' in c['permissions']]
+        self.assertEqual(holders,['monochrome-check.json'])
+        self.assertNotIn('allow-submit-monochrome-verification',capability['permissions'])
+        mono=caps['monochrome-check.json']
+        self.assertEqual(mono['windows'],['monochrome-check'])
+        self.assertEqual(mono['permissions'],['allow-submit-monochrome-verification'])
+        self.assertEqual(sorted(u['url'] if isinstance(u,dict) else u for u in mono['remote']['urls']),['https://*.monochrome.st/*','https://monochrome.st/*'])
+        self.assertEqual([name for name,c in caps.items() if 'remote' in c],['monochrome-check.json'])
+        for name,c in caps.items():
+            if name!='monochrome-check.json': self.assertNotIn('monochrome-check',c.get('windows',[]))
         self.assertNotIn('remote',capability)
         # Every tool name the UI calls (any src file) is a registered Tauri command or a shared
         # registry tool; the latter reach the desktop through `call_shared_tool` (shared-tools.ts).
