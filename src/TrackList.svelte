@@ -397,8 +397,8 @@
     catch (failure) { if (request === queueSelectedRequest) queueSelectedError = failure instanceof Error ? failure.message : String(failure); }
   }
   $effect(() => {
-    if (!showSelection || controlledSelectionMode !== undefined) return;
-    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) cancelPlaylistSelection(); };
+    if (!showSelection) return;
+    const leave = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { if (controlledSelectionMode === undefined) cancelPlaylistSelection(); else onCancelSelection?.(); } };
     window.addEventListener("keydown", leave);
     return () => window.removeEventListener("keydown", leave);
   });
@@ -577,8 +577,9 @@
   });
   // Back (gesture or Android button) leaves selection mode before it leaves the page.
   $effect(() => {
-    if (!(isPhone() && showSelection && controlledSelectionMode === undefined)) return;
-    return pushLayer(() => cancelPlaylistSelection());
+    if (!(isPhone() && showSelection)) return;
+    // Controlled mode (the page owns the selection): ask the page to clear it, same as the bar's Cancel.
+    return pushLayer(() => { if (controlledSelectionMode === undefined) cancelPlaylistSelection(); else onCancelSelection?.(); });
   });
 
   let splitHint = $state("");

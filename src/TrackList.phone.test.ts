@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 vi.mock("./lib/phone.svelte", async (original) => ({ ...(await original<typeof import("./lib/phone.svelte")>()), isPhone: () => true }));
 import TrackList from "./TrackList.svelte";
+import { installBackStack, handleHostBack, resetBackStackForTests } from "./lib/back-stack";
 
 const tracks = [
   { id: "t1", provider: "fixture", providerId: "1", title: "Pale Blue Eyes", artist: "The Velvet Underground", album: "VU", durationSeconds: 200 },
@@ -141,5 +142,25 @@ describe("phone row columns", () => {
     expect(target.querySelector(".play-count")).toBeNull();
     expect(target.querySelector(".duration-slot")).toBeNull();
     expect(target.querySelector("li .track-subtitle .plays-inline")?.textContent).toMatch(/48M plays/);
+  });
+});
+
+describe("Back leaves selection mode before the page", () => {
+  afterEach(() => resetBackStackForTests());
+  it("host Back clears a parent-controlled selection and does not step a page", async () => {
+    const goBack = vi.fn(), onCancelSelection = vi.fn();
+    installBackStack({ canGoBack: () => true, goBack });
+    render({ onPlay: vi.fn(), selectionMode: true, onCancelSelection, selectedTrackIds: ["t1"] });
+    await tick();
+    expect(handleHostBack()).toBe(true);
+    expect(onCancelSelection).toHaveBeenCalledTimes(1);
+    expect(goBack).not.toHaveBeenCalled();
+  });
+  it("Escape also leaves a parent-controlled selection", async () => {
+    const onCancelSelection = vi.fn();
+    render({ onPlay: vi.fn(), selectionMode: true, onCancelSelection, selectedTrackIds: ["t1"] });
+    await tick();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(onCancelSelection).toHaveBeenCalledTimes(1);
   });
 });
