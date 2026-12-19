@@ -149,7 +149,8 @@
 }
 .app-shell.phone .library-browser, .app-shell.phone .spotify-artist, .app-shell.phone .album-search { padding-inline: var(--phone-grid-inset); }
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) > * { min-width: 0; max-width: 100%; }
-.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card { padding: 8px; gap: 8px; }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card:not(.quiet) { padding: 8px; gap: 8px; }
+.app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .compact-album-card.quiet .album-title { display: block; white-space: normal; overflow: visible; }
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) .card-art { aspect-ratio: 1; }
 /* Title and one secondary line, each ellipsised. */
 .app-shell.phone :is(.entity-grid:not(.entity-list), .discography-grid) :is(.album-title, .album-artist, .album-card-meta, .entity-card > strong, .entity-card > small) {

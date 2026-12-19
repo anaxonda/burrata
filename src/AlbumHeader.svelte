@@ -16,7 +16,7 @@
     onSave, saveLabel = "Save album to library", saveTitle, saved = false, saving = false,
     moreLabel = "More album actions", moreExpanded, onMore, extra, children,
   }: {
-    title: string; artists?: string[]; meta?: Array<string | null | undefined | false>;
+    title: string; artists?: string[]; meta?: Array<string | number | null | undefined | false>;
     artworkUrl?: string | null; artworkFallback?: string | null; artworkLookup?: ArtworkLookup;
     ariaLabel?: string; oncontextmenu?: (event: MouseEvent) => void; class?: string;
     disabled?: boolean; busy?: boolean; playTitle?: string; onPlay: () => void; onShuffle: () => void; onArtist?: (artist: string) => void;

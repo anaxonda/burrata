@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import { autoPage } from "./lib/auto-page";
@@ -683,7 +684,7 @@
       <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" options={releaseOptions} />
     </div>
     <p class="artist-results-count">{albums.length} loaded releases</p>
-    <div class="albums" class:discography-grid={discographyLayout === "grid"}>
+    <div class="albums" class:discography-grid={discographyLayout === "grid"} style:--grid-card-min={`${gridCardPrefs.minWidth}px`}>
       {#each visibleAlbums as album (album.id)}
         {@const disclosure = inlineAlbum?.id === album.id ? inlineAlbum : null}
         {@const action = albumQueueStatus?.albumId === album.id ? albumQueueStatus : null}
@@ -699,7 +700,7 @@
             soulseek: onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")) : undefined,
             searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album.title, album.artists) : undefined,
           }}
-          layout={discographyLayout} artwork={[album.artworkUrl]} expanded={Boolean(disclosure)} loading={Boolean(disclosure?.loading || action?.loading)}
+          layout={discographyLayout} quietMeta={album.releaseDate?.slice(0, 4) ?? ""} artwork={[album.artworkUrl]} expanded={Boolean(disclosure)} loading={Boolean(disclosure?.loading || action?.loading)}
           playDisabled={Boolean(albumQueueStatus?.loading)} onPlay={() => void runAlbumAction(album, "play")}
           onTitle={() => { cancelRestore(); void openAlbum(album); }} onTracks={() => toggleInlineAlbum(album)}>
           {#snippet metadata()}
@@ -745,7 +746,7 @@
   :global(.app-shell.phone) .spotify-artist { --artist-inline-inset: var(--phone-grid-inset); }
   .artist-results-count { margin: 0; color: var(--muted, #a3a8ae); font-size: .8rem; }
   .albums { display:flex; flex-direction:column; gap:.5rem; min-width:0; }
-  .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
+  .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(var(--grid-card-min,190px),100%),1fr)); align-items:start; }
   .album-card-meta { color:var(--muted); }
   .album-tracks-title { margin: 0; }
   .artist-genres{margin:.25rem 0;color:var(--muted,#a3a8ae)}

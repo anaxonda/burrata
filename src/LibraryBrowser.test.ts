@@ -12,6 +12,7 @@ vi.mock('./lib/phone.svelte', async original => ({
   ...(await original<typeof import('./lib/phone.svelte')>()),
   isPhone: () => viewport.phone,
 }));
+import { gridCardPrefs } from './lib/grid-card-prefs.svelte';
 import LibraryBrowser from './LibraryBrowser.svelte';
 import libraryBrowserSource from './LibraryBrowser.svelte?raw';
 import albumDetailViewSource from './AlbumDetailView.svelte?raw';
@@ -22,7 +23,7 @@ import type { Track } from './lib/types';
 let destroy: (() => void) | undefined;
 const layoutPreferenceKey = 'burrata.library-browser-layouts.v1';
 const layoutPrefs = new Map<string, string>();
-beforeEach(() => { viewport.phone = false; globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver; layoutPrefs.clear(); vi.stubGlobal('localStorage', { getItem: (key: string) => layoutPrefs.get(key) ?? null, setItem: (key: string, value: string) => layoutPrefs.set(key, value), removeItem: (key: string) => layoutPrefs.delete(key) }); });
+beforeEach(() => { gridCardPrefs.detailed = false; viewport.phone = false; globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver; layoutPrefs.clear(); vi.stubGlobal('localStorage', { getItem: (key: string) => layoutPrefs.get(key) ?? null, setItem: (key: string, value: string) => layoutPrefs.set(key, value), removeItem: (key: string) => layoutPrefs.delete(key) }); });
 afterEach(() => { destroy?.(); destroy = undefined; document.body.innerHTML = ''; vi.unstubAllGlobals(); });
 async function settle() { for (let i=0;i<15;i++) await Promise.resolve(); await tick(); }
 function clearRendered() { const dispose = destroy as (() => void) | undefined; dispose?.(); destroy = undefined; document.body.innerHTML = ''; }
@@ -153,6 +154,7 @@ describe('saved library views', () => {
   });
 
   it('keeps long artist and album card text inside cards, preserves separate profiles, and uses singular counts', async () => {
+    gridCardPrefs.detailed = true;
     const longName = 'The Absolutely Impossibly Long Artist Name With Several Collaborating Performers & Guests';
     const longAlbum = 'An Extremely Long Album Title That Should Wrap Cleanly Across Several Lines (Expanded Edition)';
     const profiles: LibraryEntity[] = [
@@ -362,6 +364,7 @@ describe('saved library views', () => {
   });
 
   it('shows exact-title edition families once and opens only the selected version ID', async () => {
+    gridCardPrefs.detailed = true;
     const catalog = albumVersion('album:ref:musicbrainz:catalog-one', 'Night Drive', 'The Band', 'musicbrainz', '1999-03-01');
     const metadata = albumVersion('album:metadata:["the band","night drive",""]', ' NIGHT   DRIVE ', 'the band', 'spotify', '2001');
     const otherArtist = albumVersion('album:ref:spotify:other-artist', 'Night Drive', 'Other Band', 'spotify', '1999');
@@ -656,14 +659,17 @@ describe('saved library views', () => {
     expect(target.querySelector('.album-detail .artists')?.textContent).toBe('Nora Vale');
     expect(target.textContent).toContain('2 of 5 catalog tracks saved');
     expect(target.querySelector('.collection-play')?.getAttribute('title')).toBe('Play saved tracks');
-    expect(target.textContent).toContain('Queue saved tracks');
+    target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Borrowed Light"]')!.click(); await settle();
+    expect(document.querySelector('dialog.album-menu')?.textContent).toContain('Queue saved tracks');
+    expect(document.querySelector('dialog.album-menu')?.textContent).not.toContain('Analyze album loudness');
+    document.querySelector<HTMLButtonElement>('dialog.album-menu [aria-label^="Close"]')?.click(); await settle();
     expect(target.textContent).toContain('No saved tracks match this filter');
-    expect(target.querySelector('[aria-label="More album actions for Borrowed Light"]')).toBeNull();
     target.querySelector<HTMLElement>('[aria-label="About saved album tracks"]')!.click();
     expect(target.querySelector('.info-popover[open]')?.textContent).toContain('Album loudness analysis requires the complete album');
     expect([...target.querySelectorAll<HTMLButtonElement>('button')].some(button => button.textContent?.includes('Analyze album loudness'))).toBe(false);
 
-    [...target.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === 'Download saved tracks')!.click();
+    target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Borrowed Light"]')!.click(); await settle();
+    document.querySelector<HTMLButtonElement>('dialog.album-menu [data-action="download"]')!.click();
     await settle();
     expect(onDownloadAlbum).toHaveBeenCalledWith([saved, second]);
     const actionRead = call.mock.calls.find(([, args]) => args?.query === '');
