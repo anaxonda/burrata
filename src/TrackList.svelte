@@ -528,6 +528,9 @@
 
   // One selection model for wide and phone: long press (phone) and Shift/Ctrl+click (desktop) both enter selection mode.
   const selectable = $derived(!queueOnly && controlledSelectionMode === undefined && Boolean(onAddSelectedToPlaylist || (isPhone() && (onPlay || onQueue))));
+  // Long-press selects wherever selection exists: the list's own mode, or a parent-controlled mode that handles Ctrl-click row selection.
+  const controlledLongSelect = $derived(!queueOnly && controlledSelectionMode !== undefined && Boolean(onRowSelect));
+  const longSelectable = $derived(selectable || controlledLongSelect);
   function startSelection(track: Track, index: number) { selectionMode = true; selectedForPlaylist = [selectionKey(track, index)]; selectionAnchorKey = selectionKey(track, index); }
   function toggleRowSelection(track: Track, index: number) {
     togglePlaylistSelection(selectionKey(track, index));
@@ -588,12 +591,13 @@
     const left = onSwipeRemove ? () => void onSwipeRemove(track, index) : swipe(rowGesturePrefs.swipeLeft);
     return {
       onLongPress: ({ x, y, rect: rowBox }: { x: number; y: number; rect: DOMRect }) => {
-        const split = rowGesturePrefs.splitLongPress && selectable && !showSelection;
+        const split = rowGesturePrefs.splitLongPress && longSelectable && !showSelection;
         const target = rowBox ? longPressTarget(x, rowBox, split) : "select";
         if (split) {
           navigator.vibrate?.(12);
           if (!rowGesturePrefs.splitHintSeen) { splitHint = "Long press the left of a row to select it, the right third for its menu."; rowGesturePrefs.set({ splitHintSeen: true }); setTimeout(() => splitHint = "", 4000); }
         }
+        if (controlledLongSelect && target === "select") { onRowSelect?.(track, new MouseEvent("click", { ctrlKey: true }), index); return; }
         if (selectable && target === "select") { if (showSelection) toggleRowSelection(track, index); else startSelection(track, index); return; }
         openActions(track, index, new MouseEvent("contextmenu", { clientX: x, clientY: y, cancelable: true }));
       },
