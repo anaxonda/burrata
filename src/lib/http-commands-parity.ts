@@ -358,7 +358,8 @@ export const PARITY_COMMAND_TOOLS: Readonly<Record<string, ToolMapping>> = Objec
   create_backup: exact("create_backup"),
   get_backup_schedule: exact("get_backup_schedule"),
   set_backup_schedule: exact("set_backup_schedule"),
-  preview_backup_restore: exact("preview_backup_restore"),
+  // The tool takes the selection flat (mode, componentIds, pathMappings); the app's command nests it under `options`.
+  preview_backup_restore: adapted("preview_backup_restore", (a) => ({ previewId: a.previewId, ...((a.options as Record<string, unknown> | undefined) ?? {}) })),
   get_backup_job: resultOnly("get_backup_job", field("job")),
 
   // --- YouTube support (owner) ---

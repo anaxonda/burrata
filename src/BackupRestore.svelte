@@ -149,6 +149,7 @@
     resetSettings,
     onSettingsReset,
     factoryReset,
+    saveBackupCopy,
     allowReplace = false,
     initialPreview = null,
     inSettings = false,
@@ -175,6 +176,11 @@
     resetSettings?: () => Promise<Settings>;
     onSettingsReset?: (settings: Settings) => void;
     factoryReset?: (confirmation: string) => Promise<void>;
+    /**
+     * Where the host keeps backups out of the person's reach (the Android app's private storage, lost on uninstall):
+     * saves a copy of the newest backup to a place they choose. Resolves to its readable name, or null when cancelled.
+     */
+    saveBackupCopy?: () => Promise<string | null>;
     /** Keep false until the backend has safe writer quiescence and journaled replacement recovery. */
     allowReplace?: boolean;
     /** A backup already inspected from a trusted native file drop. */
@@ -483,6 +489,21 @@
     if (next.jobId) jobId = next.jobId;
   }
 
+  async function saveCopy() {
+    if (!saveBackupCopy) return;
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const label = await saveBackupCopy();
+      notice = label ? `Backup saved to ${label}.` : "Saving the backup file was canceled.";
+    } catch (failure) {
+      error = `Could not save the backup file: ${String(failure)}`;
+    } finally {
+      busy = false;
+    }
+  }
+
   async function backUpNow() {
     busy = true;
     error = "";
@@ -492,7 +513,9 @@
       const result = await createBackup({ includeMedia }, report);
       if (result && result.jobId) {
         jobId = result.jobId;
-        notice = "Backup completed and verified.";
+        notice = saveBackupCopy
+          ? "Backup completed and verified. It is stored inside this app and is lost if the app is uninstalled: use “Save a copy…” to keep it elsewhere."
+          : "Backup completed and verified.";
       } else {
         progress = null;
         notice = "Backup canceled.";
@@ -624,6 +647,7 @@
     {#if estimating}<small>Checking registered audio files and estimating archive size…</small>{/if}
     {#if mediaEstimate}<small>{mediaEstimate.eligibleMediaAssets} verified audio files · {formatBytes(mediaEstimate.estimatedBytes)} estimated · {mediaEstimate.missingAssets} missing · {mediaEstimate.changedAssets} changed and omitted · {mediaEstimate.eligibleSidecars} verified lyrics sidecars ({formatBytes(mediaEstimate.sidecarBytes)}) · {mediaEstimate.missingSidecars} missing · {mediaEstimate.changedSidecars} changed and omitted</small>{/if}
     <button type="button" class="primary" disabled={busy || inspecting || estimating} onclick={() => void backUpNow()}>{busy && progress?.phase?.includes("backup") ? "Creating backup…" : "Back up now"}</button>
+    {#if saveBackupCopy}<button type="button" disabled={busy || inspecting || estimating} onclick={() => void saveCopy()}>Save a copy…</button>{/if}
   </section>
 
   {#if loadSchedule && saveSchedule && chooseScheduleDestination}

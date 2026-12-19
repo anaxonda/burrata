@@ -80,6 +80,7 @@ async function startWeb(): Promise<boolean> {
     return false;
   }
   http.setGuest(session.role === "guest");
+  http.setEmbedded(session.embedded === true);
   try { localStorage.setItem(PAIRED_HINT_KEY, "1"); } catch { /* storage unavailable: no prefetch next time */ }
   const owner = session.role === "owner";
   // Independent startup reads run side by side: every sequential hop costs a full round trip on a slow link.

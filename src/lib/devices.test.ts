@@ -45,6 +45,11 @@ describe("buildDeviceRows", () => {
     expect(rows.map((row) => [row.name, row.status, row.control])).toEqual([["Phone", "Paired", false]]);
   });
 
+  it("never lists the app's own embedded WebView session as a paired device", () => {
+    const rows = buildDeviceRows([client({ id: "e", name: "embedded-app:d55293", tier: "manage" }), client({ id: "p", name: "Phone" })], null);
+    expect(rows.map((row) => row.name)).toEqual(["Phone"]);
+  });
+
   it("only read-only and control devices can be switched", () => {
     const [manage, downloads] = buildDeviceRows([client({ id: "m", name: "M", tier: "manage" }), client({ id: "d", name: "D", tier: "downloads" })], null);
     expect(manage.controlSwitchable).toBe(false);

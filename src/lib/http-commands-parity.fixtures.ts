@@ -67,7 +67,7 @@ export const PARITY_UI_REQUESTS: Record<string, Record<string, unknown>> = {
   create_backup: { options: { includeMedia: false } },
   get_backup_schedule: {},
   set_backup_schedule: { schedule: { enabled: false, destination: null, interval: "daily", intervalDays: 1, includeMedia: false, retentionDaily: 7, retentionWeekly: 4 } },
-  preview_backup_restore: { previewId: "p1", options: { mode: "merge", componentIds: ["c1"], pathMappings: {} } },
+  preview_backup_restore: { previewId: "p1", options: { mode: "merge", componentIds: ["c1"], pathMappings: [] } },
   create_track_bookmark: { track, positionSeconds: 12.5, name: null },
   delete_track_bookmark: { id: "b1" },
   dismiss_enrichment_suggestion: { trackId: "t1" },

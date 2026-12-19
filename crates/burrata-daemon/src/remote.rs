@@ -61,6 +61,25 @@ const CATASTROPHIC_NAMES: &[&str] = &[
     "remove_all_accounts",
 ];
 
+/// The catastrophic tools the app's own embedded session may call, and only over the loopback listener
+/// (the Android shell: the WebView is the person holding the device). `factory_reset` stays refused:
+/// it needs a platform-specific wipe and restart that the shell does not offer.
+pub const EMBEDDED_LOCAL_TOOLS: &[&str] = &[
+    "restore_backup",
+    "reset_application_settings",
+    "clear_playback_history",
+];
+
+/// Whether `device` calling over `loopback` is the app's own embedded owner session.
+pub fn is_embedded_local(device: &Device, loopback: bool) -> bool {
+    loopback && device.is_embedded() && device.tier >= Tier::Manage && !device.is_guest()
+}
+
+/// Whether `name` is a catastrophic tool the embedded local owner may call.
+pub fn embedded_local_allows(device: &Device, loopback: bool, name: &str) -> bool {
+    is_embedded_local(device, loopback) && EMBEDDED_LOCAL_TOOLS.contains(&name)
+}
+
 /// Whether `name` is a catastrophic action. By name so a future command is
 /// refused remotely without a registry change: the listed names, anything
 /// starting `wipe_`, `factory_reset`, `delete_all_`, `remove_all_`,
@@ -1248,6 +1267,24 @@ mod tests {
             settings,
             serde_json::json!({"theme":"dark","crossfadeSeconds":4})
         );
+    }
+
+    #[test]
+    fn embedded_local_tools_need_the_embedded_session_on_loopback() {
+        let mut embedded = device(Tier::Manage);
+        embedded.name = format!("{}abc123", crate::tokens::EMBEDDED_PREFIX);
+        let paired = device(Tier::Manage);
+        for name in EMBEDDED_LOCAL_TOOLS {
+            assert!(is_catastrophic(name), "{name}");
+            assert!(embedded_local_allows(&embedded, true, name), "{name}");
+            assert!(!embedded_local_allows(&embedded, false, name), "{name} off loopback");
+            assert!(!embedded_local_allows(&paired, true, name), "{name} for a paired device");
+        }
+        let mut read_only = embedded.clone();
+        read_only.tier = Tier::Read;
+        assert!(!embedded_local_allows(&read_only, true, "restore_backup"));
+        assert!(!embedded_local_allows(&embedded, true, "factory_reset"));
+        assert!(!embedded_local_allows(&embedded, true, "wipe_library"));
     }
 
     #[test]

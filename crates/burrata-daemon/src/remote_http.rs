@@ -415,6 +415,7 @@ async fn gated_call(
     dry_run: bool,
     idempotency_key: Option<String>,
     local: bool,
+    loopback: bool,
 ) -> Result<Value, CommandError> {
     // A download link must terminate at a standalone daemon. Never
     // forward a network request through another desktop's paired profile.
@@ -445,7 +446,10 @@ async fn gated_call(
     }
     // Catastrophic actions are refused by name, whether or not this build
     // knows a command of that name.
-    if crate::remote::is_catastrophic(&call.name) {
+    // The one exception is the app's own embedded owner session on the loopback listener (see
+    // `remote::EMBEDDED_LOCAL_TOOLS`); each of those tools still runs its own two-step confirmation.
+    let embedded_local = crate::remote::embedded_local_allows(device, loopback, &call.name);
+    if crate::remote::is_catastrophic(&call.name) && !embedded_local {
         return Err(CommandError::new(
             ErrorCode::RemoteForbidden,
             format!(
@@ -483,6 +487,7 @@ async fn gated_call(
                     }
                 }
             }
+            None if embedded_local && state.policy.remote_manage => Verdict::Allow,
             None => match state.policy.check_device(device, spec) {
                 // An owner's own browser session (cookie) on a daemon that allows remote management takes the
                 // same two-step as an admin token: preview, then confirm. Bearer tokens and guests keep the
@@ -726,7 +731,7 @@ async fn gated_call(
         }
     })?;
     if call.name == "get_capabilities" {
-        narrow_capabilities(state, device, local, &mut result);
+        narrow_capabilities(state, device, local, loopback, &mut result);
     }
     if guest_perms.is_some() && call.name == "create_playlist" && !dry_run {
         if scoped_write.is_some()
@@ -842,7 +847,13 @@ fn owner_two_step(local: bool, device: &Device, spec: &burrata_service::CommandS
         && crate::remote::classify(spec) == crate::remote::Class::Deletion
 }
 
-fn narrow_capabilities(state: &RemoteState, device: &Device, local: bool, result: &mut Value) {
+fn narrow_capabilities(
+    state: &RemoteState,
+    device: &Device,
+    local: bool,
+    loopback: bool,
+    result: &mut Value,
+) {
     if let Some(tools) = result["tools"].as_array_mut() {
         tools.retain(|tool| {
             tool["name"]
@@ -850,6 +861,8 @@ fn narrow_capabilities(state: &RemoteState, device: &Device, local: bool, result
                 .and_then(|name| catalog::registry().lookup(name))
                 .is_some_and(|spec| {
                     state.policy.visible_to(device, spec)
+                        || (state.policy.remote_manage
+                            && crate::remote::embedded_local_allows(device, loopback, &spec.name))
                         || (state.policy.remote_manage && owner_two_step(local, device, spec))
                 })
         });
@@ -865,14 +878,17 @@ async fn call_tool(
     headers: HeaderMap,
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
 ) -> impl IntoResponse {
-    call_response(&state, &headers, call).await
+    // The TLS and guest listeners: never the embedded owner's loopback.
+    call_response(&state, &headers, call, false).await
 }
 
-/// One `/v1/call`: also used by the loopback listener for cookie sessions.
+/// One `/v1/call`: also used by the loopback listener for cookie sessions. `loopback` is true only for the
+/// daemon's own loopback listener (never the TLS, party or LAN-guest listeners).
 pub async fn call_response(
     state: &RemoteState,
     headers: &HeaderMap,
     call: Result<Json<ToolCall>, axum::extract::rejection::JsonRejection>,
+    loopback: bool,
 ) -> (StatusCode, Json<Value>) {
     let Some(device) = call_device(state, headers) else {
         return (
@@ -938,7 +954,7 @@ pub async fn call_response(
     // The device's own browser session (cookie) or an admin token minted on the
     // device is a person at that device; a bearer manage token is a remote client.
     let local = bearer(headers).is_none() || device.tier >= Tier::Admin;
-    let outcome = gated_call(&state, &device, &call, dry_run, key, local).await;
+    let outcome = gated_call(&state, &device, &call, dry_run, key, local, loopback && !state.lan_guests).await;
     let (code, durable) = match &outcome {
         Ok(value) if value["requiresConfirmation"] == json!(true) => ("CONFIRMATION_ISSUED", true),
         Ok(_) => (

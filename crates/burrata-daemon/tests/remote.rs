@@ -725,3 +725,76 @@ async fn removal_and_account_tools_need_the_manage_tier_and_a_selection_token() 
     }
     net.daemon.shutdown().await;
 }
+
+/// The app's own embedded owner session may run its local-only tools, but only over the loopback
+/// listener; the same session on the network door, and any other manage token on loopback, stay refused.
+#[tokio::test]
+async fn embedded_owner_runs_local_only_tools_on_loopback_only() {
+    let net = net(true).await;
+    let (_, embedded) = net
+        .daemon
+        .devices
+        .create_embedded("t1", Tier::Manage, None)
+        .unwrap();
+    let ordinary = net.mint("paired phone", Tier::Manage);
+    let loopback = format!("http://{}", net.daemon.addr);
+    let local_call = |token: String, name: &'static str, arguments: Value| {
+        let client = net.client.clone();
+        let loopback = loopback.clone();
+        async move {
+            let body: Value = client
+                .post(format!("{loopback}/v1/call"))
+                .bearer_auth(token)
+                .json(&json!({"name":name,"arguments":arguments}))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if body["isError"] == json!(true) {
+                Err(body["structuredContent"]["error"]["code"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned())
+            } else {
+                Ok(body["structuredContent"]["result"].clone())
+            }
+        }
+    };
+    for name in ["restore_backup", "reset_application_settings", "clear_playback_history"] {
+        // Network door: refused for the embedded session too.
+        assert_eq!(
+            net.call(&embedded, name, json!({"dryRun":true})).await.unwrap_err(),
+            "REMOTE_FORBIDDEN",
+            "{name} over the network"
+        );
+        // Loopback, but not the embedded session: refused.
+        assert_eq!(
+            local_call(ordinary.clone(), name, json!({"dryRun":true}))
+                .await
+                .unwrap_err(),
+            "REMOTE_FORBIDDEN",
+            "{name} for a paired device on loopback"
+        );
+    }
+    // The embedded session on loopback reaches the tool's own two-step.
+    let planned = local_call(embedded.clone(), "reset_application_settings", json!({"dryRun":true}))
+        .await
+        .unwrap();
+    assert!(planned["planned"]["confirmationToken"].is_string());
+    assert_eq!(
+        local_call(embedded.clone(), "reset_application_settings", json!({}))
+            .await
+            .unwrap_err(),
+        "CONFIRMATION_REQUIRED"
+    );
+    // factory_reset stays refused everywhere.
+    assert_eq!(
+        local_call(embedded.clone(), "factory_reset", json!({"dryRun":true}))
+            .await
+            .unwrap_err(),
+        "REMOTE_FORBIDDEN"
+    );
+    net.daemon.shutdown().await;
+}

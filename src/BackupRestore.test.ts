@@ -48,6 +48,19 @@ async function inspect() {
 }
 
 describe("BackupRestore", () => {
+  it("offers 'Save a copy…' only where the host keeps backups out of reach, and reports where it went", async () => {
+    mountRestore();
+    expect([...document.querySelectorAll("button")].some(button => button.textContent?.includes("Save a copy"))).toBe(false);
+    destroy?.();
+    document.body.innerHTML = "";
+    const saveBackupCopy = vi.fn().mockResolvedValue("Documents/Burrata.burrata-backup");
+    mountRestore({ saveBackupCopy });
+    [...document.querySelectorAll("button")].find(button => button.textContent?.includes("Save a copy"))!.click();
+    await settle();
+    expect(saveBackupCopy).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Backup saved to Documents/Burrata.burrata-backup.");
+  });
+
   it("opens a supplied native-drop inspection directly in review without reopening the picker", async () => {
     const inspectBackup = vi.fn().mockResolvedValue(null);
     const props = mountRestore({ initialPreview: archive, inspectBackup });

@@ -168,6 +168,7 @@
   } from "./lib/backup-frontend-preferences";
   import { respondToBackupCheckpoint, type BackupCheckpointRequest } from "./lib/backup-checkpoint";
   import { startRestoreAndWaitForCompletion } from "./lib/restore-job";
+  import { androidBackupSaveAvailable, saveAndroidBackupFile } from "./lib/android-backup";
   let showLibraryCleanup = $state(false);
   let showEnrichmentReview = $state(false);
 
@@ -9088,6 +9089,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     } finally { unlisten(); }
   }
 
+  /** The Android app keeps backups in its private storage: this saves the newest one where the person chooses. */
+  const saveBackupCopyForUi = androidBackupSaveAvailable() ? () => saveAndroidBackupFile() : undefined;
   async function inspectBackupForUi() {
     if (!desktop()) return null;
     return await call<BackupInspection | null>("inspect_backup");
@@ -12167,7 +12170,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <PlaylistEnrichmentSettings {call} desktop={desktop()} />
           <LocalPlaylistFiles mode="settings" {settings} onChange={(value) => (settings = value)} onSave={() => void saveSettingsFields(["playlistDirectories"],"Playlist folders saved.")} />
         </SettingsAdvanced>
-        {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, inSettings: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }) }} /></SettingsDisclosure>{/if}
+        {#if desktop()}<SettingsDisclosure id="backup-settings" headingId="backup-restore-title" title="Backup & restore"><LazyView loader={loadBackupRestore} label="backup settings" componentProps={{ inspectBackup: inspectBackupForUi, createBackup: createBackupForUi, restoreBackup: restoreBackupForUi, chooseMediaRoot: chooseBackupMediaRoot, estimateBackup: estimateBackupForUi, cancelJob: cancelBackupJob, loadActiveBackupJob, subscribeBackupProgress, loadSchedule: loadBackupSchedule, saveSchedule: saveBackupSchedule, chooseScheduleDestination: chooseBackupScheduleDestination, exportSettings: exportBackupSettings, inspectSettings: inspectBackupSettings, applySettings: applyBackupSettings, previewRestore: previewBackupRestore, allowReplace: true, inSettings: true, resetSettings: resetApplicationSettings, onSettingsReset: applyApplicationSettingsReset, factoryReset: (confirmation: string) => call<void>("factory_reset", { confirmation }), saveBackupCopy: saveBackupCopyForUi }} /></SettingsDisclosure>{/if}
         {:else if settingsCategory === "downloads"}
         <SettingsDisclosure headingId="download-save-settings-title" title="Save to">
           <SettingRow id="music-folder-setting" label="Music folder" hint="Finished downloads are saved here." wrap={false} wide>

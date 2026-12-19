@@ -181,7 +181,7 @@ async fn call_tool(
 ) -> impl IntoResponse {
     let Some(principal) = credential_scope(&state.tokens, &headers) else {
         if device_credential(&state.remote, &headers) {
-            return remote_http::call_response(&state.remote, &headers, call).await;
+            return remote_http::call_response(&state.remote, &headers, call, true).await;
         }
         return (
             StatusCode::UNAUTHORIZED,
