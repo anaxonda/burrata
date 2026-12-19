@@ -56,7 +56,6 @@ export type PageHistoryHandlers = {
 let ph: PageHistoryHandlers | null = null;
 let sid = "";
 let believedPage = 0;
-let programmatic = 0;
 const newSid = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
 
 function entryState(layer: boolean): Record<string, unknown> {
@@ -120,8 +119,7 @@ function pagePop(state: Record<string, unknown> | null, landed: number, previous
   believedPage = page;
   const delta = page - ph!.depth();
   if (delta !== 0) {
-    const own = programmatic > 0; if (own) programmatic -= 1;
-    if (delta > 0 || own || claimPageStep("history")) void Promise.resolve(ph!.travel(delta)).then(resync, resync);
+    if (delta > 0 || claimPageStep("history")) void Promise.resolve(ph!.travel(delta)).then(resync, resync);
     else resync();
   } else if (!forward && !closing.length && landed === 0 && pageBack?.canGoBack()) {
     if (claimPageStep("history")) pageBack.goBack();
@@ -151,10 +149,14 @@ export function syncPage(depth: number, hash: string) {
   }
 }
 
-/** Move `delta` pages through the session history (the in-app stacks follow when the browser reports the move). False: not possible now. */
+/**
+ * The app moved `delta` pages itself (arrow, Alt+Arrow, side button, swipe): move the session history the same distance
+ * without telling the app again. False: not possible now (a sheet is open); the app still moves, the next sync re-bases.
+ */
 export function pageStep(delta: number): boolean {
   if (!ph || stack.length > 0 || suppress > 0 || delta === 0) return false;
-  programmatic = 1;
+  suppress += 1;
+  believedPage += delta;
   history.go(delta);
   return true;
 }
@@ -223,12 +225,12 @@ if (typeof window !== "undefined") (window as unknown as { __burrataBack?: () =>
 export function uninstallPageHistory() {
   if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
   stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
-  ph = null; sid = ""; believedPage = 0; programmatic = 0;
+  ph = null; sid = ""; believedPage = 0;
 }
 
 /** Test hook. */
 export function resetBackStackForTests() {
   if (typeof window !== "undefined" && installed) window.removeEventListener("popstate", onPopState);
   lastPageStepAt = -Infinity; lastPageStepSource = "history"; stack.length = 0; installed = false; suppress = 0; current = 0; pageBack = null;
-  ph = null; sid = ""; believedPage = 0; programmatic = 0;
+  ph = null; sid = ""; believedPage = 0;
 }

@@ -4246,13 +4246,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return restoreRoute(jump.target);
   }
   /**
-   * Back / Forward from every input (arrows, Alt+Arrow, side buttons, edge swipe, history list): step the session
-   * history, whose popstate then moves the in-app stacks. Without history support the stacks move directly.
+   * Back / Forward from every input (arrows, Alt+Arrow, side buttons, edge swipe, history list): the stacks move now
+   * and the session history follows by the same number of entries.
    */
   async function stepRoute(direction: "back" | "forward", n = 1): Promise<boolean> {
     if (restoringRoute) return false;
     if ((direction === "back" ? backRoutes : forwardRoutes).length < n) return false;
-    if (pageHistoryInstalled && pageStep(direction === "back" ? -n : n)) return true;
+    if (pageHistoryInstalled) pageStep(direction === "back" ? -n : n);
     return n === 1 ? travelRoute(direction) : travelRouteBy(direction, n);
   }
   /** Back / Forward history list (right-click, long press, Shift+F10): the stacks are the only history model. */

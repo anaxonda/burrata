@@ -74,13 +74,16 @@ describe("page history", () => {
     expect(app.travel).toHaveBeenCalledWith(-1);
   });
 
-  it("the visible arrows and the side buttons use pageStep, which drives the same entries", async () => {
+  it("the visible arrows and the side buttons move the app themselves and the history follows silently", async () => {
     const app = makeApp(); app.install();
     app.open("#/history"); app.open("#/radio");
-    expect(pageStep(-1)).toBe(true); await settle();
-    expect(app.at).toBe(1);
-    expect(pageStep(1)).toBe(true); await settle();
-    expect(app.at).toBe(2);
+    expect(pageStep(-1)).toBe(true); app.travel(-1); app.show(); await settle();
+    expect(app.travel).toHaveBeenCalledTimes(1); // only our own call: the traversal did not ask the app to move again
+    expect(location.hash).toBe("#/history");
+    expect(pageStep(1)).toBe(true); app.travel(1); app.show(); await settle();
+    expect(location.hash).toBe("#/radio");
+    history.back(); await settle();
+    expect(app.at).toBe(1); // a later browser Back still moves exactly one page
   });
 
   it("pageStep refuses while a sheet is open", () => {
