@@ -14335,6 +14335,20 @@ describe("narrow phone navigation", () => {
     expect(dialog.textContent).toContain("New playlist");
     expect(document.querySelector('[aria-label="Queue options"]')).toBeNull();
   });
+  it("shows a compact Forward button beside Back on phone pages only when the Forward option is on", async () => {
+    const { setChromePref } = await import("./lib/chrome-prefs.svelte");
+    setChromePref("forward", false);
+    await mountPhone();
+    await openHome("Tracks");
+    expect(document.querySelector('main [aria-label="Go forward"]')).toBeNull();
+    setChromePref("forward", true);
+    await settle();
+    const forward = document.querySelector<HTMLButtonElement>('main [aria-label="Go forward"]')!;
+    expect(forward).not.toBeNull();
+    expect(forward.disabled).toBe(true);
+    expect(forward.previousElementSibling?.getAttribute("aria-label")).toBe("Go back");
+    setChromePref("forward", false);
+  });
   it("chooses tabs from Settings, orders them, limits them to five and keeps them on the device", async () => {
     localStorage.removeItem("burrata.phone.tabs");
     await mountPhone();

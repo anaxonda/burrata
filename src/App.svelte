@@ -11410,6 +11410,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet mobileListBack()}
       <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+      {#if chromePrefs.forward}<button type="button" class="icon-button mobile-list-navigation mobile-list-forward" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
     {/snippet}
     {#snippet mobileListOptions()}
       {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>{/if}
@@ -11658,7 +11659,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <section class="phone-page-list phone-playlists-page" aria-label="Playlists">
         <header class="phone-playlists-header">
           <h1 class="sr-only">Playlists</h1>
-          <button type="button" class="icon-button" aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+          <button type="button" class="icon-button" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+          {#if chromePrefs.forward}<button type="button" class="icon-button" aria-label="Go forward" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>{/if}
           <ListHeader bind:value={phonePlaylistFilter} ariaLabel="Filter playlists" listName="playlists" />
           <button type="button" class="icon-button new-playlist-row" aria-label="New playlist" title="New playlist" onclick={() => void createNewPlaylist()}>＋</button>
         </header>
