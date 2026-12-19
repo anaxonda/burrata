@@ -56,4 +56,21 @@ describe("BeatGridSeek", () => {
     expect(onSeek).toHaveBeenCalledTimes(1);
     expect(onSeek.mock.calls[0]![0]).toBeCloseTo(64, 5); // 63 + 1 = 64, 120 BPM beats every 0.5 s
   });
+  it("title block: title always visible, artist and album are links; placement classes for bar, across and full width", async () => {
+    const onArtist = vi.fn(), onAlbum = vi.fn();
+    const t = await render({ showTitle: true, album: "Night Drive", onArtist, onAlbum });
+    expect(t.querySelector(".g-title strong")?.textContent).toBe("x");
+    const [artist, album] = [...t.querySelectorAll<HTMLButtonElement>(".g-sub button")];
+    expect(artist!.textContent).toBe("y"); expect(album!.textContent).toBe("Night Drive");
+    artist!.click(); album!.click(); expect(onArtist).toHaveBeenCalledTimes(1); expect(onAlbum).toHaveBeenCalledTimes(1);
+    const root = () => t.querySelector<HTMLElement>(".bgs")!;
+    expect(root().classList.contains("bar")).toBe(true); expect(root().classList.contains("over")).toBe(false);
+    destroy?.(); const across = await render({ placement: "across" });
+    expect(across.querySelector(".bgs")!.classList.contains("across")).toBe(true); expect(across.querySelector(".bgs")!.classList.contains("over")).toBe(true);
+    for (const [gridVertical, cls, over] of [["top", "vtop", true], ["centre", "vcentre", true], ["bottom", "", false]] as const) {
+      destroy?.(); const full = await render({ placement: "full", gridVertical });
+      const bgs = full.querySelector(".bgs")!;
+      expect(bgs.classList.contains("full")).toBe(true); expect(bgs.classList.contains("over")).toBe(over); if (cls) expect(bgs.classList.contains(cls)).toBe(true);
+    }
+  });
 });
