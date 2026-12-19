@@ -35,6 +35,11 @@ function render(props: Record<string, unknown> = {}) {
   return target;
 }
 
+const inBar = (root: ParentNode) => root.querySelector(".album-filter-bar")!;
+const pickSort = (root: ParentNode, id: string) => inBar(root).querySelector<HTMLElement>(`[data-sort="${id}"]`)!.click();
+const pickChip = (root: ParentNode, label: string) => [...inBar(root).querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === label)!.click();
+const toggleDir = (root: ParentNode) => inBar(root).querySelector<HTMLButtonElement>(".fp-dir")!.click();
+const heart = (root: ParentNode) => root.querySelector<HTMLButtonElement>(".collection-save")!;
 const moreButton = (target: HTMLElement) => target.querySelector<HTMLButtonElement>(".more-trigger")!;
 const albumMenu = () => document.querySelector<HTMLDialogElement>("dialog.album-menu");
 const menuAction = (id: string) => albumMenu()?.querySelector<HTMLButtonElement>(`[data-action="${id}"]`) ?? null;
@@ -71,11 +76,10 @@ describe("ReleaseView", () => {
     const downloaded={...tracks[0],localAvailability:"available"};
     const missing={...tracks[1],localAvailability:"missing",localPath:"/music/missing.flac"};
     const target=render({tracks:[downloaded,missing]});await settle();
-    const filter=target.querySelector<HTMLSelectElement>('[aria-label="Track availability"]')!;
-    filter.value="downloaded";filter.dispatchEvent(new Event("change",{bubbles:true}));await settle();
+    pickChip(target,"Downloaded");await settle();
     expect(target.querySelectorAll('.shared-track-list li')).toHaveLength(1);
     expect(target.querySelector('.shared-track-list')?.textContent).toContain("Zulu");
-    filter.value="not-downloaded";filter.dispatchEvent(new Event("change",{bubbles:true}));await settle();
+    pickChip(target,"Not downloaded");await settle();
     expect(target.querySelectorAll('.shared-track-list li')).toHaveLength(1);
     expect(target.querySelector('.shared-track-list')?.textContent).toContain("Alpha");
   });
@@ -85,17 +89,19 @@ describe("ReleaseView", () => {
     const target = render({onAddAlbumToPlaylist});
     const filter = target.querySelector<HTMLInputElement>("[aria-label='Filter tracks']")!;
     filter.value="Zulu";filter.dispatchEvent(new Event("input",{bubbles:true}));await settle();
-    target.querySelector<HTMLButtonElement>(".add-album-playlist")!.click();
+    moreButton(target).click(); await settle();
+    menuAction("playlist")!.click();
     await settle();
     expect(onAddAlbumToPlaylist).toHaveBeenCalledWith([tracks[1],tracks[0]],release.title);
-    expect(target.querySelector(".save-album")).toBeNull();
   });
 
   it("plays and queues the album, with track playback using the displayed list and index", async () => {
     const onPlay = vi.fn(); const onQueue = vi.fn();
     const target = render({ onPlay, onQueue });
     target.querySelector<HTMLButtonElement>('[aria-label^="Play "].collection-play')!.click();
-    target.querySelector<HTMLButtonElement>(".hero-actions button:not(.primary):not(.collection-shuffle)")!.click(); await settle();
+    await settle();
+    moreButton(target).click(); await settle();
+    menuAction("queue")!.click(); await settle();
     expect(onPlay).toHaveBeenCalledWith(tracks[1], [tracks[1], tracks[0]], 0);
     expect(onQueue).toHaveBeenCalledWith([tracks[1], tracks[0]], "append");
     target.querySelector<HTMLButtonElement>('[aria-label="Play Zulu"]')!.click();
@@ -143,58 +149,55 @@ describe("ReleaseView", () => {
   });
 
   it("saves the full loaded album in track-number order, independent of filtering", async () => {
-    const onSaveToLibrary = vi.fn(async () => {});
-    const target = render({ onSaveToLibrary });
-    expect(target.querySelector<HTMLButtonElement>(".save-album")?.textContent).toContain("Save album to Library");
+    const onSaveCompleteAlbum = vi.fn(async () => {});
+    const target = render({ onSaveCompleteAlbum, onSaveToLibrary: vi.fn(async () => {}) });
     const filter = target.querySelector<HTMLInputElement>("[aria-label='Filter tracks']")!;
     filter.value = "Zulu"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    target.querySelector<HTMLButtonElement>(".save-album")!.click(); await settle();
-    expect(onSaveToLibrary).toHaveBeenCalledOnce();
-    expect(onSaveToLibrary).toHaveBeenCalledWith([tracks[1], tracks[0]]);
-    expect(target.querySelector('[role="status"]')?.textContent).toContain("Album tracks saved to Library.");
+    heart(target).click(); await settle();
+    expect(onSaveCompleteAlbum).toHaveBeenCalledOnce();
+    expect(onSaveCompleteAlbum).toHaveBeenCalledWith([tracks[1], tracks[0]], release);
+    expect(target.textContent).toContain("Album saved to Library.");
   });
 
   it("labels a partial release save with the loaded and expected counts", async () => {
     const partialRelease = { ...release, trackCount: 5 };
-    const onSaveToLibrary = vi.fn(async () => {});
-    const target = render({ release: partialRelease, onSaveToLibrary });
-    expect(target.querySelector<HTMLButtonElement>(".save-album")?.textContent).toContain("Save loaded tracks (2 of 5) to Library");
+    const target = render({ release: partialRelease, onSaveToLibrary: vi.fn(async () => {}) });
+    moreButton(target).click(); await settle();
+    expect(albumMenu()!.textContent).toContain("Save loaded tracks (2 of 5) to Library");
   });
 
   it("keeps unknown-count and duplicate-ID saves honest", async () => {
     const unknownRelease = { ...release, trackCount: null };
-    const onSaveToLibrary = vi.fn(async () => {});
+    const onSaveCompleteAlbum = vi.fn(async () => {});
     const repeated = { ...tracks[0], provenance: { position: "1" } };
-    const target = render({ release: unknownRelease, tracks: [repeated, repeated], onSaveToLibrary });
-    expect(target.querySelector<HTMLButtonElement>(".save-album")?.textContent).toContain("Save loaded tracks (2) to Library");
-    target.querySelector<HTMLButtonElement>(".save-album")!.click(); await settle();
-    expect(onSaveToLibrary).toHaveBeenCalledWith([repeated, repeated]);
-    expect(target.querySelector('[role="status"]')?.textContent).toBe("Album tracks saved to Library.");
-    expect(target.querySelector('[role="status"]')?.textContent).not.toMatch(/\b2\b/);
+    const target = render({ release: unknownRelease, tracks: [repeated, repeated], onSaveCompleteAlbum });
+    heart(target).click(); await settle();
+    expect(onSaveCompleteAlbum).toHaveBeenCalledWith([repeated, repeated], unknownRelease);
+    expect(target.textContent).toContain("Album saved to Library.");
   });
 
   it("ignores a pending save result after navigating to another release", async () => {
     let finishSave!: () => void;
-    const onSaveToLibrary = vi.fn(() => new Promise<void>((resolve) => { finishSave = resolve; }));
+    const onSaveCompleteAlbum = vi.fn(() => new Promise<void>((resolve) => { finishSave = resolve; }));
     const target = document.createElement("div"); document.body.append(target);
-    const instance = mount(ReleaseViewHarness, { target, props: { release, tracks, onSaveToLibrary } }) as unknown as { setRelease: (next: ArtistReleaseRef) => void };
+    const instance = mount(ReleaseViewHarness, { target, props: { release, tracks, onSaveCompleteAlbum } }) as unknown as { setRelease: (next: ArtistReleaseRef) => void };
     destroy = () => unmount(instance);
     await settle();
-    target.querySelector<HTMLButtonElement>(".save-album")!.click(); await settle();
-    expect(target.querySelector<HTMLButtonElement>(".save-album")?.disabled).toBe(true);
+    heart(target).click(); await settle();
+    expect(heart(target).disabled).toBe(true);
     instance.setRelease({ ...release, release: { provider: "musicbrainz", id: "release-2" }, title: "Different Album", sourceUrl: "https://musicbrainz.org/release/release-2" });
     await settle();
-    expect(target.querySelector<HTMLButtonElement>(".save-album")?.disabled).toBe(false);
+    expect(heart(target).disabled).toBe(false);
     finishSave(); await settle();
-    expect(target.querySelector('[role="status"]')).toBeNull();
+    expect(target.textContent).not.toContain("Album saved to Library.");
     expect(target.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("shows save failures and disables repeated saves while the callback is pending", async () => {
     let rejectSave!: (reason: Error) => void;
-    const onSaveToLibrary = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectSave = reject; }));
-    const target = render({ onSaveToLibrary });
-    const button = target.querySelector<HTMLButtonElement>(".save-album")!;
+    const onSaveCompleteAlbum = vi.fn(() => new Promise<void>((_resolve, reject) => { rejectSave = reject; }));
+    const target = render({ onSaveCompleteAlbum });
+    const button = heart(target);
     button.click(); await settle();
     expect(button.disabled).toBe(true);
     rejectSave(new Error("Library write failed")); await settle();
@@ -252,8 +255,7 @@ describe("ReleaseView", () => {
   it("filters and sorts track rows, and wires row actions while leaving navigation to the app toolbar", async () => {
     const onDownload = vi.fn(); const onArtist = vi.fn(); const onPlaylist = vi.fn(); const onContext = vi.fn();
     const target = render({ onDownload, onArtist, onPlaylist, onContext });
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort(target, "title"); await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>(".track-title")].map(button => button.textContent?.trim())).toEqual(["Alpha", "Zulu"]);
     target.querySelector<HTMLButtonElement>('[aria-label="Download Alpha"]')!.click();
     target.querySelector<HTMLButtonElement>('[aria-label="Actions for Alpha"]')!.click();
@@ -277,17 +279,15 @@ describe("ReleaseView", () => {
   it("applies duration bounds to the release rows without changing album order", async () => {
     const target = render({ playingTrack: { ...tracks[0], title: "Updated title" }, playingTrackId: "stale-id" });
     expect(target.querySelectorAll(".current")).toHaveLength(1);
-    const min = target.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
-    min.value = "2:30"; min.dispatchEvent(new Event("input", { bubbles: true })); await settle();
+    pickChip(target, "3–10 min"); await settle();
     expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     expect(target.querySelector(".track-title")?.textContent).toContain("Zulu");
     expect(target.querySelector(".current")).not.toBeNull();
     const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
-    sort.value = "sourceOrder"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort(target, "sourceOrder"); await settle();
     expect(target.querySelector(".track-title")?.textContent).toContain("Zulu");
-    min.value = ""; min.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    const direction = target.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!;
-    direction.value = "desc"; direction.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickChip(target, "3–10 min"); await settle();
+    toggleDir(target); await settle();
     expect(target.querySelector(".track-title")?.textContent).toContain("Zulu");
   });
 
@@ -296,12 +296,10 @@ describe("ReleaseView", () => {
     const alpha: Track = { id: "alpha", provider: "musicbrainz", providerId: "alpha", sourceUrl: "https://example.com/alpha", artist: "The Example", title: "Alpha", favorite: false, provenance: {} };
     const onPlay = vi.fn();
     const target = render({ tracks: [repeated, alpha, repeated], onPlay });
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort(target, "title"); await settle();
     expect([...target.querySelectorAll<HTMLElement>(".track-position")].map(node => node.textContent?.trim())).toEqual(["2", "1", "3"]);
-    sort.value = "sourceOrder"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    const direction = target.querySelector<HTMLSelectElement>('[aria-label="Sort direction"]')!;
-    direction.value = "desc"; direction.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort(target, "sourceOrder"); await settle();
+    toggleDir(target); await settle();
     expect([...target.querySelectorAll<HTMLElement>(".track-position")].map(node => node.textContent?.trim())).toEqual(["3", "2", "1"]);
     target.querySelector<HTMLButtonElement>('[aria-label="Play Zulu"]')!.click();
     expect(onPlay).toHaveBeenCalledWith(repeated, [repeated, alpha, repeated], 0);
@@ -312,13 +310,12 @@ describe("ReleaseView", () => {
     const third: Track = { ...tracks[0]!, provenance: { remoteEntryId: "album-entry-b" } };
     const onAddSelectedToPlaylist = vi.fn();
     const target = render({ tracks: [repeated, tracks[1]!, third], onAddSelectedToPlaylist });
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort tracks"]')!;
-    sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort(target, "title"); await settle();
     target.querySelector<HTMLButtonElement>('.start-selection')!.click(); await settle();
     const checks = [...target.querySelectorAll<HTMLInputElement>('[aria-label="Select Zulu for playlist"]')];
     checks[0]!.click(); checks[1]!.click();
     await settle();
-    sort.value = "sourceOrder"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    pickSort(target, "sourceOrder"); await settle();
     target.querySelector<HTMLButtonElement>(".add-selected")!.click();
     expect(onAddSelectedToPlaylist).toHaveBeenCalledWith([repeated, third]);
   });
