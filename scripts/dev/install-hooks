@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Opt-in git pre-push hook that runs scripts/dev/prepush-check --hook.
+#
+#   scripts/dev/install-hooks              install (refuses to replace a hook it did not write)
+#   scripts/dev/install-hooks --uninstall  remove it
+#   scripts/dev/install-hooks --status     say whether it is installed
+#
+# The hook is shared by every worktree of this repository (it lives in the common hooks directory)
+# and always runs the script from the worktree being pushed. Skip it for one push with
+# BURRATA_SKIP_PREPUSH=1 git push ..., or git push --no-verify. Nothing installs it automatically.
+set -euo pipefail
+
+marker="# burrata-prepush-hook v1"
+hooks_dir="$(git rev-parse --path-format=absolute --git-path hooks)"
+hook="$hooks_dir/pre-push"
+
+ours() { [ -f "$hook" ] && grep -qF "$marker" "$hook"; }
+
+case "${1:-install}" in
+  --status)
+    if ours; then echo "installed: $hook"; else echo "not installed"; fi
+    ;;
+  --uninstall)
+    if ours; then rm -f -- "$hook"; echo "removed $hook"; else echo "no burrata pre-push hook to remove"; fi
+    ;;
+  install|--install)
+    if [ -e "$hook" ] && ! ours; then
+      echo "install-hooks: $hook exists and was not written by this script; leaving it alone." >&2
+      exit 1
+    fi
+    mkdir -p "$hooks_dir"
+    cat > "$hook" <<'HOOK'
+#!/usr/bin/env bash
+# burrata-prepush-hook v1
+# Installed by scripts/dev/install-hooks. Remove with scripts/dev/install-hooks --uninstall.
+if [ -n "${BURRATA_SKIP_PREPUSH:-}" ]; then
+  echo "pre-push: BURRATA_SKIP_PREPUSH set; skipping prepush-check" >&2
+  exit 0
+fi
+root="$(git rev-parse --show-toplevel)"
+if [ ! -x "$root/scripts/dev/prepush-check" ]; then exit 0; fi
+cd "$root" && exec python3 scripts/dev/prepush-check --hook
+HOOK
+    chmod +x "$hook"
+    echo "installed $hook (runs scripts/dev/prepush-check --hook before each push)"
+    ;;
+  *)
+    echo "usage: scripts/dev/install-hooks [--install|--uninstall|--status]" >&2
+    exit 2
+    ;;
+esac
