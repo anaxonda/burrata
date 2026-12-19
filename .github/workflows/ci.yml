@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+    # `labeled` lets the full-ci label start the full matrix on an open PR.
+    types: [opened, synchronize, reopened, labeled]
   schedule:
     - cron: '17 9 * * *'
   workflow_dispatch:
@@ -70,14 +72,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # Labelling a PR with anything but full-ci must not cancel the run in progress.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   # Reusable workflow call: lets a branch that is not on main build the APK from ci.yml.
   android:
     name: Android APK
-    if: github.event_name == 'workflow_dispatch' && inputs.android
+    needs: changes
+    # Full tier only (release candidates, nightly, full_matrix dispatch, full-ci PR label), or an explicit dispatch.
+    if: ${{ !cancelled() && needs.changes.result == 'success' && ((github.event_name == 'workflow_dispatch' && inputs.android) || (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true' && !inputs.linux_only && !inputs.tests_only && !inputs.live_only)) }}
     uses: ./.github/workflows/android.yml
     with:
       release: ${{ inputs.android_release || false }}
@@ -86,7 +91,7 @@ jobs:
   changes:
     name: Select CI coverage
     runs-on: ubuntu-22.04
-    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
+    if: (github.event_name != 'schedule' || github.ref == 'refs/heads/main') && !(github.event.action == 'labeled' && github.event.label.name != 'full-ci')
     permissions:
       contents: read
       pull-requests: read
@@ -94,7 +99,10 @@ jobs:
       native: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.native == 'true' }}
       extension: ${{ steps.paths.outputs.extension }}
       webui: ${{ (steps.paths.outcome == 'skipped' && github.event_name == 'workflow_dispatch') || steps.paths.outputs.webui == 'true' }}
-      full: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
+      # Rust-affecting change (everything except docs, the extension and UI-only files).
+      rust: ${{ steps.paths.outcome == 'skipped' || steps.paths.outputs.rust == 'true' }}
+      # Full tier = Windows, macOS, Linux bundles and Android. Not for ordinary pushes (see docs/ci-builds.md).
+      full: ${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')) || github.event_name == 'schedule' || (github.event_name == 'push' && (github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/') || github.ref_type == 'tag')) || (github.event_name == 'workflow_dispatch' && inputs.full_matrix && !inputs.test_filter && !inputs.vitest_files) }}
     steps:
       - uses: actions/checkout@v7
         if: github.event_name == 'push' && github.ref_type == 'branch'
@@ -112,6 +120,17 @@ jobs:
               - '!docs/**'
               - '!**/*.md'
               - '!extension/**'
+            rust:
+              - '**'
+              - '!docs/**'
+              - '!**/*.md'
+              - '!extension/**'
+              - '!src/**'
+              - '!static/**'
+              - '!public/**'
+              - '!index.html'
+              - '!vite.config.*'
+              - '!svelte.config.*'
             extension:
               - 'extension/**'
               - '!**/*.md'
@@ -141,7 +160,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.native == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
+    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.rust == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.live_only)
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     env: &checks_env
@@ -183,7 +202,7 @@ jobs:
             scripts/matching-audit -> target
             scripts/heldout-matching -> target
           shared-key: "ci-test-${{ runner.os }}-${{ runner.arch }}${{ runner.os == 'Linux' && '-mold' || '' }}"
-          save-if: ${{ github.ref == 'refs/heads/codex-release-hardening' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.ref == 'refs/heads/codex-release-hardening' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || contains(github.ref_name, 'integration') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux' && (inputs.test_filter || !inputs.vitest_files)
@@ -495,11 +514,40 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # UI-only changes (src/**, static assets, Vite/Svelte config) cannot change Rust behaviour, so the
+  # Cargo build and tests are skipped. Frontend tests and the web smoke still run as separate jobs.
+  ui-checks:
+    name: UI-only checks (ubuntu-22.04)
+    needs: changes
+    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.rust != 'true' && !inputs.test_filter && !inputs.vitest_files && !inputs.live_only
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.21.0"
+          cache: npm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: python3 scripts/test_audit_secrets.py && python3 scripts/audit_secrets.py
+      - run: python3 scripts/check_contracts.py
+      - run: npm run check
+      - run: npm run test:extension
+      - run: npm run test:mcp
+      - run: npm run test:player
+      - run: npm run build
+      - run: npm run build:mcp
+
   # Share the same check names and steps, but let Linux packaging overlap
   # the other platforms. Installed qualification still waits for the platform matrix.
   other-platforms:
     needs: changes
-    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.full == 'true' && !inputs.linux_only && !inputs.live_only
+    if: needs.changes.outputs.native == 'true' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.full == 'true' && !inputs.linux_only && !inputs.live_only
     name: Checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # Nightly runs fail on hosted macOS arm64 capacity ("job was not acquired by
@@ -557,7 +605,7 @@ jobs:
         with:
           workspaces: . -> src-tauri/target
           shared-key: "ci-web-smoke-${{ runner.os }}-${{ runner.arch }}"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || contains(github.ref_name, 'integration') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install daemon build prerequisites and ffmpeg
         run: |
@@ -593,7 +641,7 @@ jobs:
             . -> src-tauri/target
             src-tauri/recognizer -> target
           shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || contains(github.ref_name, 'integration') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux bundle prerequisites
         run: |
