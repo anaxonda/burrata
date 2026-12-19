@@ -241,7 +241,7 @@
   .sweep { position: absolute; left: 50%; top: 50%; will-change: transform; transform: translate(-50%, -50%);
     background: conic-gradient(from 0deg, transparent 0deg, transparent 282deg, color-mix(in srgb, var(--bv-accent) 16%, transparent) 306deg, color-mix(in srgb, var(--bv-accent) 70%, transparent) 342deg, color-mix(in srgb, var(--bv-accent) 70%, white) 357deg, transparent 360deg); }
   .light .sweep { background: conic-gradient(from 0deg, transparent 0deg, transparent 282deg, color-mix(in srgb, var(--bv-accent) 22%, transparent) 306deg, color-mix(in srgb, var(--bv-accent) 80%, transparent) 342deg, color-mix(in srgb, var(--bv-accent) 85%, black) 357deg, transparent 360deg); }
-  .bv-dot-beat { position: absolute; width: 5px; height: 5px; margin: 0; border-radius: 50%; opacity: 0; will-change: opacity, transform; background: color-mix(in srgb, var(--bv-accent) 70%, white); box-shadow: 0 0 8px 1px var(--bv-accent); transform: translate(-50%, -50%); }
+  .bv-dot-beat { position: absolute; width: 7px; height: 7px; margin: 0; border-radius: 50%; opacity: 0; will-change: opacity, transform; background: color-mix(in srgb, var(--bv-accent) 70%, white); box-shadow: 0 0 8px 1px var(--bv-accent); transform: translate(-50%, -50%); }
   .light .bv-dot-beat { background: color-mix(in srgb, var(--bv-accent) 85%, black); box-shadow: 0 0 6px var(--bv-accent); }
   .bv-counter { position: absolute; left: 50%; bottom: -34px; transform: translateX(-50%); font-size: 10.5px; font-weight: 650; letter-spacing: .2em; text-transform: uppercase; color: var(--bv-ink-soft); text-shadow: 0 1px 8px rgba(0,0,0,.35); white-space: nowrap; }
   @media (max-height: 640px) { .bv-counter { display: none; } }
