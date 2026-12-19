@@ -21,6 +21,7 @@
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
   import ListHeader from './ListHeader.svelte';
+  import ListCount from './ListCount.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
   import LibraryComposers from './LibraryComposers.svelte';
   import type { ComposerArtistTarget } from './lib/classical-library';
@@ -534,7 +535,7 @@
     {#if browserState.entity?.kind === 'artist'}
     <nav class="section-switcher" aria-label="Library artist sections"><button aria-pressed={browserState.section === 'albums'} onclick={() => change({ section: 'albums' })}>Albums</button><button aria-pressed={browserState.section === 'tracks'} onclick={() => change({ section: 'tracks' })}>All tracks</button></nav>
     {/if}
-    {#if phone}<span class="phone-list-count">{total} {total === 1 ? 'item' : 'items'}</span>{/if}
+    {#if !loading || items.length || tracks.length}<ListCount shown={trackView ? tracks.length : items.length} total={total} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'} />{/if}
   {/if}
   {#if !albumDetailView}
     {#if notice}<p role="status">{notice}</p>{/if}

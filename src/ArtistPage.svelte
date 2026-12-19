@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListCount from "./ListCount.svelte";
 import { compareTrackText } from "./lib/track-sort";
   import { isPhone } from "./lib/phone.svelte";
   import CollectionActions from "./CollectionActions.svelte";
@@ -2365,7 +2366,7 @@ import { compareTrackText } from "./lib/track-sort";
             void loadTopPage(retryRef);
           }}>Retry {providerLabel(defaultTopProvider)}</button>
         {/if}
-        {#if topTracks.length}<small class="loaded-track-count">{visibleTopTracks.length} of {topTracks.length} loaded tracks</small>{/if}
+        {#if topTracks.length}<ListCount class="loaded-track-count" shown={visibleTopTracks.length} total={topTracks.length} />{/if}
         </div>
         {#if topTracks.length}
           {#if visibleTopTracks.length}<TrackList showPlayCounts {showProviderCounts} showLibraryStatus presentation="playlist" scrollContainer={pageElement} tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${selectedArtist?.artist.provider}:${selectedArtist?.artist.id}:${activeTopRef?.id ?? topProvider}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel="Artist top tracks" onPlay={onPlayTrack} onDownload={onDownloadTrack} onFavorite={onFavoriteTrack} onNext={track => onQueueTracks?.([track], "next")} onQueue={track => onQueueTracks?.([track], "append")} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={onTrackContext} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />{:else}<p class="muted">No loaded top tracks match these filters.</p>{/if}
@@ -2577,7 +2578,7 @@ import { compareTrackText } from "./lib/track-sort";
                 <ListHeader bind:value={releaseTrackQuery} ariaLabel="Filter loaded release tracks" listName="this release" options={releaseTrackOptions}
       activeCount={Number(releaseDownloadAvailability !== "all") + Number(parseDurationBound(releaseTrackMinDuration) !== null || parseDurationBound(releaseTrackMaxDuration) !== null)}
       onClear={() => { releaseDownloadAvailability = "all"; releaseTrackMinDuration = ""; releaseTrackMaxDuration = ""; }} />
-                <span class="loaded-track-count">{visibleReleaseTracks.length} of {sourceTracks.length} loaded tracks</span>
+                <ListCount class="loaded-track-count" shown={visibleReleaseTracks.length} total={sourceTracks.length} />
               </div>
               {#if visibleReleaseTracks.length}
                 <TrackList {showProviderCounts} showLibraryStatus libraryMembership={ownership.ids(release.sourceUrl)} presentation="playlist" scrollContainer={pageElement} tracks={visibleReleaseTracks} selectionContext={`artist-release:${release.sourceUrl}`} selectionKeys={visibleReleaseOccurrences.map(row => String(row.sourceIndex))} selectionTracks={sourceTracks} selectionTrackKeys={sourceTracks.map((_, index) => String(index))} listLabel={`${release.title} tracks`} position={(_track, index) => (visibleReleaseOccurrences[index]?.sourceIndex ?? index) + 1} onPlay={playbackEditions.length ? (_track, _list, index) => void playReleaseOccurrence(release, visibleReleaseOccurrences[index]?.sourceIndex ?? -1, playbackEditions) : undefined} onDownload={canUseReleasePlayback(release) ? onDownloadTrack : undefined} onFavorite={onFavoriteTrack} onNext={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "next") : undefined} onQueue={canUseReleasePlayback(release) && onQueueTracks ? track => onQueueTracks([track], "append") : undefined} onPlaylist={onAddTrackToPlaylist} {onAddSelectedToPlaylist} onQueueSelected={canUseReleasePlayback(release) && onQueueTracks ? items => onQueueTracks(items, "append") : undefined} onArtist={navigateTrackArtist} onAlbum={onTrackAlbum} onContext={canUseReleasePlayback(release) ? onTrackContext : undefined} isCurrentRow={playingTrack ? (_, index) => visibleReleaseOccurrences[index]?.sourceIndex === currentReleaseIndex : undefined} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
@@ -2712,7 +2713,7 @@ import { compareTrackText } from "./lib/track-sort";
   .top-tracks-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 2px 0 6px; font-size: 12px; }
   .top-tracks-source { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
   .top-tracks-source select { width: auto; max-width: 12rem; min-height: 28px; }
-  .top-tracks-meta .loaded-track-count { color: var(--muted); margin-left: auto; }
+  .top-tracks-meta :global(.loaded-track-count) { color: var(--muted); margin-left: auto; }
   .album-provider-icons { display:inline-flex; align-items:center; gap:.35rem; margin-inline-end:.4rem; }
   .linked-provider-icons { display:flex; flex-wrap:nowrap; gap:.35rem; }
   .linked-provider-icons a { display:grid; place-items:center; width:1.65rem; height:1.65rem; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; }
@@ -2776,6 +2777,6 @@ import { compareTrackText } from "./lib/track-sort";
   .artist-page .artist-provider-action{box-sizing:border-box;min-height:34px;height:auto;padding:.3rem .6rem;font-size:.8rem;line-height:1.2}
   .artist-page .artist-provider-action{display:inline-flex;vertical-align:middle;margin-top:0;margin-left:.5rem}
   .artist-page .catalog-controls>select,.artist-page .catalog-controls>label>select,.artist-page .edition-select select{appearance:none;-webkit-appearance:none;box-sizing:border-box;display:block;height:34px;min-height:34px;max-height:34px;padding:0 30px 0 9px;font-size:12px;line-height:18px;text-align:left;background-image:linear-gradient(45deg,transparent 50%,var(--muted,#a3a8ae) 50%),linear-gradient(135deg,var(--muted,#a3a8ae) 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 10px) 50%;background-size:4px 4px;background-repeat:no-repeat}
-  .loaded-track-count { flex:0 1 auto; min-width:0; font-size:12px; line-height:1.3; color:var(--muted,#a3a8ae); align-self:center; }
+  :global(.loaded-track-count) { flex:0 1 auto; min-width:0; font-size:12px; line-height:1.3; color:var(--muted,#a3a8ae); align-self:center; }
   .catalog-controls > .shared-discography-toggle{flex:0 0 auto;min-width:0;max-width:100%;white-space:normal}
 </style>

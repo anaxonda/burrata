@@ -1,13 +1,14 @@
 <script lang="ts">
   // "312 of 1,840 tracks · 2 filters · Reset": one quiet grey line, the first item inside the scrolling list (never in
   // the sticky header). Renders nothing, and takes no height, unless a filter (not just a sort) is active.
-  import { countLabel, defaultState, filterCount, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { listCountLabel } from "./lib/list-count";
+  import { defaultState, filterCount, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { saveState } from "./lib/list-filters";
   let { spec, filter = $bindable(), shown, total, noun = "track", hideCount = false, onReset }: {
     spec: ListFilterSpec; filter: ListFilterState; shown: number; total?: number; noun?: string; /** The page cannot count results (server-side paging): show only the filter count. */ hideCount?: boolean; onReset?: (state: ListFilterState) => void;
   } = $props();
   const filters = $derived(filterCount(spec, filter));
-  const summary = $derived(`${hideCount ? "" : `${total !== undefined && total !== shown ? `${shown.toLocaleString("en-US")} of ${countLabel(total, noun)}` : countLabel(shown, noun)} · `}${filters} ${filters === 1 ? "filter" : "filters"}`);
+  const summary = $derived(`${hideCount ? "" : `${listCountLabel(shown, noun, total)} · `}${filters} ${filters === 1 ? "filter" : "filters"}`);
   function reset() { const next = defaultState(spec); filter = next; saveState(spec, next); onReset?.(next); }
 </script>
 

@@ -922,7 +922,7 @@ describe("ArtistPage", () => {
     minimum.value = "60"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     expect([...target.querySelectorAll<HTMLButtonElement>('[aria-label="Artist top tracks"] .track-title')].map(button => button.textContent?.trim())).toEqual(["Gamma", "Alpha"]);
-    expect(topTracksSection.querySelector(".loaded-track-count")?.textContent).toBe("2 of 3 loaded tracks");
+    expect(topTracksSection.querySelector(".loaded-track-count")?.textContent).toBe("2 of 3 tracks");
   });
 
   it("defaults the shared artist Top Tracks selector to the loaded YouTube Music shelf", async () => {
@@ -2252,7 +2252,7 @@ describe("ArtistPage", () => {
     await settle();
     const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter loaded release tracks"]')!;
     filter.value = "Second"; filter.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    expect(target.querySelector(".release-track-controls > span:not(.list-filter)")?.textContent).toContain("1 of 3 loaded tracks");
+    expect(target.querySelector(".release-track-controls .list-count")?.textContent).toContain("1 of 3 tracks");
     expect(target.querySelector(".expanded-tracks")?.textContent).toContain("Second");
     expect(target.querySelector(".expanded-tracks")?.textContent).not.toContain("First");
     await openAlbumMenu(target);

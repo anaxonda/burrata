@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListCount from "./ListCount.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { currentAlbumIndex } from "./lib/album-playback-edition";
   import { autoPage } from "./lib/auto-page";
@@ -674,7 +675,7 @@
           <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" spec={topFilterSpec} bind:filter={() => topFilterView, setTopFilterView} resultCount={visibleTopTracks.length} />
         </div>
         <ListStatusLine spec={topFilterSpec} filter={topFilterView} shown={visibleTopTracks.length} total={topTracks.length} onReset={setTopFilterView} />
-        <p class="artist-results-count">{visibleTopTracks.length} matching · {topTracks.length} loaded{topTracksTotal != null ? ` of ${topTracksTotal}` : ""}</p>
+        <ListCount shown={visibleTopTracks.length} total={topTracksTotal ?? topTracks.length} spec={topFilterSpec} filter={topFilterView} />
         <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
       {:else if topTracksBusy}<p class="notice" role="status">Loading Spotify top tracks…</p>
       {:else if topTracksError}<p class="notice error" role="alert">{topTracksError}</p>
@@ -691,7 +692,7 @@
     <div class="release-controls sticky-toolbar artist-search-toolbar" aria-label="Discography filters">
       <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" spec={releaseFilterSpec} bind:filter={() => releaseFilterView, setReleaseFilterView} sourceControls={onShowSharedDiscography ? releaseTools : undefined} resultCount={visibleAlbums.length} noun="release" />
     </div>
-    <p class="artist-results-count">{albums.length} loaded releases</p>
+    <ListCount shown={albums.length} total={page.totalAlbums ?? undefined} noun="release" />
     <div class="albums" class:discography-grid={discographyLayout === "grid"}>
       {#each visibleAlbums as album (album.id)}
         {@const disclosure = inlineAlbum?.id === album.id ? inlineAlbum : null}
@@ -750,7 +751,6 @@
 <style>
   .artist-search-toolbar { margin-inline: calc(-1 * var(--artist-inline-inset, 1rem)); padding-inline: var(--artist-inline-inset, 1rem); }
   :global(.app-shell.phone) .spotify-artist { --artist-inline-inset: var(--phone-grid-inset); }
-  .artist-results-count { margin: 0; color: var(--muted, #a3a8ae); font-size: .8rem; }
   .albums { display:flex; flex-direction:column; gap:.5rem; min-width:0; }
   .albums.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .album-card-meta { color:var(--muted); }

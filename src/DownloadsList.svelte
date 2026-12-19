@@ -4,6 +4,7 @@
   // (the same tool the web and phone clients use), so what it shows is what the host recorded.
   import { onDestroy, untrack } from "svelte";
   import { call } from "./lib/api";
+  import ListCount from "./ListCount.svelte";
   import { confirmDialog } from "./lib/confirm.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec } from "./lib/list-filters";
@@ -210,7 +211,7 @@
   {#if message}<p class="download-list-note" role="status">{message}</p>{/if}
 
   <div class="download-list-bar">
-    <span class="download-list-count">{rows.length}{total > items.length ? ` of ${total}` : ""} downloads</span>
+    <ListCount shown={rows.length} total={total > items.length ? total : undefined} noun="download" spec={filterSpec} filter={filterState} class="download-list-count" />
     <button type="button" onclick={() => { selecting = !selecting; if (!selecting) selected = new Set(); }}>{selecting ? "Done selecting" : "Select"}</button>
     <button type="button" onclick={() => void load()} disabled={loading}>Refresh</button>
   </div>
@@ -267,7 +268,7 @@
 <style>
   .downloads-list { width: 100%; box-sizing: border-box; display: grid; gap: 8px; padding: 8px 12px; align-content: start; }
   .download-list-bar { display: flex; align-items: center; gap: 8px; }
-  .download-list-count { flex: 1; color: var(--muted); font-size: 12px; }
+  :global(.download-list-count) { flex: 1; }
   .download-list-error { color: #d14; font-size: 12px; margin: 0; }
   .download-list-note { color: var(--muted); font-size: 12px; margin: 0; }
   .download-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }

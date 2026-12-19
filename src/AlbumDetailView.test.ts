@@ -94,7 +94,7 @@ describe("AlbumDetailView", () => {
     const box = [...target.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === "With notes")!;
     box.click();
     await vi.waitFor(() => expect(target.textContent).not.toContain("No tracks on this album have a note."));
-    await vi.waitFor(() => expect(target.querySelector("h2.album-tracks-title")?.textContent).toContain("1"));
+    await vi.waitFor(() => expect(target.querySelector(".list-status-line")?.textContent).toContain("1 track"));
     expect(rowTitles().join(" ")).not.toContain("A —");
     expect(vi.mocked(call)).toHaveBeenCalledWith("notes_markers", expect.objectContaining({ rows: expect.any(Array) }));
   });

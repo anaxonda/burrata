@@ -10,6 +10,7 @@
   import PlaylistArtwork from "./PlaylistArtwork.svelte";
   import { safeArtworkUrls } from "./lib/artwork-url";
   import ListStatusLine from "./ListStatusLine.svelte";
+  import { listCountLabel } from "./lib/list-count";
   import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
   import type { ListFilterState } from "./lib/list-filters";
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
@@ -112,20 +113,7 @@
   const actionScope = $derived(hasActiveTrackFilter
     ? (hasMoreRemoteTracks ? "matching loaded tracks" : "matching tracks")
     : (hasMoreRemoteTracks ? "loaded tracks" : "all tracks"));
-  const loadedScopeLabel = $derived.by(() => {
-    const loaded = tracks.length;
-    const total = page?.total;
-    const loadedNoun = loaded === 1 ? "track" : "tracks";
-    if (hasActiveTrackFilter) return `${visibleTracks.length} matching · ${loaded} loaded${total != null ? ` of ${total}` : ""} ${total === 1 ? "track" : "tracks"}`;
-    if (page?.complete === true) {
-      if (total != null && loaded === total) return `${total} tracks`;
-      if (total != null) return `${loaded} tracks loaded (provider reported ${total})`;
-      return `${loaded} ${loadedNoun}`;
-    }
-    return total != null
-      ? `${loaded} of ${total} ${total === 1 ? "track" : "tracks"} loaded`
-      : `${loaded} ${loadedNoun} loaded`;
-  });
+  const loadedScopeLabel = $derived(listCountLabel(tracks.length, "track", page?.total != null && page.total > tracks.length ? page.total : undefined));
   const playlistCoverUrl = $derived(safeArtworkUrls([page?.artworkUrl, page?.imageUrl], 1)[0] ?? null);
   const playlistArtworkUrls = $derived(safeArtworkUrls([...new Set(tracks.slice(0, 16).map(track => track.artworkUrl))], 4));
   const playlistBackdrop = $derived(playlistCoverUrl ?? playlistArtworkUrls[0] ?? "");
