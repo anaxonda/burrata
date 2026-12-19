@@ -56,7 +56,7 @@ export async function serverDownloadCase({ B, check, say, sleep, W, shot, daemon
     const end = Date.now() + 60000;
     let phase = "";
     while (Date.now() < end) {
-      phase = await B.eval(`document.querySelector('.download-row')?.dataset.status||''`);
+      phase = await B.eval(`document.querySelector('.download-row .download-row-status')?.dataset.status||''`);
       if (phase) seen.add(phase);
       if (phase === "done" || phase === "failed") break;
       await sleep(300);
