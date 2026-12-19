@@ -162,14 +162,14 @@ describe("DirectoryBrowser", () => {
       throw Error(`Unexpected ${command}`);
     });
     const {target}=render(call); await settle();
-    const sort=target.querySelector<HTMLSelectElement>('[aria-label="Sort directory tracks"]')!;
+    const sort=target;
     expect(target.querySelector('[role="status"]')?.textContent).toContain("Checking sort fields");
-    expect(sort.querySelector<HTMLOptionElement>('option[value="title"]')?.disabled).toBe(false);
+    expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
     await new Promise(resolve=>setTimeout(resolve,10)); await settle();
-    expect(sort.querySelector<HTMLOptionElement>('option[value="title"]')?.disabled).toBe(true);
-    expect(sort.querySelector('option[value="title"]')?.textContent).toContain("unavailable");
-    expect(sort.querySelector<HTMLOptionElement>('option[value="duration"]')?.disabled).toBe(false);
-    expect(sort.querySelector<HTMLOptionElement>('option[value="filename"]')?.disabled).toBe(false);
+    expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(true);
+    expect(target.querySelector('[data-sort="title"]')?.textContent).toContain("unavailable");
+    expect(target.querySelector('[data-sort="duration"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
+    expect(target.querySelector('[data-sort="filename"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
   });
 
   it("cancels a summary that finishes starting after the view is destroyed", async () => {
@@ -197,8 +197,8 @@ describe("DirectoryBrowser", () => {
       throw Error(`Unexpected ${command}`);
     });
     const {target}=render(call); await settle();
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Sort directory tracks"] option[value="duration"]')?.disabled).toBe(false);
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Sort directory tracks"] option[value="title"]')?.disabled).toBe(true);
+    expect(target.querySelector('[data-sort="duration"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
+    expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(true);
     expect(call).not.toHaveBeenCalledWith("start_directory_browser_sort_availability", expect.anything());
   });
 
@@ -222,7 +222,7 @@ describe("DirectoryBrowser", () => {
     });
     const {target}=render(call); await settle();
     expect(target.querySelector('[role="status"]')?.textContent).toContain("metadata index unavailable");
-    expect(target.querySelector<HTMLSelectElement>('[aria-label="Sort directory tracks"] option[value="title"]')?.disabled).toBe(false);
+    expect(target.querySelector('[data-sort="title"]')?.getAttribute('aria-disabled') === 'true').toBe(false);
   });
   it("uses sidebar-controlled locations and compact breadcrumbs without duplicate navigation", async () => {
     const state=writable({location:{rootId:root.id,relativePath:"Jazz"},revision:0});const model=fromStore(state);const onLocationChange=vi.fn();
@@ -478,24 +478,17 @@ describe("DirectoryBrowser", () => {
     vi.useFakeTimers();
     const query = target.querySelector<HTMLInputElement>('[aria-label="Filter directory tracks"]')!;
     query.value = "live set"; query.dispatchEvent(new Event("input", { bubbles: true }));
-    const minimum = target.querySelector<HTMLInputElement>('[aria-label="Minimum directory track duration"]')!;
-    minimum.value = "1:02.5"; minimum.dispatchEvent(new Event("input", { bubbles: true }));
-    const maximum = target.querySelector<HTMLInputElement>('[aria-label="Maximum directory track duration"]')!;
-    maximum.value = "62.9"; maximum.dispatchEvent(new Event("input", { bubbles: true }));
+    [...target.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(button => button.textContent === "Under 3 min")!.click();
     await vi.advanceTimersByTimeAsync(250); await settle();
     expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({
-      rootId: root.id, relativePath: "", offset: 0, limit: 200, query: "live set", sortField: "filename", sortDirection: "asc", durationMin: 62, durationMax: 62,
+      rootId: root.id, relativePath: "", offset: 0, limit: 200, query: "live set", sortField: "filename", sortDirection: "asc", durationMax: 180,
     }));
-    const sort = target.querySelector<HTMLSelectElement>('[aria-label="Sort directory tracks"]')!;
-    sort.value = "artist"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
-    expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortField: "artist", offset: 0, query: "live set", durationMin: 62, durationMax: 62 }));
-    target.querySelector<HTMLButtonElement>('[aria-label="Toggle directory sort direction"]')!.click(); await settle();
+    target.querySelector<HTMLButtonElement>('[data-sort="artist"]')!.click(); await settle();
+    expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortField: "artist", offset: 0, query: "live set", durationMax: 180 }));
+    target.querySelector<HTMLButtonElement>(".fp-dir")!.click(); await settle();
     expect(call).toHaveBeenCalledWith("browse_directory_browser", expect.objectContaining({ sortDirection: "desc", offset: 0 }));
     expect(target.querySelector(".directory-load-more button")?.textContent).toBe("Load more files (16 remaining)");
-    const previousBrowseCount = call.mock.calls.filter(([command]) => command === "browse_directory_browser").length;
-    minimum.value = "not a duration"; minimum.dispatchEvent(new Event("input", { bubbles: true })); await settle();
-    expect(target.querySelector('[role="alert"]')?.textContent).toContain("Enter duration in seconds or mm:ss.");
-    expect(call.mock.calls.filter(([command]) => command === "browse_directory_browser")).toHaveLength(previousBrowseCount);
+    // Free-text duration bounds are replaced by presets, so an invalid duration can no longer be entered.
   });
 
   it("uses shared track actions while keeping repeated file paths as separate occurrences", async () => {
@@ -517,7 +510,7 @@ describe("DirectoryBrowser", () => {
     expect(rows[2]?.textContent).toContain("Track");
     expect(target.querySelectorAll('.shared-track-list button[aria-label="Add Track to favorites"]')).toHaveLength(2);
     expect(target.querySelector('[aria-label="Filter directory tracks"]')).not.toBeNull();
-    expect(target.querySelector('[aria-label="Sort directory tracks"]')).not.toBeNull();
+    expect(target.querySelector('[data-sort="title"]')).not.toBeNull();
     expect(target.querySelector(".select-track")).toBeNull();
     target.querySelector<HTMLButtonElement>(".start-selection")!.click();
     await settle();

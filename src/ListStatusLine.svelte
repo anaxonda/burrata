@@ -3,16 +3,17 @@
   // the sticky header). Renders nothing, and takes no height, unless a filter (not just a sort) is active.
   import { countLabel, defaultState, filterCount, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
   import { saveState } from "./lib/list-filters";
-  let { spec, filter = $bindable(), shown, total, noun = "track", onReset }: {
-    spec: ListFilterSpec; filter: ListFilterState; shown: number; total?: number; noun?: string; onReset?: (state: ListFilterState) => void;
+  let { spec, filter = $bindable(), shown, total, noun = "track", hideCount = false, onReset }: {
+    spec: ListFilterSpec; filter: ListFilterState; shown: number; total?: number; noun?: string; /** The page cannot count results (server-side paging): show only the filter count. */ hideCount?: boolean; onReset?: (state: ListFilterState) => void;
   } = $props();
   const filters = $derived(filterCount(spec, filter));
+  const summary = $derived(`${hideCount ? "" : `${total !== undefined && total !== shown ? `${shown.toLocaleString("en-US")} of ${countLabel(total, noun)}` : countLabel(shown, noun)} · `}${filters} ${filters === 1 ? "filter" : "filters"}`);
   function reset() { const next = defaultState(spec); filter = next; saveState(spec, next); onReset?.(next); }
 </script>
 
 {#if filters > 0}
   <p class="list-status-line" data-testid="list-status-line">
-    <span>{total !== undefined && total !== shown ? `${shown.toLocaleString("en-US")} of ${countLabel(total, noun)}` : countLabel(shown, noun)} · {filters} {filters === 1 ? "filter" : "filters"}</span>
+    <span>{summary}</span>
     <span aria-hidden="true">·</span>
     <button type="button" onclick={reset}>Reset</button>
   </p>

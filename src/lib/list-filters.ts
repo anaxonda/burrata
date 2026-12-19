@@ -19,7 +19,7 @@ export const LENGTH_PRESETS: { id: Exclude<LengthPreset, "">; label: string; min
 export const VIEW_LABELS: Record<string, string> = { list: "List", grid: "Grid", compact: "Compact" };
 export const GROUP_LABELS: Record<string, string> = { none: "None", track: "Track", album: "Album", artist: "Artist", source: "Source" };
 
-export interface SortOption { id: SortId; label?: string }
+export interface SortOption { id: SortId; label?: string; /** Shown but not selectable (the field is absent from the loaded list). */ disabled?: boolean }
 export interface Choice { id: string; label: string }
 /** A page-specific option that has no home in the fixed sections; drawn inside `section` as single-choice chips (or a select when long). */
 export interface ExtraFilter { id: string; label: string; section: "show" | "source" | "type" | "length"; choices: Choice[]; /** value meaning "no filter" */ none?: string; }

@@ -7,13 +7,14 @@
 </script>
 
 <script lang="ts">
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
+  import ListStatusLine from "./ListStatusLine.svelte";
+  import { fromLegacy, toLegacy, trackListSpec } from "./lib/list-filter-bridge";
+  import type { ListFilterState } from "./lib/list-filters";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { supports } from "./lib/api";
   import { isPhone } from "./lib/phone.svelte";
   import ListHeader from "./ListHeader.svelte";
   import { matchesListFilter } from "./lib/list-filter";
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
   import { onDestroy, tick, untrack } from "svelte";
   import TrackList from "./TrackList.svelte";
@@ -342,6 +343,16 @@
     return index < 0 || sortAvailability[index];
   }
   function sortFieldLabel(field: string, label: string) { return isSortFieldAvailable(field) ? label : `${label} (unavailable)`; }
+  const DIRECTORY_SORTS: [string, string][] = [["filename", "Filename"], ["sourceOrder", "Original order"], ["title", "Title"], ["artist", "Artist"], ["album", "Album"], ["duration", "Duration"], ["releaseDate", "Release date"], ["dateAdded", "Date added"], ["bpm", "BPM"], ["key", "Key"], ["plays", "Plays"], ["views", "Views"]];
+  const filterSpec = $derived(trackListSpec({ id: "directory-tracks", defaultSort: "filename", downloads: true, length: true,
+    sorts: DIRECTORY_SORTS.map(([id, label]) => ({ id, label: id === "filename" || id === "sourceOrder" ? label : sortFieldLabel(id, label), disabled: id !== "filename" && id !== "sourceOrder" && !isSortFieldAvailable(id) })) }));
+  const filterView = $derived(fromLegacy(filterSpec, { sort: sortField, dir: sortDirection, availability: downloadAvailability, minDuration: durationMinimum, maxDuration: durationMaximum }));
+  function setFilterView(next: ListFilterState) {
+    const vars = toLegacy(next);
+    const sorted = vars.sort !== sortField || vars.dir !== sortDirection, narrowed = vars.minDuration !== durationMinimum || vars.maxDuration !== durationMaximum;
+    sortField = vars.sort as typeof sortField; sortDirection = vars.dir; downloadAvailability = vars.availability; durationMinimum = vars.minDuration; durationMaximum = vars.maxDuration;
+    if (narrowed) filterChanged(); else if (sorted) refreshResults();
+  }
 
   async function browseDirectory(relativePath: string, append = false, restoreRevision?: number) {
     if (restoreRevision === undefined) snapshotRestoreRevision++;
@@ -586,21 +597,6 @@
   <ListHeader bind:value={subfolderNameQuery} ariaLabel="Filter subfolders" listName="subfolders" />
   {#if !visibleSubfolders.length}<p class="directory-empty">No subfolders match this search.</p>{/if}
 {/snippet}
-{#snippet viewTools()}
-    <div class="directory-view-tools" aria-label="Directory track view options">
-      <TrackDownloadFilter bind:value={downloadAvailability} />
-      <TrackDurationFilter expanded showClear={false} bind:minDuration={durationMinimum} bind:maxDuration={durationMaximum} minLabel="Minimum directory track duration" maxLabel="Maximum directory track duration" onchange={filterChanged} />
-      <div class="directory-sort-controls" role="group" aria-label="Directory sorting">
-        <label>Sort by<select aria-label="Sort directory tracks" bind:value={sortField} onchange={refreshResults}>
-          <option value="filename">Filename</option><option value="sourceOrder">Original order</option>
-          <option value="title" disabled={!isSortFieldAvailable("title")}>{sortFieldLabel("title","Title")}</option><option value="artist" disabled={!isSortFieldAvailable("artist")}>{sortFieldLabel("artist","Artist")}</option><option value="album" disabled={!isSortFieldAvailable("album")}>{sortFieldLabel("album","Album")}</option>
-          <option value="duration" disabled={!isSortFieldAvailable("duration")}>{sortFieldLabel("duration","Duration")}</option><option value="releaseDate" disabled={!isSortFieldAvailable("releaseDate")}>{sortFieldLabel("releaseDate","Release date")}</option><option value="dateAdded" disabled={!isSortFieldAvailable("dateAdded")}>{sortFieldLabel("dateAdded","Date added")}</option>
-          <option value="bpm" disabled={!isSortFieldAvailable("bpm")}>{sortFieldLabel("bpm","BPM")}</option><option value="key" disabled={!isSortFieldAvailable("key")}>{sortFieldLabel("key","Key")}</option><option value="plays" disabled={!isSortFieldAvailable("plays")}>{sortFieldLabel("plays","Plays")}</option><option value="views" disabled={!isSortFieldAvailable("views")}>{sortFieldLabel("views","Views")}</option>
-        </select></label>
-        <button type="button" aria-label="Toggle directory sort direction" onclick={() => { sortDirection = sortDirection === "asc" ? "desc" : "asc"; refreshResults(); }}>{sortDirection === "asc" ? "Ascending ↑" : "Descending ↓"}</button>
-      </div>
-    </div>
-{/snippet}
 <svelte:window onkeydown={event => { if (event.key === "Escape") folderMenuOpen = false; }} onpointerdown={event => { if (folderMenuOpen && !(event.target as Element | null)?.closest?.(".phone-folder-menu")) folderMenuOpen = false; }} />
 <section class="directory-browser" class:phone aria-label="Music folders">
   {#if phone}{@render phoneBar()}{/if}
@@ -641,9 +637,8 @@
 
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
-    <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} options={viewTools}
-      activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(durationMinimum) !== null || parseDurationBound(durationMaximum) !== null)}
-      onClear={() => { downloadAvailability = "all"; durationMinimum = ""; durationMaximum = ""; filterChanged(); }} />
+    <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} spec={filterSpec} bind:filter={() => filterView, setFilterView} />
+    <ListStatusLine spec={filterSpec} filter={filterView} shown={0} onReset={setFilterView} hideCount />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}
     {#if durationProblem}<p class="directory-error" role="alert">{durationProblem}</p>{/if}
     {#if loadingPage}<p class="directory-loading" role="status">Loading folder…</p>

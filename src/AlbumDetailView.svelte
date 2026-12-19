@@ -108,7 +108,7 @@
   let notedOnly = $state(false);
   // The shared Sort & filter panel, driven by this view's controlled props: changes are forwarded to the parent's callbacks.
   const albumSpec: ListFilterSpec = $derived({
-    id: "album-tracks", sorts: sortOptions.filter(option => !option.disabled).map(option => ({ id: option.value, label: option.label })), defaultSort: "sourceOrder", defaultDir: "asc",
+    id: "album-tracks", sorts: sortOptions.map(option => ({ id: option.value, label: option.label, disabled: option.disabled })), defaultSort: "sourceOrder", defaultDir: "asc",
     show: ["notes"], length: Boolean(onDurationChange),
     extras: availabilityOptions.length ? [{ id: "availability", label: "Availability", section: "show", none: "all", choices: availabilityOptions.filter(option => !option.disabled || option.value === availabilityValue).map(option => ({ id: option.value, label: option.label })) }] : [],
   });

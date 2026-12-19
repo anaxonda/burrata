@@ -22,7 +22,7 @@
   function arrow(event: KeyboardEvent) {
     // Arrow keys move through the sort radios.
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const radios = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="radio"]')];
+    const radios = [...(event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[role="radio"]:not([aria-disabled="true"])')];
     const at = radios.indexOf(document.activeElement as HTMLElement);
     const next = radios[(at + (event.key === "ArrowDown" ? 1 : -1) + radios.length) % radios.length];
     if (next) { event.preventDefault(); next.focus(); next.click(); }
@@ -55,8 +55,8 @@
       <h3 id={`${uid}-sort`}>Sort</h3>
       <div class="fp-sort" role="radiogroup" aria-label="Sort by" tabindex="-1" onkeydown={arrow}>
         {#each spec.sorts as option (option.id)}
-          <button type="button" role="radio" class="fp-sort-row" aria-checked={filter.sort === option.id} tabindex={filter.sort === option.id ? 0 : -1}
-            onclick={() => set(chooseSort(filter, option.id))}>
+          <button type="button" role="radio" class="fp-sort-row" aria-checked={filter.sort === option.id} aria-disabled={option.disabled ? "true" : undefined} data-sort={option.id} tabindex={filter.sort === option.id ? 0 : -1}
+            onclick={() => { if (!option.disabled) set(chooseSort(filter, option.id)); }}>
             <span>{option.label ?? SORT_LABELS[option.id] ?? option.id}</span>{#if filter.sort === option.id}<span aria-hidden="true">✓</span>{/if}
           </button>
         {/each}
@@ -140,7 +140,7 @@
   {/if}
 
   <footer class="fp-footer">
-    {#if count !== undefined}<span class="fp-count" role="status" aria-live="polite">{countLabel(count, noun)}</span>{/if}
+    {#if count !== undefined}<span class="fp-count" aria-live="polite">{countLabel(count, noun)}</span>{/if}
     <button type="button" class="fp-link" onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use as default for all lists"}</button>
     <button type="button" class="fp-reset" disabled={pristine} onclick={() => set(defaultState(spec))}>Reset</button>
   </footer>
@@ -153,6 +153,7 @@
   .fp-sub { color: var(--muted); font-size: 12px; }
   .fp-sort { display: grid; }
   .fp-sort-row { display: flex; align-items: center; justify-content: space-between; min-height: 40px; margin: 0; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; text-align: left; }
+  .fp-sort-row[aria-disabled="true"] { opacity: .5; }
   .fp-sort-row[aria-checked="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .fp-dir { justify-self: start; min-height: 36px; margin: 0; }
   .fp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
