@@ -13731,12 +13731,14 @@ mod tests {
         );
     }
 
-    /// The Library's first page must not scale with the size of the library.
+    /// The Library's first page must not scale with the size of the library. The fixture is 5k rows:
+    /// seeding is superlinear in debug builds (20k rows took ~5 min), while the first page takes ~100 ms
+    /// at any size, so a whole-library scan still shows against the 500 ms bound.
     /// Prints the timings; the bound is loose enough for a loaded CI runner and
     /// tight enough to catch a whole-library scan on every first page.
     #[test]
     fn first_library_page_does_not_scan_the_whole_library() {
-        let (_directory, store) = seed_realistic_library(20_000);
+        let (_directory, store) = seed_realistic_library(5_000);
         for round in ["cold", "warm"] {
             let started = std::time::Instant::now();
             let (rows, total, _, _) = store
@@ -13751,9 +13753,9 @@ mod tests {
                 elapsed.as_millis()
             );
             assert_eq!(rows.len(), 100);
-            assert_eq!(total, 20_000);
+            assert_eq!(total, 5_000);
             if round == "warm" {
-                assert!(elapsed.as_millis() < 1_500, "first page took {elapsed:?}");
+                assert!(elapsed.as_millis() < 500, "first page took {elapsed:?}");
             }
         }
     }
