@@ -62,7 +62,13 @@ class WebDevice {
     const permissionTimer = guest ? setInterval(() => { if (!document.hidden) void this.refreshGuestPermissions(); }, 60_000) : undefined;
     const changed = () => void this.refreshGuestPermissions();
     if (guest) window.addEventListener("burrata:guest-permissions-changed", changed);
-    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); window.removeEventListener("burrata:guest-permissions-changed", changed); };
+    const unlisten: Array<() => void> = [];
+    let detached = false;
+    if (guest) {
+      void http.listenServer("guest-permissions-changed", changed).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
+      void http.listenServer("guest-access-ended", () => { this.ended = "Your guest access has ended."; }).then(off => detached ? off() : unlisten.push(off)).catch(() => undefined);
+    }
+    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); detached = true; unlisten.forEach(off => off()); window.removeEventListener("burrata:guest-permissions-changed", changed); };
   }
 
   async refreshGuestPermissions() {
