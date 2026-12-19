@@ -14,9 +14,11 @@
   import { planQueueSelectionMove, queueRemovalIndexes } from "./lib/playback-queue";
   import { invertSelection } from "./lib/selection";
   import { trackSortAvailability, trackSortOptionLabel } from "./lib/track-sort-availability";
-  import ActionMenu from "./ActionMenu.svelte";
+  import TrackMenu from "./TrackMenu.svelte";
+  import ActionSheet from "./ActionSheet.svelte";
+  import { buildActionGroups } from "./lib/track-actions";
+  import SetTracks from "./SetTracks.svelte";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
-  import MenuIcon from "./MenuIcon.svelte";
   import { tick, untrack, onDestroy } from "svelte";
   import type { Chapter, Track } from "./lib/types";
   import { activeChapter, chapterRelativePosition } from "./lib/chapters";
@@ -356,7 +358,6 @@
     return headings;
   });
 
-  let expanded: Record<string, boolean> = $state({});
   let sortField = $state<TrackSortField>("title");
   let sortDirection = $state<SortDirection>("asc");
   const upcomingTracks = $derived(tracks.slice(Math.max(0, currentIndex + 1)));
@@ -415,10 +416,6 @@
     event.stopPropagation();
     if (activeMenuKey !== key) openMenu(summary, key, event.target.closest<HTMLElement>("button, summary") ?? summary);
   }
-  function runMenuAction(_event: MouseEvent, action: () => unknown) {
-    void action();
-    closeOpenMenu();
-  }
   let menuRows: Track[] | null = null;
   let menuEntryIds: string[] = [];
   let menuRevision: number | undefined;
@@ -437,8 +434,28 @@
     menuRevision = revision;
     menuCurrentIndex = index;
   });
-  function toggleChapters(track: Track) {
-    expanded = { ...expanded, [track.id]: !expanded[track.id] };
+  function queueRowMoreActions(track: Track, index: number, trackChapters: Chapter[], partyAdd: { addedBy?: string | null; addedById?: string | null } | undefined) {
+    const actions: { id: string; label: string; icon: "arrow-up" | "arrow-down" | "queue" | "trash"; run: () => void; disabled?: boolean; reason?: string; destructive?: boolean; className?: string }[] = [
+      { id: "moveUp", label: "Move up", icon: "arrow-up", run: () => void moveSelection([index], index - 1), disabled: index === 0 },
+      { id: "moveDown", label: "Move down", icon: "arrow-down", run: () => void moveSelection([index], index + 1), disabled: index === tracks.length - 1 },
+    ];
+    if (trackChapters.length && onAppendChapters) actions.push({ id: "appendChapters", label: "Append chapters", icon: "queue", run: () => onAppendChapters?.(track, trackChapters) });
+    if (trackChapters.length && onQueueAllChapters) actions.push({ id: "queueAllChapters", label: "Queue all chapters", icon: "queue", run: () => onQueueAllChapters?.(track, trackChapters) });
+    if (partyAdd?.addedById && onPartyBlock) actions.push({ id: "blockGuest", label: `Block guest ${partyAdd.addedBy ?? ""}`.trim(), icon: "trash", destructive: true, className: "party-block", run: () => onPartyBlock?.(partyAdd.addedById!, partyAdd.addedBy ?? "guest") });
+    const noneBelow = queueOffset + index >= queueTotal - 1;
+    actions.push({ id: "clearBelow", label: "Clear below", icon: "trash", destructive: true, disabled: noneBelow, reason: noneBelow ? "No tracks below" : undefined,
+      run: () => onClearBelow ? onClearBelow(index) : removeQueueRows(Array.from({ length: tracks.length - index - 1 }, (_, offset) => index + offset + 1)) });
+    return actions;
+  }
+  function currentChapterGroups(chapter: Chapter) {
+    const parent = currentChapterTrack;
+    if (!parent) return [];
+    return buildActionGroups("track", {
+      playlist: onAddChapterToPlaylist ? () => onAddChapterToPlaylist?.(parent, chapter, currentIndex) : undefined,
+      queue: onQueueChapter ? () => onQueueChapter?.(parent, chapter, currentIndex) : undefined,
+      download: onDownloadChapter ? { run: () => onDownloadChapter?.(parent, chapter, currentIndex), label: "Download chapter" } : undefined,
+      moreInfo: onInfoChapter ? () => onInfoChapter?.(parent, chapter, currentIndex) : undefined,
+    }, { hideDisabled: true });
   }
   const time = (seconds: number) => {
     const value = Math.max(0, Math.floor(seconds));
@@ -535,7 +552,6 @@
         {#each visibleQueueRows as {track,index} (track.id + ":" + index)}
           {@const heading = queueSectionHeadings.get(index)}
           {@const trackChapters = chaptersByTrack[track.id] ?? []}
-          {@const trackDetections = detectionsByTrack[track.id] ?? []}
           {@const duration=playableDuration(track)}
           {@const partyAdd = entryIds && entryIds.length === tracks.length ? partyItems[entryIds[index]!] : undefined}
           {#if heading}<h3 class="queue-section-heading" class:next-up={heading.kind === "next-up"} data-queue-section={heading.kind}>{heading.label}</h3>{/if}
@@ -550,55 +566,13 @@
                 {#if duration!==null}<span class="track-duration">{time(duration)}</span>{/if}
               {/snippet}
             </QueueRow>
-            <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions">⋯</summary>{#if activeMenuKey === `queue:${index}`}<ActionMenu anchorRect={menuAnchor} playerHeight={menuPlayerHeight} label={"Actions for " + track.title} title={track.title} role="menu" class="queue-more-menu" onClose={closeOpenMenu}>
-              {#if onAddToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddToPlaylist?.(track, index))}><MenuIcon name="playlist-add"/><span>Add to playlist</span></button>{/if}
-              <button class="menu-section" disabled={index === 0} onclick={(event) => runMenuAction(event, () => moveSelection([index], index - 1))}><MenuIcon name="arrow-up"/><span>Move up</span></button>
-              <button disabled={index === tracks.length - 1} onclick={(event) => runMenuAction(event, () => moveSelection([index], index + 1))}><MenuIcon name="arrow-down"/><span>Move down</span></button>
-              {#if onInfoTrack}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInfoTrack?.(track))}><MenuIcon name="info"/><span>Track information</span></button>{/if}
-              {#if trackChapters.length}<button class="menu-section" aria-expanded={!!expanded[track.id]} onclick={(event) => runMenuAction(event, () => toggleChapters(track))}><MenuIcon name="queue"/><span>{expanded[track.id] ? "Hide chapters" : "Show chapters"}</span></button>
-                {#if onAppendChapters}<button onclick={(event) => runMenuAction(event, () => onAppendChapters?.(track, trackChapters))}><MenuIcon name="queue"/><span>Append chapters</span></button>{/if}
-                {#if onQueueAllChapters}<button onclick={(event) => runMenuAction(event, () => onQueueAllChapters?.(track, trackChapters))}><MenuIcon name="queue"/><span>Queue all chapters</span></button>{/if}
-              {:else if onInspectChapters && !track.playbackRange && ["youtube","soundcloud"].includes(track.provider)}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInspectChapters?.(track))}><MenuIcon name="list-check"/><span>Check for chapters</span></button>{/if}
-              {#if partyAdd?.addedById && onPartyBlock}<button class="menu-section destructive party-block" onclick={(event) => runMenuAction(event, () => onPartyBlock?.(partyAdd.addedById!, partyAdd.addedBy ?? "guest"))}><MenuIcon name="trash"/><span>Block guest {partyAdd.addedBy ?? ""}</span></button>{/if}
-              <button class="menu-section destructive" disabled={index === currentIndex} title={index === currentIndex ? "Current track" : "Remove from queue"} onclick={(event) => runMenuAction(event, () => onRemove(index))}><MenuIcon name="trash"/><span>Remove from queue</span></button>
-              <button class="destructive" disabled={queueOffset + index >= queueTotal - 1} title={queueOffset + index >= queueTotal - 1 ? "No tracks below" : "Clear tracks below this one"} onclick={(event) => runMenuAction(event, () => onClearBelow ? onClearBelow(index) : removeQueueRows(Array.from({ length: tracks.length - index - 1 }, (_, offset) => index + offset + 1)))}><MenuIcon name="trash"/><span>Clear below</span></button>
-            </ActionMenu>{/if}</details>
+            <SetTracks {track} short />
+            <details class="queue-more"><summary onclick={event => toggleMoreMenu(event, `queue:${index}`)} aria-label={"More actions for " + track.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `queue:${index}`} title="More actions">⋯</summary>{#if activeMenuKey === `queue:${index}`}<TrackMenu {track} menuClass="track-menu queue-more-menu" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} onClose={closeOpenMenu}
+              onPlay={() => onPlay(index)} onPlaylist={onAddToPlaylist ? () => onAddToPlaylist?.(track, index) : undefined} onDetails={onInfoTrack ? () => onInfoTrack?.(track) : undefined}
+              onRemoveFromQueue={index === currentIndex ? undefined : () => onRemove(index)}
+              onCheckChapters={!trackChapters.length && onInspectChapters && !track.playbackRange && ["youtube","soundcloud"].includes(track.provider) ? () => onInspectChapters?.(track) : undefined}
+              moreActions={queueRowMoreActions(track, index, trackChapters, partyAdd)} />{/if}</details>
           </article>
-          {#if trackDetections.length}
-            <div class="chapter-children detection-children" aria-label={"Detected tracks for " + track.title}>
-              <div class="detection-child-heading"><span><span aria-hidden="true">♫</span> Detected tracks <small>{trackDetections.length}</small></span>{#if onAddDetectionsToPlaylist}<button type="button" onclick={() => onAddDetectionsToPlaylist?.(trackDetections.map(detectedObservationTrack))}>Add all to playlist…</button>{/if}</div>
-              {#each trackDetections as observation (`${observation.detectedAtSeconds}:${observation.observedAt}`)}
-                {@const detectedTrack = detectedObservationTrack(observation)}
-                <div class="chapter-child detection-child">
-                  <button class="chapter-child-play detection-seek" aria-label={`Seek to ${approximateDetectionTime(observation.detectedAtSeconds)} in ${track.title}`} onclick={() => onSeekDetection?.(track, observation, index)}><span>{approximateDetectionTime(observation.detectedAtSeconds)}</span></button>
-                  <button class="detection-track-info" onclick={() => onInfoDetection?.(detectedTrack)}><strong>{observation.title}</strong><span>{observation.artist}</span></button>
-                  {#if favoriteIds?.has(detectedTrack.id)}<span class="queue-favorite" role="img" aria-label="Favorited" title="In Liked Songs"><HeartIcon filled /></span>{/if}
-                  {#if onAddDetectionToPlaylist}<button class="detection-add" aria-label={`Add ${observation.title} by ${observation.artist} to playlist`} title="Add to playlist" onclick={() => onAddDetectionToPlaylist?.(detectedTrack)}>＋</button>{/if}
-                </div>
-              {/each}
-            </div>
-          {/if}
-          {#if trackChapters.length && expanded[track.id]}
-            <div class="chapter-children" aria-label={"Chapters for " + track.title}>
-              {#each trackChapters as chapter (chapter.id)}
-                {@const range = chapterRangesByTrack[track.id]?.[chapter.id]}
-                {@const chapterCurrent = index === currentIndex && samePlaybackRange(activePlaybackTrack?.playbackRange, range)}
-                {@const chapterBuffering = chapterCurrent && buffering}
-                <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
-                <div role="group" class="chapter-child" oncontextmenu={event => openRowMenu(event, `child:${index}:${chapter.id}`)} onkeydown={event => openRowMenu(event, `child:${index}:${chapter.id}`)} class:current={chapterCurrent} class:paused={chapterCurrent && paused} class:buffering={chapterBuffering} aria-current={chapterCurrent ? "true" : undefined} aria-busy={chapterBuffering ? "true" : undefined}>
-                  <button class="chapter-child-play" class:active={chapterCurrent} aria-label={"Play chapter " + chapter.title} onclick={() => onPlayChapter?.(track, chapter, index)}>
-                    <span>{time(chapter.startTime)}</span><strong>{chapter.title}</strong><span>{time(chapter.endTime - chapter.startTime)}</span>
-                  </button>
-                  <details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `child:${index}:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `child:${index}:${chapter.id}`} title="Chapter actions">⋯</summary>{#if activeMenuKey === `child:${index}:${chapter.id}`}<ActionMenu anchorRect={menuAnchor} playerHeight={menuPlayerHeight} label={"Actions for chapter " + chapter.title} title={chapter.title} role="menu" class="queue-more-menu" onClose={closeOpenMenu}>
-                    {#if onAddChapterToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddChapterToPlaylist?.(track, chapter, index))}><MenuIcon name="playlist-add"/><span>Add chapter to playlist</span></button>{/if}
-                    {#if onQueueChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onQueueChapter?.(track, chapter, index))}><MenuIcon name="queue"/><span>Queue chapter</span></button>{/if}
-                    {#if onDownloadChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onDownloadChapter?.(track, chapter, index))}><MenuIcon name="download"/><span>Download chapter</span></button>{/if}
-                    {#if onInfoChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInfoChapter?.(track, chapter, index))}><MenuIcon name="search"/><span>Search for more info</span></button>{/if}
-                  </ActionMenu>{/if}</details>
-                </div>
-              {/each}
-            </div>
-          {/if}
         {/each}
       </section>
     {:else}
@@ -641,12 +615,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Keyboard menu shortcuts delegate from the focused row controls.) -->
           <div role="group" class="chapter-row" oncontextmenu={event => openRowMenu(event, `current:${chapter.id}`)} onkeydown={event => openRowMenu(event, `current:${chapter.id}`)}><button class="chapter-play" class:active={currentChapter?.id === chapter.id} class:paused={currentChapter?.id === chapter.id && paused} class:buffering={currentChapter?.id === chapter.id && buffering} aria-label={currentChapter?.id === chapter.id ? `${buffering ? "Buffering" : paused ? "Paused" : "Playing"} chapter ${chapter.title}` : "Seek to chapter " + chapter.title} aria-current={currentChapter?.id === chapter.id ? "time" : undefined} aria-busy={currentChapter?.id === chapter.id && buffering ? "true" : undefined} onclick={() => onSeek(chapter.startTime)}>
             <span>{time(chapter.startTime)}</span><strong>{chapter.title}</strong><span class="chapter-play-icon" aria-hidden="true">{currentChapter?.id === chapter.id ? buffering ? "…" : paused ? "Ⅱ" : "♫" : "▶"}</span>
-          </button><details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `current:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `current:${chapter.id}`} title="Chapter actions">⋯</summary>{#if activeMenuKey === `current:${chapter.id}`}<ActionMenu anchorRect={menuAnchor} playerHeight={menuPlayerHeight} label={"Actions for chapter " + chapter.title} title={chapter.title} role="menu" class="queue-more-menu" onClose={closeOpenMenu}>
-            {#if currentChapterTrack && onAddChapterToPlaylist}<button class="primary-action" onclick={(event) => runMenuAction(event, () => onAddChapterToPlaylist?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="playlist-add"/><span>Add chapter to playlist</span></button>{/if}
-            {#if currentChapterTrack && onQueueChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onQueueChapter?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="queue"/><span>Queue chapter</span></button>{/if}
-            {#if currentChapterTrack && onDownloadChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onDownloadChapter?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="download"/><span>Download chapter</span></button>{/if}
-            {#if currentChapterTrack && onInfoChapter}<button class="menu-section" onclick={(event) => runMenuAction(event, () => onInfoChapter?.(currentChapterTrack!, chapter, currentIndex))}><MenuIcon name="search"/><span>Search for more info</span></button>{/if}
-          </ActionMenu>{/if}</details></div>
+          </button><details class="queue-more chapter-more"><summary onclick={event => toggleMoreMenu(event, `current:${chapter.id}`)} aria-label={"More actions for chapter " + chapter.title} aria-haspopup="menu" aria-expanded={activeMenuKey === `current:${chapter.id}`} title="Chapter actions">⋯</summary>{#if activeMenuKey === `current:${chapter.id}`}<ActionSheet class="queue-more-menu" label={"Actions for chapter " + chapter.title} title={chapter.title} closeLabel="Close chapter actions" anchorRect={menuAnchor} playerHeight={menuPlayerHeight} groups={currentChapterGroups(chapter)} onClose={closeOpenMenu} />{/if}</details></div>
         {/each}
       </section>
     {/if}
@@ -726,10 +695,6 @@
   .queue-selection button:disabled { opacity: .5; }
   .queue-list article { display: flex; align-items: center; gap: 3px; min-width: 0; padding: 4px 3px; border-bottom: 1px solid color-mix(in srgb, var(--line) 66%, transparent); border-radius: 7px; }
   .queue-list article.current { background: color-mix(in srgb, var(--accent) 10%, transparent); }
-  .chapter-child.current { border-radius: 6px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
-  .chapter-child.current .chapter-child-play strong { color: var(--accent); }
-  .chapter-child.paused .chapter-child-play::after { content: "Ⅱ"; color: var(--accent); }
-  .chapter-child.buffering .chapter-child-play::after { content: "…"; color: var(--accent); }
   .track-duration { flex: 0 0 auto; padding-left: 4px; color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
   .queue-favorite { flex:0 0 auto; color:var(--accent); font-size:14px; line-height:1; }
   .queue-more { position:relative; flex:0 0 auto; }
@@ -737,24 +702,6 @@
   .queue-more summary::-webkit-details-marker { display:none; }
   .queue-more summary:hover,.radio-more:hover { color:var(--accent);background:var(--raised); }
   .queue-more summary:focus-visible,.radio-more:focus-visible { outline:2px solid var(--accent);outline-offset:2px; }
-  .chapter-children { margin: -2px 4px 6px 42px; padding: 4px 6px 6px; border-left: 1px solid var(--line); }
-  .detection-children { margin:4px 4px 12px 28px; padding:10px; border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line)); border-left:3px solid var(--accent); border-radius:8px; background:color-mix(in srgb,var(--accent) 7%,var(--surface)); }
-  .detection-child { margin-top:5px; padding:3px; border-radius:6px; background:var(--surface); }
-  .detection-child-heading > span { color:var(--accent); }
-  .detection-child-heading small { display:inline-grid; place-items:center; min-width:17px; height:17px; margin-left:3px; padding:0 3px; border-radius:9px; background:var(--raised); font-size:9px; }
-  .chapter-child { display: flex; align-items: center; gap: 3px; }
-  .chapter-child-play { display: grid; flex: 1; grid-template-columns: 35px minmax(0,1fr) 35px; align-items: center; gap: 7px; padding: 6px 4px; background: transparent; color: var(--muted); text-align: left; }
-  .chapter-child-play span { font-size: 9px; font-variant-numeric: tabular-nums; }
-  .chapter-child-play strong { overflow: hidden; color: var(--text); font-size: 10px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-  .detection-child-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:0 3px 3px; color:var(--muted); font-size:9px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
-  .detection-child-heading button { padding:3px 6px; border:1px solid var(--line); border-radius:5px; background:transparent; color:var(--text); font:inherit; text-transform:none; letter-spacing:0; cursor:pointer; }
-  .detection-seek { flex:0 0 42px; display:block; padding:6px 3px; border:0; background:transparent; cursor:pointer; }
-  .detection-track-info { display:grid; flex:1; min-width:0; gap:2px; padding:6px 4px; border:0; background:transparent; text-align:left; cursor:pointer; }
-  .detection-track-info strong,.detection-track-info span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .detection-track-info strong { color:var(--text); font-size:10px; font-weight:600; }
-  .detection-track-info span { color:var(--muted); font-size:9px; }
-  .detection-add { display:grid; flex:0 0 30px; place-items:center; width:30px; height:30px; padding:0; border:1px solid var(--line); border-radius:50%; background:transparent; color:var(--muted); font-size:16px; cursor:pointer; }
-  .detection-child button:hover { color:var(--accent); }
   .chapter-more summary { width:36px;height:36px; }
   .queue-empty { display: grid; justify-items: center; align-content: center; min-height: 180px; height: 100%; color: var(--muted); text-align: center; }
   .queue-empty span { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 11px; border-radius: 13px; background: var(--raised); color: var(--accent); font-size: 22px; }

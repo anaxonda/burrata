@@ -8,7 +8,8 @@
   import SelectionBar from "./SelectionBar.svelte";
   import type { TrackActionId } from "./lib/track-actions";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { getContext, onDestroy, onMount, setContext, tick, untrack } from "svelte";
+  import { SET_TRACKS, mergeEntryLists, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import { createOwnershipVisibility, observeOwnershipCard } from "./lib/ownership-visibility.svelte";
   import { albumOwnershipCounts } from "./lib/album-ownership.svelte";
   import { createOwnershipCache, ownedTrackIds, readOwnedLocalCopies, releaseRecordingIdentities } from "./lib/local-ownership";
@@ -2118,6 +2119,31 @@
     const chapters = usableChapters(candidate);
     return chapters.length ? { ...candidate, chapters } : { ...candidate, chapters: [] };
   }
+  // "Tracks in this set": chapters this panel already inspected join the app's saved detections in the shared row badge.
+  const appSetTracks = getContext<SetTracksContext | undefined>(SET_TRACKS);
+  const rowByTrackId = $derived(new Map(Object.values(rowsBySource).flat().filter(row => row.track).map(row => [row.track!.id, row] as const)));
+  const searchSetMemo = new Map<string, { source: unknown; entries: readonly SetEntry[] }>();
+  function searchChapterCandidate(track: Track): Candidate | null {
+    const row = rowByTrackId.get(track.id);
+    const state = row ? chapterState(row) : undefined;
+    return state && typeof state === "object" ? state : null;
+  }
+  setContext<SetTracksContext>(SET_TRACKS, {
+    entries(track) {
+      const own = appSetTracks?.entries(track) ?? [];
+      const candidate = searchChapterCandidate(track);
+      if (!candidate?.chapters?.length) return own;
+      let memo = searchSetMemo.get(track.id);
+      if (!memo || memo.source !== candidate) { memo = { source: candidate, entries: mergeSetEntries(candidate.chapters) }; searchSetMemo.set(track.id, memo); }
+      return mergeEntryLists(own, memo.entries);
+    },
+    request: track => appSetTracks?.request(track),
+    play(track, entry) {
+      const candidate = searchChapterCandidate(track);
+      if (entry.chapter && candidate) onPlayChapter(track, candidate, entry.chapter);
+      else appSetTracks?.play(track, entry);
+    },
+  });
   function usableChapters(candidate: Candidate): Chapter[] {
     return (Array.isArray(candidate.chapters) ? candidate.chapters : []).filter((chapter) =>
       Boolean(chapter && typeof chapter === "object" && typeof chapter.id === "string" && chapter.id.trim()
@@ -2443,13 +2469,6 @@
                   <div class="compact-track"><TrackList queueOnly={guest} showNotes={!guest} {showProviderCounts} showLibraryStatus libraryMembership={searchLibraryMembership} showUpcomingAvailability={searchMode === "online" && row.sourceId === "youtube"} tracks={[track]} videoDescription={row.sourceId === "youtube" && row.kind === "video" ? boundedDescription((row.data as { description?: unknown } | null)?.description) : null} presentation="playlist" fixedRowHeight={searchTrackHeight} position={() => rows.slice(0, _index + 1).filter(item => item.track).length} listLabel={`${providerName} track result`} onPlay={guest || isUndownloadedSoulseek(track, row.sourceId) ? undefined : () => playSearchResult(track, row.sourceId, row)} onDownload={guest ? undefined : onDownload} onFavorite={guest ? undefined : onFavorite} onNext={onNext ? (item) => onNext(queueSearchTrack(item, row)) : undefined} onQueue={onQueue ? (item) => onQueue(queueSearchTrack(item, row)) : undefined} onArtist={guest ? undefined : onArtistTrack} onAlbum={onTrackAlbum && !guest ? (item) => onTrackAlbum(item, searchMode === "library" && row.sourceId === "library") : undefined} onContext={onContext && !guest ? (item, event) => openResultActions(item, row, event) : undefined} onInfo={guest ? undefined : () => { expanded = { ...expanded, [identity(row)]: !expanded[identity(row)] }; }} meta={() => [providerName, playbackRow.sourceId !== row.sourceId ? `Play from ${sourceName(playbackRow.sourceId)}` : track.provider === "slskd" ? "Download to play" : null, searchMode === "online" ? dateLabel : track.releaseDate, track.durationSeconds ? `${Math.floor(track.durationSeconds / 60)}:${String(Math.floor(track.durationSeconds % 60)).padStart(2, "0")}` : null].filter(Boolean).join(" · ")} playingTrack={playbackDisplayTrack(playingTrack, playingTrackId, track, alternatives)} bufferingTrack={playbackDisplayTrack(bufferingTrack, bufferingTrackId, track, alternatives)} {playingTrackId} {bufferingTrackId} {paused} /></div>
                   {@const cachedChapterState = chapterState(row)}
                   {@const pendingRecordingCredits = row.sourceId === "musicbrainz" ? recordingCredits[track.providerId] : undefined}
-                  {#if canLookUpChapters(row) && cachedChapterState && typeof cachedChapterState === "object"}
-                    <details class="chapter-details" open={Boolean(chapterExpanded[identity(row)])} ontoggle={(event) => { chapterExpanded = { ...chapterExpanded, [identity(row)]: event.currentTarget.open }; }}><summary class="chapter-badge available">Chapters · {cachedChapterState.chapters?.length ?? 0}</summary>
-                    {#if chapterExpanded[identity(row)]}<div class="chapter-list">
-                      {#each cachedChapterState.chapters ?? [] as chapter (chapter.id)}<div class="chapter-row"><span>{Math.floor(chapter.startTime / 60)}:{String(Math.floor(chapter.startTime % 60)).padStart(2, "0")} · {chapter.suggestedTrack ? `${chapter.suggestedTrack.artist} — ${chapter.suggestedTrack.title}` : chapter.title}</span><button onclick={() => onPlayChapter(track, cachedChapterState, chapter)}>Play</button><button onclick={() => onQueueChapter(track, cachedChapterState, chapter, "next")}>Next</button><button onclick={() => onQueueChapter(track, cachedChapterState, chapter, "append")}>Queue</button><button onclick={() => onDownloadChapter(track, cachedChapterState, chapter)}>Download</button><button onclick={() => onInfoChapter(track, cachedChapterState, chapter)}>More info</button></div>{/each}
-                    </div>{/if}
-                    </details>
-                  {/if}
                   {#if expanded[identity(row)]}<p class="result-details">{detailLines(track).join(" · ")}</p>
                     {#if pendingRecordingCredits}
                       {#await pendingRecordingCredits}

@@ -3291,18 +3291,15 @@ describe("SearchPanel", () => {
     input.value = "Live set"; input.dispatchEvent(new Event("input", { bubbles: true }));
     target.querySelector(".search-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
-    const badge = target.querySelector<HTMLElement>(".chapter-badge.available")!;
-    expect(badge.textContent).toContain("Chapters · 1");
-    expect(target.querySelectorAll(".chapter-row")).toHaveLength(0);
+    const badge = target.querySelector<HTMLElement>(".set-tracks-badge")!;
+    expect(badge.textContent).toContain("1");
+    expect(target.querySelectorAll(".set-entry")).toHaveLength(0);
     badge.click();
-    expect(badge.closest("details")?.open).toBe(true);
-    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(1));
-    target.querySelector<HTMLButtonElement>(".chapter-row button")!.click();
+    await vi.waitFor(() => expect(target.querySelectorAll(".set-entry")).toHaveLength(1));
+    target.querySelector<HTMLButtonElement>(".set-entry-play")!.click();
     expect(onPlayChapter).toHaveBeenCalledWith(track, track.provenance.audioCandidate, chapter);
-    badge.click();
-    expect(badge.closest("details")?.open).toBe(false);
-    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(0));
-    expect(target.querySelector(".chapter-badge.available")?.textContent).toContain("Chapters · 1");
+    await vi.waitFor(() => expect(target.querySelectorAll(".set-entry")).toHaveLength(0));
+    expect(target.querySelector(".set-tracks-badge")?.textContent).toContain("1");
   });
 
   it("mounts inspected chapter actions only while expanded and keeps metadata cached when collapsed", async () => {
@@ -3329,9 +3326,9 @@ describe("SearchPanel", () => {
     await settle();
     target.querySelector<HTMLButtonElement>(".chapter-check")!.click();
     await settle();
-    const badge = target.querySelector<HTMLElement>(".chapter-badge.available")!;
+    const badge = target.querySelector<HTMLElement>(".set-tracks-badge")!;
     expect(enrichSource).toHaveBeenCalledTimes(1);
-    expect(target.querySelectorAll(".chapter-row")).toHaveLength(0);
+    expect(target.querySelectorAll(".set-entry")).toHaveLength(0);
     const hint = { videoId: track.providerId, chapters: [
       { id: chapter.id, title: chapter.title, startTime: 30, endTime: 90 },
     ] };
@@ -3339,16 +3336,12 @@ describe("SearchPanel", () => {
     expect(onInspectedChapters).toHaveBeenCalledWith(hint);
 
     badge.click();
-    expect(badge.closest("details")?.open).toBe(true);
-    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(1));
-    target.querySelector<HTMLButtonElement>(".chapter-row button")!.click();
+    await vi.waitFor(() => expect(target.querySelectorAll(".set-entry")).toHaveLength(1));
+    target.querySelector<HTMLButtonElement>(".set-entry-play")!.click();
     expect(onPlayChapter).toHaveBeenCalledWith(track, candidate, chapter);
-
-    badge.click();
-    expect(badge.closest("details")?.open).toBe(false);
-    await vi.waitFor(() => expect(target.querySelectorAll(".chapter-row")).toHaveLength(0));
+    await vi.waitFor(() => expect(target.querySelectorAll(".set-entry")).toHaveLength(0));
     expect(enrichSource).toHaveBeenCalledTimes(1);
-    expect(target.querySelector(".chapter-badge.available")?.textContent).toContain("Chapters · 1");
+    expect(target.querySelector(".set-tracks-badge")?.textContent).toContain("1");
 
     target.querySelector<HTMLButtonElement>(".track-title")!.click();
     expect(onPlay.mock.calls[0]?.[0]).toEqual(playbackTrack);

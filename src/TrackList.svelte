@@ -32,6 +32,7 @@
   import { invertSelection } from "./lib/selection";
   import SelectionBar from "./SelectionBar.svelte";
   import ActionSheet from "./ActionSheet.svelte";
+  import SetTracks from "./SetTracks.svelte";
   import { rowGesturePrefs, longPressTarget, type SwipeAction } from "./lib/row-gesture-prefs.svelte";
   import ActionMenu from "./ActionMenu.svelte";
   import { OVERFLOW_ACTIONS, PRIMARY_ACTIONS, TRACK_ACTIONS, selectionActionGroups, type TrackActionId } from "./lib/track-actions";
@@ -763,6 +764,7 @@
             {#if albumName}<span class="album">{" · "}{#if onAlbum && !phoneRows}<button class="album-link" aria-label={`Open album ${albumName}`} aria-busy={albumLookupPending?.(track.id) ?? false} onclick={(event) => { if (albumLookupPending?.(track.id)) return; event.currentTarget.focus({ preventScroll: true }); onAlbum?.(track); }}>{#if albumLookupPending?.(track.id)}Finding album…{:else}{albumName}{/if}</button>{:else}{albumName}{/if}{#if noteSets.get(noteKey(track, notePosition(track)))?.album}<NoteMark kind="album" {track} playlistId={notesPlaylistId} position={notePosition(track)} />{/if}</span>{/if}
             {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
             {#if rowMeta}<span>{" · "}{rowMeta}</span>{/if}
+            {#if !queueOnly}<SetTracks {track} />{/if}
           </div>
         {:else}
         {@render titleButton(classical?.movement || (classicalHeading === "movement" ? classicalRowDisplay(track)?.movement : "") || track.title)}
@@ -776,6 +778,7 @@
           {#if availabilityLabel}<span class="local-asset-status" class:local-asset-missing={availabilityLabel === "Not available"}>{availabilityLabel}</span>{/if}
           {#if rowMeta}<span>{artistName || albumName ? " · " : ""}{rowMeta}</span>{/if}
           {#if upcomingYoutube}<span>{artistName || albumName || rowMeta ? " · " : ""}Upcoming on YouTube</span>{/if}
+          {#if !queueOnly}<SetTracks {track} />{/if}
         </div>
         {/if}
         {#if presentation !== "playlist" && timestamp?.(track, index)}<time class="track-time" title={timestamp(track, index)?.full}>{timestamp(track, index)?.label}</time>{/if}

@@ -488,6 +488,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PhoneTabSettings from "./PhoneTabSettings.svelte";
   import RowGestureSettings from "./RowGestureSettings.svelte";
   import ActionSheet from "./ActionSheet.svelte";
+  import { SET_TRACKS, NO_SET_ENTRIES, isSetLike, mergeSetEntries, type SetEntry, type SetTracksContext } from "./lib/set-tracks";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
   import { armPageBack, claimPageStep, installBackStack, pushLayer } from "./lib/back-stack";
@@ -1190,6 +1191,32 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       return (Array.isArray(page) ? page : page?.items ?? []).length;
     },
     open: track => { bookmarksDialogTrack = track; },
+  });
+  // "Tracks in this set": chapters (queue/imported candidates) merged with saved detections, shared by every track list.
+  const setEntryMemo = new Map<string, { chapters: unknown; observations: unknown; entries: readonly SetEntry[] }>();
+  function setEntriesFor(track: Track): readonly SetEntry[] {
+    const chapters = (candidateForQueue(track)?.chapters ?? (track.id === playingTrack?.id ? playingCandidate?.chapters : null)) ?? undefined;
+    const observations = detectionsByTrack[track.id];
+    if (!chapters?.length && !observations?.length) return NO_SET_ENTRIES;
+    const memo = setEntryMemo.get(track.id);
+    if (memo && memo.chapters === chapters && memo.observations === observations) return memo.entries;
+    const entries = mergeSetEntries(chapters ?? [], observations ?? []);
+    if (setEntryMemo.size > 256) setEntryMemo.delete(setEntryMemo.keys().next().value!);
+    setEntryMemo.set(track.id, { chapters, observations, entries });
+    return entries;
+  }
+  function playSetEntry(parent: Track, entry: SetEntry) {
+    const candidate = candidateForQueue(parent);
+    if (entry.chapter && candidate) { playChapter(parent, candidate, entry.chapter); return; }
+    void (async () => {
+      if (parent.id !== playingTrack?.id) await startPreview(parent, false, false);
+      if (playingTrack?.id === parent.id) seekChapter(entry.seconds);
+    })();
+  }
+  setContext<SetTracksContext>(SET_TRACKS, {
+    entries: setEntriesFor,
+    request: track => { if (desktop() && isSetLike(track)) loadSavedTrackDetections(track); },
+    play: playSetEntry,
   });
   setContext<TrackMenuDefaults>(TRACK_MENU_DEFAULTS, {
     play: track => void startPreview(track, false, false),
@@ -1913,7 +1940,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   function drainSavedDetectionRequests(): void {
     if (savedDetectionDisposed) return;
-    while (savedDetectionInFlight.size < 4) {
+    while (savedDetectionInFlight.size < 2) {
       const next = [...savedDetectionPending.entries()].find(([id]) => !savedDetectionInFlight.has(id));
       if (!next) return;
       const [id, request] = next; savedDetectionPending.delete(id);

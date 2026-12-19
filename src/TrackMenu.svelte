@@ -14,9 +14,16 @@
   import type { Track } from "./lib/types";
   import { buildActionGroups, type ActionHandlers } from "./lib/track-actions";
   import { webDevice } from "./lib/web-device.svelte";
-  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, playerHeight = 90, videoDescription }: {
+  import type { MenuIconName } from "./lib/menu-icon";
+  import type { MenuAnchorRect } from "./lib/menu-geometry";
+  let { group = false, track, onClose, onShare, shareLabel = "Share on Soulseek", onPlay, onNext, onQueue, onPlaylist, onFavorite, onDownload, onLocate, onUpgrade: _onUpgrade, onDetails, onCheckChapters, onShowRecordingCredits, onAddNote, catalogAlternatives = [], onSelect, onRemove, onRemoveFromPlaylist, onRemoveFromQueue, onRemoveFromHistory, contexts = [], onRadio, onMoreInfo, onOpenMpv, queueOnly = false, onGoToAlbum, onArtist, onSearchYouTube, onOpenSource, albumActionLabel = "Go to album", onGoToAlbumUnavailable = false, radioBusy = false, anchor = null, anchorRect = null, playerHeight = 90, videoDescription, moreActions = [], menuClass = "track-menu" }: {
     /** Description text a search result carries; otherwise the track's own saved YouTube description is used. */
     videoDescription?: string;
+    /** Context-specific rows after the canonical groups (queue: move up/down, clear below, chapters...). Same sheet rows in both layouts. */
+    /** CSS class on the menu frame (stable hook for the host list). */
+    menuClass?: string;
+    moreActions?: readonly { id: string; label: string; icon: MenuIconName; run: () => void; disabled?: boolean; reason?: string; destructive?: boolean; className?: string }[];
+    anchorRect?: MenuAnchorRect | null;
     /** Party guests: only the queue actions, no source links, device download or album hints. */
     queueOnly?: boolean;
     /** The menu stands for a group of tracks (a recording or a work): per-file details are hidden and each action applies to the whole group. */
@@ -102,9 +109,12 @@
   const groups = $derived(buildActionGroups("track", handlers, { contexts: activeContexts, hideDisabled: queueOnly }));
 </script>
 {#if showDescription && description}<VideoDescriptionDialog title={track.title} text={description} {onClose} />{:else}
-<ActionSheet class="track-menu" label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {playerHeight} {groups} {onClose}>
+<ActionSheet class={menuClass} label={`Actions for ${track.title}`} title={track.title} subtitle={track.artist || undefined} closeLabel="Close track actions" {anchor} {anchorRect} {playerHeight} {groups} {onClose}>
   {#snippet badge()}{#if !group && (track.localAvailability === "available" || (!track.localAvailability && track.localPath))}<span class="downloaded"><span aria-hidden="true">✓</span> Downloaded</span>{/if}{/snippet}
   {#snippet extra()}
+    {#each moreActions as action (action.id)}
+      <button type="button" class={["sheet-row more-action", action.className]} class:danger={action.destructive} class:destructive={action.destructive} data-action={action.id} disabled={action.disabled} title={action.reason} onclick={() => { onClose(); action.run(); }}><MenuIcon name={action.icon}/><span>{action.label}</span></button>
+    {/each}
     {#if sourceFailure}<p role="alert" class="source-failure">{sourceFailure}</p>{/if}
     {#if catalogAlternatives.length}
       <button type="button" class="menu-section sheet-row" aria-expanded={showCatalogAlternatives} onclick={() => showCatalogAlternatives = !showCatalogAlternatives}>

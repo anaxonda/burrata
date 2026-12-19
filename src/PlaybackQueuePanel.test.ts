@@ -239,15 +239,14 @@ describe("PlaybackQueuePanel", () => {
     const summary=target.querySelectorAll<HTMLElement>(".queue-list article summary")[1]!;
     summary.click(); await tick();
     const menu=target.querySelector<HTMLDialogElement>("dialog.action-menu.queue-more-menu")!;
-    expect(menu.getAttribute("role")).toBe("menu");
     expect(menu.getAttribute("aria-label")).toBe("Actions for Next");
     expect(summary.getAttribute("aria-expanded")).toBe("true");
     const actions=[...menu.querySelectorAll<HTMLButtonElement>(":scope > button")];
-    const remove=actions.find(button=>button.textContent?.trim()==="Remove from queue")!;
-    expect(remove.disabled).toBe(true);
+    // The current queue entry cannot be removed: the canonical "Remove from queue" entry is not offered for it.
+    expect(actions.find(button=>button.textContent?.trim()==="Remove from queue")).toBeUndefined();
     for(const action of actions) Object.defineProperty(action,"getClientRects",{value:()=>[{width:100,height:32}]});
     menu.dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true,cancelable:true}));
-    expect(document.activeElement?.textContent?.trim()).toBe("Move up");
+    expect(document.activeElement?.textContent?.trim()).toBe("Play");
     menu.dispatchEvent(new KeyboardEvent("keydown",{key:"End",bubbles:true,cancelable:true}));
     expect(document.activeElement?.textContent?.trim()).toBe("Clear below");
     menu.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}));await tick();
@@ -314,8 +313,7 @@ describe("PlaybackQueuePanel", () => {
     expect(repeatedContextClick.defaultPrevented).toBe(true);
     expect(menus[1]!.querySelector("dialog")).toBe(openMenu);
     expect(selected.getAttribute("aria-pressed")).toBe("true");
-    const addAction = [...menus[1]!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Add to playlist")!;
-    expect(addAction.classList.contains("primary-action")).toBe(true);
+    const addAction = [...menus[1]!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Add to playlist…")!;
     expect(addAction.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     addAction.click();
 
@@ -326,54 +324,6 @@ describe("PlaybackQueuePanel", () => {
     expect(target.querySelectorAll(".queue-list article.current")).toHaveLength(1);
     expect(onRemove).not.toHaveBeenCalled();
     expect(onPlay).not.toHaveBeenCalled();
-  });
-
-  it("adds the selected duplicate parent occurrence's exact chapter to a playlist", async () => {
-    const parent = { ...track, id: "set-parent", title: "Long Set" };
-    const chapter = { id: "song-1", title: "Artist — Song", startTime: 60, endTime: 180, confidence: "review" } as const;
-    const onAddChapterToPlaylist = vi.fn();
-    const onPlayChapter = vi.fn();
-    const target = render({ tracks: [parent, parent], currentIndex: 1, chaptersByTrack: { [parent.id]: [chapter] }, onAddChapterToPlaylist, onPlayChapter });
-    target.querySelector<HTMLElement>('[aria-label="More actions for Long Set"]')!.click(); await tick();
-    [...target.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Show chapters")!.click();
-    await tick();
-    const childActions = target.querySelectorAll<HTMLDetailsElement>('.chapter-children details.queue-more');
-    expect(childActions).toHaveLength(2);
-    const playChapter = childActions[1]!.parentElement!.querySelector<HTMLButtonElement>(".chapter-child-play")!;
-    const contextKey = new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true });
-    playChapter.focus();
-    playChapter.dispatchEvent(contextKey); await tick();
-    expect(contextKey.defaultPrevented).toBe(true);
-    expect(target.querySelector(".queue-list article > details.queue-more[open]")).toBeNull();
-    const menu = childActions[1]!.querySelector<HTMLDialogElement>("dialog")!;
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    await tick();
-    expect(document.activeElement).toBe(playChapter);
-    const contextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
-    playChapter.dispatchEvent(contextClick); await tick();
-    expect(contextClick.defaultPrevented).toBe(true);
-    expect(onPlayChapter).not.toHaveBeenCalled();
-    const add = [...childActions[1]!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent?.trim() === "Add chapter to playlist")!;
-    expect(add.classList.contains("primary-action")).toBe(true);
-    expect(add.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    add.click();
-    expect(onAddChapterToPlaylist).toHaveBeenCalledOnce();
-    expect(onAddChapterToPlaylist).toHaveBeenCalledWith(parent, chapter, 1);
-  });
-
-  it("shows cached detections beneath their queue track with seek, info, and playlist actions", async () => {
-    const observation={title:"Recognized Song",artist:"Recognized Artist",detectedAtSeconds:125,capturedStartSeconds:120,capturedEndSeconds:132,observedAt:"2026-10-28T12:00:00Z",identifiers:{isrc:"USABC2600001"}};
-    const onSeekDetection=vi.fn(),onInfoDetection=vi.fn(),onAddDetectionToPlaylist=vi.fn(),onAddDetectionsToPlaylist=vi.fn();
-    const target=render({detectionsByTrack:{[track.id]:[observation]},onSeekDetection,onInfoDetection,onAddDetectionToPlaylist,onAddDetectionsToPlaylist});
-    expect(target.querySelector('[aria-label="Detected tracks for Queued Track"]')?.textContent).toContain("Recognized Song");
-    target.querySelector<HTMLButtonElement>('[aria-label^="Seek to"]')!.click();
-    target.querySelector<HTMLButtonElement>(".detection-track-info")!.click();
-    target.querySelector<HTMLButtonElement>(".detection-add")!.click();
-    target.querySelector<HTMLButtonElement>(".detection-child-heading button")!.click();
-    expect(onSeekDetection).toHaveBeenCalledWith(track,observation,0);
-    expect(onInfoDetection).toHaveBeenCalledWith(expect.objectContaining({id:expect.stringMatching(/^detected:/),title:"Recognized Song",isrc:"USABC2600001"}));
-    expect(onAddDetectionToPlaylist).toHaveBeenCalledWith(expect.objectContaining({title:"Recognized Song"}));
-    expect(onAddDetectionsToPlaylist).toHaveBeenCalledWith([expect.objectContaining({title:"Recognized Song"})]);
   });
 
   it("shows prior session detections above the current radio song with normal actions", async () => {
@@ -446,7 +396,7 @@ describe("PlaybackQueuePanel", () => {
     buttons.find(button => button.textContent === "Move up")!.click();
     expect(onMove).toHaveBeenCalledWith(1, 0);
     more.click(); await tick();
-    more.closest("details")!.querySelector<HTMLButtonElement>('.queue-more-menu button[title="Remove from queue"]')!.click();
+    more.closest("details")!.querySelector<HTMLButtonElement>('.queue-more-menu button[data-action="removeFromQueue"]')!.click();
     expect(onRemove).toHaveBeenCalledWith(1);
   });
 
@@ -513,7 +463,7 @@ describe("PlaybackQueuePanel", () => {
     expect(target.querySelector(".queue-sort-upcoming")).toBeNull();
   });
 
-  it("marks only the current queue occurrence and its canonical chapter as buffering", async () => {
+  it("marks only the current queue occurrence and the current-audio chapter as buffering", async () => {
     const chapter = { id: "chapter-1", title: "First Chapter", startTime: 0, endTime: 120, confidence: "high" };
     const duplicate = { ...track };
     const range = { parentTrackId: duplicate.id, chapterId: chapter.id, sourceUrl: "https://source.test/audio", startTime: 0, endTime: 120, parentTitle: duplicate.title };
@@ -523,33 +473,15 @@ describe("PlaybackQueuePanel", () => {
       chapterRangesByTrack: { [track.id]: { [chapter.id]: { ...range, parentTrackId: track.id } }, [duplicate.id]: { [chapter.id]: range } },
       chapters: [chapter], position: 20, activePlaybackTrack, buffering: true,
     });
-    const firstMenu = target.querySelector<HTMLElement>(".queue-list article summary")!;
-    firstMenu.click(); await tick();
-    [...firstMenu.closest("article")!.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent === "Show chapters")?.click();
-    await tick();
     const queueRows = [...target.querySelectorAll<HTMLElement>(".queue-list article")];
     expect(queueRows.map(row => row.classList.contains("current"))).toEqual([false, true]);
     expect(queueRows.map(row => row.getAttribute("aria-busy"))).toEqual([null, "true"]);
     expect(queueRows.map(row => row.querySelector(".track-index")?.textContent)).toEqual(["01", "…"]);
     expect(queueRows[1].querySelector(".track-select")?.getAttribute("aria-label")).toBe("Buffering Queued Track");
-    const childRows = [...target.querySelectorAll<HTMLElement>(".chapter-child")];
-    expect(childRows.map(row => row.classList.contains("current"))).toEqual([false, true]);
-    expect(childRows.map(row => row.getAttribute("aria-busy"))).toEqual([null, "true"]);
     const activeChapterButton = target.querySelector<HTMLButtonElement>(".chapter-list .chapter-play")!;
     expect(activeChapterButton.getAttribute("aria-current")).toBe("time");
     expect(activeChapterButton.textContent).toContain("…");
     expect(activeChapterButton.getAttribute("aria-label")).toBe("Buffering chapter First Chapter");
-
-    resetRender();
-    const wrongSource = render({
-      tracks: [duplicate], currentIndex: 0, chaptersByTrack: { [duplicate.id]: [chapter] },
-      chapterRangesByTrack: { [duplicate.id]: { [chapter.id]: { ...range, sourceUrl: "https://other.test/audio" } } },
-      activePlaybackTrack, buffering: true,
-    });
-    wrongSource.querySelector<HTMLElement>(".queue-list article summary")?.click(); await tick();
-    [...wrongSource.querySelectorAll<HTMLButtonElement>(".queue-more-menu button")].find(button => button.textContent === "Show chapters")?.click();
-    await tick();
-    expect(wrongSource.querySelector(".chapter-child")?.classList.contains("current")).toBe(false);
   });
 
   it("uses native excerpt position as an absolute source position for current-chapter selection", async () => {
@@ -591,7 +523,7 @@ describe("PlaybackQueuePanel", () => {
     chapterPlay.dispatchEvent(contextKey); await tick();
     expect(contextKey.defaultPrevented).toBe(true);
     expect(onSeek).not.toHaveBeenCalled();
-    [...more.closest("details")!.querySelectorAll<HTMLButtonElement>('.queue-more-menu button')].find(button => button.textContent?.trim() === "Queue chapter")!.click();
+    [...more.closest("details")!.querySelectorAll<HTMLButtonElement>('.queue-more-menu button')].find(button => button.textContent?.trim() === "Add to queue")!.click();
     expect(onQueueChapter).toHaveBeenCalledWith(track, chapter, 0);
     await tick();
     const contextClick = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
