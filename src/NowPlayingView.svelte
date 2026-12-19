@@ -324,7 +324,7 @@
     will-change: transform; }
   .hero-art.record > :global(.image-frame), .hero-art.record > img.detected-artwork { position: absolute; inset: 3%; width: 94%; height: 94%; border-radius: 50%; overflow: hidden; }
   .hero-art.record::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5%; height: 5%; transform: translate(-50%, -50%); border-radius: 50%; background: #0e0e10; box-shadow: 0 0 0 2px #0008, inset 0 0 3px #000; }
-  .hero-art.record.label-cover > :global(.image-frame), .hero-art.record.label-cover > img.detected-artwork { filter: brightness(.34) saturate(.6); }
+  .hero-art.record.label-cover > :global(.image-frame), .hero-art.record.label-cover > img.detected-artwork { filter: brightness(.34) saturate(.6) blur(16px); }
   .record-label { position: absolute; left: 50%; top: 50%; width: 42%; height: 42%; transform: translate(-50%, -50%); border-radius: 50%; background-size: cover; background-position: 50% 50%; box-shadow: 0 0 0 2px rgba(0,0,0,.7), 0 0 0 5px rgba(255,255,255,.08); }
   .hero-art.record.both-art { display: block; }
   .content {

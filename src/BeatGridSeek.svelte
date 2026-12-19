@@ -116,8 +116,8 @@
     lastWholeKey = wholeKey; lastWholeSig = sig;
     const lines = wholeTrackLines(gridModel?.grid ?? null, duration, width);
     const base = { width, height, dpr, waveform: plainWaveform, gain, duration, lines: lines.times, phraseKind: lines.kind };
-    drawWhole(wholeBase, { ...base, color: lightUi ? "rgba(24,22,30,.78)" : "rgba(255,255,255,.78)", lineColor: lightUi ? "rgba(24,22,30,.2)" : "rgba(255,255,255,.18)" });
-    drawWhole(wholeAccent, { ...base, color: colors.accent, lineColor: withAlpha(colors.accent, 0.55) });
+    drawWhole(wholeBase, { ...base, color: withAlpha(lightUi ? colors.accent : colors.tint, lightUi ? 0.42 : 0.55), lineColor: withAlpha(lightUi ? colors.accent : colors.tint, 0.22) });
+    drawWhole(wholeAccent, { ...base, color: colors.accent, lineColor: withAlpha(colors.accent, 0.35) });
   }
   $effect(() => { if (whole) { untrack(() => { clearTiles(); }); } else { lastWholeKey = ""; } });
 
@@ -188,7 +188,7 @@
     touched = true; clearTimeout(touchTimer); touchTimer = setTimeout(() => touched = false, 3500);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchStart = Math.hypot(a!.x - b!.x, a!.y - b!.y); dragging = false; if (tipEl) tipEl.style.opacity = "0"; return; }
-    win?.setPointerCapture(e.pointerId);
+    try { win?.setPointerCapture(e.pointerId); } catch { /* synthetic or already-released pointer */ }
     startX = e.clientX; startY = e.clientY; moved = false; vertical = false;
     startT = currentPosition(performance.now());
     if (seekable && win) {
@@ -323,13 +323,13 @@
   .bgs.across .bgs-grid::after { display: none; }
   .bgs.across .g-trackline, .bgs.across .g-wc { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)) drop-shadow(0 0 8px rgba(0,0,0,.35)); }
   @media (max-width: 700px) and (orientation: portrait) { .bgs.across .bgs-grid { bottom: auto; top: calc(var(--np-stage, 430px) - 92px); } }
-  @media (orientation: landscape) and (max-height: 600px) { .bgs.across .bgs-grid { bottom: 24%; left: 12px; right: calc(100% - var(--np-left, 50%) + 12px); } }
+  @media (orientation: landscape) and (max-height: 600px) { .bgs.across .bgs-grid { bottom: calc(84px + var(--np-art, 300px) * .2); left: 12px; right: 12px; } .bgs.across:not(.top) { top: auto; bottom: calc(8px + env(safe-area-inset-bottom, 0px)); left: 14px; right: 14px; width: auto; } }
   .g-slimwrap { margin-top: 6px; }
   .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
   .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
   .g-cur:hover, .g-dur:hover { background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
   .g-cur { justify-self: start; } .g-right { justify-self: end; display: inline-flex; align-items: center; gap: 14px; }
   .g-info { width: 23ch; text-align: center; letter-spacing: .04em; font-size: 11px; white-space: nowrap; }
-  .g-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--bg-ink) 12%, transparent); color: var(--bg-ink); font: inherit; font-size: 10.5px; letter-spacing: .06em; cursor: pointer; opacity: 0; transition: opacity .2s; }
+  .g-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; margin-right: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--bg-ink) 9%, rgba(255,255,255,.35)); color: var(--bg-ink); font: inherit; font-size: 10.5px; letter-spacing: .06em; cursor: pointer; opacity: 0; transition: opacity .2s; }
   .bgs:hover .g-zoom, .bgs:focus-within .g-zoom, .bgs.touched .g-zoom { opacity: 1; }
 </style>

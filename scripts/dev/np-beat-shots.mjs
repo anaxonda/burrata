@@ -14,9 +14,9 @@ const sizes = arg("sizes", "1640x900,1140x500,390x844").split(",").map(s => s.sp
 const themes = arg("themes", "dark,light").split(",");
 const LOOK = arg("look", "a"), COVER = arg("cover", "warm"), PLACEMENT = arg("placement", "artwork");
 const effects = arg("effects", "pulse,ring").split(",").filter(Boolean), STRENGTH = arg("strength", "strong");
-const GRIDBAR = arg("gridbar", "1") === "1", ZOOM = arg("zoom", "12"), REVEALED = arg("revealed", "0") === "1", HOVER = arg("hover", "0") === "1", LABEL = arg("label", "none"), PLACE = arg("place", "bar"), SLIM = arg("slim", "1"), SNAP = arg("snap", "0");
+const GRIDBAR = arg("gridbar", "1") === "1", ZOOM = arg("zoom", "12"), REVEALED = arg("revealed", "0") === "1", HOVER = arg("hover", "0") === "1", LABEL = arg("label", "none"), PLACE = arg("place", "bar"), IDLE = arg("idle", "0") === "1", TOUCH = arg("touch", "0") === "1", SLIM = arg("slim", "1"), SNAP = arg("snap", "0");
 const BEAT = Number(arg("beat", "82")), RECORD = arg("record", "0") === "1", MEASURE = arg("measure", "");
-const TAG = arg("tag", `${COVER}-z${ZOOM}${REVEALED ? "-revealed" : ""}${HOVER ? "-hover" : ""}${LABEL === "cover" ? "-label" : ""}${PLACE === "across" ? "-across" : ""}${RECORD ? "-record" : ""}`);
+const TAG = arg("tag", `${COVER}-z${ZOOM}${REVEALED ? "-revealed" : ""}${HOVER ? "-hover" : ""}${LABEL === "cover" ? "-label" : ""}${PLACE === "across" ? "-across" : ""}${IDLE ? "-idle" : ""}${TOUCH ? "-touch" : ""}${RECORD ? "-record" : ""}`);
 const BPM = 124, FIRST_MS = 480, PERIOD = 60000 / BPM;
 const freezeSec = (FIRST_MS + BEAT * PERIOD + 40) / 1000;
 fs.mkdirSync(OUT, { recursive: true });
@@ -42,7 +42,7 @@ const playing = `(() => {
     : (["get_playback_snapshot", "playback_state", "migrate_native_playback"].includes(cmd) || ["get_playback_snapshot", "migrate_native_playback"].includes(a?.name)) ? snap : inv(cmd, a);
 })();`;
 const setting = (effect) => effects.includes(effect) ? (effect === "pulse" && STRENGTH === "strong" ? "subtle" : STRENGTH) : "off";
-const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR ? "1" : "0"}"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
+const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR && !IDLE ? "1" : "0"}"); localStorage.setItem("burrata.np-slim-keep.v1", "1"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
   localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still");
   ${arg("waveform", "") ? 'localStorage.setItem("burrata.waveform-enabled.v1", "true");' : ""}
   ${MEASURE ? "" : `globalThis.__burrataBeatFreeze = ${freezeSec};`}`;
@@ -58,6 +58,8 @@ for (const theme of themes) for (const [w, h] of sizes) {
   }
   await sleep(2800);
   if (!(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; p.close(); continue; }
+  if (TOUCH) { await p.eval(`(() => { const g = document.querySelector(".bgs-grid"); const o = { pointerType: "touch", pointerId: 7, clientX: 180, clientY: 500, bubbles: true }; g.dispatchEvent(new PointerEvent("pointerdown", o)); g.dispatchEvent(new PointerEvent("pointerup", o)); })()`); await sleep(400); }
+  if (IDLE) { await sleep(5500); }
   if (HOVER && desktop) { await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 90, pointerType: "mouse" }); await sleep(500); }
   if (REVEALED) { if (desktop) await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 20, pointerType: "mouse" }); else await p.eval(`document.querySelector(".bgs .g-cur")?.click()`); await sleep(700); }
   if (arg("inject", "")) await p.eval(`(() => { const st = document.createElement("style"); st.textContent = ${JSON.stringify(arg("inject", ""))}; document.head.append(st); })()`);
