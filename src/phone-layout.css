@@ -1098,3 +1098,6 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   -webkit-mask-image: none; mask-image: none;
 }
 .app-shell.phone .layout-toggle.section-switcher > button { flex: 1 1 auto; min-width: 44px; padding-inline: 14px; scroll-snap-align: none; }
+/* Artist header: small round image, compact action row (never taller than before). */
+.app-shell.phone .artist-banner.artist-heading .portrait { width: 72px; }
+.app-shell.phone .artist-banner.artist-heading .artist-name { font-size: 20px; line-height: 1.2; }

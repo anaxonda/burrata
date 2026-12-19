@@ -1830,6 +1830,22 @@ describe("ArtistPage", () => {
     } finally { layout.mockRestore(); }
   });
 
+  it("on a phone shows the biography in Overview before Top tracks, as a collapsed excerpt", async () => {
+    const layout = vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    try {
+      const ref = artist("bio-artist", "Bio Artist");
+      const track = { id: "bio-t1", provider: "spotify", providerId: "bio-t1", sourceUrl: "", title: "Song", artist: "Bio Artist", album: null, favorite: false, provenance: {} };
+      const target = render({ initialArtistRef: ref.artist,
+        getArtistProfile: async () => ({ ...profile(ref), biography: "An American indie folk band.", biographySource: "Last.fm", topTracks: [track] }) });
+      await settle();
+      const bio = target.querySelector(".artist-biography");
+      expect(bio?.textContent).toContain("An American indie folk band.");
+      expect(target.querySelector(".bio.preview")).not.toBeNull();
+      const top = target.querySelector(".top-tracks");
+      if (top) expect(bio!.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    } finally { layout.mockRestore(); }
+  });
+
   it("keeps distinct MusicBrainz release groups with the same title as separate albums", async () => {
     const ref = artist("same-title-groups", "Group Artist");
     const first = release("group-id-one", "Same Title", "https://musicbrainz.org/release-group/group-id-one", "Album");
