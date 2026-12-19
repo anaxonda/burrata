@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { mount, tick, unmount } from "../node_modules/svelte/src/index-client.js";
 import FilterPanel from "./FilterPanel.svelte";
 import ListStatusLine from "./ListStatusLine.svelte";
+import { gridCardPrefs } from "./lib/grid-card-prefs.svelte";
 import { defaultState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
 
 const full: ListFilterSpec = { id: "p", sorts: [{ id: "recent" }, { id: "title" }], defaultSort: "recent", defaultDir: "desc", show: ["liked", "downloaded"], sources: [{ id: "spotify", label: "Spotify" }], types: ["live"], length: true, views: ["list", "grid"], groups: ["none", "album"] };
@@ -23,6 +24,22 @@ const headings = () => [...document.querySelectorAll("h3")].map(h => h.textConte
 const chip = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".fp-chip")].find(b => b.textContent === label)!;
 
 describe("FilterPanel", () => {
+  it("offers card size and Detailed cards in the View section for grid-capable lists", async () => {
+    const a = setup({ id: "g", views: ["list", "grid"], gridCards: true });
+    expect(headings()).toEqual(["View"]);
+    chip("Large").click();
+    expect(gridCardPrefs.size).toBe("large");
+    await tick();
+    expect(document.querySelector('[aria-label="Card size"] [aria-checked="true"]')?.textContent).toBe("Large");
+    gridCardPrefs.size = "medium";
+    chip("Detailed cards").click();
+    expect(gridCardPrefs.detailed).toBe(true);
+    gridCardPrefs.detailed = false;
+    a.done();
+    const b = setup({ id: "n", views: ["list", "grid"] });
+    expect(document.querySelector(".fp-detailed")).toBeNull();
+    b.done();
+  });
   it("shows only the supported sections in fixed order, with the live count", () => {
     const a = setup(full, 312);
     expect(headings()).toEqual(["Sort", "Show", "Source", "Type", "Length", "View", "Group"]);

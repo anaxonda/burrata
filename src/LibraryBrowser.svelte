@@ -23,6 +23,9 @@
   import TrackList from './TrackList.svelte';
   import InfoPopover from './InfoPopover.svelte';
   import LibrarySourcePicker from './LibrarySourcePicker.svelte';
+  import ListStatusLine from './ListStatusLine.svelte';
+  import { defaultState, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from './lib/list-filters';
+  import { restoreSavedOnce, trackListSpec } from './lib/list-filter-bridge';
   import ListHeader from './ListHeader.svelte';
   import AlbumDetailView from './AlbumDetailView.svelte';
   import LibraryComposers from './LibraryComposers.svelte';
@@ -434,6 +437,37 @@
     }
   }
   const headerListName = $derived(trackView ? 'saved tracks' : browserState.entity ? 'albums' : browserState.tab === 'artists' ? 'artists' : 'albums');
+  // Sort & filter panel state. The page keeps its own variables (browserState); the panel reads and writes them here.
+  const TRACK_SORTS = [{ id: 'sourceOrder', label: 'Disc / track order' }, { id: 'title' }, { id: 'artist' }, { id: 'album' }, { id: 'releaseDate', label: 'Release date' }, { id: 'duration' }];
+  const trackSpec: ListFilterSpec = { ...trackListSpec({ id: 'library-saved-tracks', sorts: TRACK_SORTS.map(sort => ({ id: sort.id, label: sort.label ?? sort.id[0]!.toUpperCase() + sort.id.slice(1) })), downloads: true, length: true, defaultSort: 'sourceOrder' }) };
+  const ENTITY_SORT_LABELS: Record<string, string> = { name: 'Name', artist: 'Artist', year: 'Year', source: 'Source', tracks: 'Saved tracks' };
+  const entitySpec: ListFilterSpec = $derived({
+    id: artistListView ? 'library-artists' : 'library-albums',
+    sorts: (artistListView ? ['name', 'source', 'tracks'] : ['name', 'artist', 'year', 'source', 'tracks']).map(id => ({ id, label: ENTITY_SORT_LABELS[id] })),
+    defaultSort: 'name', defaultDir: 'asc', views: ['grid', 'list'], defaultView: 'grid', gridCards: true,
+    extras: [
+      ...(artistListView ? [{ id: 'grouping', label: 'Artists', section: 'type' as const, none: 'individual', choices: [{ id: 'individual', label: 'Individual artists' }, { id: 'credited', label: 'Credited combinations' }] }] : []),
+      ...(showCatalogProviderFilter ? [{ id: 'addedFrom', label: 'Added from', section: 'source' as const, none: '', choices: [{ id: '', label: 'All origins' }, ...LIBRARY_ORIGIN_OPTIONS.map(origin => ({ id: origin.id, label: origin.label }))] }] : []),
+    ],
+  });
+  const panelSpec = $derived(trackView ? trackSpec : entitySpec);
+  const AVAIL_TO_SHOW: Record<string, 'downloaded' | 'not-downloaded' | undefined> = { local: 'downloaded', 'not-local': 'not-downloaded' };
+  const panelView: ListFilterState = $derived(trackView
+    ? { ...defaultState(trackSpec), sort: browserState.sort, dir: browserState.descending ? 'desc' : 'asc', show: AVAIL_TO_SHOW[browserState.availability] ? [AVAIL_TO_SHOW[browserState.availability]!] : [], length: presetFor(browserState.minDuration, browserState.maxDuration) }
+    : { ...defaultState(entitySpec), sort: browserState.entitySort, dir: browserState.entityDescending ? 'desc' : 'asc', view: entityLayout,
+        extras: { ...(artistListView ? { grouping: browserState.artistGrouping } : {}), ...(showCatalogProviderFilter ? { addedFrom: browserState.entityAddedFrom ?? '' } : {}) } });
+  function setPanelView(next: ListFilterState) {
+    if (trackView) {
+      const bounds = lengthBounds(next.length);
+      change({ sort: next.sort, descending: next.dir === 'desc', availability: next.show.includes('downloaded') ? 'local' : next.show.includes('not-downloaded') ? 'not-local' : 'all', minDuration: bounds.min, maxDuration: bounds.max });
+      return;
+    }
+    change({ entitySort: next.sort as LibraryBrowserState['entitySort'], entityDescending: next.dir === 'desc', ...(showCatalogProviderFilter ? { entityAddedFrom: next.extras.addedFrom ?? '' } : {}) });
+    if (artistListView && next.extras.grouping && next.extras.grouping !== browserState.artistGrouping) setArtistGrouping(next.extras.grouping === 'credited' ? 'credited' : 'individual');
+    if (next.view && next.view !== entityLayout) setEntityLayout(next.view === 'list' ? 'list' : 'grid');
+  }
+  // Saved panel state is applied once per session (the page's own variables are the source of truth afterwards).
+  $effect(() => { const spec = panelSpec; untrack(() => restoreSavedOnce(spec, setPanelView)); });
   // Scroll, pagination progress, and transient actions do not change the query.
   const queryKey = $derived(JSON.stringify([
     browserState.tab, browserState.entity?.id, browserState.entity?.kind, browserState.section,
@@ -513,27 +547,21 @@
       {/snippet}
     </ArtistBanner>
   {/if}
-  {#snippet controlsBar()}<div class="controls">
-    {#if artistListView}
-      <select aria-label="Artist grouping" value={browserState.artistGrouping} onchange={event => setArtistGrouping(event.currentTarget.value === 'credited' ? 'credited' : 'individual')}>
-        <option value="individual">Individual artists</option>
-        <option value="credited">Credited combinations</option>
-      </select>
+  {#snippet entitySourceControls()}
+    {#if !trackView}
+      <LibrarySourcePicker inline entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />
+      {#if !artistListView}<label class="library-year-filter">Year<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="YYYY" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} /></label>{/if}
     {/if}
-    {#if trackView}<select aria-label="Sort saved tracks" value={browserState.sort} onchange={event => change({ sort: event.currentTarget.value })}><option value="sourceOrder">Disc / track order</option><option value="title">Title</option><option value="artist">Artist</option><option value="album">Album</option><option value="releaseDate">Release date</option><option value="duration">Duration</option></select><button aria-label="Toggle saved track sort direction" onclick={() => change({ descending: !browserState.descending })}>{browserState.descending ? 'Descending' : 'Ascending'}</button><select aria-label="Saved track availability" value={browserState.availability} onchange={event => change({ availability: event.currentTarget.value })}><option value="all">All recordings</option><option value="local">On this device</option><option value="not-local">Not on this device</option></select><input aria-label="Minimum saved track duration" placeholder="From mm:ss" value={browserState.minDuration} oninput={event => change({ minDuration: event.currentTarget.value })} /><input aria-label="Maximum saved track duration" placeholder="To mm:ss" value={browserState.maxDuration} oninput={event => change({ maxDuration: event.currentTarget.value })} />{:else}<LibrarySourcePicker entity value={browserState.entitySource} servers={libraryServers} onchange={entitySource => change({ entitySource })} />{#if showCatalogProviderFilter}<label class="library-source-filter">Added from<select aria-label={browserState.tab === 'artists' && !browserState.entity ? 'Filter artists by source' : 'Filter albums by source'} value={browserState.entityAddedFrom ?? ""} onchange={event => change({ entityAddedFrom: event.currentTarget.value })}><option value="">All origins</option>{#each LIBRARY_ORIGIN_OPTIONS as origin (origin.id)}<option value={origin.id}>{origin.label}</option>{/each}</select></label>{/if}{#if browserState.tab !== 'artists' || browserState.entity}<input aria-label="Filter albums by year" inputmode="numeric" maxlength="4" placeholder="Year (YYYY)" value={browserState.entityYear} oninput={event => change({ entityYear: event.currentTarget.value.replace(/\D/g, '').slice(0, 4) })} />{/if}<select aria-label="Sort saved albums and artists" value={browserState.entitySort} onchange={event => change({ entitySort: event.currentTarget.value as LibraryBrowserState['entitySort'] })}><option value="name">Name</option><option value="artist">Artist</option><option value="year">Year</option><option value="source">Source</option><option value="tracks">Saved tracks</option></select><button aria-label="Toggle album and artist sort direction" onclick={() => change({ entityDescending: !browserState.entityDescending })}>{browserState.entityDescending ? 'Descending' : 'Ascending'}</button>{/if}
-    {#if phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}
-  </div>{/snippet}
+  {/snippet}
   {#snippet rowTrailing()}{@render mobileListActions?.()}{#if !phone && !trackView}<ListGridToggle value={entityLayout} itemLabel={layoutLabel} groupLabel="Library layout" onchange={setEntityLayout} />{/if}{/snippet}
   {#if !albumDetailView}
     <div class="library-filter-bar">
-      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'} options={controlsBar} trailing={rowTrailing}
-      activeCount={trackView
-        ? Number(browserState.availability !== "all") + Number(parseDurationBound(browserState.minDuration) !== null || parseDurationBound(browserState.maxDuration) !== null)
-        : Number(Boolean(browserState.entitySource)) + Number(Boolean(showCatalogProviderFilter && browserState.entityAddedFrom)) + Number(Boolean(!artistListView && browserState.entityYear))}
-      onClear={() => trackView
-        ? change({ availability: "all", minDuration: "", maxDuration: "" })
-        : change({ entitySource: "", entityAddedFrom: "", entityYear: "" })} />
+      <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
+        spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={entitySourceControls} trailing={rowTrailing}
+        resultCount={trackView ? total : entityGroups.length} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
+        activeCount={Number(!trackView && Boolean(browserState.entitySource)) + Number(!trackView && !artistListView && Boolean(browserState.entityYear))} />
     </div>
+    <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
     {#if browserState.entity?.kind === 'artist'}
     <Tabs label="Library artist sections" value={browserState.section} items={[{ id: 'albums', label: 'Albums' }, { id: 'tracks', label: 'All tracks' }]} onchange={section => change({ section: section as 'albums' | 'tracks' })} />
     {/if}

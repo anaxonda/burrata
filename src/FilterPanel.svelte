@@ -2,6 +2,7 @@
   // The one Sort & filter panel for every list. Sections appear in a fixed order and only when the page's spec supports
   // them. Every change applies at once; there is no Apply button and one Reset at the bottom.
   import type { Snippet } from "svelte";
+  import { gridCardPrefs, type GridCardSize } from "./lib/grid-card-prefs.svelte";
   import {
     LENGTH_PRESETS, SHOW_LABELS, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
     type ExtraFilter, type ListFilterSpec, type ListFilterState,
@@ -14,6 +15,7 @@
     count?: number; noun?: string; onchange?: (filter: ListFilterState) => void;
   } = $props();
   const uid = $props.id();
+  const CARD_SIZES: { id: GridCardSize; label: string }[] = [{ id: "small", label: "Small" }, { id: "medium", label: "Medium" }, { id: "large", label: "Large" }];
   let savedDefault = $state(false);
   function set(next: ListFilterState) { filter = next; savedDefault = false; onchange?.(next); }
   const extrasIn = (section: ExtraFilter["section"]) => (spec.extras ?? []).filter(extra => extra.section === section);
@@ -117,14 +119,27 @@
     </section>
   {/if}
 
-  {#if spec.views && spec.views.length > 1}
+  {#if (spec.views && spec.views.length > 1) || spec.gridCards}
     <section aria-labelledby={`${uid}-view`}>
       <h3 id={`${uid}-view`}>View</h3>
-      <div class="fp-chips" role="radiogroup" aria-label="View">
-        {#each spec.views as view (view)}
-          <button type="button" role="radio" class="fp-chip" aria-checked={filter.view === view} onclick={() => set({ ...filter, view })}>{VIEW_LABELS[view] ?? view}</button>
-        {/each}
-      </div>
+      {#if spec.views && spec.views.length > 1}
+        <div class="fp-chips" role="radiogroup" aria-label="View">
+          {#each spec.views as view (view)}
+            <button type="button" role="radio" class="fp-chip" aria-checked={filter.view === view} onclick={() => set({ ...filter, view })}>{VIEW_LABELS[view] ?? view}</button>
+          {/each}
+        </div>
+      {/if}
+      {#if spec.gridCards}
+        <div class="fp-extra" role="group" aria-label="Cards">
+          <span class="fp-sub">Card size</span>
+          <div class="fp-chips" role="radiogroup" aria-label="Card size">
+            {#each CARD_SIZES as size (size.id)}
+              <button type="button" role="radio" class="fp-chip" aria-checked={gridCardPrefs.size === size.id} onclick={() => { gridCardPrefs.size = size.id; }}>{size.label}</button>
+            {/each}
+          </div>
+          <button type="button" class="fp-chip fp-detailed" aria-pressed={gridCardPrefs.detailed} onclick={() => { gridCardPrefs.detailed = !gridCardPrefs.detailed; }}>Detailed cards</button>
+        </div>
+      {/if}
     </section>
   {/if}
 
@@ -160,6 +175,7 @@
   .fp-chip { min-height: 36px; margin: 0; padding: 0 12px; border-radius: 18px; }
   .fp-chip[aria-pressed="true"], .fp-chip[aria-checked="true"] { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .fp-extra { display: grid; gap: 6px; }
+  .fp-detailed { justify-self: start; }
   .fp-extra select { max-width: 100%; }
   .fp-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
   .fp-count { flex: 1 1 100%; color: var(--muted); font-size: 13px; }

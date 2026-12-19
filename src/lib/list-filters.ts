@@ -37,6 +37,8 @@ export interface ListFilterSpec {
   length?: boolean;
   views?: string[];
   defaultView?: string;
+  /** The list can draw cards: the View section also offers card size and "Detailed cards" (lib/grid-card-prefs). */
+  gridCards?: boolean;
   groups?: string[];
   defaultGroup?: string;
   extras?: ExtraFilter[];
@@ -195,6 +197,9 @@ export function sanitize(spec: ListFilterSpec, saved: Partial<ListFilterState> |
     extras,
   };
 }
+
+/** True when this list has a saved panel state of its own. */
+export function hasSavedState(spec: ListFilterSpec): boolean { return read(KEY(spec.id)) !== null; }
 
 export function loadState(spec: ListFilterSpec): ListFilterState {
   const own = read(KEY(spec.id));

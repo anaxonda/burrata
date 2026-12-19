@@ -125,7 +125,7 @@ import ListStatusLine from "./ListStatusLine.svelte";
 
 <section class="library-bookmarks" aria-label="Bookmarks">
   {#snippet entitySourcePicker()}
-    {#if onEntitySource}<LibrarySourcePicker entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
+    {#if onEntitySource}<LibrarySourcePicker inline entity value={entitySource} servers={libraryServers} onchange={onEntitySource} />{/if}
   {/snippet}
   <div class="controls">
     <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" spec={filterSpec} bind:filter={filterState} sourceControls={onEntitySource ? entitySourcePicker : undefined} resultCount={visible.length} noun="bookmark" trailing={mobileListActions}
