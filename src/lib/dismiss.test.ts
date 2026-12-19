@@ -99,8 +99,11 @@ describe("every menu, popover and dropdown in the UI uses the shared dismiss hel
     expect(files.find(([name]) => name === "ActionMenu.svelte")![1]).toContain("pushLayer");
     expect(modalDialogSource).toContain("pushLayer");
   });
+  it("the playbar overflow renders through the shared ActionSheet (its dismissal)", () => {
+    expect(files.find(([name]) => name === "PlayerOverflowMenu.svelte")![1]).toContain("ActionSheet");
+  });
   it("hand-rolled popovers use dismissable()", () => {
-    for (const name of ["PlayerOverflowMenu.svelte", "NoteMark.svelte", "InfoPopover.svelte", "StationInfo.svelte", "DevicesAndSharing.svelte"]) {
+    for (const name of ["NoteMark.svelte", "InfoPopover.svelte", "StationInfo.svelte", "DevicesAndSharing.svelte"]) {
       expect(files.find(([n]) => n === name)![1], name).toMatch(/dismissable\(|dismissDetails|dismissWhile/);
     }
   });
