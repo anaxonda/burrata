@@ -75,7 +75,7 @@
 
 <style>
   .library-source-inline { display: flex; flex-wrap: wrap; gap: 6px 14px; min-width: 0; }
-  .library-source-inline label { display: flex; align-items: center; gap: 6px; margin: 0; min-height: 36px; }
+  .library-source-inline label { display: flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; min-height: 36px; font-size: 14px; }
   .library-source-inline input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
   .library-source-filter {
     display: grid;

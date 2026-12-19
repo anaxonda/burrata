@@ -1,12 +1,12 @@
 <script lang="ts">
-  import TrackDownloadFilter from "./TrackDownloadFilter.svelte";
   import ListHeader from "./ListHeader.svelte";
+  import { defaultState, downloadAvailabilityOf, lengthBounds, presetFor, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
+  import { restoreSavedOnce, trackListSpec, trackSortChoices } from "./lib/list-filter-bridge";
   import { searchFold } from "./lib/search-fold";
   import { matchesListFilter } from "./lib/list-filter";
   let downloadAvailability = $state<"all"|"downloaded"|"not-downloaded">("all");
-  import TrackDurationFilter from "./TrackDurationFilter.svelte";
   import { trackSortAvailability, trackSortOptionLabel } from "./lib/track-sort-availability";
-  import { getContext, onMount, setContext } from "svelte";
+  import { getContext, onMount, setContext, untrack } from "svelte";
   import { call } from "./lib/api";
   import { FAVORITE_MEMBERSHIP, type FavoriteMembership } from "./lib/favorite-membership";
   import { radioSongTrackIdentity } from "./lib/radio-song-identity";
@@ -471,6 +471,19 @@
     return { label, full };
   }
   const sortAvailability = $derived(trackSortAvailability(savedHistory ?? stationHistoryTracks));
+  // Station history uses the unified Sort & filter panel and writes this page's own variables.
+  const historySpec: ListFilterSpec = $derived({
+    ...trackListSpec({ id: "radio-history", sorts: trackSortChoices({ id: "sourceOrder", label: "History order" }, sortAvailability, (field, label) => trackSortOptionLabel(sortAvailability, field as never, label)), downloads: true, length: true, defaultSort: "sourceOrder" }),
+    extras: [{ id: "order", label: "Order", section: "show", none: "newest", choices: [{ id: "newest", label: "Newest first" }, { id: "oldest", label: "Oldest first" }] }],
+  });
+  const historyView: ListFilterState = $derived({ ...defaultState(historySpec), sort: historyTrackSort, dir: historyTrackSortDirection, show: downloadAvailability === "all" ? [] : [downloadAvailability],
+    length: presetFor(historyMinDuration, historyMaxDuration), extras: { order: historySort } });
+  function setHistoryView(next: ListFilterState) {
+    historyTrackSort = next.sort as TrackSortField; historyTrackSortDirection = next.dir; downloadAvailability = downloadAvailabilityOf(next);
+    const bounds = lengthBounds(next.length); historyMinDuration = bounds.min; historyMaxDuration = bounds.max;
+    historySort = next.extras.order === "oldest" ? "oldest" : "newest";
+  }
+  $effect(() => { const spec = historySpec; untrack(() => restoreSavedOnce(spec, setHistoryView)); });
   function rememberPrevious(stationId: string, previous: RadioTrackMetadata | null, next: RadioTrackMetadata | null) {
     if (!previous || !next || metadataKey(previous) === metadataKey(next)) return;
     const history = historyByStation[stationId] ?? [];
@@ -671,11 +684,8 @@
   {#if selectedStation}
     <section class="history" aria-label={`Recently heard on ${selectedStation?.name ?? "Radio Paradise"}`}>
       <h2>Station history <small>your listening history</small></h2>
-      {#snippet historyOptions()}
-        <label>History order<select aria-label="Sort station history" bind:value={historySort}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label><label>Sort tracks<select aria-label="Sort station history tracks" bind:value={historyTrackSort}><option value="sourceOrder">History order</option><option value="title" disabled={!sortAvailability.title}>{trackSortOptionLabel(sortAvailability, "title", "Title")}</option><option value="artist" disabled={!sortAvailability.artist}>{trackSortOptionLabel(sortAvailability, "artist", "Artist")}</option><option value="album" disabled={!sortAvailability.album}>{trackSortOptionLabel(sortAvailability, "album", "Album")}</option><option value="duration" disabled={!sortAvailability.duration}>{trackSortOptionLabel(sortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!sortAvailability.releaseDate}>{trackSortOptionLabel(sortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!sortAvailability.dateAdded}>{trackSortOptionLabel(sortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!sortAvailability.bpm}>{trackSortOptionLabel(sortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!sortAvailability.key}>{trackSortOptionLabel(sortAvailability, "key", "Key")}</option><option value="plays" disabled={!sortAvailability.plays}>{trackSortOptionLabel(sortAvailability, "plays", "Plays")}</option><option value="views" disabled={!sortAvailability.views}>{trackSortOptionLabel(sortAvailability, "views", "Views")}</option></select></label><label>Direction<select aria-label="Sort direction" bind:value={historyTrackSortDirection}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label><TrackDurationFilter bind:minDuration={historyMinDuration} bind:maxDuration={historyMaxDuration} minLabel="Minimum track duration" maxLabel="Maximum track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
-      {/snippet}
       <div class="station-history-toolbar sticky-toolbar">
-        <ListHeader bind:value={historyQuery} ariaLabel="Search station history" listName="station history" options={historyOptions} />
+        <ListHeader bind:value={historyQuery} ariaLabel="Search station history" listName="station history" spec={historySpec} bind:filter={() => historyView, setHistoryView} resultCount={historyTotal} noun="track" />
       </div>
       {#if onOpenHistory}<button class="full-history" onclick={() => onOpenHistory?.(selectedStation.id)}>Full listening history →</button>{/if}
       <section class="radio-playlist-capture" aria-label="Save played songs to playlist">

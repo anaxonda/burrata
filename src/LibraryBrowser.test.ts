@@ -197,6 +197,16 @@ describe('saved library views', () => {
     expect(target.querySelectorAll('.artist-family .version-choice')).toHaveLength(2);
   });
 
+  it.each(['grid', 'list'] as const)('a touch tap on an artist opens it in %s layout', async artistLayout => {
+    const call = vi.fn(async () => ({ items: [artist], total: 1 }));
+    const { target, props } = render({ call, browserState: { ...initialLibraryBrowserState(), tab: 'artists', artistLayout } }); await settle();
+    const button = target.querySelector<HTMLElement>('.entity-card .ec-title, .entity-card .phone-row-main')!;
+    for (const type of ['pointerdown', 'pointerup']) { const event = new Event(type, { bubbles: true, cancelable: true }); Object.assign(event, { pointerType: 'touch', pointerId: 3, clientX: 10, clientY: 10 }); button.dispatchEvent(event); }
+    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(props.onNavigate).toHaveBeenLastCalledWith(expect.objectContaining({ entity: expect.objectContaining({ id: artist.id }) }));
+  });
+
   it('tapping a grouped artist card opens the best profile directly (saved first, then most tracks)', async () => {
     const discogs = { ...artist, id: 'artist:ref:discogs:one', provider: 'discogs', providerId: 'one', trackCount: 9, explicitlySaved: false };
     const saved = { ...artist, id: 'artist:ref:spotify:saved', providerId: 'saved', explicitlySaved: true, trackCount: 1 };

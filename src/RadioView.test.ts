@@ -165,13 +165,13 @@ describe("RadioView", () => {
     expect(document.querySelector('[aria-label^="Recently heard"] time')?.textContent).toContain("2026");
     expect(document.querySelector('[aria-label^="Recently heard"] time')?.getAttribute("title")).toContain("2026");
     expect(document.querySelector('[aria-label^="Recently heard"] .track-title')?.textContent).toContain("Earlier Song");
-    const minDuration = document.querySelector<HTMLInputElement>('[aria-label="Minimum track duration"]')!;
-    minDuration.value = "3:00"; minDuration.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    const chip = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".filter-panel .fp-chip")].find(button => button.textContent === label)!;
+    chip("3–10 min").click(); await tick();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(1);
     expect(document.querySelectorAll('[aria-label="Radio stations"] .station-card')).toHaveLength(4);
-    minDuration.value = "3:01"; minDuration.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    chip("Over 20 min").click(); await tick();
     expect(document.querySelectorAll(".shared-track-list li")).toHaveLength(0);
-    minDuration.value = ""; minDuration.dispatchEvent(new Event("input", { bubbles: true })); await tick();
+    chip("Over 20 min").click(); await tick();
     const historySearch = document.querySelector<HTMLInputElement>('[aria-label="Search station history"]')!;
     historySearch.value = "no match"; historySearch.dispatchEvent(new Event("input", { bubbles: true })); await tick();
     expect(document.querySelector(".history")?.textContent).toContain("No recent tracks match this filter.");
@@ -492,8 +492,7 @@ describe("RadioView", () => {
     if (!hasCurrentAudio) expect(document.querySelector(".radio-now-playing .eyebrow")?.textContent).toContain("LAST IDENTIFIED");
     const query = document.querySelector<HTMLInputElement>('[aria-label="Search station history"]')!;
     query.value = "Cassius"; query.dispatchEvent(new Event("input", {bubbles: true}));
-    const order = document.querySelector<HTMLSelectElement>('[aria-label="Sort station history"]')!;
-    order.value = "oldest"; order.dispatchEvent(new Event("change", {bubbles: true}));
+    [...document.querySelectorAll<HTMLButtonElement>('.fp-extra[aria-label="Order"] .fp-chip')].find(button => button.textContent === "Oldest first")!.click();
     await flush();
     expect(document.querySelector(".radio-track-copy h2")?.textContent).toBe("Zoblazo");
     expect(mocks.call).toHaveBeenCalledWith("search_playback_history", {options: {provider: "radio", stationId: "main", sort: "newest", sortField: "sourceOrder", direction: "desc", limit: 1, offset: 0}});

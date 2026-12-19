@@ -155,22 +155,6 @@ import { compareTrackText } from "./lib/track-sort";
   const pageSort = $derived(["title", "recordings"].includes(browserState.classicalSort ?? "") ? browserState.classicalSort! : "catalogue");
   const form = $derived(browserState.classicalForm ?? "");
   const forms = $derived([...new Set((composer?.works ?? []).map(work => work.form).filter((value): value is string => Boolean(value)))].sort());
-  // Sort & filter panel: the page keeps its own variables; the panel reads and writes them here.
-  const addedFromExtra = $derived(showCatalogProviderFilter ? [{ id: "addedFrom", label: "Added from", section: "source" as const, none: "", choices: [{ id: "", label: "All origins" }, ...LIBRARY_ORIGIN_OPTIONS.map(option => ({ id: option.id, label: option.label }))] }] : []);
-  const composerSpec: ListFilterSpec = $derived({ id: "library-composers", sorts: [{ id: "name", label: "Name" }, { id: "works", label: "Works" }, { id: "recordings", label: "Recordings" }], defaultSort: "name", defaultDir: "asc",
-    show: ["downloaded", "not-downloaded"], views: ["grid", "list"], defaultView: "grid", gridCards: true, extras: addedFromExtra });
-  const workSpec: ListFilterSpec = $derived({ id: "library-works", sorts: [{ id: "catalogue", label: "Catalogue number" }, { id: "title", label: "Title" }, { id: "recordings", label: "Recordings" }], defaultSort: "catalogue", defaultDir: "asc",
-    show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
-  const recordingSpec: ListFilterSpec = $derived({ id: "library-recordings", show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
-  const panelShow = $derived<ListFilterState["show"]>(availability === "local" ? ["downloaded"] : availability === "not-local" ? ["not-downloaded"] : []);
-  const composerView: ListFilterState = $derived({ ...defaultState(composerSpec), sort: listSort, dir: descending ? "desc" : "asc", show: panelShow, view: layout, extras: { addedFrom: origin } });
-  const workView: ListFilterState = $derived({ ...defaultState(workSpec), sort: pageSort, dir: descending ? "desc" : "asc", show: panelShow, extras: { addedFrom: origin } });
-  function setPanelView(next: ListFilterState) {
-    change({ classicalSort: next.sort, entityDescending: next.dir === "desc", availability: next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all",
-      ...(showCatalogProviderFilter && (next.extras.addedFrom ?? "") !== origin ? { entityAddedFrom: next.extras.addedFrom ?? "", classicalSource: undefined } : {}) });
-    if (next.view && next.view !== layout && composerKey === null) setLayout(next.view === "list" ? "list" : "grid");
-  }
-  $effect(() => { const spec = composerKey === null ? composerSpec : workSpec; untrack(() => restoreSavedOnce(spec, setPanelView)); });
   const visibleWorks = $derived.by(() => {
     const rows = (composer?.works ?? []).filter(work => (!form || work.form === form)
       && classicalTextMatches(browserState.query, work.title, work.catalogue, work.form, work.musicalKey));
@@ -180,6 +164,22 @@ import { compareTrackText } from "./lib/track-sort";
   const visibleRecordings = $derived((work?.recordings ?? []).filter(recording =>
     classicalTextMatches(recordingFilter, ...recording.performers, recording.album, recording.year, ...recording.providers.map(sourceLabel))));
   const layout = $derived(browserState.artistLayout);
+  // Sort & filter panel: the page keeps its own variables; the panel reads and writes them here.
+  const addedFromExtra = $derived(showCatalogProviderFilter ? [{ id: "addedFrom", label: "Added from", section: "source" as const, none: "", choices: [{ id: "", label: "All origins" }, ...LIBRARY_ORIGIN_OPTIONS.map(option => ({ id: option.id, label: option.label }))] }] : []);
+  const composerSpec: ListFilterSpec = $derived({ id: "library-composers", sorts: [{ id: "name", label: "Name" }, { id: "works", label: "Works" }, { id: "recordings", label: "Recordings" }], defaultSort: "name", defaultDir: "asc",
+    show: ["downloaded", "not-downloaded"], views: ["grid", "list"], defaultView: "grid", gridCards: true, extras: addedFromExtra });
+  const workSpec: ListFilterSpec = $derived({ id: "library-works", sorts: [{ id: "catalogue", label: "Catalogue number" }, { id: "title", label: "Title" }, { id: "recordings", label: "Recordings" }], defaultSort: "catalogue", defaultDir: "asc",
+    show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+  const recordingSpec: ListFilterSpec = $derived({ id: "library-recordings", show: ["downloaded", "not-downloaded"], extras: addedFromExtra });
+  const panelShow: ListFilterState["show"] = $derived(availability === "local" ? ["downloaded"] : availability === "not-local" ? ["not-downloaded"] : []);
+  const composerView: ListFilterState = $derived({ ...defaultState(composerSpec), sort: listSort, dir: descending ? "desc" : "asc", show: panelShow, view: layout, extras: { addedFrom: origin } });
+  const workView: ListFilterState = $derived({ ...defaultState(workSpec), sort: pageSort, dir: descending ? "desc" : "asc", show: panelShow, extras: { addedFrom: origin } });
+  function setPanelView(next: ListFilterState) {
+    change({ classicalSort: next.sort, entityDescending: next.dir === "desc", availability: next.show.includes("downloaded") ? "local" : next.show.includes("not-downloaded") ? "not-local" : "all",
+      ...(showCatalogProviderFilter && (next.extras.addedFrom ?? "") !== origin ? { entityAddedFrom: next.extras.addedFrom ?? "", classicalSource: undefined } : {}) });
+    if (next.view && next.view !== layout && composerKey === null) setLayout(next.view === "list" ? "list" : "grid");
+  }
+  $effect(() => { const spec = composerKey === null ? composerSpec : workSpec; untrack(() => restoreSavedOnce(spec, setPanelView)); });
 
   $effect(() => { workKey; composerKey; playbackError = ""; recordingFilter = ""; menu = null; });
 

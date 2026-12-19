@@ -45,3 +45,21 @@ it("list: renders the shared ListRow with the same title, subtitle and menu", ()
   document.querySelector<HTMLButtonElement>('[aria-label="More for Aurora"]')!.click();
   expect(onmenu).toHaveBeenCalled();
 });
+
+/** A finger tap: touch pointerdown, pointerup, then the click the browser synthesises. */
+function tap(element: Element) {
+  const pointer = (type: string) => { const event = new Event(type, { bubbles: true, cancelable: true }); Object.assign(event, { pointerType: "touch", pointerId: 7, clientX: 20, clientY: 20 }); element.dispatchEvent(event); };
+  pointer("pointerdown"); pointer("pointerup");
+  element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+}
+
+it.each(["grid", "list"] as const)("a touch tap opens the item in %s layout, with and without a menu (long-press handler present)", layout => {
+  for (const withMenu of [false, true]) {
+    const onOpen = vi.fn();
+    render({ layout, onOpen, onmenu: withMenu ? vi.fn() : undefined });
+    tap(document.querySelector(".ec-title, .phone-row-main")!);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    if (layout === "grid") { tap(document.querySelector(".ec-cover")!); expect(onOpen).toHaveBeenCalledTimes(2); }
+    unmount(instance!); instance = undefined; document.body.innerHTML = "";
+  }
+});
