@@ -4728,6 +4728,7 @@ impl AutomationService {
                     waveform: state.waveform_analysis_jobs.clone(),
                     selection: state.analysis_selection_jobs.clone(),
                     stream_selection: state.stream_analysis_selection_jobs.clone(),
+                    album: burrata_engine::album_loudness::AlbumLoudnessJobs::new(),
                 })
             }),
             playback: self.playback.get().cloned(),
