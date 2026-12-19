@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 const read = (name: string) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const card = read("CompactAlbumCard.svelte");
-const browser = read("LibraryBrowser.svelte");
+const entity = read("EntityCard.svelte");
 
 describe("grid card text never leaves the card", () => {
   it("clamps the shared album card title to two lines and the artist to one ellipsised line", () => {
@@ -13,10 +13,9 @@ describe("grid card text never leaves the card", () => {
     expect(card).toMatch(/\.album-artist \{[^}]*overflow:hidden[^}]*text-overflow:ellipsis[^}]*white-space:nowrap/);
     expect(card).toMatch(/\.album-copy \{[^}]*grid-template-columns:minmax\(0,1fr\)/);
   });
-  it("clamps Library entity grid cards and meta lines", () => {
-    expect(browser).toMatch(/\.entity-grid:not\(\.entity-list\) \.entity-card\{overflow:hidden\}/);
-    expect(browser).toMatch(/\.entity-card>strong\{[^}]*-webkit-line-clamp:2/);
-    expect(browser).toMatch(/\.album-card-meta\{[^}]*text-overflow:ellipsis;white-space:nowrap/);
+  it("clamps the shared EntityCard and meta lines", () => {
+    expect(entity).toMatch(/\.ec-title > strong \{[^}]*-webkit-line-clamp: 2[^}]*overflow: hidden/);
+    expect(entity).toMatch(/\.ec-sub, \.ec-meta \{[^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap/);
   });
 });
 

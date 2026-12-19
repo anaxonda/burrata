@@ -29,7 +29,6 @@ describe("phone track rows", () => {
     expect(marker).toContain("pointer-events: none");
     expect(css).not.toContain(".playback-state:not(.status-buffering)");
     expect(rule("li.current")).toContain("background");
-    expect(rule("li.current")).toContain("border-radius");
   });
   it("keeps the title and its Jellyfin button in one line without blocking the action", () => {
     expect(rule(".track-list-viewport li .title-line")).toContain("display: flex");

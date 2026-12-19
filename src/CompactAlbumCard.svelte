@@ -106,7 +106,7 @@
   .quiet .card-art { width:100%; flex:none; }
   .source-badge { position:absolute; left:6px; top:6px; max-width:calc(100% - 12px); padding:1px 6px; overflow:hidden; border-radius:999px; background:color-mix(in srgb, var(--base) 78%, transparent); color:var(--text); font-size:.68rem; text-overflow:ellipsis; white-space:nowrap; }
   .cover-play, .cover-more { position:absolute; opacity:0; transition:opacity 120ms ease; }
-  .cover-play { right:8px; bottom:8px; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; background:var(--accent); color:var(--on-accent, #111); border:0; }
+  .cover-play { right:8px; bottom:8px; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; background:var(--accent); color:var(--accent-ink); border:0; }
   .cover-more { right:6px; top:6px; min-width:32px; min-height:32px; background:color-mix(in srgb, var(--base) 78%, transparent); }
   .quiet:hover :is(.cover-play, .cover-more), .quiet:focus-within :is(.cover-play, .cover-more), .quiet :is(.cover-play, .cover-more):focus-visible { opacity:1; }
   @media (hover:none) { .quiet .cover-play { display:none; } .quiet .cover-more { opacity:0; pointer-events:none; } .quiet:focus-within .cover-more { pointer-events:auto; } }

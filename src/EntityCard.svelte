@@ -81,7 +81,7 @@
   .ec-icon { font-size: 2rem; font-weight: 700; color: var(--accent); }
   .ec-badge { position: absolute; left: 6px; top: 6px; max-width: calc(100% - 12px); padding: 1px 6px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--base) 78%, transparent); color: var(--text); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
   .ec-play, .ec-more { position: absolute; opacity: 0; transition: opacity 120ms ease; }
-  .ec-play { right: 8px; bottom: 8px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent, #111); }
+  .ec-play { right: 8px; bottom: 8px; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
   .ec-more { right: 6px; top: 6px; min-width: 32px; min-height: 32px; padding: 0 6px; background: color-mix(in srgb, var(--base) 78%, transparent); }
   .ec-grid:hover :is(.ec-play, .ec-more), .ec-grid:focus-within :is(.ec-play, .ec-more), :is(.ec-play, .ec-more):focus-visible { opacity: 1; }
   @media (hover: none) { .ec-play { display: none; } .ec-more { opacity: 0; pointer-events: none; } .ec-grid:focus-within .ec-more { pointer-events: auto; } }

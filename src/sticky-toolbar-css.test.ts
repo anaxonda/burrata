@@ -7,9 +7,9 @@ const read = (path: string): string => readFileSync(new URL(path, import.meta.ur
 
 describe("every sticky toolbar", () => {
   it("compensates for the scroll container's padding so list rows never show through above it", () => {
-    const base = /\n\.sticky-toolbar \{[^}]*\}/.exec(read("./style.css"))?.[0] ?? "";
-    expect(base).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 1rem\)\)/);
-    expect(base).toMatch(/padding-top:\s*calc\(\.4rem \+ var\(--sticky-bleed, 1rem\)\)/);
+    const base = /\n\.sticky-bar, \.sticky-toolbar,[^{]*\{[^}]*\}/.exec(read("./style.css"))?.[0] ?? "";
+    expect(base).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 0px\)\)/);
+    expect(base).toMatch(/padding-block:\s*calc\(var\(--sticky-pad, 0px\) \+ var\(--sticky-bleed, 0px\)\)/);
   });
 });
 
@@ -17,7 +17,7 @@ describe("desktop sticky track toolbars", () => {
   const css = read("./desktop-layout.css");
   const bar = /section \.sticky-toolbar\.compact-track-filter-bar \{[^}]*\}/.exec(css)?.[0] ?? "";
   it("offsets by the scroll container's padding so nothing shows above the bar, and is opaque", () => {
-    expect(bar).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 1rem\)\)/);
+    expect(bar).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 0px\)\)/);
     expect(bar).toMatch(/background:\s*var\(--panel/);
   });
   it("keeps the toolbar on one line with the Filters button centred", () => {
@@ -31,16 +31,17 @@ describe("desktop sticky track toolbars", () => {
     const album = read("./AlbumDetailView.svelte");
     const owned = /\.album-detail\.owns-scroll \{[^}]*\}/.exec(album)?.[0] ?? "";
     const embedded = /\.album-detail:not\(\.owns-scroll\) \{[^}]*\}/.exec(album)?.[0] ?? "";
-    const filter = /\.album-filter-bar \{[^}]*\}/.exec(album)?.[0] ?? "";
+    const bar = /\n\.sticky-bar, \.sticky-toolbar,[^{]*\{[^}]*\}/.exec(read("./style.css"))?.[0] ?? "";
+    expect(album).toContain("<StickyBar");
+    expect(album).toMatch(/\.album-detail \{ --sticky-inset: var\(--album-filter-inset\); \}/);
     expect(owned).toMatch(/padding-block-start:\s*0;/);
     expect(owned).toMatch(/--album-filter-inset:\s*var\(--album-padding-inline\)/);
     expect(embedded).toMatch(/padding:\s*0;/);
     expect(embedded).toMatch(/--album-filter-inset:\s*var\(--library-inline-inset,/);
-    expect(filter).toMatch(/position:\s*sticky;/);
-    expect(filter).toMatch(/top:\s*0;/);
-    expect(filter).toMatch(/margin-inline:\s*calc\(-1 \* var\(--album-filter-inset\)\)/);
-    expect(filter).toMatch(/padding-inline:\s*var\(--album-filter-inset\)/);
-    expect(filter).toMatch(/background:\s*var\(--panel,/);
+    expect(bar).toMatch(/position:\s*sticky;/);
+    expect(bar).toMatch(/margin-inline:\s*calc\(-1 \* var\(--sticky-inset, 0px\)\)/);
+    expect(bar).toMatch(/padding-inline:\s*var\(--sticky-inset, 0px\)/);
+    expect(bar).toMatch(/background:\s*var\(--panel,/);
   });
   it("sizes the shared filter field like the bare input it replaced", () => {
     expect(css).toMatch(/compact-track-filter-bar > \.list-filter/);

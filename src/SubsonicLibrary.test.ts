@@ -105,22 +105,28 @@ it("uses the full account-scoped album's ordered track list for queue and playli
   try {
     await vi.waitFor(() => expect(target.querySelector('.album-detail h1')?.textContent).toBe("Edition"));
     const button = (label: string) => [...target.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
-    await vi.waitFor(() => expect(button("＋ Queue album").disabled).toBe(false));
+    const menuRows = () => [...document.querySelectorAll<HTMLElement>("dialog.album-menu button")];
+    const sheetRow = async (label: string) => {
+      target.querySelector<HTMLButtonElement>('[aria-label="More album actions for Edition"]')!.click();
+      await vi.waitFor(() => expect(menuRows().some(node => node.textContent?.includes(label))).toBe(true));
+      menuRows().find(node => node.textContent?.includes(label))!.click();
+    };
+    await vi.waitFor(() => expect(target.querySelector('[aria-label="More album actions for Edition"]')).not.toBeNull());
     const filter = target.querySelector<HTMLInputElement>('[aria-label="Filter tracks"]')!;
     filter.value = "Track 89";
     filter.dispatchEvent(new Event("input", { bubbles: true }));
     await vi.waitFor(() => expect(target.querySelector(".shared-track-list")?.textContent).toContain("Track 89"));
     expect(target.querySelector(".shared-track-list")?.textContent).not.toContain("Track 90");
-    button("＋ Queue album").click();
+    await sheetRow("Add to queue");
     await vi.waitFor(() => expect(onQueue).toHaveBeenCalledOnce());
     expect(onQueue.mock.calls[0][0].map((row: { id: string }) => row.id)).toEqual(tracks.map(row => row.id));
     expect(call).toHaveBeenCalledWith("browse_subsonic", { query: "", offset: 100, limit: 100, scope: { kind: "album", trackId: tracks[0].id } });
-    button("Add to playlist").click();
+    await sheetRow("Add to playlist");
     await vi.waitFor(() => expect(onAddAlbumToPlaylist).toHaveBeenCalledOnce());
     expect(onAddAlbumToPlaylist.mock.calls[0][0]).toHaveLength(101);
     expect(onAddAlbumToPlaylist.mock.calls[0][1]).toBe("Edition");
     refreshed = true;
-    button("＋ Queue album").click();
+    await sheetRow("Add to queue");
     await vi.waitFor(() => expect(target.textContent).toContain("The Subsonic album changed while loading. Try again."));
     expect(onQueue).toHaveBeenCalledOnce();
   } finally {

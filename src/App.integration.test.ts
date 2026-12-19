@@ -3561,13 +3561,14 @@ describe("saved recording navigation", () => {
     expect([...menu.querySelectorAll<HTMLButtonElement>("button")].map(menuActionText)).toContain("Playlist file…");
     [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Playlist file…")!.click();
     await settle();
-    [...menu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Save as file…")!.click();
+    const fileMenu = document.querySelector<HTMLDialogElement>('dialog.playlist-menu[aria-label="Actions for playlist Liked Songs"]') ?? menu;
+    [...fileMenu.querySelectorAll<HTMLButtonElement>("button")].find(button => menuActionText(button) === "Save as file…")!.click();
     await settle();
-    expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Portable playlist"]')).toBeTruthy();
+    expect(document.querySelector<HTMLDialogElement>("dialog.portable-playlist-dialog")).toBeTruthy();
     expect(document.querySelector<HTMLInputElement>('[aria-label="Include search links for this export"]')?.checked).toBe(true);
-    document.querySelector<HTMLDetailsElement>('dialog[aria-label="Portable playlist"] .advanced')!.open = true;
+    document.querySelector<HTMLDetailsElement>('dialog.portable-playlist-dialog .advanced')!.open = true;
     expect(mocks.call).toHaveBeenCalledWith("preview_portable_playlist_export", expect.objectContaining({ collectionId: "favorites", options: expect.objectContaining({ includeYtdlpSearch: true }) }));
-    expect(document.querySelector<HTMLDialogElement>('dialog[aria-label="Portable playlist"]')?.textContent).toContain("Copy playlist file contents");
+    expect(document.querySelector<HTMLDialogElement>('dialog.portable-playlist-dialog')?.textContent).toContain("Copy playlist file contents");
   });
 
   it.each(["", "favorite-collection-42"])("makes an editable copy of Favorites with backing collection %s in its current order", async (favoritesPlaylistId) => {

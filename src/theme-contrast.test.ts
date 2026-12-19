@@ -117,7 +117,7 @@ describe("accent backgrounds always use the accent ink", () => {
   // Accent fills that carry no text (dots, bars, badges without glyphs, switch tracks). Anything else with an accent fill
   // must set color: var(--accent-ink), because inheriting --text on the accent is 1.13:1 in the dark theme.
   const textless = [
-    ".live-dot", "radio-live::before", ".dot", ".status-dot", "setting-switch:checked", ".phone-tab-badge", ".nav-badge",
+    ".live-dot", "radio-live::before", ".dot", ".status-dot", "setting-switch:checked", ".phone-tab-badge", ".nav-badge", ".tab-badge",
     ".settings-badge", ".mini-progress", "progress::-webkit-progress-value", "progress::-moz-progress-bar", ".np-indicator",
     ".bookmark-marker", ".waveform-elapsed-rail", ".queue-panel-resize", ".player-live-pill",
   ];

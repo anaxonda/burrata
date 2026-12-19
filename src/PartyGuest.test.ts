@@ -260,7 +260,7 @@ describe("PartyGuest", () => {
     };
     let target = render({ name: "Ann" });
     await settle();
-    expect(target.querySelector('button[aria-label="My library"]')).toBeNull();
+    expect([...target.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.trim() === "My library")).toBeUndefined();
     expect(target.querySelector("[data-testid=party-online-only]")).not.toBeNull();
     await search(target, "song");
     expect(calls.some((c) => (c.args?.sourceIds as string[] | undefined)?.includes("library"))).toBe(false);
@@ -269,7 +269,7 @@ describe("PartyGuest", () => {
     handlers.get_party_state = () => ({ ...base, settings: { ...base.settings, shareLibrary: true } });
     target = render({ name: "Ann" });
     await settle();
-    expect(target.querySelector('button[aria-label="My library"]')).not.toBeNull();
+    expect([...target.querySelectorAll('[role="tab"]')].find(tab => tab.textContent?.trim() === "My library")).toBeDefined();
     expect(target.querySelector("[data-testid=party-online-only]")).toBeNull();
   });
 
