@@ -159,6 +159,10 @@ impl PlaybackStartupEvidence {
         }
         if category == Timeout
             || (category == NoMatch && (self.deadline_elapsed || deadline_elapsed))
+            // The exact upload's extractor ran out of time and the search
+            // fallback then found nothing: the final error is no-match but the
+            // truthful cause is the timeout, which the user can retry.
+            || (category == NoMatch && self.exact_extraction_timed_out)
         {
             return Some(if self.verified_alternate {
                 "The selected YouTube Music upload could not be streamed. Startup of a verified alternate timed out."
@@ -933,6 +937,16 @@ mod tests {
             .terminal_message(no_results, true)
             .unwrap()
             .contains("before a recording could be verified"));
+        let timed_out = PlaybackStartupEvidence {
+            attempted: true,
+            exact_failed: true,
+            exact_extraction_timed_out: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            timed_out.terminal_message(no_results, false),
+            Some("Audio extraction for the selected YouTube Music upload timed out.")
+        );
         evidence.verified_candidate = true;
         assert!(!evidence
             .terminal_message(no_results, true)
