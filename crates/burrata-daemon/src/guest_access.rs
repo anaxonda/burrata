@@ -248,6 +248,25 @@ const SEARCH_TOOLS: &[&str] = &[
     "search_source",
     "catalog_artist_suggestions",
 ];
+/// Public-catalog reads that open what Search online returned (album and artist pages, artwork). They read
+/// MusicBrainz/Discogs/Bandcamp/etc. and write only the shared catalog cache; none reads the host's library,
+/// notes, history or playback. Lyrics are excluded: `get_lyrics` reads the host's current playback.
+const CATALOG_PAGE_TOOLS: &[&str] = &[
+    "get_release_tracks",
+    "get_release_editions",
+    "get_remote_album_tracks",
+    "get_remote_track",
+    "get_remote_artist",
+    "get_artist_profile",
+    "get_artist_discography",
+    "get_artist_releases",
+    "get_artist_top_tracks",
+    "get_artist_tracks",
+    "get_artist_artwork",
+    "get_artist_collaborations",
+    "browse_remote_artist_tracks",
+    "lookup_recording_artwork",
+];
 const QUEUE_TOOLS: &[&str] = &["queue_tracks", "play_tracks_queued"];
 const FULL_PLAYBACK_TOOLS: &[&str] = &[
     "playback_command",
@@ -611,6 +630,17 @@ pub fn gate(
             Ok(())
         } else {
             Err(denied("Guests may not download on the host's server"))
+        };
+    }
+    if CATALOG_PAGE_TOOLS.contains(&name) {
+        // Spotify pages use the host's sign-in: they need the host's Spotify choice, not just Search online.
+        let spotify = args.to_string().to_ascii_lowercase().contains("spotify");
+        return if spotify && perms.spotify >= SpotifyAccess::Search
+            || !spotify && perms.search_online
+        {
+            Ok(())
+        } else {
+            Err(denied("Online search is not allowed for guests"))
         };
     }
     Err(denied(format!("guests cannot call {name}")))
@@ -1085,6 +1115,27 @@ mod tests {
             json!({"playlistId":"p1","trackIds":["t"]})
         ));
         assert!(own.library.covers("p9") && !own.library.covers("p1"));
+    }
+
+    #[test]
+    fn search_online_opens_public_catalog_pages_but_nothing_private() {
+        let mut p = GuestPermissions::default();
+        for name in CATALOG_PAGE_TOOLS {
+            assert!(!ok(&p, name, json!({"release":{"provider":"musicbrainz","id":"r"}})), "{name} off");
+        }
+        p.search_online = true;
+        for name in CATALOG_PAGE_TOOLS {
+            assert!(ok(&p, name, json!({"release":{"provider":"musicbrainz","id":"r"}})), "{name} on");
+            assert!(
+                !ok(&p, name, json!({"release":{"provider":"spotify","id":"r"}})),
+                "{name} spotify needs its own switch"
+            );
+        }
+        for name in ["get_lyrics", "get_notes", "list_playback_history", "get_track", "get_cached_track_album", "resolve_track_album"] {
+            assert!(!ok(&p, name, json!({})), "{name} stays private");
+        }
+        p.spotify = SpotifyAccess::Search;
+        assert!(ok(&p, "get_release_tracks", json!({"release":{"provider":"spotify","id":"r"}})));
     }
 
     #[test]

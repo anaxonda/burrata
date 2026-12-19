@@ -1,4 +1,8 @@
-import css from "../style.css?raw";
+// @ts-expect-error node builtin without node types
+import { readFileSync } from "node:fs";
+
+declare const process: { cwd(): string };
+const css: string = readFileSync(`${process.cwd()}/src/style.css`, "utf8");
 import { expect, it } from "vitest";
 
 
