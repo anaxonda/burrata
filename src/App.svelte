@@ -500,7 +500,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { headerDock } from "./lib/header-dock.svelte";
   import NavHistoryMenu from "./NavHistoryMenu.svelte";
   import { navHistoryTrigger } from "./lib/nav-history-trigger";
-  import { describeRoute, historyEntries, jumpStacks } from "./lib/route-history";
+  import { describeRoute, historyEntries, jumpStacks, usableTabStack } from "./lib/route-history";
   import { chromePrefs } from "./lib/chrome-prefs.svelte";
   import NarrowNavSettings from "./NarrowNavSettings.svelte";
   import { LIBRARY_VIEW_SECTIONS } from "./lib/nav-sections";
@@ -11258,7 +11258,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   /** Search keeps its page and history. An explicit Library tap always opens its section home. */
   const phoneTabStacks = new Map<PhoneTabId, { route: Route; back: Route[]; forward: Route[] }>();
+  /** A route that is a page opened inside its tab (an album or artist page), not the tab's first page. */
+  const isTabSubPageRoute = (route: Route) => Boolean(route.searchReleaseSnapshotKey) || route.view === "artist";
   function savePhoneTabStack(tab: PhoneTabId) {
+    if (!usableTabStack({ route: captureRoute(), back: backRoutes, forward: forwardRoutes }, isTabSubPageRoute)) { phoneTabStacks.delete(tab); return; }
     phoneTabStacks.set(tab, { route: captureRoute(), back: [...backRoutes], forward: [...forwardRoutes] });
   }
   import { trackTabScroll } from "./lib/tab-scroll";
@@ -11340,14 +11343,20 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     }
     if (tab === leaving) {
       if (wasOpen && phoneTab === tab) return;
-      // Tapping the active tab scrolls it to the top; already at the top, it returns to the tab's first page.
+      // Tapping the active tab from a page opened inside it (an album, an artist) goes to the tab's first page in one tap.
+      // The tab's stack bottoms out at that page, so this is a multi-step Back: the route history and the page address stay in step.
+      if (backRoutes.length) { await stepRoute("back", backRoutes.length); return; }
+      // A page opened inside the tab with nothing behind it (an old saved stack, a pasted link): the tab's first page is the target.
+      if (view !== "search" || searchRelease) { await navigate("search", false); backRoutes = []; forwardRoutes = []; return; }
+      // Already on the first page: scroll to the top; at the top, focus the search field.
       if (phoneTab === tab && scrollPhoneTabToTop()) return;
-      if (!backRoutes.length && (tab === "search" || phoneRoot === phoneSection)) return;
-      backRoutes = []; forwardRoutes = [];
-      phoneTabStacks.delete(tab);
+      document.querySelector<HTMLInputElement>('.search-panel [aria-label="Search music"]')?.focus();
+      return;
     } else {
       savePhoneTabStack(leaving);
-      const saved = phoneTabStacks.get(tab);
+      // A saved stack whose only page is a sub-page has no first page behind it: open the tab's first page instead.
+      const saved = usableTabStack(phoneTabStacks.get(tab), isTabSubPageRoute);
+      if (!saved) phoneTabStacks.delete(tab);
       if (saved) {
         backRoutes = saved.back; forwardRoutes = saved.forward;
         try { await restoreRoute(saved.route, false); } catch (failure) { setNotice(safePreviewError(failure)); }
@@ -11423,10 +11432,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (mainElement.scrollTop !== 0) mainElement.scrollTop = 0;
   });
   const remotePlaylistOpen = $derived(view === "source-browser" && Boolean(remotePlaylistUrl));
-  const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen ||
+  /** A sub-page with no history behind it (pasted link, restored session): Back goes to its tab's first page, never nowhere. */
+  const orphanSubPage = $derived(phone && backRoutes.length === 0 && (Boolean(searchRelease) || view === "artist"));
+  const canPageBack = $derived(backRoutes.length > 0 || remotePlaylistOpen || orphanSubPage ||
     (phone && (view === "settings" || (phoneViewTab === "library" && phoneRoot !== null && !phoneHome))));
   async function pageBack(): Promise<void> {
     if (backRoutes.length) { await stepRoute("back"); return; }
+    if (orphanSubPage) { await selectPhoneTab(lastPhoneTab === "search" ? "search" : "library"); return; }
     if (phone && view === "settings" && !settingsHome) { settingsHome = true; return; }
     if (remotePlaylistOpen) { remotePlaylistUrl = ""; return; }
     if (phone && view === "settings") await selectPhoneTab(lastBeforeSettings);
@@ -11503,6 +11515,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function openAddress(hash: string) {
     backRoutes = []; forwardRoutes = [];
     const target: HashTarget = parseRouteHash(hash);
+    // A restored or pasted sub-page on a phone keeps the Library list behind it, so Back never has nowhere to go.
+    const rootBehind = phone && view === "library" && ["artist", "spotifyAlbum", "libraryEntity", "playlist"].includes(target.kind)
+      ? { ...captureRoute(), phoneHome: true, phoneListing: "playlists" as const, libraryBrowser: initialLibraryBrowserState() } : null;
     try {
       leaveNowPlaying();
       switch (target.kind) {
@@ -11532,7 +11547,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           if (phone) { await selectPhoneTab("library"); phoneHome = true; } else if (view !== "library" || libraryBrowser.entity) await openSection("tracks", false);
       }
     } catch (failure) { setNotice(safePreviewError(failure)); }
-    backRoutes = []; forwardRoutes = [];
+    backRoutes = rootBehind && (view !== "library" || libraryBrowser.entity) ? [rootBehind] : []; forwardRoutes = [];
   }
   $effect(() => {
     if (pageHistoryInstalled || startupPending || startupLibraryPagePending) return;
