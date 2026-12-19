@@ -54,6 +54,8 @@ mod server_library;
 pub const PLAYBACK_LOCATOR_CACHE_NAMESPACE: &str = "playback.matching-locators.v2";
 pub const ACOUSTID_VERIFICATION_NAMESPACE: &str = "playback.acoustid-verification.v1";
 pub const USER_CHOSEN_SOURCE_NAMESPACE: &str = "playback.user-chosen-source.v1";
+/// The last verified playable source per recording identity (with a short history).
+pub const VERIFIED_SOURCE_NAMESPACE: &str = "playback.verified-source.v1";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TrackPrefixEntry {
@@ -2924,6 +2926,27 @@ impl Store {
         Ok(self
             .get_provider_cache(USER_CHOSEN_SOURCE_NAMESPACE, track_id)?
             .filter(|value| !value.is_null()))
+    }
+
+    /// Persistent verified-source record for one recording identity key.
+    pub fn verified_source_record(&self, key: &str) -> Result<Option<serde_json::Value>> {
+        if key.trim().is_empty() || key.len() > 512 {
+            return Ok(None);
+        }
+        Ok(self
+            .get_provider_cache(VERIFIED_SOURCE_NAMESPACE, key)?
+            .filter(|value| !value.is_null()))
+    }
+
+    pub fn set_verified_source_record(
+        &self,
+        key: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
+        if key.trim().is_empty() || key.len() > 512 {
+            return Err("A bounded recording identity is required".into());
+        }
+        self.write_retained_provider_cache(VERIFIED_SOURCE_NAMESPACE, key, payload)
     }
 
     pub fn clear_user_chosen_playback_source(&self, track_id: &str) -> Result<()> {

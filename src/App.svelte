@@ -10154,6 +10154,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       }).catch((e) => { error = String(e); return false; });
     void register<StreamAnalysisUpdatedEvent>("stream-analysis-updated", event => { void applyStreamAnalysisUpdated(event); })
       .then(ready => { if (!disposed) cachedStreamAnalysisEventsReady = ready; });
+    void register<{ trackId?: string; kind?: string; message?: string }>("playback-source-notice", event => {
+      if (typeof event?.message === "string" && event.message.trim()) setNotice(event.message.trim().slice(0, 200));
+    });
     register<BackupCheckpointRequest>("backup-checkpoint-request", request => {
       if (!backupHydrationReady) return;
       void respondToBackupCheckpoint(

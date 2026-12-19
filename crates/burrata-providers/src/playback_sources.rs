@@ -3031,7 +3031,64 @@ fn recently_observed_youtube_premiere(track: &Track, now: i64) -> bool {
             })
 }
 
+/// Catalog rows whose audio is found by search; only these use the
+/// persistent verified-source record (own-video, local and server rows
+/// already resolve directly).
+fn saved_source_eligible(track: &Track, selected: &Option<Candidate>, bypass_local: bool) -> bool {
+    selected.is_none()
+        && !bypass_local
+        && track.local_path.is_none()
+        && track.asset_id.is_none()
+        && track.playback_range.is_none()
+        && !is_local_only_request(track)
+        && matches!(
+            track.provider.as_str(),
+            "spotify" | "deezer" | "musicbrainz" | "lastfm" | "catalog"
+        )
+}
+
 pub async fn resolve_inner(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    selected: Option<Candidate>,
+    cancel: watch::Receiver<bool>,
+    trace: &SourceTrace,
+    failed: &[FailedPlaybackCandidate],
+    deadline: PlaybackDeadline,
+    attempt_limit: usize,
+    bypass_local: bool,
+) -> Result<ResolvedSource, String> {
+    let eligible = saved_source_eligible(track, &selected, bypass_local);
+    let user_chosen = if eligible {
+        user_chosen_candidate(store, track)
+    } else {
+        None
+    };
+    let cancelled = cancel.clone();
+    crate::verified_source::resolve_with_saved(
+        store,
+        track,
+        eligible,
+        user_chosen,
+        selected,
+        failed,
+        move || *cancelled.borrow(),
+        |selected, failed| {
+            let cancel = cancel.clone();
+            async move {
+                resolve_inner_core(
+                    store, acquisition, track, selected, cancel, trace, &failed, deadline,
+                    attempt_limit, bypass_local,
+                )
+                .await
+            }
+        },
+    )
+    .await
+}
+
+async fn resolve_inner_core(
     store: &Store,
     acquisition: &AcquisitionManager,
     track: &Track,
