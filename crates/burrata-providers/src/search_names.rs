@@ -193,6 +193,42 @@ pub fn name_strings(names: &[SearchName]) -> Vec<String> {
     names.iter().map(|name| name.name.clone()).collect()
 }
 
+/// Does a source's (artist, title) pair name the same recording as a known identity? One shared
+/// check for lyric, catalog and playback/download candidates. Artist must equal one of the
+/// verified `artists` exactly (after normalisation, never fuzzy); the title must equal one of the
+/// known `titles`. Neither side is transliterated.
+pub fn pair_matches(
+    artists: &[String],
+    titles: &[String],
+    candidate_artist: &str,
+    candidate_title: &str,
+) -> bool {
+    let artist = crate::matching::normalize_single_artist_name(candidate_artist);
+    let title = crate::matching::normalize_title_ignoring_intraword_apostrophes(candidate_title);
+    !artist.is_empty()
+        && !title.is_empty()
+        && artists
+            .iter()
+            .any(|known| crate::matching::normalize_single_artist_name(known) == artist)
+        && titles.iter().any(|known| {
+            crate::matching::normalize_title_ignoring_intraword_apostrophes(known) == title
+        })
+}
+
+/// Same as [`pair_matches`] for a single "Artist - Title" string (YouTube / Soulseek names).
+pub fn combined_text_matches(artists: &[String], titles: &[String], text: &str) -> bool {
+    ["\u{20}-\u{20}", " \u{2013} ", " \u{2014} ", " \u{2012} "]
+        .iter()
+        .flat_map(|separator| {
+            text.match_indices(separator)
+                .map(move |(at, _)| (text[..at].trim(), text[at + separator.len()..].trim()))
+        })
+        .any(|(artist, title)| {
+            pair_matches(artists, titles, artist, title)
+                || pair_matches(artists, titles, title, artist)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +309,126 @@ mod tests {
         ));
         let list = musicbrainz_artist_names("Vera GRV", &cho, Identity::ByName("Vera GRV"));
         assert_eq!(strings(&list), vec!["Vera GRV"]);
+    }
+
+    fn owned(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn pair_matching_accepts_verified_scripts_and_refuses_lookalikes() {
+        // (verified artist names, known titles, candidate artist, candidate title, expected)
+        let cases: &[(&[&str], &[&str], &str, &str, bool)] = &[
+            (
+                &["Cho Yong Pil", "조용필", "赵容弼"],
+                &["Red Dragonfly", "고추잠자리"],
+                "조용필",
+                "고추잠자리",
+                true,
+            ),
+            (
+                &["Cho Yong Pil", "조용필"],
+                &["Red Dragonfly", "고추잠자리"],
+                "Cho Yong Pil",
+                "Red Dragonfly",
+                true,
+            ),
+            (
+                &["Hikaru Utada", "宇多田ヒカル"],
+                &["First Love", "ファースト・ラヴ"],
+                "宇多田ヒカル",
+                "ファースト・ラヴ",
+                true,
+            ),
+            (
+                &["Faye Wong", "王菲", "王靖雯"],
+                &["Eyes on Me", "容易受傷的女人"],
+                "王菲",
+                "容易受傷的女人",
+                true,
+            ),
+            (
+                &["Alla Pugacheva", "Алла Пугачёва"],
+                &["Million Scarlet Roses", "Миллион алых роз"],
+                "Алла Пугачёва",
+                "Миллион алых роз",
+                true,
+            ),
+            (
+                &["Aliki Vougiouklaki", "Αλίκη Βουγιουκλάκη"],
+                &["Athina", "Αθήνα"],
+                "Αλίκη Βουγιουκλάκη",
+                "Αθήνα",
+                true,
+            ),
+            // Negative controls: similar-looking but different artist, or right artist wrong song.
+            (
+                &["Cho Yong Pil", "조용필"],
+                &["Red Dragonfly", "고추잠자리"],
+                "조용필 밴드",
+                "고추잠자리",
+                false,
+            ),
+            (
+                &["Cho Yong Pil", "조용필"],
+                &["Red Dragonfly", "고추잠자리"],
+                "조용팔",
+                "고추잠자리",
+                false,
+            ),
+            (
+                &["Faye Wong", "王菲"],
+                &["容易受傷的女人"],
+                "王非",
+                "容易受傷的女人",
+                false,
+            ),
+            (
+                &["Alla Pugacheva", "Алла Пугачёва"],
+                &["Миллион алых роз"],
+                "Алла Пугачева-Борисова",
+                "Миллион алых роз",
+                false,
+            ),
+            (
+                &["Aliki Vougiouklaki", "Αλίκη Βουγιουκλάκη"],
+                &["Αθήνα"],
+                "Αλίκη Βουγιουκλάκη",
+                "Αθήνα (live)",
+                false,
+            ),
+            (
+                &["Hikaru Utada", "宇多田ヒカル"],
+                &["First Love"],
+                "宇多田ヒカル",
+                "Automatic",
+                false,
+            ),
+        ];
+        for (artists, titles, artist, title, expected) in cases {
+            assert_eq!(
+                pair_matches(&owned(artists), &owned(titles), artist, title),
+                *expected,
+                "{artist} - {title}"
+            );
+        }
+        let artists = owned(&["Cho Yong Pil", "조용필"]);
+        let titles = owned(&["Red Dragonfly", "고추잠자리"]);
+        assert!(combined_text_matches(
+            &artists,
+            &titles,
+            "조용필 - 고추잠자리"
+        ));
+        assert!(combined_text_matches(
+            &artists,
+            &titles,
+            "Red Dragonfly \u{2013} Cho Yong Pil"
+        ));
+        assert!(!combined_text_matches(&artists, &titles, "조용필 - 허공"));
+        assert!(!combined_text_matches(
+            &artists,
+            &titles,
+            "Various - 고추잠자리"
+        ));
     }
 }

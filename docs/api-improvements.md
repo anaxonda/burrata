@@ -342,3 +342,5 @@ Set the download daemon's music directory to the existing music library before e
 - Restoring a library album/artist address needs `get_library_entity` for the display fields; a lighter `get_library_entity_header` would avoid loading derived data just to open a page.
 - Release-level addresses for catalog (non-library) albums are not restorable: search release pages keep their data in an in-memory snapshot, so `#/search/...` restores the search, not the album.
 - Offline notice for the web client has no daemon-side signal besides the event stream; a `GET /v1/health` (no auth, no body) would be the cheapest probe than `/v1/web/status`.
+
+- 2026-12-19 (cross-script): no CLI/MCP read exposes the shared verified name/title variants (`search_names`, lyric title variants) for a track, so cross-script matching can only be checked through unit tests. Suggest a read-only `explain_search_names(trackId)` returning artist names (with source/locale) and title variants.

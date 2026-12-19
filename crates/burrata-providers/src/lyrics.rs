@@ -704,24 +704,169 @@ pub async fn get_current_track_lyrics_with_catalog(
         return primary;
     }
     let lookup = async {
-        let requests = crate::lyrics_aliases::requests(store, artists, &track, &request).await;
-        if requests.len() <= 1 {
-            return None;
+        let variants = crate::lyrics_aliases::variants(store, artists, &track, &request).await;
+        let native_artists = variants.artists.clone();
+        let requests = crate::lyrics_aliases::combine(&request, variants);
+        if requests.len() > 1 {
+            if let Some(result) = verified_variant_shazam_lyrics(&requests) {
+                return Some(result);
+            }
+            let result = search_verified_variants(&requests).await;
+            if matches!(
+                result.status.as_str(),
+                "synced" | "unsynced" | "instrumental"
+            ) {
+                return Some(result);
+            }
         }
-        if let Some(result) = verified_variant_shazam_lyrics(&requests) {
-            return Some(result);
-        }
-        let result = search_verified_variants(&requests).await;
-        matches!(
-            result.status.as_str(),
-            "synced" | "unsynced" | "instrumental"
-        )
-        .then_some(result)
+        discover_native_title(&request, &native_artists).await
     };
     match tokio::time::timeout(Duration::from_secs(10), lookup).await {
         Ok(Some(result)) => result,
         _ => primary,
     }
+}
+
+fn has_native_script(name: &str) -> bool {
+    name.chars()
+        .any(|c| c.is_alphabetic() && !c.is_ascii() && !('\u{c0}'..='\u{24f}').contains(&c))
+}
+
+/// A record whose title differs from the request's, from a verified native-script artist name:
+/// the artist is exactly one of `native_artists`, the runtime is within 2 s and every such
+/// record in the search results carries the same title. Two different songs within the window
+/// make the answer ambiguous and nothing is returned.
+pub fn native_title_match(
+    request: &LyricsRequest,
+    native_artists: &[String],
+    records: &[ApiRecord],
+) -> Option<(LyricsRequest, ApiRecord)> {
+    let mut found: Option<(String, &ApiRecord)> = None;
+    for record in records.iter().take(100) {
+        if record.instrumental
+            || !record.duration.is_finite()
+            || (record.duration - request.duration_seconds).abs() > 2.0
+            || !native_artists
+                .iter()
+                .any(|name| normalized(name) == normalized(&record.artist_name))
+            || (record
+                .synced_lyrics
+                .as_deref()
+                .is_none_or(|t| t.trim().is_empty())
+                && record
+                    .plain_lyrics
+                    .as_deref()
+                    .is_none_or(|t| t.trim().is_empty()))
+        {
+            continue;
+        }
+        let key = normalized(&record.track_name);
+        match &found {
+            Some((existing, _)) if *existing != key => return None,
+            Some(_) => {}
+            None => found = Some((key, record)),
+        }
+    }
+    let (_, best) = found?;
+    let best = records
+        .iter()
+        .filter(|r| normalized(&r.track_name) == normalized(&best.track_name))
+        .filter(|r| normalized(&r.artist_name) == normalized(&best.artist_name))
+        .filter(|r| {
+            r.synced_lyrics
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+        })
+        .min_by(|a, b| {
+            (a.duration - request.duration_seconds)
+                .abs()
+                .total_cmp(&(b.duration - request.duration_seconds).abs())
+        })
+        .unwrap_or(best);
+    let variant = LyricsRequest {
+        track_name: best.track_name.clone(),
+        artist_name: best.artist_name.clone(),
+        album_name: None,
+        duration_seconds: request.duration_seconds,
+    };
+    Some((variant, best.clone()))
+}
+
+/// When no title variant matched, look the verified native-script artist names up in LRCLIB and
+/// accept the one song with this runtime ("Red Dragonfly" -> "고추잠자리"). At most two requests.
+async fn discover_native_title(
+    request: &LyricsRequest,
+    artists: &[String],
+) -> Option<LyricsResponse> {
+    let native: Vec<String> = artists
+        .iter()
+        .filter(|name| {
+            normalized(name) != normalized(&request.artist_name) && has_native_script(name)
+        })
+        .take(4)
+        .cloned()
+        .collect();
+    if native.is_empty() {
+        return None;
+    }
+    let key = format!(
+        "native-title\0{}\0{}",
+        request_key(request),
+        native
+            .iter()
+            .map(|n| normalized(n))
+            .collect::<Vec<_>>()
+            .join("\0")
+    );
+    if let Ok(entries) = cache().lock() {
+        if let Some(entry) = entries
+            .get(&key)
+            .filter(|e| e.inserted.elapsed() < CACHE_TTL)
+        {
+            return Some(entry.value.clone()).filter(|v| v.status != "notFound");
+        }
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(format!("Burrata/{}", crate::tools::app_version()))
+        .build()
+        .ok()?;
+    let mut records: Vec<ApiRecord> = Vec::new();
+    for name in native.iter().take(2) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mut url = Url::parse(SEARCH_ENDPOINT).expect("static LRCLIB search endpoint");
+        url.query_pairs_mut().append_pair("q", name);
+        let Ok(mut reply) = client.get(url).send().await else {
+            continue;
+        };
+        if !reply.status().is_success() {
+            continue;
+        }
+        let Some(bytes) = read_bounded_body(&mut reply).await else {
+            continue;
+        };
+        if let Ok(mut page) = serde_json::from_slice::<Vec<ApiRecord>>(&bytes) {
+            page.truncate(100);
+            records.extend(page);
+        }
+    }
+    let result = native_title_match(request, &native, &records)
+        .map(|(variant, record)| classify_record(&variant, record))
+        .filter(|r| matches!(r.status.as_str(), "synced" | "unsynced"));
+    if let Ok(mut entries) = cache().lock() {
+        if entries.len() < CACHE_LIMIT {
+            entries.insert(
+                key,
+                Cached {
+                    inserted: Instant::now(),
+                    value: result.clone().unwrap_or_else(|| response("notFound")),
+                },
+            );
+        }
+    }
+    result
 }
 
 async fn local_lyrics(
@@ -2438,5 +2583,63 @@ mod tests {
             "track":{"title":"Chapter","artist":"Artist","durationSeconds":201.0,"playbackRange":{"startTime":20.0}}
         });
         assert!(request_for_current_track(&native_chapter, Some(visible_input())).is_none());
+    }
+
+    fn native_fixture() -> Vec<ApiRecord> {
+        serde_json::from_str(include_str!(
+            "../tests/fixtures/lyrics-native-title/cho-yong-pil-lrclib.json"
+        ))
+        .unwrap()
+    }
+
+    fn dragonfly(duration: f64) -> LyricsRequest {
+        LyricsRequest {
+            track_name: "Red Dragonfly".into(),
+            artist_name: "Yong Pil Cho".into(),
+            album_name: Some("30th Anniversary Greatest Hits, Pt. 2".into()),
+            duration_seconds: duration,
+        }
+    }
+
+    #[test]
+    fn native_title_found_from_verified_native_artist_and_runtime() {
+        let names = vec!["赵容弼".to_owned(), "조용필".to_owned()];
+        let (variant, record) = native_title_match(&dragonfly(327.0), &names, &native_fixture())
+            .expect("327 s song by the native artist");
+        assert_eq!(variant.track_name, "고추잠자리");
+        let result = classify_record(&variant, record);
+        assert_eq!(result.status, "synced");
+        assert_eq!(result.matched.unwrap().duration_seconds, 327.0);
+    }
+
+    #[test]
+    fn native_title_is_refused_for_other_runtimes_artists_or_ambiguity() {
+        let names = vec!["赵容弼".to_owned()];
+        // Runtime off by more than 2 s, or an artist that is not a verified name.
+        assert!(native_title_match(&dragonfly(300.0), &names, &native_fixture()).is_none());
+        assert!(
+            native_title_match(&dragonfly(327.0), &["趙容弼".to_owned()], &native_fixture())
+                .is_none()
+        );
+        assert!(native_title_match(&dragonfly(327.0), &[], &native_fixture()).is_none());
+        // Two different songs by the verified artist inside the window: ambiguous.
+        let mut records = native_fixture();
+        records[2].duration = 326.0;
+        assert!(native_title_match(&dragonfly(327.0), &names, &records).is_none());
+        // Similar-looking artist ("赵容弼 & Friends") never counts.
+        let mut records = native_fixture();
+        records.truncate(1);
+        records[0].artist_name = "赵容弼 & Friends".into();
+        assert!(native_title_match(&dragonfly(327.0), &names, &records).is_none());
+    }
+
+    #[test]
+    fn native_script_detection_ignores_latin_diacritics() {
+        assert!(
+            has_native_script("조용필")
+                && has_native_script("Αλίκη")
+                && has_native_script("Пугачёва")
+        );
+        assert!(!has_native_script("Beyoncé") && !has_native_script("Cho Yong Pil"));
     }
 }

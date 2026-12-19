@@ -21,6 +21,7 @@ fn add(values: &mut Vec<String>, text: &str, limit: usize) {
     }
 }
 
+const WORK_CACHE: &str = "lyrics.alias-work.musicbrainz.v1";
 const RECORDING_CACHE: &str = "lyrics.alias-recording.musicbrainz.v1";
 const PLAYBACK_RECORDING_CACHE_TTL: u64 = 24 * 60 * 60;
 const RELEASE_TITLE_CACHE: &str = "playback.release-titles.musicbrainz.v1";
@@ -35,6 +36,36 @@ fn recording_alias_names(raw: &Value) -> impl Iterator<Item = &str> {
         .take(64)
         .filter(|alias| alias["type"].as_str() != Some("Search hint"))
         .filter_map(|alias| alias["name"].as_str())
+}
+
+/// Works the recording is a performance of (`inc=work-rels`).
+fn linked_work_ids(raw: &Value) -> Vec<String> {
+    raw["relations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(32)
+        .filter(|relation| relation["type"].as_str() == Some("performance"))
+        .filter_map(|relation| relation["work"]["id"].as_str())
+        .filter(|id| artist_credit_aliases::valid_musicbrainz_recording_id(id))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Work title plus aliases (not search hints); only when the response is the requested work.
+fn work_titles(work: &Value, id: &str) -> Vec<String> {
+    if work["id"].as_str() != Some(id) {
+        return Vec::new();
+    }
+    let mut titles = Vec::new();
+    for title in work["title"]
+        .as_str()
+        .into_iter()
+        .chain(recording_alias_names(work))
+    {
+        add(&mut titles, title, 6);
+    }
+    titles
 }
 
 fn ordered_artist_ids(raw: &Value) -> Option<Vec<&str>> {
@@ -266,7 +297,7 @@ pub(crate) async fn discover_playback_titles(store: &Store, track: &Track) -> Re
                 &url,
                 &[
                     ("fmt", "json".into()),
-                    ("inc", "aliases+artist-credits+isrcs".into()),
+                    ("inc", "aliases+artist-credits+isrcs+work-rels".into()),
                 ],
             )
             .await
@@ -515,12 +546,29 @@ fn artist_renderings(raw: &Value, profiles: &[Value]) -> Vec<String> {
     result
 }
 
+/// Verified title and artist-name variants for one track (credited spelling first). Shared by the
+/// lyric request builder and native-title discovery.
+pub struct Variants {
+    pub titles: Vec<String>,
+    pub artists: Vec<String>,
+}
+
 pub async fn requests(
     store: &Store,
     service: &ArtistService,
     track: &Track,
     request: &LyricsRequest,
 ) -> Vec<LyricsRequest> {
+    let variants = variants(store, service, track, request).await;
+    combine(request, variants)
+}
+
+pub async fn variants(
+    store: &Store,
+    service: &ArtistService,
+    track: &Track,
+    request: &LyricsRequest,
+) -> Variants {
     let mut titles = vec![request.track_name.clone()];
     let mut artists = vec![request.artist_name.clone()];
     let known = crate::search_names::cached_track_artist_names(store, track, &request.artist_name);
@@ -557,13 +605,17 @@ pub async fn requests(
             }
         }
     }
+    // Alternate-release titles already retained for playback matching (cache only).
+    for title in cached_playback_titles(store, track).titles() {
+        add(&mut titles, title, 4);
+    }
     if let Some(occurrence) = artist_credit_aliases::verified_musicbrainz_occurrence(store, track) {
         if let Ok(Ok(raw)) = tokio::time::timeout(
             Duration::from_secs(3),
             service.json_for_metadata(
                 "musicbrainz",
                 &format!(
-                    "recording/{}?inc=aliases+artist-credits+isrcs",
+                    "recording/{}?inc=aliases+artist-credits+isrcs+work-rels",
                     occurrence.recording_id
                 ),
                 RECORDING_CACHE,
@@ -577,6 +629,24 @@ pub async fn requests(
             if !verified_titles.is_empty() {
                 for title in verified_titles {
                     add(&mut titles, &title, 4);
+                }
+                for work_id in linked_work_ids(&raw).into_iter().take(2) {
+                    if let Ok(Ok(work)) = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        service.json_for_metadata(
+                            "musicbrainz",
+                            &format!("work/{work_id}?inc=aliases"),
+                            WORK_CACHE,
+                            &work_id,
+                            None,
+                        ),
+                    )
+                    .await
+                    {
+                        for title in work_titles(&work, &work_id) {
+                            add(&mut titles, &title, 6);
+                        }
+                    }
                 }
                 let mut profiles = Vec::new();
                 for id in occurrence.artist_ids.iter().take(2) {
@@ -601,6 +671,11 @@ pub async fn requests(
             }
         }
     }
+    Variants { titles, artists }
+}
+
+pub fn combine(request: &LyricsRequest, variants: Variants) -> Vec<LyricsRequest> {
+    let Variants { titles, artists } = variants;
     let mut seen = HashSet::new();
     let mut result = Vec::new();
     for title in titles {
@@ -912,5 +987,18 @@ mod tests {
         assert!(variants.contains(&"Хор feat. Guest".to_owned()));
         assert!(variants.iter().all(|name| name.ends_with(" feat. Guest")));
         assert!(!variants.iter().any(|name| name.contains("Wrong")));
+    }
+
+    #[test]
+    fn work_titles_come_from_performance_relations_of_the_requested_work_only() {
+        let id = "11111111-2222-3333-4444-555555555555";
+        let raw = json!({"relations":[
+            {"type":"performance","work":{"id": id}},
+            {"type":"producer","work":{"id":"99999999-2222-3333-4444-555555555555"}}]});
+        assert_eq!(linked_work_ids(&raw), vec![id.to_owned()]);
+        let work = json!({"id": id, "title":"Red Dragonfly", "aliases":[
+            {"name":"고추잠자리","locale":"ko"},{"name":"hint","type":"Search hint"}]});
+        assert_eq!(work_titles(&work, id), vec!["Red Dragonfly", "고추잠자리"]);
+        assert!(work_titles(&work, "99999999-2222-3333-4444-555555555555").is_empty());
     }
 }
