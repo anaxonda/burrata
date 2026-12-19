@@ -327,22 +327,32 @@
       const nextItems: LibraryEntity[] = append ? [...items] : [];
       const nextTracks: Track[] = append ? [...tracks] : [];
       let nextTotal = 0;
-      for (let start = offset; start < wanted; start += limit) {
+      const readPage = async (start: number): Promise<{ items?: LibraryEntity[]; tracks?: Track[]; total: number }> => {
         if (snapshot.entity && (snapshot.entity.kind === 'album' || snapshot.section === 'tracks')) {
-          const page = await call<{ tracks: Track[]; total: number }>('list_library_entity_tracks', trackQueryArgs(snapshot, limit, start));
-          nextTracks.push(...page.tracks); nextTotal = page.total;
-        } else {
-          const kind = !snapshot.entity && snapshot.tab === 'artists' ? 'artist' : 'album';
-          const page = await call<LibraryEntityPage>('list_library_entities', {
-            kind, artistId: snapshot.entity?.id ?? null, query: snapshot.query,
-            source: filteredEntitySource(snapshot.entitySource), ...(showCatalogProviderFilter && snapshot.entityAddedFrom ? { addedFrom: snapshot.entityAddedFrom } : {}), year: snapshot.entityYear || null,
-            sort: snapshot.entitySort, descending: snapshot.entityDescending, limit, offset: start,
-            ...(kind === 'artist' ? { artistGrouping: snapshot.artistGrouping } : {}),
-          });
-          nextItems.push(...page.items); nextTotal = page.total;
+          return call<{ tracks: Track[]; total: number }>('list_library_entity_tracks', trackQueryArgs(snapshot, limit, start));
         }
+        const kind = !snapshot.entity && snapshot.tab === 'artists' ? 'artist' : 'album';
+        return call<LibraryEntityPage>('list_library_entities', {
+          kind, artistId: snapshot.entity?.id ?? null, query: snapshot.query,
+          source: filteredEntitySource(snapshot.entitySource), ...(showCatalogProviderFilter && snapshot.entityAddedFrom ? { addedFrom: snapshot.entityAddedFrom } : {}), year: snapshot.entityYear || null,
+          sort: snapshot.entitySort, descending: snapshot.entityDescending, limit, offset: start,
+          ...(kind === 'artist' ? { artistGrouping: snapshot.artistGrouping } : {}),
+        });
+      };
+      const take = (page: { items?: LibraryEntity[]; tracks?: Track[]; total: number }) => {
+        if (page.items) nextItems.push(...page.items); else nextTracks.push(...(page.tracks ?? []));
+        nextTotal = page.total;
+      };
+      // The first page tells the total; when a longer list is being restored, the pages after it are
+      // requested side by side (each sequential page is a full round trip on a slow link).
+      take(await readPage(offset));
+      if (!isCurrent()) return;
+      const starts: number[] = [];
+      for (let start = offset + limit; start < wanted && start < nextTotal; start += limit) starts.push(start);
+      for (let i = 0; i < starts.length; i += 6) {
+        const pages = await Promise.all(starts.slice(i, i + 6).map(readPage));
         if (!isCurrent()) return;
-        if (start + limit >= nextTotal) break;
+        for (const page of pages) take(page);
       }
       if (!isCurrent()) return;
       items = nextItems; tracks = nextTracks; total = nextTotal;
