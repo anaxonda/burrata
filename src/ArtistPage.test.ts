@@ -2292,7 +2292,7 @@ describe("ArtistPage", () => {
     expect(onSaveAlbumToLibrary).not.toHaveBeenCalled();
     expect(onPlayTrack).not.toHaveBeenCalled();
     expect(onQueueTracks).not.toHaveBeenCalled();
-    expect(target.querySelector(".album-save-status")?.textContent).toContain("complete album tracklist is unavailable");
+    expect(target.querySelector(".album-save-status")?.textContent).toContain("complete album tracklist is still loading");
   });
 
   it("ignores duplicate and stale save requests when the selected edition changes", async () => {

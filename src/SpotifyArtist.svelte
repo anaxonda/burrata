@@ -145,24 +145,6 @@
     invalidateLibrarySave();
     albumActionReads.cancelAll();
   }
-  async function saveLoadedAlbumTracks() {
-    const currentAlbum = albumPage;
-    if (!currentAlbum || !tracks.length || !onSaveToLibrary || librarySaveStatus?.kind === "saving") return;
-    const request = ++librarySaveGeneration;
-    const albumId = currentAlbum.album.id;
-    const savedTracks = [...tracks];
-    const complete = albumTracksComplete;
-    librarySaveStatus = { albumId, kind: "saving", text: complete ? "Saving album…" : "Saving loaded tracks…" };
-    try {
-      await onSaveToLibrary(savedTracks);
-      if (request !== librarySaveGeneration || albumPage?.album.id !== albumId) return;
-      librarySaveStatus = { albumId, kind: "success", text: complete ? `Saved album (${savedTracks.length} tracks) to your library.` : `Saved ${savedTracks.length} loaded tracks to your library.` };
-    } catch (cause) {
-      if (request !== librarySaveGeneration || albumPage?.album.id !== albumId) return;
-      librarySaveStatus = { albumId, kind: "error", text: `Could not save tracks to your library: ${cause instanceof Error ? cause.message : String(cause)}` };
-    }
-  }
-
   let completeAlbum: { id: string; rows: Track[] } | null = null;
   /** The whole album for play/queue/save/download: the loaded page when complete, else every page (fetched once). */
   async function resolveActionTracks(albumId: string): Promise<Track[]> {
@@ -369,7 +351,6 @@
   {#if albumPage}
     {@const album = albumPage.album}
     {@const trackTotal = albumPage.total ?? tracks.length}
-    {@const partialSave = !onSaveCompleteAlbum && !albumTracksComplete}
     <AlbumDetailView
       metadata={{ title: album.title, artist: album.artists.join(" · "), artistNames: album.artists, year: formatReleaseDate(album.releaseDate, ""), artworkUrl: album.artworkUrl, sourceLabel: "Spotify", sourceUrl: album.url,
         trackCountLabel: trackCursor || (albumPage.total != null && tracks.length < albumPage.total) ? `${tracks.length}${albumPage.total != null ? ` of ${albumPage.total}` : ""} tracks loaded` : null }}
@@ -383,9 +364,8 @@
       onSearchAlbumSoulseek={onSearchAlbumSoulseek ? () => onSearchAlbumSoulseek?.(album.title, album.artists.join(" ")) : undefined} soulseekSearchAvailable={Boolean(onSearchAlbumSoulseek)}
       onSearchAlbumYouTube={onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.(album.title, album.artists) : undefined}
       onAddAlbumToPlaylist={onAddAlbumToPlaylist}
-      onSaveAlbum={onSaveCompleteAlbum || (onSaveToLibrary && tracks.length) ? (items => void (onSaveCompleteAlbum ? saveCompleteAlbum(items) : saveLoadedAlbumTracks())) : undefined}
-      saveAlbumLabel={partialSave ? "Save loaded tracks to library" : "Save album"}
-      onSaveLoadedTracks={onSaveCompleteAlbum && onSaveToLibrary && tracks.length && !albumTracksComplete ? (() => void saveLoadedAlbumTracks()) : undefined}
+      onSaveAlbum={onSaveCompleteAlbum ? (items => void saveCompleteAlbum(items)) : undefined}
+      saveAlbumLabel="Save album"
       saving={librarySaveStatus?.kind === "saving"} {mobileListActions}
       trackListProps={albumTrackListProps}
       filterValue={trackQuery} onFilterChange={value => { trackQuery = value; cancelRestore(); }}

@@ -10960,7 +10960,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         : call<Record<string, string[]>>("catalog_search_release_links", args);
     },
     getArtistCollaborations, resolveRecordingMetadata, onApplyMetadata: applyArtistMetadata,
-    onPlayTrack: playArtistTrack, onAddAlbumToPlaylist: addAlbumToPlaylist, onSaveAlbumToLibrary: saveReleaseToLibrary, onSaveLoadedTracks: saveTracksToLibrary,
+    onPlayTrack: playArtistTrack, onAddAlbumToPlaylist: addAlbumToPlaylist, onSaveAlbumToLibrary: saveReleaseToLibrary,
     onBrowseArtistProvider: browseArtistProvider,
     artistSearchProviders: availableSources.filter(source => source.kinds?.includes("artist")),
     onOpenArtistProvider: (artist: ArtistRef, name: string) => void discoverArtistRef(artist, artistSection === "releases" || artistSection === "tracks" ? artistSection : "overview", [], name, true),

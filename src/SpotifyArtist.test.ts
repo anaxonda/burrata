@@ -79,7 +79,7 @@ describe("SpotifyArtist album page (shared AlbumDetailView)", () => {
     expect(saveButton).toBeTruthy();
     await openAlbumMenu(target);
     expect(menuItem("Add to playlist…")).toBeTruthy();
-    expect(menuItem("Save all tracks")).toBeTruthy();
+    expect(menuItem("Save all tracks")).toBeFalsy();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); await settle();
     saveButton.click(); await settle();
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'whole-album', totalTracks: 2 }), [first, second], 2);
@@ -98,31 +98,6 @@ describe("SpotifyArtist album page (shared AlbumDetailView)", () => {
     await settle(); await settle();
     expect(save).not.toHaveBeenCalled();
     expect(target.querySelector('[role="alert"]')?.textContent).toContain('repeated or invalid tracks page');
-  });
-
-  it("saves all loaded source-order album rows even when filtered, and labels an incomplete page honestly", async () => {
-    const id = "save-loaded-artist";
-    const release = album("partial-save", "Partial album");
-    const first = { ...track("first", "First"), durationSeconds: 170 };
-    const second = { ...track("second", "Second"), durationSeconds: 240 };
-    const save = vi.fn(async (_tracks: unknown[]) => {});
-    const call = vi.fn(async (command: string, args: Record<string, unknown>) => {
-      if (command === "browse_remote_artist") return { artist: { id, name: "Save Artist", url: `https://open.spotify.com/artist/${id}`, genres: [] }, albums: [release] };
-      if (command === "browse_remote_artist_tracks") return { provider: "spotify", artistId: id, tracks: [] };
-      if (command === "browse_remote_album_tracks") return { album: release, tracks: args.cursor ? [] : [first, second], nextCursor: args.cursor ? null : "page-2", total: 3 };
-      throw new Error(`Unexpected command ${command}`);
-    });
-    const target = render(call, undefined, "partial-save", { initialAlbumId: "partial-save", onSaveToLibrary: save }); await settle();
-    pickChip(target, ".album-filter-bar", "3–10 min"); await settle();
-    expect(target.querySelectorAll(".shared-track-list li")).toHaveLength(1);
-    const saveButton = target.querySelector<HTMLButtonElement>('[aria-label="Save loaded tracks to library"]')!;
-    expect(saveButton.title).toBe("Save loaded tracks to library");
-    saveButton.click(); await settle();
-    expect(save).toHaveBeenCalledOnce();
-    expect(save).toHaveBeenCalledWith([first, second]);
-    await settle();
-    expect(target.querySelector('[role="status"]')?.textContent).toContain("Saved 2 loaded tracks");
-    expect(target.querySelector('[aria-label="Save album to library"]')).toBeNull();
   });
 
   it("restores the artist album, loaded track pages, sort controls, and scroll for the same account revision", async () => {
