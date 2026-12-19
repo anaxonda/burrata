@@ -41,7 +41,7 @@
 
   import { ProviderReadCancellation } from "./lib/provider-read-cancellation";
   import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
-  import { searchNavigationScopes, publicSearchNavigationScope } from "./lib/search-navigation-scope";
+  import { searchNavigationScopes, publicSearchNavigationScope, searchScopeChanged } from "./lib/search-navigation-scope";
   import { takeCollectionRows } from "./lib/search-collection";
   import { captureSearchUiControlSnapshot, extendSearchUiControlSnapshot, searchUiControlExpired } from "./lib/search-ui-control-revision";
   import { addSearchHistoryEntry, readSearchHistory, removeSearchHistoryEntry, writeSearchHistory, type SearchHistoryEntry } from "./lib/search-history";
@@ -543,7 +543,8 @@
       downloadAvailability = saved.controls.downloadAvailability ?? "all";
       customSourceIds = validConfiguredSources(saved.controls.customSourceIds);
       lastQueryProp=initialQuery;continuePreferenceLoaded=true;
-      const invalid=new Set(ids.filter(id=>!scopes[id]||!saved.accountScopes[id]||scopes[id]!==saved.accountScopes[id]));
+      //Only a really changed account invalidates rows. A stopped session or unknown scope keeps the public catalog rows.
+      const invalid=new Set(ids.filter(id=>searchScopeChanged(saved.accountScopes[id],scopes[id])));
       const retained=<T,>(values:Record<string,T>)=>Object.fromEntries(Object.entries(values).filter(([id])=>!invalid.has(id)));
       rowsBySource=retained(saved.rowsBySource);overflowRows=retained(saved.overflowRows);cursors=retained(saved.cursors);
       supplementalArtistLinks = {};
@@ -561,7 +562,7 @@
       collapsedSources=invalid.size?{}:(saved.collapsedSources??{});
       selectedTrackRows=invalid.size?[]:saved.selectedTrackRows;searchSelectionMode=!invalid.size&&saved.searchSelectionMode;
       collectionProgress=invalid.size?"":saved.collectionProgress;navigationAccountScopes=scopes;
-      navigationNotice=saved.needsRefetch?"Previous search rows were evicted from memory. Search again to reload them.":invalid.size?"Some search results were cleared because their account changed, could not be verified, or their session ended. Search again to reload them.":saved.chapterMetadataEvicted?"Some cached chapter details were dropped to bound memory. Expand chapters to inspect them again.":saved.navigationNotice;
+      navigationNotice=saved.needsRefetch?"Previous search rows were evicted from memory. Search again to reload them.":invalid.size?"Some search results were cleared because their account changed. Search again to reload them.":saved.chapterMetadataEvicted?"Some cached chapter details were dropped to bound memory. Expand chapters to inspect them again.":saved.navigationNotice;
       if(invalid.size){
         const cleared={...searchNavigationSnapshot(),scroll:saved.scroll,needsRefetch:saved.needsRefetch};
         const rows=retainedSearchNavigationRows(cleared);

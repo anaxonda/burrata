@@ -1873,6 +1873,25 @@ describe("SearchPanel", () => {
     providerNavigationSnapshots.clear();
   });
 
+  it("keeps restored rows and shows no notice when the managed session stopped but the account is unchanged or unknown", async () => {
+    const {providerNavigationSnapshots}=await import("./lib/provider-navigation-snapshots");providerNavigationSnapshots.clear();
+    let status:Record<string,unknown>={running:true,spotifyAccountId:"same-account",accountRevisions:{spotify:1}};
+    apiCall.mockImplementation(async(command:string)=>command==="get_managed_provider_session_status"?status:{});
+    const searchSource=vi.fn(async()=>({sourceId:"spotify",complete:false,nextCursor:"page-two",results:[{id:"public-row",kind:"track",sourceId:"spotify",title:"Public catalog result",track:{id:"pub",provider:"spotify",providerId:"aaaaaaaaaaaaaaaaaaaaaa",sourceUrl:"https://open.spotify.com/track/aaaaaaaaaaaaaaaaaaaaaa",provenance:{},title:"Public catalog result",artist:"Artist",favorite:false,durationSeconds:240}}]}));
+    const props={query:"Previous query",initialSources:["spotify"],availableSources:[{id:"spotify",name:"Spotify",enabled:true,kinds:["track"]}],searchSource};
+    for(const stopped of [{running:false,mode:"stopped",spotifyAccountId:"same-account",accountRevisions:{spotify:1}},{running:false}]){
+      status={running:true,spotifyAccountId:"same-account",accountRevisions:{spotify:1}};
+      const first=mount(SearchPanel,{target:document.body,props});await settle();await settle();
+      first.captureNavigationSnapshot("stopped-route");const reads=searchSource.mock.calls.length;
+      await unmount(first);document.body.innerHTML="";status=stopped;
+      const second=mount(SearchPanel,{target:document.body,props:{...props,navigationSnapshotKey:"stopped-route"}});destroy=()=>unmount(second);await settle();
+      await second.restoreNavigationSnapshot("stopped-route");await settle();
+      expect(document.body.textContent).toContain("Public catalog result");
+      expect(document.body.textContent).not.toContain("were cleared");expect(searchSource).toHaveBeenCalledTimes(reads);
+      await unmount(second);document.body.innerHTML="";providerNavigationSnapshots.clear();
+    }
+  });
+
   it("drops oversized inspected chapter metadata while preserving search rows and pagination", async () => {
     const {providerNavigationSnapshots}=await import("./lib/provider-navigation-snapshots");providerNavigationSnapshots.clear();
     const row={id:"chapter-result",kind:"track",sourceId:"soundcloud",title:"Chapter source",url:"https://example.test/source",track:{id:"chapter-source",provider:"youtube",providerId:"chapter-source",sourceUrl:"https://example.test/source",title:"Chapter source",artist:"Artist",favorite:false,provenance:{}}};
