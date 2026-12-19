@@ -116,7 +116,6 @@ import { compareTrackText } from "./lib/track-sort";
     onSearchAlbumYouTube,
     soulseekSearchAvailable = false,
     onSaveAlbumToLibrary,
-    onSaveLoadedTracks,
     onAddAlbumToPlaylist,
     onBrowseArtistProvider,
     artistSearchProviders = [{id:"spotify",name:"Spotify"},{id:"musicbrainz",name:"MusicBrainz"}],
@@ -129,7 +128,7 @@ import { compareTrackText } from "./lib/track-sort";
     playingTrackId = "",
     bufferingTrackId = "",
     paused = false, showProviderCounts = true, albumPlaybackSourceOrder = [],
-  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileListActions?: Snippet; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onSaveLoadedTracks?: (tracks: Track[]) => Promise<void>; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
+  }: ArtistPageProps & { mobilePrelude?: Snippet; mobileListActions?: Snippet; artistBiographySourceOrder?: readonly string[]; artistImageSourceOrder?: readonly string[]; showSearchResultsButton?: boolean; albumPlaybackSourceOrder?: readonly string[]; onDownloadAlbum?: (tracks: Track[], release: ArtistReleaseRef) => unknown | Promise<unknown>; onSearchAlbumYouTube?: (release: ArtistReleaseRef) => void; onSearchAlbumSoulseek?: (release: ArtistReleaseRef) => unknown | Promise<unknown>; soulseekSearchAvailable?: boolean; onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>; onSaveAlbumToLibrary?: (tracks: Track[], release: ArtistReleaseRef) => Promise<void>; onBrowseArtistProvider?: (name: string, provider: string) => void | Promise<void>; artistSearchProviders?: readonly { id: string; name: string; enabled?: boolean }[]; onTrackAlbum?: (track: Track) => void | Promise<void> } = $props();
 
   let query = $state("");
   let results = $state<ArtistSearchResult[]>([]);
@@ -1792,7 +1791,7 @@ import { compareTrackText } from "./lib/track-sort";
       albumActionState = { ...albumActionState, [release.sourceUrl]: { busy: false, message: "Could not open Soulseek search." } };
     }
   }
-  async function saveAlbumToLibrary(release: ArtistReleaseRef, groupKey: string, playlist = false, loadedOnly = false) {
+  async function saveAlbumToLibrary(release: ArtistReleaseRef, groupKey: string, playlist = false) {
     if ((!onSaveAlbumToLibrary && !onAddAlbumToPlaylist) || albumSaveState[release.sourceUrl]?.status === "saving") return;
     const generation = requestGeneration;
     const artistIdentity = selectedArtist ? `${selectedArtist.artist.provider}:${selectedArtist.artist.id}` : "";
@@ -1813,18 +1812,16 @@ import { compareTrackText } from "./lib/track-sort";
         if (isCurrent()) { const next = {...albumSaveState}; delete next[sourceUrl]; albumSaveState = next; }
         return;
       }
-      if (loadedOnly && onSaveLoadedTracks) {
-        await onSaveLoadedTracks(sourceTracks);
-      } else {
+      {
         if (completeLibraryAlbumTrackCount(sourceTracks, release.trackCount) === null) {
           albumSaveState = { ...albumSaveState, [sourceUrl]: { status: "error",
-            message: "The complete album tracklist is unavailable. Save loaded tracks instead, or retry loading this album." } };
+            message: "The complete album tracklist is still loading. It will be retried automatically." } };
           return;
         }
         await onSaveAlbumToLibrary!(sourceTracks, release);
       }
       if (!isCurrent()) return;
-      const messageText = loadedOnly ? "Loaded tracks saved to Library." : "Album saved to library.";
+      const messageText = "Album saved to library.";
       albumSaveState = { ...albumSaveState, [sourceUrl]: { status: "saved", message: messageText } };
     } catch {
       if (isCurrent()) albumSaveState = { ...albumSaveState, [sourceUrl]: { status: "error", message: "Could not save this album." } };

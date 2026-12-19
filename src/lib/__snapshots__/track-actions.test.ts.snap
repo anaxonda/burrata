@@ -20,7 +20,6 @@ exports[`buildActionGroups > snapshot of the full album menu 1`] = `
     "entries": [
       "Add to playlist… [playlist-add]",
       "Save to Library [heart]",
-      "Save loaded tracks [heart]",
     ],
     "group": "library",
   },

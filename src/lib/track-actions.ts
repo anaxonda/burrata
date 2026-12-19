@@ -106,7 +106,6 @@ const ALBUM: readonly ActionDef[] = [
   d("queue", "Add to queue", "queue", "queue"),
   d("playlist", "Add to playlist…", "playlist-add", "library"),
   d("save", "Save to Library", "heart", "library"),
-  d("saveAll", "Save loaded tracks", "heart", "library", { contexts: ["partial"] }),
   d("artist", "Go to artist", "user", "goto"),
   d("open", "Open album", "album", "goto"),
   d("details", "Album information", "info", "info"),

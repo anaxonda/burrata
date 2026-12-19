@@ -82,11 +82,6 @@
     if (!onDownloadAlbum || loading || !albumTracks.length) throw new Error("The loaded catalog release is not ready to download.");
     return onDownloadAlbum(albumTracks,onReceipt);
   }
-  const saveAlbumButtonLabel = $derived(
-    release.trackCount != null && albumTracks.length > 0 && albumTracks.length === release.trackCount
-      ? "Save album to Library"
-      : `Save loaded tracks (${albumTracks.length}${release.trackCount != null && albumTracks.length < release.trackCount ? ` of ${release.trackCount}` : ""}) to Library`,
-  );
   const sortAvailability = $derived(trackSortAvailability(albumTracks));
   const visibleOccurrences = $derived.by(() => {
     const lower = parseDurationBound(minDuration), upper = parseDurationBound(maxDuration);
@@ -209,8 +204,7 @@
     {onSearchAlbumSoulseek} {onSearchAlbumYouTube} {soulseekSearchAvailable}
     onAddAlbumToPlaylist={onAddAlbumToPlaylist}
     onSaveAlbum={onSaveCompleteAlbum ? (_items => saveAlbumToLibrary(true)) : undefined} saveAlbumLabel="Save album"
-    onSaveLoadedTracks={onSaveToLibrary ? (_items => saveAlbumToLibrary()) : undefined}
-    saveLoadedTracksLabel={onSaveCompleteAlbum ? "Save loaded tracks" : saveAlbumButtonLabel} saving={savingToLibrary}
+    saving={savingToLibrary}
     onAnalyzeLoudness={onAnalyzeLoudness} analysisTargetLabel="this release" ownershipTotal={release.trackCount} ownershipRelease={release.release} analysisScopeComplete={release.trackCount == null || albumTracks.length === release.trackCount} analysisUnavailableReason={`Album analysis requires all ${release.trackCount ?? "catalog"} release tracks. ${albumTracks.length} are currently loaded.`} {trackListProps}
     filterValue={filter} onFilterChange={value => filter = value}
     sortValue={sort} {sortOptions} onSortChange={value => sort = value as TrackSortField}

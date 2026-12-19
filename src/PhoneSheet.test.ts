@@ -52,13 +52,11 @@ describe("phone album action sheet", () => {
       expect(sheet()).toBeNull();
     }
   });
-  it("offers Save loaded tracks only for a partial album", async () => {
-    const calls = render({ analysisScopeComplete: false }); await tick();
+  it("never offers Save loaded tracks, even for a partial album", async () => {
+    render({ analysisScopeComplete: false }); await tick();
     document.querySelector<HTMLButtonElement>('[aria-label="More album actions for Love & Hate"]')!.click(); await tick();
-    expect(rows()).toContain("Save all tracks");
-    row("Save all tracks").click(); await flush();
-    expect(calls.saveAll).toHaveLength(1);
-    expect(sheet()).toBeNull();
+    expect(rows()).not.toContain("Save all tracks");
+    expect(rows()).not.toContain("Save loaded tracks");
   });
   it("runs Download album directly with the album tracks and closes the sheet", async () => {
     const calls = render(); await tick();

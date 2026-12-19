@@ -55,7 +55,7 @@
   let {
     metadata, artworkLookup, albumTracks, resolveAlbumTracks, actionTrackCount = albumTracks.length, ownershipTotal = actionTrackCount, ownershipRelease, analysisScopeComplete = true, analysisUnavailableReason = "Album analysis requires the complete album track list.", analysisIdentity, loading = false, ownsScroll = true, onArtistClick,
     onPlayAlbum, onQueueAlbum, playAlbumLabel = "▶ Play album", queueAlbumLabel = "＋ Queue album", onDownloadAlbum, downloadAlbumLabel = "Download album", onSearchAlbumSoulseek, onSearchAlbumYouTube, soulseekSearchAvailable = false,
-    onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", onSaveLoadedTracks, saveLoadedTracksLabel = "Save loaded tracks", saving = false,
+    onAddAlbumToPlaylist, onSaveAlbum, saveAlbumLabel = "Save album", saving = false,
     onAnalyzeLoudness, analysisTargetLabel = "this album", trackListProps,
     filterValue = "", onFilterChange, sortValue = "sourceOrder", sortOptions = [], onSortChange, mobileListActions,
     sortDirection = "asc", onDirectionChange, availabilityValue = "all", availabilityOptions = [], onAvailabilityChange,
@@ -71,7 +71,7 @@
     onSearchAlbumSoulseek?: () => unknown | Promise<unknown>; onSearchAlbumYouTube?: () => void; soulseekSearchAvailable?: boolean;
     onAddAlbumToPlaylist?: (tracks: Track[], title: string) => void | Promise<void>;
     onSaveAlbum?: (tracks: Track[]) => void | Promise<void>; saveAlbumLabel?: string;
-    onSaveLoadedTracks?: (tracks: Track[]) => void | Promise<void>; saveLoadedTracksLabel?: string; saving?: boolean;
+    saving?: boolean;
     onAnalyzeLoudness?: (tracks: Track[], gapSeconds: number) => Promise<AlbumLoudnessAnalysisStart>;
     analysisTargetLabel?: string;
     trackListProps: SharedTrackListProps;
@@ -83,7 +83,6 @@
     headerActions?: Snippet; moreActions?: Snippet; scopeHelp?: Snippet; notices?: Snippet; actionStatus?: string;
     visibleTrackCount?: number; loadingMessage?: string; emptyMessage?: string;
   } = $props();
-  const saveAllLabel = $derived(saveLoadedTracksLabel === "Save loaded tracks" ? "Save all tracks" : saveLoadedTracksLabel);
 
   const ownership = albumOwnershipCounts(() => loading ? [] : [{
     key: analysisIdentity, tracks: albumTracks, total: ownershipTotal, release: ownershipRelease,
@@ -333,14 +332,13 @@
     queue: { run: () => void queueAlbum(), label: queueAlbumLabel.replace(/^＋\s*/, "").replace("Queue album", "Add to queue"), disabled: actionTrackCount < 1 || loading },
     playlist: onAddAlbumToPlaylist ? { run: () => void runAlbumCallback("Could not add album to playlist", items => onAddAlbumToPlaylist?.(items, metadata.title)), disabled: actionTrackCount < 1 || loading } : undefined,
     save: onSaveAlbum ? { run: () => void runAlbumCallback("Could not save album", items => onSaveAlbum?.(items)), label: saveAlbumLabel === "Save album" ? "Save to Library" : saveAlbumLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
-    saveAll: onSaveLoadedTracks ? { run: () => void runAlbumCallback("Could not save tracks", items => onSaveLoadedTracks?.(items)), label: saving ? "Saving to Library…" : saveAllLabel, disabled: actionTrackCount < 1 || loading || saving } : undefined,
     download: downloadAllowed ? { run: () => void downloadAlbum(), label: serverAlbum ? `Download ${serverLabel().replace(/^On/, "on")}` : downloadAlbumLabel, disabled: actionTrackCount < 1 || loading, className: "download-album-action" } : undefined,
     select: listProps.tracks.length ? () => { selectRequest++; } : undefined,
     searchYouTube: onSearchAlbumYouTube ? () => onSearchAlbumYouTube?.() : undefined,
     soulseek: onSearchAlbumSoulseek && soulseekSearchAvailable ? { run: () => void searchSoulseek(), ariaLabel: `Search album ${metadata.title} on Soulseek` } : undefined,
     source: metadata.sourceUrl ? { run: () => { window.open(metadata.sourceUrl!, "_blank", "noopener,noreferrer"); }, label: metadata.sourceLabel ? `Open ${metadata.sourceLabel} source` : "Open album source" } : undefined,
     analyze: onAnalyzeLoudness ? { run: () => void analyzeAlbumLoudness(), label: loudnessAnalysisState === "running" ? "Analyzing album…" : loudnessAlbumResource ? "Reanalyze album loudness" : "Analyze album loudness", disabled: !analysisScopeComplete || actionTrackCount < 2 || loading || loudnessAnalysisState === "running", reason: !analysisScopeComplete ? analysisUnavailableReason : undefined } : undefined,
-  }, { hideDisabled: true, contexts: onSaveLoadedTracks && !analysisScopeComplete ? ["partial"] : [] }));
+  }, { hideDisabled: true, contexts: [] }));
 </script>
 
 <section class="album-detail" class:tools-open={toolsOpen} class:owns-scroll={ownsScroll} aria-label={`${metadata.title} album`}>

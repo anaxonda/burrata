@@ -159,11 +159,11 @@ describe("ReleaseView", () => {
     expect(target.textContent).toContain("Album saved to Library.");
   });
 
-  it("labels a partial release save with the loaded and expected counts", async () => {
+  it("never offers a partial release save", async () => {
     const partialRelease = { ...release, trackCount: 5 };
     const target = render({ release: partialRelease, onSaveToLibrary: vi.fn(async () => {}) });
     moreButton(target).click(); await settle();
-    expect(albumMenu()!.textContent).toContain("Save loaded tracks (2 of 5) to Library");
+    expect(albumMenu()!.textContent).not.toContain("Save loaded tracks");
   });
 
   it("keeps unknown-count and duplicate-ID saves honest", async () => {
