@@ -142,13 +142,15 @@ export function touchGestures(node: HTMLElement, initial: TouchGestureOptions) {
  * `touch-action: none`); `sheet` is the element that follows the finger, found
  * with `closest(sheetSelector)`.
  */
-export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => void; sheetSelector: string; distance?: number }) {
+export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => void; sheetSelector: string; distance?: number; onTap?: () => void }) {
   let current = options;
   let pointer = -1;
   let startY = 0;
   let sheet: HTMLElement | null = null;
   let dragging = false;
   const TAP_SLOP = 8;
+  // A finger that drifted past TAP_SLOP but ended close to where it began is still a tap: capture retargeted its click away from the button.
+  const TAP_MAX = 24;
   const down = (event: PointerEvent) => {
     if (event.pointerType !== "touch" || pointer !== -1) return;
     pointer = event.pointerId; startY = event.clientY; dragging = false;
@@ -176,6 +178,7 @@ export function dragToDismiss(node: HTMLElement, options: { onDismiss: () => voi
     sheet = null;
     const wasDragging = dragging;
     dragging = false;
+    if (!cancelled && wasDragging && Math.abs(dy) < TAP_MAX && current.onTap) { current.onTap(); return; }
     if (!cancelled && wasDragging && dy >= (current.distance ?? 96)) {
       // Continue the drag off the bottom before dismissing, so the sheet leaves along the finger's path.
       if (leaving && !prefersReducedMotion() && typeof leaving.animate === "function") {
