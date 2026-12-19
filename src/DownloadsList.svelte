@@ -4,6 +4,7 @@
   // (the same tool the web and phone clients use), so what it shows is what the host recorded.
   import { onDestroy, untrack } from "svelte";
   import { call } from "./lib/api";
+  import { confirmDialog } from "./lib/confirm.svelte";
   import ListStatusLine from "./ListStatusLine.svelte";
   import { loadState, type ListFilterSpec } from "./lib/list-filters";
   import ListHeader from "./ListHeader.svelte";
@@ -190,7 +191,7 @@
       const plan = await call<{ planned?: { removed?: number }; removed?: number }>("remove_unavailable_downloads", { dryRun: true });
       const count = plan.planned?.removed ?? plan.removed ?? 0;
       if (!count) { message = "Nothing to remove: no failed, cancelled or missing downloads."; return; }
-      if (!window.confirm(`Remove ${count} download record${count === 1 ? "" : "s"} (failed, cancelled, or with the file gone)? Files are never deleted.`)) return;
+      if (!await confirmDialog(`Remove ${count} download record${count === 1 ? "" : "s"} (failed, cancelled, or with the file gone)? Files are never deleted.`, { title: "Remove download records", confirmLabel: "Remove" })) return;
       const done = await call<{ removed: number }>("remove_unavailable_downloads", {});
       message = `Removed ${done.removed} download record${done.removed === 1 ? "" : "s"}.`;
     });

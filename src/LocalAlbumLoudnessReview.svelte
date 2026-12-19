@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dialog from "./Dialog.svelte";
   import { onDestroy } from "svelte";
   import { call } from "./lib/api";
   import type { Track } from "./lib/types";
@@ -96,23 +97,6 @@
     return true;
   }
   async function close() { if (jobState === "running" && !(await cancel())) return; onClose(); }
-  function activateDialog(node: HTMLDialogElement, closeDialog: () => void) {
-    const returnFocus = focusReturn?.isConnected
-      ? focusReturn
-      : document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const onCancel = (event: Event) => { event.preventDefault(); closeDialog(); };
-    node.addEventListener("cancel", onCancel);
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    node.focus();
-    return {
-      destroy() {
-        node.removeEventListener("cancel", onCancel);
-        if (node.open && typeof node.close === "function") node.close();
-        if (returnFocus?.isConnected) returnFocus.focus();
-      },
-    };
-  }
   async function play() {
     if (!resource) return;
     try { await onPlay(playbackTracks, resource); onClose(); }
@@ -126,14 +110,8 @@
   onDestroy(() => { generation++; if (jobId) void call("cancel_loudness_analysis", { jobId }).catch(() => {}); });
 </script>
 
-<div class="modal-backdrop local-album-loudness-backdrop">
-  <dialog class="download-dialog local-album-loudness" class:light use:activateDialog={() => void close()} aria-labelledby="local-album-loudness-title" aria-modal="true" tabindex="-1">
-    <header>
-      <p class="eyebrow">LOCAL ALBUM PROGRAMME</p>
-      <h2 id="local-album-loudness-title">{album}</h2>
-      <p>{albumArtist} · {orderedTracks.length} downloaded tracks</p>
-      <p>Review the exact order. Analysis uses zero added inter-track silence and changes neither audio files nor recording metadata.</p>
-    </header>
+  <Dialog class={light ? "local-album-loudness light" : "local-album-loudness"} size="md" eyebrow="LOCAL ALBUM PROGRAMME" title={album} subtitle={`${albumArtist} · ${orderedTracks.length} downloaded tracks`} onClose={() => void close()}>
+    <p class="order-note">Review the exact order. Analysis uses zero added inter-track silence and changes neither audio files nor recording metadata.</p>
     {#if canReorder}<p class="order-note">Track numbers are incomplete or repeated, so the current selection order is the starting order. Move tracks to set the programme order.</p>
     {:else}<p class="order-note">Ordered by the selected tracks’ complete track-number metadata. The measured order is shown below.</p>{/if}
     <ol class="programme-order" aria-label="Album analysis order">
@@ -148,26 +126,18 @@
     {#if jobState === "running"}<p role="status">{progress}</p><progress max={orderedTracks.length} value={Number(progress.match(/^(\d+)/)?.[1] ?? 0)} aria-label="Album loudness analysis progress"></progress>{/if}
     {#if progress && jobState !== "running"}<p role="status">{progress}</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
-    <footer>
+    {#snippet footer()}
       {#if jobState === "running"}<button type="button" onclick={() => void cancel()}>Cancel analysis</button>{/if}
       <button type="button" onclick={() => void close()}>{jobState === "running" ? "Close and cancel" : "Close"}</button>
       <button type="button" disabled={jobState === "running"} onclick={() => void analyze()}>{jobState === "completed" ? "Reanalyze album" : jobState === "failed" || jobState === "cancelled" ? "Retry analysis" : "Analyze album"}</button>
       {#if resource}<button type="button" onclick={queue}>Queue analyzed order</button><button type="button" class="primary" onclick={() => void play()}>Play analyzed order</button>{/if}
-    </footer>
-  </dialog>
-</div>
+    {/snippet}
+  </Dialog>
 
 <style>
-  .local-album-loudness-backdrop { position:fixed; inset:0; z-index:120; display:grid; place-items:center; padding:16px; }
-  .local-album-loudness { --surface:#191e1b; --raised:#202723; --line:#2c352f; --text:#e5ebe7; --muted:#94a399; --accent:#b8ec8c; --accent-ink:#10140f; color-scheme:dark; }
-  .local-album-loudness.light { --surface:#fff; --raised:#f0f4ec; --line:#cbd3c5; --text:#203021; --muted:#5a6d59; --accent:#527e27; --accent-ink:#fff; color-scheme:light; }
-  .local-album-loudness::backdrop { background:#050806b8; backdrop-filter:blur(4px); }
-  .local-album-loudness header { display:block; padding:0 0 14px; margin:0 0 16px; border-bottom:1px solid var(--line); }
+  :global(.local-album-loudness) { --surface:#191e1b; --raised:#202723; --line:#2c352f; --text:#e5ebe7; --muted:#94a399; --accent:#b8ec8c; --accent-ink:#10140f; color-scheme:dark; }
+  :global(.local-album-loudness.light) { --surface:#fff; --raised:#f0f4ec; --line:#cbd3c5; --text:#203021; --muted:#5a6d59; --accent:#527e27; --accent-ink:#fff; color-scheme:light; }
 
-  .local-album-loudness { width: min(620px, calc(100vw - 32px)); max-height: min(88vh, 900px); overflow: auto; }
-  .local-album-loudness header h2 { margin: 0 0 4px; }
-  .local-album-loudness header p { margin: 5px 0; color: var(--muted, #9da4b1); }
-  .local-album-loudness .eyebrow { font-size: 11px; letter-spacing: .08em; color: var(--accent, #8eb8ff); }
   .order-note { font-size: 13px; color: var(--muted, #9da4b1); }
   .programme-order { display: grid; gap: 6px; padding: 0; margin: 14px 0; list-style: none; }
   .programme-order li { display: grid; grid-template-columns: 32px minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--border, #303642); border-radius: 8px; }
@@ -177,6 +147,5 @@
   .track-copy small { color: var(--muted, #9da4b1); }
   .order-buttons { display: flex; gap: 4px; }
   .order-buttons button { min-width: 32px; padding: 3px; }
-  .local-album-loudness footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-  .local-album-loudness progress { width: 100%; }
+  progress { width: 100%; }
 </style>

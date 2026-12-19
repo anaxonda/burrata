@@ -1,6 +1,7 @@
 <script lang="ts">
   import SharingSheet from "./SharingSheet.svelte";
   import { call } from "./lib/api";
+  import { confirmDialog } from "./lib/confirm.svelte";
   import { tick } from "svelte";
 
   /** Settings → Devices and Sharing → Guests: what a guest who opens your link may do. One row per permission. */
@@ -347,8 +348,8 @@
               <span>{guest.name}{guest.expiresAt ? ` · until ${new Date(guest.expiresAt * 1000).toLocaleString([], { hour: "2-digit", minute: "2-digit", month: "short", day: "numeric" })}` : ""}{guest.permissions?.canStartParty ? " · Can start a party" : ""}</span>
               <span class="guest-actions">
                 <button type="button" class="secondary" data-testid="guest-edit" aria-expanded={open === guest.id} onclick={() => (open = open === guest.id ? null : guest.id)}>What they can do</button>
-                {#if !guest.localOnly}<button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={() => {
-                  if (window.confirm(`Give ${guest.name} lasting access as one of your devices?`)) {
+                {#if !guest.localOnly}<button type="button" class="secondary" data-testid="guest-keep" disabled={busy} onclick={async () => {
+                  if (await confirmDialog(`Give ${guest.name} lasting access as one of your devices?`, { title: "Give lasting access", confirmLabel: "Give access" })) {
                     void act("give_guest_lasting_access", { guestId: guest.id, name: `Guest device ${guest.id.slice(0, 8)}` }, "Could not give lasting access.");
                   }
                 }}>Give lasting access</button>{/if}

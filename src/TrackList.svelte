@@ -1,6 +1,7 @@
 <script lang="ts">
   import { downloadLink } from "./lib/download-link.svelte";
   import { isPhone } from "./lib/phone.svelte";
+  import { confirmDialog } from "./lib/confirm.svelte";
   import { radioSongNeedsSource } from "./lib/radio-song";
   import { radioMarking } from "./lib/radio-marking.svelte";
   import { trackAvailabilityLabel } from "./lib/library-availability";
@@ -540,7 +541,7 @@
     const own = picked.filter(sharable);
     if (!own.length || shareBusy) return;
     if (soulseekShare.mode === "off" && soulseekShare.actionFor(own) === "share"
-      && !window.confirm(`Share ${own.length === 1 ? "this track" : `these ${own.length} tracks`} on Soulseek? Other Soulseek users will be able to download ${own.length === 1 ? "it" : "them"}. The rest of your library stays unshared.`)) return;
+      && !await confirmDialog(`Share ${own.length === 1 ? "this track" : `these ${own.length} tracks`} on Soulseek? Other Soulseek users will be able to download ${own.length === 1 ? "it" : "them"}. The rest of your library stays unshared.`, { title: "Share on Soulseek", confirmLabel: "Share" })) return;
     shareBusy = true; shareError = "";
     try { await soulseekShare.run(own); } catch (error) { shareError = `Could not change sharing: ${String(error)}`; } finally { shareBusy = false; }
   }

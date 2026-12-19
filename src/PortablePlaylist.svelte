@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Dialog from "./Dialog.svelte";
   import { onMount, untrack } from "svelte";
   import type { Collection } from "./lib/types";
   import { randomUuid } from "./lib/uuid";
@@ -56,19 +57,6 @@
   $effect(() => {
     if (mode === "folder" && !hierarchy) void loadHierarchy();
   });
-
-  function activatePortableDialog(node: HTMLDialogElement) {
-    const restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const onCancel = (event: Event) => { event.preventDefault(); onClose(); };
-    node.addEventListener("cancel", onCancel);
-    if (typeof node.showModal === "function") node.showModal();
-    else node.setAttribute("open", "");
-    return { destroy() {
-      node.removeEventListener("cancel", onCancel);
-      if (node.open && typeof node.close === "function") node.close();
-      if (restoreFocus?.isConnected) restoreFocus.focus();
-    } };
-  }
 
   async function refreshExportPreview() {
     const request = ++previewRequest;
@@ -147,12 +135,7 @@
 
 </script>
 
-<dialog class="download-dialog portable-playlist-dialog" use:activatePortableDialog aria-label="Portable playlist" aria-labelledby="portable-playlist-title" aria-modal="true" tabindex="-1" onclick={(event) => {
-  if (event.target !== event.currentTarget) return;
-  const bounds = event.currentTarget.getBoundingClientRect();
-  if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose();
-}}>
-  <header><div><h2 id="portable-playlist-title">{mode === "export" ? "Export playlist" : "Move to folder"}</h2><p>{collection.name}</p></div><button onclick={onClose} aria-label="Close">×</button></header>
+<Dialog class="portable-playlist-dialog" size="md" outside title={mode === "export" ? "Export playlist" : "Move to folder"} subtitle={collection.name} {onClose}>
 
   {#if mode === "export"}
     <p class="purpose">Save the track list to move it to another device or keep a backup. Music files aren’t included.</p>
@@ -175,18 +158,14 @@
     <button disabled={busy} onclick={() => void saveHierarchy()}>Move playlist</button>
   {/if}
   {#if message}<p role="status">{message}</p>{/if}
-</dialog>
+</Dialog>
 
 <style>
-  .portable-playlist-dialog { background:var(--surface,#191e1b); color:var(--text,#e5ebe7); }
-  .portable-playlist-dialog::backdrop { background:color-mix(in srgb,#050806 76%,transparent); backdrop-filter:blur(5px); }
-  header,.actions { display:flex; align-items:center; gap:10px; justify-content:space-between; }
-  header p { margin:3px 0 0; color:var(--muted); } h2 { margin:0; font-size:1.2rem; }
-  .actions { justify-content:flex-start; margin:18px 0 12px; } .primary { background:var(--accent,#7aa2ff); color: var(--accent-ink); font-weight:650; }
+  .actions { display:flex; align-items:center; gap:10px; justify-content:flex-start; margin:18px 0 12px; } .primary { background:var(--accent,#7aa2ff); color: var(--accent-ink); font-weight:650; }
   p { line-height:1.45; } .privacy { margin:16px 0 0; color:var(--muted); }
   .preview { display:grid; gap:4px; margin:12px 0 18px; padding:12px; border:1px solid var(--line,#444); border-radius:8px; } .preview span { color:var(--muted); font-size:.9rem; }
   .advanced,.privacy-details { border-top:1px solid var(--line,#444); padding-top:12px; margin-top:12px; } summary { cursor:pointer; font-weight:600; } details > p { color:var(--muted); font-size:.9rem; }
-  .check-row,.field-row { display:flex; align-items:center; gap:10px; margin:12px 0; } .portable-playlist-dialog .check-row input[type="checkbox"] { width:18px; height:18px; min-height:18px; flex:none; margin:0; } .check-row span { flex:1; }
-  .portable-playlist-dialog .check-row { flex-direction:row; justify-content:flex-start; text-align:left; }
+  .check-row,.field-row { display:flex; align-items:center; gap:10px; margin:12px 0; } .check-row input[type="checkbox"] { width:18px; height:18px; min-height:18px; flex:none; margin:0; } .check-row span { flex:1; }
+  .check-row { flex-direction:row; justify-content:flex-start; text-align:left; }
   .field-row { align-items:flex-start; flex-direction:column; } input { max-width:100%; } .field-row input { width:100%; box-sizing:border-box; }
 </style>
