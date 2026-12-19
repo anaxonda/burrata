@@ -537,8 +537,8 @@ pub fn validate_key(value: &KeyMeasurement) -> Result<(), AnalysisError> {
             .flatten()
             .any(|key| !KEYS.contains(&key.as_str()))
         || !value.confidence.is_finite()
-        || !(0.6..=1.0).contains(&value.confidence)
-        || !(3..=5).contains(&value.agreement_count)
+        || !(0.4..=1.0).contains(&value.confidence)
+        || !(2..=5).contains(&value.agreement_count)
         || (f64::from(value.agreement_count) / 5.0 - value.confidence).abs() > 0.001
     {
         return Err(AnalysisError::InvalidMeasurement);
