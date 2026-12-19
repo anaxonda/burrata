@@ -65,7 +65,11 @@
     "wait": 1500
    },
    {
-    "click": ".shared-track-list .artist-link",
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
     "wait": 3500
    }
   ]
@@ -84,7 +88,11 @@
     "wait": 1500
    },
    {
-    "click": ".shared-track-list .artist-link",
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
     "wait": 3500
    },
    {
@@ -110,7 +118,11 @@
     "wait": 1500
    },
    {
-    "click": ".shared-track-list .artist-link",
+    "eval": "(() => { const row = document.querySelector('.shared-track-list li'); const link = row?.querySelector('.artist-link'); if (link) { link.click(); return 'link'; } row?.querySelector('[aria-label^=\"Actions for\"]')?.click(); return 'menu'; })()",
+    "wait": 900
+   },
+   {
+    "eval": "document.querySelector('[data-action=\"artist\"]')?.click()",
     "wait": 3500
    },
    {

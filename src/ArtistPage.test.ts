@@ -2879,3 +2879,19 @@ describe("ArtistPage Discogs biography release links", () => {
     expect(resolveCalls()).toBe(2);
   });
 });
+
+describe("ArtistPage provider-only page", () => {
+  it("offers Find on <provider> in the menu without the linked-source manager", async () => {
+    const ref: ArtistSearchResult = { artist: { provider: "spotify", id: "0123456789012345678901" }, name: "Solo Spotify", sourceUrl: "https://open.spotify.com/artist/0123456789012345678901" };
+    const onBrowseArtistProvider = vi.fn();
+    const target = render({ initialArtistRef: ref.artist, artistProviderOnly: true, onBrowseArtistProvider,
+      artistSearchProviders: [{ id: "spotify", name: "Spotify" }, { id: "musicbrainz", name: "MusicBrainz" }],
+      getArtistProfile: async () => profile(ref) });
+    await settle();
+    const buttons = [...target.querySelectorAll<HTMLButtonElement>(".artist-provider-menu button")].filter(button => button.textContent?.startsWith("Find on"));
+    expect(buttons.map(button => button.textContent)).toEqual(["Find on MusicBrainz"]);
+    expect(target.querySelector(".artist-source-options")).toBeNull();
+    buttons[0]!.click();
+    expect(onBrowseArtistProvider).toHaveBeenCalledWith("Solo Spotify", "musicbrainz");
+  });
+});

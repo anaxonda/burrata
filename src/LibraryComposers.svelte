@@ -338,7 +338,7 @@ import { compareTrackText } from "./lib/track-sort";
         {@render moreActions(workActions(work, visibleRecordings))}
       </div>
       {#if playbackError}<p role="alert">{playbackError}</p>{/if}
-      <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" />
+      <NoteCard kind="work" label={work.title} args={{ workKey: work.key, label: work.title }} heading="Work note" addLabel="Add work note" showWhenEmpty={false} showEdit={false} />
       <section class="work-recordings" aria-label="Recordings">
         <h3>Recordings</h3>
         <ul class="recording-list">

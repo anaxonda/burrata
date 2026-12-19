@@ -90,7 +90,7 @@ import { compareTrackText } from "./lib/track-sort";
     onCancelBandcampReads,
     bandcampPlaybackEnabled = true,
     getArtistTopTracks,
-    onOpenArtistProvider, onOpenDiscogsRelease,
+    onOpenArtistProvider, onOpenDiscogsRelease, onOpenAlbumPage,
     onShowMergedArtist,
     getArtistReleases,
     enrichReleaseIdentity,
@@ -1190,7 +1190,7 @@ import { compareTrackText } from "./lib/track-sort";
     if (releaseFilter === "Live") return secondary.includes("live");
     if (releaseFilter === "Compilations") return secondary.includes("compilation");
     if (releaseFilter === "Singles & EPs") return ["single", "ep"].includes(type ?? "") || (!type && (format === "single" || format === "ep" || format.includes("single")));
-    return !secondary.includes("live") && !secondary.includes("compilation") && (type === "album" || (!type && format.includes("album")));
+    return !secondary.includes("live") && !secondary.includes("compilation") && (type ? type === "album" : !(format === "single" || format === "ep" || format.includes("single")));
   }
   const RELEASE_KINDS = [["Albums", "Albums"], ["Singles & EPs", "Singles & EPs"], ["Live", "Live"], ["Compilations", "Compilations"], ["Appears on", "Appears on"], ["All", "All"]] as const;
   // The shared Sort & filter panel for the discography: release type, sort and list/grid view.
@@ -2377,6 +2377,10 @@ import { compareTrackText } from "./lib/track-sort";
                 </div>
               {/each}
             {/if}
+            {#if !bandcampLabel && artistProviderOnly}
+              {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
+              {@render findOn()}
+            {/if}
             {#if !bandcampLabel && !artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
               <details class="artist-source-options"><summary>Manage linked sources…</summary>
@@ -2399,13 +2403,7 @@ import { compareTrackText } from "./lib/track-sort";
                     {/each}
                   {/if}
                 {/each}
-                {#if onBrowseArtistProvider}
-                  {#each artistSearchProviders as provider (provider.id)}
-                    {#if provider.id !== selectedArtist.artist.provider}
-                      <button onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
-                    {/if}
-                  {/each}
-                {/if}
+                {@render findOn()}
               </details>
             {/if}
           </div></details>
@@ -2597,7 +2595,8 @@ import { compareTrackText } from "./lib/track-sort";
           artist={release.credits.map((credit, index) => displayLinkedCredit(credit.name, credit.artist) + (index < release.credits.length - 1 ? credit.joinPhrase || ", " : "")).join("") || displayLinkedCredit(selectedArtist.name, selectedArtist.artist)}
           artwork={rowArtwork} expanded={expandedRelease === group.key} loading={Boolean(loadingRelease[release.sourceUrl] || albumLoading)}
           playDisabled={!getReleaseTracks || !onPlayTrack || !playbackEditions.length} onPlay={() => void playRelease(playbackEditions)}
-          onTracks={() => void toggleRelease(group)}>
+          onTracks={() => void toggleRelease(group)}
+          onTitle={onOpenAlbumPage && release.release.provider === "spotify" ? () => void onOpenAlbumPage(release) : undefined}>
           {#snippet metadata()}
             {#if selectedArtist}<AlbumNoteBadge artist={selectedArtist.name} album={displayTitle} />{/if}
             {#if sharedRow}
@@ -2784,6 +2783,16 @@ import { compareTrackText } from "./lib/track-sort";
   {/if}
 </section>
 
+{#snippet findOn()}
+  {#if onBrowseArtistProvider && selectedArtist}
+    {#each artistSearchProviders as provider (provider.id)}
+      {#if provider.id !== selectedArtist.artist.provider}
+        <button aria-label={`Find ${selectedArtist.name} on ${provider.name}`} onclick={() => void onBrowseArtistProvider?.(selectedArtist!.name, provider.id)}>Find on {provider.name}</button>
+      {/if}
+    {/each}
+  {/if}
+{/snippet}
+
 <style>
   .top-tracks-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 2px 0 6px; font-size: 12px; }
   .top-tracks-source { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
@@ -2796,6 +2805,9 @@ import { compareTrackText } from "./lib/track-sort";
   :global(.artist-banner.artist-heading .artist-name) { font-size: clamp(20px, 2.4vw, 28px); margin: 0; }
   .artist-summary, .artist-aka { margin: 0; color: var(--muted); font-size: .82rem; }
   .artist-aka { font-size: .76rem; }
+  .artist-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* Phone: the header may not grow past the old one, so aliases wait for the wide layout. */
+  @media (max-width: PHONE_MAX_WIDTH) { .artist-aka { display: none; } }
   .data-source-picker { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .3rem .6rem; font-size: .85rem; }
   .bio a.unresolved { color: var(--muted); }
   .overview-heading { margin: .9rem 0 .35rem; font-size: 1.05rem; }
