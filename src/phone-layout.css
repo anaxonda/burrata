@@ -1078,3 +1078,16 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .top-tracks-source { flex: 0 1 auto; min-width: 0; font-size: 12px; }
 .app-shell.phone .top-tracks-source select { min-height: 32px; padding-block: 2px; font-size: 12px; max-width: 9rem; }
 .app-shell.phone .top-tracks-meta .loaded-track-count { flex: none; white-space: nowrap; margin-left: auto; }
+
+/* Compact playlist / album header: small cover, title and count, Play and Shuffle as small buttons in one row. */
+.app-shell.phone .phone-playlist-intro .playlist-scroll-header { padding: 8px 12px; gap: 10px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-cover { flex-basis: 72px; width: 72px; height: 72px; }
+.app-shell.phone .phone-playlist-intro .playlist-hero-name { font-size: 18px; line-height: 1.2; margin: 0; }
+.app-shell.phone .phone-playlist-intro .playlist-summary { margin: 0; font-size: 12px; }
+.app-shell.phone .phone-playlist-intro .playlist-kind { display: none; }
+.app-shell.phone .artist-banner.album-hero .portrait { width: 72px; }
+.app-shell.phone .collection-actions { flex-wrap: nowrap; gap: 6px; }
+.app-shell.phone .collection-actions .collection-play,
+.app-shell.phone .collection-actions .collection-shuffle { width: 40px; height: 40px; min-width: 40px; min-height: 40px; }
+.app-shell.phone .collection-actions .collection-play svg { width: 20px; height: 20px; }
+.app-shell.phone .collection-actions .collection-shuffle svg { width: 18px; height: 18px; }
