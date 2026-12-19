@@ -4,7 +4,7 @@
 .app-shell .player-panel-host.fullscreen-panel { position:fixed; z-index:56; inset:0 0 var(--player-height,96px) auto; grid-column:auto; grid-row:auto; box-sizing:border-box; width:min(var(--info-panel-width,340px),calc(100vw - 64px)); box-shadow:-12px 0 32px #0004; animation:fullscreen-panel-enter 200ms ease-out; }
 @keyframes fullscreen-panel-enter { from { transform:translateX(100%); } to { transform:translateX(0); } }
 @media (prefers-reduced-motion:reduce) { .app-shell .player-panel-host.fullscreen-panel { animation:none; } }
-@media (min-width:701px) {
+@media (min-width: DESKTOP_MIN_WIDTH) {
   .app-shell:has(.fullscreen-panel) .now-playing-view { right:min(var(--info-panel-width,340px),calc(100vw - 64px)); }
 }
 .player-panel-tabs { display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line);flex:0 0 auto; }
@@ -451,3 +451,16 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 
 /* Small play for the open collection, shown in the top bar once the page's own Play row has scrolled away. */
 .app-shell > main > header button.header-collection-play { display:grid; place-items:center; min-width:36px; min-height:36px; padding:0; border-radius:50%; }
+
+/* One top row on wide layouts: Back / Forward / New tab, title, the page's search field (docked by ListHeader), page actions. */
+.header-search-slot { display: none; }
+.header-search-slot:has(> .list-header) { display: flex; flex: 1 1 280px; order: 1; min-width: min(260px, 100%); align-items: center; }
+.app-shell > main > header:has(.header-search-slot > .list-header) .header-actions { order: 2; flex: 0 0 auto; }
+.app-shell > main > header:has(.header-search-slot > .list-header) > div:nth-child(2):not(.header-search-slot) { flex: 0 1 auto; }
+@container main-pane (max-width: 600px) {
+  .app-shell > main > header:has(.header-search-slot > .list-header) { flex-wrap: wrap; }
+  .app-shell > main > header:has(.header-search-slot > .list-header) .header-actions { order: 1; flex: 1 1 auto; }
+  .header-search-slot:has(> .list-header) { order: 2; flex: 1 1 100%; }
+}
+/* A sticky bar whose search field moved to the header has nothing left in it. */
+.sticky-toolbar:not(:has(*)), .library-filter-bar:not(:has(*)) { display: none; }

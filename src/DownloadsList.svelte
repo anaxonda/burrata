@@ -166,7 +166,7 @@
 </script>
 
 <section class="downloads-list" aria-label="Downloads">
-  <ListHeader bind:value={filters.query} listName="Downloads" activeCount={badge}
+  <ListHeader dock bind:value={filters.query} listName="Downloads" activeCount={badge}
     onClear={() => { status = "all"; Object.assign(filters, { ...NO_FILTERS, query: filters.query }); }}>
     {#snippet options()}
       <label>Status<select aria-label="Filter by status" bind:value={status}>{#each STATUS_FILTERS as option (option.id)}<option value={option.id}>{option.label}</option>{/each}</select></label>

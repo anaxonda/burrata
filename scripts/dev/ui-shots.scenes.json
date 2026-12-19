@@ -1,0 +1,6 @@
+[
+  { "name": "library", "steps": [{ "wait": 800 }] },
+  { "name": "albums", "steps": [{ "clickText": ["button", "Albums"], "wait": 1200 }] },
+  { "name": "settings", "steps": [{ "click": ".header-settings, .phone-tab[aria-label='Settings']", "wait": 1200 }] },
+  { "name": "history-menu", "steps": [{ "clickText": ["button", "Artists"], "wait": 900 }, { "clickText": ["button", "Albums"], "wait": 900 }, { "contextmenu": "button[aria-label='Go back']", "wait": 600 }] }
+]

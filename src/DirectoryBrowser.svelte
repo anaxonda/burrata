@@ -641,7 +641,7 @@
 
   {#if phone && rootsLevel}{@render rootList()}
   {:else if selectedRoot}
-    <ListHeader bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} options={viewTools}
+    <ListHeader dock bind:value={query} ariaLabel="Filter directory tracks" listName="this folder" oninput={filterChanged} options={viewTools}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(durationMinimum) !== null || parseDurationBound(durationMaximum) !== null)}
       onClear={() => { downloadAvailability = "all"; durationMinimum = ""; durationMaximum = ""; filterChanged(); }} />
     {#if availabilityState === "pending"}<p class="directory-sort-availability" role="status">Checking sort fields across this folder…</p>{:else if availabilityError}<p class="directory-sort-availability" role="status">{availabilityError}</p>{/if}

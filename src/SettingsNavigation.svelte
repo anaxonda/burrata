@@ -31,7 +31,7 @@
   if (results[0]) openSetting(results[0]);
 }}>
   <label>
-    Search settings
+    <span class="sr-only">Search settings</span>
     <input type="search" bind:this={searchInput} bind:value={query} placeholder="Find a setting" autocomplete="off"
       onkeydown={event => {
         if (event.key === "Escape" && query) {
@@ -62,7 +62,7 @@
 {/if}
 
 <nav class="settings-nav section-switcher" aria-label="Settings categories">
-  <label class="category-picker">Settings category
+  <label class="category-picker"><span class="sr-only">Settings category</span>
     <select value={current} onchange={event => changeCategory(event.currentTarget.value as SettingsCategory)}>
       {#each settingsCategories as category}<option value={category.id}>{category.label}{category.id === "advanced" && troubleshootingBadge ? " (update available)" : ""}</option>{/each}
     </select>
@@ -112,6 +112,13 @@
   @container settings-pane (max-width: 36rem) {
     .settings-nav > button { display: none; }
     .category-picker { display: grid; gap: 6px; margin: 0; width: 100%; font-size: 12px; }
-    .category-picker select { min-height: 40px; }
+    .category-picker select { min-height: 40px; width: 100%; box-sizing: border-box; margin: 0; }
+  }
+  /* Short screens (phone landscape): keep the search and the category strip to two slim rows; the strip scrolls sideways instead of clipping. */
+  @media (max-height: PHONE_SHORT_MAX_HEIGHT) {
+    .settings-search { margin-bottom: 6px; max-width: none; }
+    .settings-search input, .clear-search { min-height: 34px; }
+    .settings-nav { display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; scrollbar-width: thin; }
+    .settings-nav > button { flex: none; white-space: nowrap; min-height: 34px; }
   }
 </style>

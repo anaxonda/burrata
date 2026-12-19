@@ -2,6 +2,15 @@
 import { execFileSync } from "node:child_process";
 import { defineConfig } from "vitest/config";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { expandBreakpointTokens } from "./src/lib/breakpoints";
+// Replaces the phone breakpoint tokens (src/lib/breakpoints.ts) inside @media and @container parameters.
+const breakpointTokens = {
+  postcssPlugin: "burrata-breakpoint-tokens",
+  AtRule: {
+    media(rule: { params: string }) { rule.params = expandBreakpointTokens(rule.params); },
+    container(rule: { params: string }) { rule.params = expandBreakpointTokens(rule.params); },
+  },
+};
 const runtimeEnv = (globalThis as typeof globalThis & {
   process?: { env?: Record<string, string | undefined> };
 }).process?.env;
@@ -19,6 +28,7 @@ const buildId = (() => {
 export default defineConfig({
   define: { __BURRATA_BUILD_ID__: JSON.stringify(buildId) },
   plugins: [svelte()],
+  css: { postcss: { plugins: [breakpointTokens] } },
   test: { include: ["src/**/*.test.ts"] },
   cacheDir: runtimeEnv?.BURRATA_VITE_CACHE_DIR ?? ".cache/vite",
   clearScreen: false,

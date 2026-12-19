@@ -5,7 +5,10 @@
   import type { Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
-  let { value = $bindable(""), listName, options, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear }: {
+  import { claimHeaderDock, headerDock } from "./lib/header-dock.svelte";
+  let { value = $bindable(""), listName, options, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false }: {
+    /** Wide layouts: show this bar in the app header's search slot (one top row) instead of in the page. */
+    dock?: boolean;
     value?: string;
     /** Name of the list, used in "Search in <name>". */
     listName: string;
@@ -48,7 +51,17 @@
     observer.observe(popover);
     return () => observer.disconnect();
   });
-  const label = $derived(`Search in ${listName}`);
+  // The docked bar renders in the app header, which can update before this page's own block is torn down: it reads
+  // snapshots, refreshed only while this component is alive, never the page's props directly.
+  let shownName = $state(""), shownAria = $state<string | undefined>(undefined), shownActive = $state(0);
+  $effect.pre(() => { shownName = listName; shownAria = ariaLabel; shownActive = activeCount; });
+  const label = $derived(`Search in ${shownName}`);
+  const dockId = Symbol("list-header");
+  $effect(() => {
+    if (!dock || phone) return;
+    return claimHeaderDock(dockId, bar) ?? undefined;
+  });
+  const docked = $derived(dock && !phone && headerDock.owner === dockId);
   const countDescriptionId = $props.id();
 </script>
 
@@ -60,15 +73,16 @@
   <div class="list-option-controls">{@render options?.()}</div>
 {/snippet}
 
-<div class="list-header" role="search" data-testid="list-header">
-  <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={ariaLabel ?? label} autocomplete="off" oninput={() => oninput?.()}
+{#snippet bar()}
+<div class="list-header" class:docked role="search" data-testid="list-header">
+  <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
   {#if options}
     <span class="list-header-tools">
-      <button type="button" class="icon-button list-header-options" class:active={activeCount > 0} aria-label="Sort and filter" aria-describedby={activeCount > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
+      <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label="Sort and filter" aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
         <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M7 12h10M10 17h4" /></svg>
       </button>
-      {#if activeCount > 0}<span class="sr-only" id={countDescriptionId}>{activeCount} active {activeCount === 1 ? "filter" : "filters"}</span>{/if}
+      {#if shownActive > 0}<span class="sr-only" id={countDescriptionId}>{shownActive} active {shownActive === 1 ? "filter" : "filters"}</span>{/if}
       {#if !phone}
         <div class="list-header-popover" class:floating bind:this={popover} popover="manual" role="dialog" aria-label="Sort and filter" hidden={!open}
           style:top={floating ? `${panelTop}px` : undefined} style:left={floating ? `${panelLeft}px` : undefined}>
@@ -83,10 +97,15 @@
   {/if}
   {@render trailing?.()}
 </div>
+{/snippet}
+{#if !docked}{@render bar()}{/if}
 {#if open && phone && options}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" {onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
+  .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
+  /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
+  .list-header > :global(.mobile-list-back) { order: -1; }
   .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 40px; box-sizing: border-box; }
   .list-header-tools { position: relative; flex: none; }
   .list-header-options { --btn-height: 44px; position: relative; height: 44px; }
@@ -102,7 +121,7 @@
   .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(select) { min-width: 0; max-width: 100%; }
   .list-option-controls :global(.duration-inputs > label) { justify-content: flex-start; }
   .list-option-footer { display: flex; gap: 8px; justify-content: flex-end; border-top: 1px solid var(--line); padding-top: 8px; }
-  @media (max-width: 699px), (pointer: coarse) and (max-height: 500px) {
+  @media (max-width: PHONE_MAX_WIDTH), (pointer: coarse) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .list-option-controls :global(select), .list-option-controls :global(input:not([type="checkbox"])), .list-option-controls :global(button) { min-height: 44px; font-size: 1rem; }
     .list-option-controls :global(label:has(input[type="checkbox"])) { min-height: 44px; }
   }

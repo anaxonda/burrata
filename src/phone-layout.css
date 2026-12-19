@@ -704,7 +704,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
  * Landscape Now Playing: artwork and transport on the left, the Queue / Lyrics / Track info panel on the right
  * so the panel gets the whole height. Applies to the short-screen phone layout (see PHONE_QUERY).
  */
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   /* Now Playing: artwork on the left as tall as fits, controls on the right (chevron, title, seek, transport, bottom row). */
   .app-shell.phone {
     --phone-mini-height: 48px;
@@ -772,7 +772,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   /* Grids use the 3-4 column rules; long headers do not eat the height. */
 }
 /* Landscape album page: hero (art, title, actions) in a left column, tracks on the right, from 700px wide. */
-@media (orientation: landscape) and (max-height: 500px) and (min-width: 700px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) and (min-width: DESKTOP_MIN_WIDTH) {
   .app-shell.phone .album-detail { display: grid; grid-template-columns: minmax(220px, 34%) minmax(0, 1fr); column-gap: 16px; align-items: start; align-content: start; }
   .app-shell.phone .album-detail > .album-hero { grid-column: 1; grid-row: 1 / span 30; position: sticky; top: 0; }
   .app-shell.phone .album-detail > :not(.album-hero) { grid-column: 2; min-width: 0; }
@@ -846,7 +846,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* ---- Now Playing cover view (portrait): handle, artwork, title, seek, transport, slim bottom row ----------------
    The Queue / Lyrics / Info tabs sit in the bottom row between the output icon and the overflow menu. Opening one
    still goes full screen (the .np-expanded rules above); landscape keeps its two-column layout. */
-@media not ((orientation: landscape) and (max-height: 500px)) {
+@media not ((orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT)) {
   .app-shell.phone { --np-art: max(120px, min(calc(100vw - 24px), 100dvh - 392px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px))); }
   .app-shell.phone.phone-np:not(.np-expanded) > footer.player {
     top: var(--np-stage); grid-template-rows: auto auto auto; align-content: space-evenly;
@@ -889,7 +889,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 .app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > .phone-sheet-handle,
 .app-shell.phone:not(.phone-np) .player-panel-host .playback-queue-panel > header .close { display: none; }
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone:not(.phone-np) .player-panel-host {
     inset: 0 0 var(--player-height, var(--phone-mini-height)) calc(64px + env(safe-area-inset-left, 0px));
   }
@@ -946,7 +946,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Landscape: the More menu opens upward from the bottom-right corner and may use nearly the whole height
    (the portrait rule subtracts the tall artwork stage, which left a 40px sliver with nothing readable in it). */
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone.phone-np > footer.player .player-overflow-menu { max-height: calc(100dvh - 72px - env(safe-area-inset-top, 0px)); }
   /* With a pane open the More button sits in the narrow left column: the menu is anchored to the screen's left edge, not the button. */
   .app-shell.phone.phone-np.np-expanded > footer.player .player-overflow-menu { position: fixed; right: auto; left: calc(8px + env(safe-area-inset-left, 0px)); bottom: calc(60px + env(safe-area-inset-bottom, 0px)); }
@@ -954,7 +954,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Settings -> Now Playing -> "Seek bar in landscape: Full width": the seek bar (or waveform) is the lowest row across the whole
    screen, clear of the gesture area; the controls, tabs and panes sit above it. */
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone.phone-np.seek-full { --np-seek-room: calc(56px + env(safe-area-inset-bottom, 0px)); }
   .app-shell.phone.phone-np.seek-full > footer.player .player-scrubber {
     position: fixed; z-index: 62; grid-column: auto; grid-row: auto; box-sizing: border-box; top: auto; height: 48px; margin: 0;
@@ -999,7 +999,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 }
 
 /* Seek bar at the top: a slim row directly under the top edge (below the status bar); controls, tabs and panes sit below it. */
-@media (orientation: landscape) and (max-height: 500px) {
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
   .app-shell.phone.phone-np.seek-top { --np-seek-top: calc(52px + env(safe-area-inset-top, 0px)); --np-seek-room: 0px; }
   .app-shell.phone.phone-np.seek-top > footer.player .player-scrubber { top: calc(4px + env(safe-area-inset-top, 0px)); bottom: auto; }
   .app-shell.phone.phone-np.seek-top::after { top: 0; bottom: auto; height: var(--np-seek-top); }
@@ -1047,3 +1047,11 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 
 /* Buttons: the phone layout changes only the height (and the hit area), never shape or style. */
 .app-shell.phone { --btn-height: 40px; }
+
+/* Landscape phone: the keyboard plus chrome must leave room for the field and its results. */
+@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
+  .app-shell.phone:not(.phone-np):has(main input:focus) > footer.player { display: none; }
+  .app-shell.phone:not(.phone-np):has(main input:focus) { grid-template-rows: minmax(0, 1fr); }
+  .app-shell.phone > main > header { min-height: 40px; max-height: 44px; }
+  .app-shell.phone .settings > h2 { margin-block: 4px; font-size: 15px; }
+}

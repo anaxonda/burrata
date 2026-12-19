@@ -62,7 +62,7 @@
   @media (prefers-reduced-motion: reduce) { .np-indicator, [role="tabpanel"] { transition: none; } }
   /* Landscape has no mini bar to tap for "back to the cover": the panel carries its own close button, and the open tab toggles too. */
   .np-close { display: none; }
-  @media (orientation: landscape) and (max-height: 500px) {
+  @media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {
     .has-panel [role="tablist"] { padding-right: 56px; }
     .np-close { display: flex; position: absolute; top: 0; right: calc(4px + env(safe-area-inset-right, 0px)); z-index: 2; flex: none; width: 52px; height: 48px; align-items: center; justify-content: center; color: var(--text); }
   }

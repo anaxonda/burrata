@@ -634,7 +634,7 @@
       </TrackDurationFilter>
     {/snippet}
     <div class="track-controls sticky-toolbar compact-track-filter-bar">
-      <ListHeader bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} options={albumTrackOptions} trailing={mobileListActions}
+      <ListHeader dock bind:value={trackQuery} ariaLabel="Filter album tracks" listName={albumPage.album.title || "this album"} options={albumTrackOptions} trailing={mobileListActions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; minDuration = ""; maxDuration = ""; cancelRestore(); }} />
     </div>
@@ -662,7 +662,7 @@
           <TrackDurationFilter expanded showClear={false} bind:minDuration={topTrackMinDuration} bind:maxDuration={topTrackMaxDuration} minLabel="Minimum top track duration" maxLabel="Maximum top track duration" /><TrackDownloadFilter bind:value={downloadAvailability} />
         {/snippet}
         <div class="track-controls sticky-toolbar artist-search-toolbar" aria-label="Top tracks controls">
-          <ListHeader bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" options={topTrackOptions}
+          <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" options={topTrackOptions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(topTrackMinDuration) !== null || parseDurationBound(topTrackMaxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; topTrackMinDuration = ""; topTrackMaxDuration = ""; cancelRestore(); }} />
         </div>
@@ -684,7 +684,7 @@
       <ListGridToggle value={discographyLayout} itemLabel="albums" groupLabel="Discography layout" onchange={setDiscographyLayout} />
     {/snippet}
     <div class="release-controls sticky-toolbar artist-search-toolbar" aria-label="Discography filters">
-      <ListHeader bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" options={releaseOptions} />
+      <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" options={releaseOptions} />
     </div>
     <p class="artist-results-count">{albums.length} loaded releases</p>
     <div class="albums" class:discography-grid={discographyLayout === "grid"}>

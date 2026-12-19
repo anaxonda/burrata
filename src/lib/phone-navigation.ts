@@ -1,10 +1,9 @@
-export const sections = {
-  playlists: "Playlists", artists: "Artists", albums: "Albums", works: "Composers", tracks: "Tracks",
-  radio: "Radio stations", downloaded: "Downloaded", notes: "Notes", bookmarks: "Bookmarks",
-  history: "History", folders: "Folders",
-};
-export type Section = keyof typeof sections;
-export const sectionIds = Object.keys(sections) as Section[];
+import { NAV_SECTIONS, SECTION_IDS, type SectionId } from "./nav-sections";
+
+/** Section labels by id, from the shared navigation model (lib/nav-sections.ts). */
+export const sections = Object.fromEntries(NAV_SECTIONS.map(section => [section.id, section.label])) as Record<SectionId, string>;
+export type Section = SectionId;
+export const sectionIds: Section[] = SECTION_IDS;
 export const defaults = [
   { id: "library", label: "Library" }, { id: "search", label: "Search" }, { id: "settings", label: "Settings" },
 ];
@@ -15,7 +14,7 @@ export const TAB_LIMIT_NOTE = "Five tabs is the limit. Turn one off to add anoth
 /** Optional list-type tabs, in the order Settings offers them. */
 export const optionalTabs: PhoneTab[] = [
   { id: "queue", label: "Queue" },
-  ...(["playlists", "radio", "history", "downloaded", "bookmarks", "notes", "folders", "artists", "albums", "works"] as Section[]).map(id => ({ id, label: sections[id] })),
+  ...NAV_SECTIONS.filter(section => section.id !== "tracks").map(({ id, label }) => ({ id, label })),
 ];
 /** The fixed settings tab is "more" in this layout; "settings" is accepted too. */
 export const fixed = (id: string) => id === "library" || id === "search" || id === "more" || id === "settings";

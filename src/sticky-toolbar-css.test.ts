@@ -5,6 +5,14 @@ import { describe, expect, it } from "vitest";
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), "utf8");
 
+describe("every sticky toolbar", () => {
+  it("compensates for the scroll container's padding so list rows never show through above it", () => {
+    const base = /\n\.sticky-toolbar \{[^}]*\}/.exec(read("./style.css"))?.[0] ?? "";
+    expect(base).toMatch(/top:\s*calc\(-1 \* var\(--sticky-bleed, 1rem\)\)/);
+    expect(base).toMatch(/padding-top:\s*calc\(\.4rem \+ var\(--sticky-bleed, 1rem\)\)/);
+  });
+});
+
 describe("desktop sticky track toolbars", () => {
   const css = read("./desktop-layout.css");
   const bar = /section \.sticky-toolbar\.compact-track-filter-bar \{[^}]*\}/.exec(css)?.[0] ?? "";
@@ -50,5 +58,14 @@ describe("desktop sticky track toolbars", () => {
   });
   it("matches the padding of the album page container", () => {
     expect(read("./AlbumDetailView.svelte")).toMatch(/\.album-detail\{[^}]*padding:1rem/);
+  });
+});
+
+describe("main content focus frame", () => {
+  it("is not drawn for programmatic focus, only after the skip link", () => {
+    const css = read("./style.css");
+    expect(css).toMatch(/#main-content:focus-visible \{ outline: none; \}/);
+    expect(css).toMatch(/#main-content\[data-skipped\]:focus-visible \{ outline: 2px solid var\(--accent\)/);
+    expect(read("./App.svelte")).toContain('setAttribute("data-skipped"');
   });
 });

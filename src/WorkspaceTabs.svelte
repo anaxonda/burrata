@@ -52,4 +52,10 @@
   .tab-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
   .tab .close-tab { font-size:1rem; flex:none; color:var(--muted); }
   .new-tab { flex:none; font-size:1rem; }
+  /* Phone presentation (opt-in in Settings): finger-sized tabs, scrolling sideways. */
+  @media (max-width: PHONE_MAX_WIDTH) {
+    .workspace-tabs { padding: 2px 8px; }
+    .tab button, .new-tab { min-height: 40px; font-size: .85rem; }
+    .tab { min-width: 96px; max-width: 160px; }
+  }
 </style>

@@ -39,7 +39,7 @@ describe("phone card grids", () => {
 });
 
 describe("phone landscape layout", () => {
-  const landscape = css.slice(css.indexOf("@media (orientation: landscape) and (max-height: 500px) {"));
+  const landscape = css.slice(css.indexOf("@media (orientation: landscape) and (max-height: PHONE_SHORT_MAX_HEIGHT) {"));
   it("turns the tab bar into a left rail with a compact mini player", () => {
     expect(landscape).toMatch(/grid-template-columns: 64px minmax\(0, 1fr\)/);
     expect(landscape).toMatch(/\.phone-tabs \{\s*grid-column: 1; grid-row: 1 \/ -1; grid-auto-flow: row/);

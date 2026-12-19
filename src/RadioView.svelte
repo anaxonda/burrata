@@ -627,7 +627,7 @@
     {/if}
     <div><p class="eyebrow">LIVE RADIO</p><h1>{selectedStation?.name ?? "Radio"}</h1><p>{selectedStation?.description || (selectedStation?.country ? `Live internet radio from ${selectedStation.country}.` : "Live internet radio stream.")}</p></div></div><div class="heading-actions">{#if selectedStationWebsite}<a href={selectedStationWebsite} target="_blank" rel="noreferrer">Station website ↗</a>{/if}</div></header>
   {#if loadingStations && !stations.length}<p role="status">Loading stations…</p>{/if}
-  {#if stations.length && !requestedStationId}<ListHeader bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" /><nav class="stations" aria-label="Radio stations">
+  {#if stations.length && !requestedStationId}<ListHeader dock bind:value={stationFilter} ariaLabel="Filter stations" listName="stations" /><nav class="stations" aria-label="Radio stations">
     {#each stations.filter(station => matchesListFilter(stationFilter, station.name, station.country, station.description)) as station (station.id)}
       {#if isPhone()}
       <PhoneListRow title={station.name} subtitle={radioSecondary(station)} device={(station as { device?: string | null }).device ?? ""} active={selectedStationId === station.id} onclick={() => void chooseStation(station)}>
