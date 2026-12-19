@@ -13,10 +13,14 @@ let available = true;
 let lanGuestLink: string | null = null;
 let admission: { expiresAt: number | null; code: string | null } | null = null;
 let resumeAfterRestart: boolean | undefined;
+let denial: { code: string; message: string } | null = null;
+let slowFirstRead = false;
 vi.mock("./lib/api", () => ({
   capabilities: () => ({ tauri: true }),
   call: async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
+    if (command === "get_guest_access" && denial) throw Object.assign(new Error(denial.message), { code: denial.code });
+    if (command === "get_guest_access" && slowFirstRead) { slowFirstRead = false; await new Promise((r) => setTimeout(r, 30)); }
     if (command === "get_guest_access") return { libraryAccessVersion, policy, admission, ...(resumeAfterRestart !== undefined ? { resumeAfterRestart } : {}), link: available ? "https://burrata.example/#guest" : null, qrSvg: "<svg></svg>", lanGuestLink, lanGuestQrSvg: lanGuestLink ? '<svg aria-label="Local guest QR"></svg>' : null, guests: [{ id: "g1", name: "guest-ab", expiresAt: null, permissions: guestPermissions }] };
     if (command === "set_guest_access" && !args?.guestId) {
       policy = args?.permissions;
@@ -31,7 +35,7 @@ vi.mock("./lib/api", () => ({
 import GuestAccessSection from "./GuestAccessSection.svelte";
 
 let instance: unknown;
-afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; });
+afterEach(() => { if (instance) unmount(instance); instance = undefined; document.body.innerHTML = ""; calls.length = 0; libraryAccessVersion = undefined; policy = null; guestPermissions = null; admission = null; resumeAfterRestart = undefined; available = true; lanGuestLink = null; denial = null; slowFirstRead = false; });
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); await new Promise((r) => setTimeout(r, 0)); await tick(); }
 async function render(props: Record<string, unknown>) {
   const target = document.createElement("div");
@@ -42,6 +46,34 @@ async function render(props: Record<string, unknown>) {
 const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 describe("GuestAccessSection", () => {
+  it("shows a read-only note, not an error, when this device may not manage guests", async () => {
+    denial = { code: "REMOTE_FORBIDDEN", message: "remote manage is off on this server" };
+    await render({ running: true });
+    expect(byId("guest-read-only")?.textContent).toContain("remote manage is off on this server");
+    expect(byId("guest-start")).toBeNull();
+    expect(byId("guest-permissions")).toBeNull();
+  });
+
+  it("names the failing step when the read fails for another reason", async () => {
+    denial = { code: "FAILED", message: "The Burrata server answered HTTP 502." };
+    await render({ running: true });
+    expect(byId("guest-read-only")).toBeNull();
+    byId("guest-start")!.click();
+    await settle();
+    expect(document.body.textContent).toContain("Could not load guest permissions: The Burrata server answered HTTP 502.");
+  });
+
+  it("does not report a failure when a newer read overtakes the invitation's read", async () => {
+    await render({ running: true });
+    calls.length = 0;
+    slowFirstRead = true;
+    byId("guest-start")!.click();
+    await settle();
+    await new Promise((r) => setTimeout(r, 60));
+    await settle();
+    expect(document.body.textContent).not.toContain("Could not load guest permissions");
+  });
+
   const libraryGroup = (parent = "guest-defaults") => [...byId(parent)!.querySelectorAll("details")]
     .find(group => group.querySelector("summary")?.textContent?.includes("Library and search"))!;
   const source = (label: string, parent?: string) => [...libraryGroup(parent).querySelectorAll("label")]

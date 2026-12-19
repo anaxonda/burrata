@@ -77,8 +77,20 @@
 
   let revision = 0;
   let opening = $state(false);
-  async function refresh(): Promise<boolean> {
+  // Why the last read failed, and whether this device is simply not allowed to manage guests
+  // (a control-tier device, or a server with remote management off). That is a state, not an error.
+  let loadFailure = $state("");
+  let notAllowed = $state<string | null>(null);
+  const DENIED = /NOT_ALLOWED_FOR_THIS_DEVICE|TOKEN_SCOPE_DENIED|REMOTE_FORBIDDEN|PERMISSION_DENIED/;
+  let latestRead: Promise<boolean> = Promise.resolve(false);
+  /** Read the guest settings. A read overtaken by a newer one reports that newer read's outcome, never a false failure. */
+  function refresh(): Promise<boolean> {
     const request = ++revision;
+    const read = readGuestAccess(request);
+    latestRead = read;
+    return read.then((ok) => (request === revision ? ok : latestRead));
+  }
+  async function readGuestAccess(request: number): Promise<boolean> {
     try {
       const reply = await call<{
         libraryAccessVersion?: number; policy: Perms | null; guests: Guest[]; link: string | null; qrSvg: string | null;
@@ -87,7 +99,9 @@
         resumeAfterRestart?: boolean;
       }>("get_guest_access", {});
       if (request !== revision) return false;
-      if (!reply || !("policy" in reply)) { loaded = false; return false; }
+      if (!reply || !("policy" in reply)) { loaded = false; loadFailure = "the server's reply had no guest policy"; return false; }
+      notAllowed = null;
+      loadFailure = "";
       sourceControls = typeof reply.libraryAccessVersion === "number" && reply.libraryAccessVersion >= 1;
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
       resumeAfterRestart = typeof reply.resumeAfterRestart === "boolean" ? reply.resumeAfterRestart : undefined;
@@ -103,8 +117,14 @@
       admission = reply.admission ?? null;
       loaded = true;
       return true;
-    } catch {
-      if (request === revision) loaded = false;
+    } catch (failure) {
+      if (request === revision) {
+        loaded = false;
+        const code = (failure as { code?: string } | null)?.code ?? "";
+        const text = failure instanceof Error ? failure.message : typeof failure === "string" ? failure : "";
+        loadFailure = text || "the server did not answer";
+        notAllowed = DENIED.test(code) ? (text || "This device may not manage guest access.") : null;
+      }
       return false;
     }
   }
@@ -154,10 +174,9 @@
       if (!active) return;
       showLink = true;
       if (addressPending && !lanLink) { waitingForAddress = true; return; }
-      if (!(await refresh()) || !active || !running || !showLink) {
-        error = "Could not load guest permissions.";
-        return;
-      }
+      if (!(await refresh())) { error = `Could not load guest permissions: ${loadFailure || "the read failed"}.`; return; }
+      if (!active || !showLink) return;
+      if (!running) { error = "Could not start guest access: network visibility is off."; return; }
       if (admission) return;
       if (!link && !lanLink) {
         error = "No guest address is available. Check the network in This device → Manage.";
@@ -303,11 +322,15 @@
     {running ? "Guest permissions unavailable" : "Guest access off"}
   {/if}
 </small>
+{#if notAllowed}
+  <p class="settings-group-hint" role="status" data-testid="guest-read-only">Guest access can only be changed from a device the server lets manage it, or on the server itself. {notAllowed}</p>
+{:else}
 <div class="sharing-actions">
   <button type="button" class="primary" data-testid="guest-start" aria-describedby="guest-invite-hint" disabled={busy || opening || saving} onclick={() => void invite()}>Guest QR &amp; link</button>
   <button type="button" class="secondary" data-testid="guest-permissions" aria-label="Guest permissions" disabled={opening} onclick={() => { error = ""; permissionsOpen = true; }}>Permissions</button>
 </div>
-{#if permissionsOpen}
+{/if}
+{#if permissionsOpen && !notAllowed}
   <SharingSheet title="Guest permissions" onclose={closePermissions}>
   {#if loaded}
   <div class="guest-access" data-testid="guest-access">
