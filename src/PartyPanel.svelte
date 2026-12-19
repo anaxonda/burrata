@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { errorText, partyTool, skipText, type PartyHostState, type PartySettings, type SkipMode } from "./lib/party";
+  import { errorText, partyTool, skipText, type PartyHostState, type PartySettings, type PauseControl, type SkipMode } from "./lib/party";
 
   let { party, onchange, onclose }: { party: PartyHostState; onclose: () => void; onchange: (next: PartyHostState) => void } = $props();
   let error = $state("");
@@ -38,7 +38,18 @@
   <fieldset disabled={saving}>
     <details class="permission-group">
       <summary><span>Search<small>{settings.shareLibrary ? "Online and your library" : "Online only"}</small></span></summary>
-      <label>Let guests search your library<input type="checkbox" checked={settings.shareLibrary} onchange={(e) => (patch.shareLibrary = e.currentTarget.checked)} /></label>
+      <label>Share my library with guests<input type="checkbox" role="switch" data-testid="party-share-library" checked={settings.shareLibrary} onchange={(e) => (patch.shareLibrary = e.currentTarget.checked)} /></label>
+      <p class="party-hint">Off: guests search online catalogs only. On: they can also browse and add from your library.</p>
+    </details>
+    <details class="permission-group">
+      <summary><span>Pause and resume<small>{settings.pauseControl === "everyone" ? "Everyone" : "Host only"}</small></span></summary>
+      <label>Who can pause
+        <select data-testid="party-pause-control" value={settings.pauseControl ?? "host"} onchange={(e) => (patch.pauseControl = e.currentTarget.value as PauseControl)}>
+          <option value="host">Only the host</option>
+          <option value="everyone">Everyone in the party</option>
+        </select>
+      </label>
+      <p class="party-hint">Guests can pause or resume at most every few seconds, and the party screen shows who paused.</p>
     </details>
     <details class="permission-group">
       <summary><span>Queue<small>Play next · {settings.allowPlayNext ? "On" : "Off"} / {settings.queueLimit} pending per guest</small></span></summary>

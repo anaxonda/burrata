@@ -32,7 +32,13 @@ export interface PartyItem {
   position?: number;
   duration?: number;
   paused?: boolean;
+  /** Name of the guest who paused playback, while it stays paused. */
+  pausedBy?: string | null;
 }
+
+export type PauseControl = "host" | "everyone";
+/** Where the party's queue starts: keep what is queued now or begin empty. */
+export type PartyStartWith = "currentQueue" | "empty";
 
 export interface PartySettings {
   allowPlayNext: boolean;
@@ -44,6 +50,8 @@ export interface PartySettings {
   autoStart: boolean;
   /** Guests may browse the host library; off means guests search online only (the server enforces it). */
   shareLibrary: boolean;
+  /** Who may pause and resume playback: the host only (default) or every guest. */
+  pauseControl?: PauseControl;
   /** The name the host gave the party; empty means the server shows "<machine>'s party". */
   hostName?: string;
 }
@@ -67,7 +75,7 @@ export interface PartyYou {
 /** `get_party_state`: what a guest sees. */
 export interface PartyGuestState {
   active: boolean;
-  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; hostName?: string };
+  settings?: { allowPlayNext: boolean; skipMode: SkipMode; voteThreshold: number; queueLimit: number; rateLimitSeconds: number; explicitFilter: boolean; shareLibrary?: boolean; pauseControl?: PauseControl; hostName?: string };
   guests?: number;
   connected?: number;
   status?: string;

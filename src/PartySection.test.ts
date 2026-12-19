@@ -38,7 +38,7 @@ describe("PartySection party name", () => {
     target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
     await tick();
     expect(target.querySelectorAll("dialog details[open]")).toHaveLength(0);
-    expect(target.querySelectorAll("dialog summary small")).toHaveLength(6);
+    expect(target.querySelectorAll("dialog summary small")).toHaveLength(7);
     const input = target.querySelector("[data-testid=party-host-name]") as HTMLInputElement;
     expect(input.value).toBe("Lena's party");
     input.value = "Friday night";
@@ -49,6 +49,37 @@ describe("PartySection party name", () => {
     target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(h.calls).toContainEqual(["set_party_settings", { arguments: { hostName: "Friday night" } }]);
+  });
+});
+
+describe("PartySection start options", () => {
+  it("starts with the chosen queue option and exposes the pause setting", async () => {
+    h.active = false;
+    const target = document.createElement("div");
+    document.body.append(target);
+    const instance = mount(PartySection, { target, props: { running: true, intervalMs: 60_000 } });
+    destroy = () => unmount(instance);
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0)); await tick();
+    const select = target.querySelector<HTMLSelectElement>("[data-testid=party-start-with]")!;
+    expect(select.value).toBe("currentQueue");
+    select.value = "empty";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await tick();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-start]")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.calls).toContainEqual(["party_start", { arguments: { startWith: "empty" } }]);
+    target.querySelector<HTMLButtonElement>("[data-testid=party-permissions]")!.click();
+    await tick();
+    const pause = target.querySelector<HTMLSelectElement>("[data-testid=party-pause-control]")!;
+    expect(pause.value).toBe("host");
+    pause.value = "everyone";
+    pause.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(target.querySelector<HTMLInputElement>("[data-testid=party-share-library]")).not.toBeNull();
+    await tick();
+    target.querySelector<HTMLButtonElement>("[data-testid=party-save]")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.calls).toContainEqual(["set_party_settings", { arguments: { pauseControl: "everyone" } }]);
   });
 });
 

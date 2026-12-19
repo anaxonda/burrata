@@ -96,6 +96,12 @@ describe("PartyKiosk", () => {
     expect(onclose).toHaveBeenCalled();
   });
 
+  it("says who paused the party while it stays paused", async () => {
+    const state = full() as { nowPlaying: Record<string, unknown> };
+    const { target } = await open({ ...state, nowPlaying: { ...state.nowPlaying, paused: true, pausedBy: "Ann" } }, [1920, 1080]);
+    expect(q(target, "kiosk-paused-by")!.textContent).toBe("Paused by Ann");
+  });
+
   it("restores Android system bars when the kiosk closes before entry is acknowledged", async () => {
     h.caps = { web: true };
     vi.stubGlobal("__BURRATA_NATIVE_OUTPUT__", true);

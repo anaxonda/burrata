@@ -40,7 +40,7 @@ const RECENT_ADDS: usize = 30;
 const QUEUE_PAGE: usize = 30;
 
 /// The party tools only a party guest may call.
-pub const GUEST_TOOLS: &[&str] = &["party_add_to_queue", "party_vote_skip"];
+pub const GUEST_TOOLS: &[&str] = &["party_add_to_queue", "party_vote_skip", "party_set_paused"];
 /// Every party tool the daemon handles.
 pub const TOOLS: &[&str] = &[
     "party_start",
@@ -51,6 +51,7 @@ pub const TOOLS: &[&str] = &[
     "party_remove_queue_item",
     "party_add_to_queue",
     "party_vote_skip",
+    "party_set_paused",
     "get_party_state",
 ];
 
@@ -94,6 +95,7 @@ pub const PARTY_GUEST_TOOLS: &[&str] = &[
     "get_remote_artist",
     "get_remote_track",
     "party_add_to_queue",
+    "party_set_paused",
     "party_vote_skip",
     "playback_state",
     "search_albums",
@@ -236,6 +238,43 @@ pub enum SkipMode {
     Direct,
 }
 
+/// Who may pause and resume playback during a party.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PauseControl {
+    /// Only the host (default).
+    #[default]
+    Host,
+    /// Any guest in the party, rate-limited and logged.
+    Everyone,
+}
+
+/// Where the queue starts when a party opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartWith {
+    /// Keep what is queued now; guests see those tracks as added by the host.
+    CurrentQueue,
+    /// Clear the queue first.
+    Empty,
+}
+
+impl StartWith {
+    fn parse(value: &Value) -> Result<Self, CommandError> {
+        match value.as_str() {
+            Some("currentQueue") => Ok(Self::CurrentQueue),
+            Some("empty") => Ok(Self::Empty),
+            _ => Err(CommandError::invalid_argument(
+                "startWith must be currentQueue or empty",
+            )),
+        }
+    }
+}
+
+/// A guest may pause or resume this often.
+const PAUSE_INTERVAL: Duration = Duration::from_secs(3);
+/// What guests see as the adder of a track the host queued.
+pub const HOST_ADDER: &str = "Host";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PartySettings {
@@ -255,6 +294,8 @@ pub struct PartySettings {
     /// Guests may browse the host's library. Off by default: guests search
     /// online only, and the server refuses library reads from them.
     pub share_library: bool,
+    /// Who may pause and resume: the host only, or every guest.
+    pub pause_control: PauseControl,
     /// The name shown on the party screen and the guest page; empty means
     /// "<this machine>'s party".
     pub host_name: String,
@@ -271,6 +312,7 @@ impl Default for PartySettings {
             explicit_filter: false,
             auto_start: true,
             share_library: false,
+            pause_control: PauseControl::Host,
             host_name: String::new(),
         }
     }
@@ -286,6 +328,17 @@ impl PartySettings {
                 "explicitFilter" => self.explicit_filter = boolean(key, value)?,
                 "autoStart" => self.auto_start = boolean(key, value)?,
                 "shareLibrary" => self.share_library = boolean(key, value)?,
+                "pauseControl" => {
+                    self.pause_control = match value.as_str() {
+                        Some("host") => PauseControl::Host,
+                        Some("everyone") => PauseControl::Everyone,
+                        _ => {
+                            return Err(CommandError::invalid_argument(
+                                "pauseControl must be host or everyone",
+                            ))
+                        }
+                    }
+                }
                 "hostName" => {
                     let name = value
                         .as_str()
@@ -349,6 +402,7 @@ impl PartySettings {
             "rateLimitSeconds": self.rate_limit_seconds,
             "explicitFilter": self.explicit_filter,
             "shareLibrary": self.share_library,
+            "pauseControl": self.pause_control,
             "hostName": self.display_name(device),
         })
     }
@@ -535,6 +589,7 @@ struct GuestRec {
     joined_at: u64,
     last_seen: Instant,
     last_add: Option<Instant>,
+    last_pause: Option<Instant>,
     adds: u32,
 }
 
@@ -565,6 +620,8 @@ struct Active {
     vote_entry: Option<String>,
     blocked_clients: HashSet<String>,
     blocked: u32,
+    /// Guest who paused playback last, while it stays paused.
+    paused_by: Option<String>,
     recent: VecDeque<Added>,
     seq: u64,
     /// Every track played or added, in order, for "the party remembers".
@@ -778,6 +835,7 @@ const SETTING_KEYS: &[&str] = &[
     "explicitFilter",
     "autoStart",
     "shareLibrary",
+    "pauseControl",
     "hostName",
 ];
 
@@ -892,6 +950,7 @@ impl Party {
                 joined_at: now_unix(),
                 last_seen: Instant::now(),
                 last_add: None,
+                last_pause: None,
                 adds: 0,
             },
         );
@@ -1026,7 +1085,8 @@ impl Party {
                 let mut view = json!({
                     "entryId": entry,
                     "track": compact_track(track),
-                    "addedBy": item.map(|i| i.name.clone()),
+                    // Guests see tracks the host queued as added by "Host".
+                    "addedBy": item.map(|i| i.name.clone()).or_else(|| (!host).then(|| HOST_ADDER.to_owned())),
                 });
                 if host {
                     view["addedById"] = json!(item.map(|i| i.device_id.clone()));
@@ -1045,6 +1105,11 @@ impl Party {
                 item["position"] = snapshot["position"].clone();
                 item["duration"] = snapshot["duration"].clone();
                 item["paused"] = snapshot["paused"].clone();
+                if snapshot["paused"].as_bool() == Some(true) || status == "paused" {
+                    if let Some(name) = &active.paused_by {
+                        item["pausedBy"] = json!(name);
+                    }
+                }
                 item
             }),
             "queue": items.collect::<Vec<_>>(),
@@ -1098,7 +1163,7 @@ impl Party {
                 let _gate = self.gate.lock().await;
                 match CALLER.try_with(|device| device.is_guest().then(|| device.clone())) {
                     Ok(Some(guest)) => self.start_for_listening_guest(ctx, arguments, &guest),
-                    _ => self.start(ctx, arguments),
+                    _ => self.start(ctx, arguments).await,
                 }
             }
             "party_end" => {
@@ -1126,6 +1191,7 @@ impl Party {
                 object(arguments, &[])?;
                 self.vote_skip(ctx).await
             }
+            "party_set_paused" => self.set_paused(ctx, arguments).await,
             other => Err(err(
                 ErrorCode::UnknownTool,
                 format!("Unknown tool: {other}"),
@@ -1133,10 +1199,16 @@ impl Party {
         }
     }
 
-    fn start(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+    async fn start(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
         let mut allowed = SETTING_KEYS.to_vec();
         allowed.push("settings");
+        allowed.push("startWith");
         let map = object(arguments, &allowed)?;
+        let start_with = map
+            .get("startWith")
+            .map(StartWith::parse)
+            .transpose()?
+            .unwrap_or(StartWith::CurrentQueue);
         let bound = self.bound()?;
         let mut settings = load_settings(ctx)?;
         if let Some(patch) = map.get("settings") {
@@ -1148,12 +1220,35 @@ impl Party {
         }
         let direct: Map<String, Value> = map
             .iter()
-            .filter(|(key, _)| key.as_str() != "settings")
+            .filter(|(key, _)| !matches!(key.as_str(), "settings" | "startWith"))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         settings.apply(&direct)?;
-        engine(ctx)?;
+        let playback = engine(ctx)?;
         save_settings(ctx, &settings)?;
+        // Only a party that is not running yet may reset the queue.
+        if start_with == StartWith::Empty && !self.is_active() {
+            let entries = playback.queue_position().0;
+            if !entries.is_empty() {
+                playback
+                    .execute(json!({"action": "stop"}))
+                    .await
+                    .map_err(CommandError::failed)?;
+                // An idle queue drops its head one occurrence at a time.
+                for _ in 0..entries.len() {
+                    let (left, index, _) = playback.queue_position();
+                    let Some(entry) = left.get(index) else { break };
+                    playback
+                        .execute(json!({
+                            "action": "remove_many",
+                            "indices": [index],
+                            "expectedEntryId": entry,
+                        }))
+                        .await
+                        .map_err(CommandError::failed)?;
+                }
+            }
+        }
         self.open(ctx, bound, settings, false)
     }
 
@@ -1389,6 +1484,9 @@ impl Party {
         };
         let (entries, index, status) = engine(ctx)?.queue_position();
         let view = self.queue_view(ctx, active, false)?;
+        if view["status"] != "paused" && view["nowPlaying"]["paused"] != true {
+            active.paused_by = None;
+        }
         Self::sync_votes(active, view["currentEntryId"].as_str(), &entries);
         self.prune(active);
         let connected = active.guests.len();
@@ -1547,6 +1645,68 @@ impl Party {
             "addedBy": name,
             "title": track.title,
         }))
+    }
+
+    /// A guest pauses or resumes playback when the host allows everyone to.
+    /// Rate-limited per guest and logged; the host can always pause.
+    async fn set_paused(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
+        let device = self.caller_guest()?;
+        let map = object(arguments, &["paused"])?;
+        let paused = map
+            .get("paused")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| CommandError::invalid_argument("paused must be a boolean"))?;
+        let _gate = self.gate.lock().await;
+        let settings = load_settings(ctx)?;
+        if settings.pause_control != PauseControl::Everyone {
+            return Err(err(
+                ErrorCode::PermissionDenied,
+                "The host has not allowed guests to pause",
+            ));
+        }
+        let playback = engine(ctx)?;
+        let (entries, index, status) = playback.queue_position();
+        if entries.get(index).is_none() || status == "idle" {
+            return Err(err(ErrorCode::NotFound, "Nothing is playing"));
+        }
+        let name = {
+            let mut state = self.lock();
+            let active = state
+                .as_mut()
+                .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+            let guest = active
+                .guests
+                .get_mut(&device.id)
+                .ok_or_else(|| err(ErrorCode::PermissionDenied, "Join the party first"))?;
+            if let Some(since) = guest.last_pause.map(|at| at.elapsed()) {
+                if since < PAUSE_INTERVAL {
+                    return Err(err(
+                        ErrorCode::RateLimited,
+                        format!(
+                            "Wait {} s before pausing or resuming again",
+                            (PAUSE_INTERVAL - since).as_secs() + 1
+                        ),
+                    ));
+                }
+            }
+            guest.last_pause = Some(Instant::now());
+            guest.name.clone()
+        };
+        let is_paused = status == "paused";
+        if is_paused != paused {
+            playback
+                .execute(json!({"action": if paused { "pause" } else { "resume" }}))
+                .await
+                .map_err(CommandError::failed)?;
+        }
+        if let Some(active) = self.lock().as_mut() {
+            active.paused_by = paused.then(|| name.clone());
+        }
+        eprintln!(
+            "burrata-daemon: party: guest {name:?} {} playback",
+            if paused { "paused" } else { "resumed" }
+        );
+        Ok(json!({"paused": paused, "by": name}))
     }
 
     async fn vote_skip(&self, ctx: &ServiceCtx) -> Result<Value, CommandError> {
@@ -1768,6 +1928,7 @@ mod tests {
                     "autoStart": false, "skipMode": "vote", "voteThreshold": 1
                 }),
             )
+            .await
             .unwrap();
         host
     }
@@ -1846,6 +2007,139 @@ mod tests {
         assert_eq!(playback.queue_position().1, 1);
         assert!(result.is_err());
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn guests_pause_only_when_the_host_allows_everyone_and_are_rate_limited() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let party = &service.party;
+        let ctx = &service.ctx;
+        let playback = engine(ctx).unwrap();
+        playback
+            .execute(json!({"action":"restore","tracks":vec![test_track();2]}))
+            .await
+            .unwrap();
+        let ((guest, _, _), name) = party
+            .join(party.generation().as_deref(), Some("Ann"), None)
+            .unwrap();
+        let pause = |paused: bool| {
+            let guest = guest.clone();
+            async move {
+                CALLER
+                    .scope(
+                        guest,
+                        party.tool(ctx, "party_set_paused", &json!({"paused": paused})),
+                    )
+                    .await
+            }
+        };
+        // Default: only the host pauses.
+        let denied = pause(true).await.unwrap_err();
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        assert_eq!(load_settings(ctx).unwrap().pause_control, PauseControl::Host);
+        // The host opens it up.
+        party
+            .tool(ctx, "set_party_settings", &json!({"pauseControl": "everyone"}))
+            .await
+            .unwrap();
+        let paused = pause(true).await.unwrap();
+        assert_eq!(paused["paused"], true);
+        assert_eq!(playback.queue_position().2, "paused");
+        // Rate limited right after.
+        assert_eq!(pause(false).await.unwrap_err().code, ErrorCode::RateLimited);
+        // Guests see who paused; resuming clears it.
+        let view = CALLER
+            .scope(guest.clone(), party.tool(ctx, "get_party_state", &json!({})))
+            .await
+            .unwrap();
+        assert_eq!(view["settings"]["pauseControl"], "everyone");
+        assert_eq!(view["nowPlaying"]["pausedBy"], json!(name));
+        party
+            .lock()
+            .as_mut()
+            .unwrap()
+            .guests
+            .get_mut(&guest.id)
+            .unwrap()
+            .last_pause = None;
+        assert_eq!(pause(false).await.unwrap()["paused"], false);
+        assert_ne!(playback.queue_position().2, "paused");
+        // Only party guests may call it; the host has the player.
+        let host_call = party
+            .tool(ctx, "party_set_paused", &json!({"paused": true}))
+            .await
+            .unwrap_err();
+        assert_eq!(host_call.code, ErrorCode::TokenScopeDenied);
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn host_queued_tracks_show_as_host_to_guests_and_start_with_empty_clears_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path()).await;
+        let service = host.service.clone();
+        let party = &service.party;
+        let ctx = &service.ctx;
+        let playback = engine(ctx).unwrap();
+        playback
+            .queue_tracks(vec![test_track(); 2], "append", "userQueued")
+            .await
+            .unwrap();
+        let ((guest, _, _), _) = party
+            .join(party.generation().as_deref(), None, None)
+            .unwrap();
+        let view = CALLER
+            .scope(guest, party.tool(ctx, "get_party_state", &json!({})))
+            .await
+            .unwrap();
+        let queued: Vec<&Value> = view["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(view["nowPlaying"].as_object().map(|_| &view["nowPlaying"]))
+            .collect();
+        assert!(!queued.is_empty());
+        assert!(queued.iter().all(|item| item["addedBy"] == HOST_ADDER));
+        // The host's own view keeps the raw adder (none).
+        let host_view = party.tool(ctx, "get_party", &json!({})).await.unwrap();
+        assert!(host_view["queue"][0]["addedBy"].is_null());
+        // A running party keeps its queue even when asked to start empty.
+        party
+            .tool(ctx, "party_start", &json!({"startWith": "empty"}))
+            .await
+            .unwrap();
+        assert_eq!(playback.queue_position().0.len(), 2);
+        // A new party can start with an empty queue; invalid values are refused.
+        party.tool(ctx, "party_end", &json!({"savePlaylist": false})).await.unwrap();
+        assert!(party
+            .tool(ctx, "party_start", &json!({"startWith": "everything"}))
+            .await
+            .is_err());
+        assert_eq!(playback.queue_position().0.len(), 2);
+        party
+            .tool(ctx, "party_start", &json!({"startWith": "empty"}))
+            .await
+            .unwrap();
+        assert!(playback.queue_position().0.is_empty());
+        host.shutdown().await;
+    }
+
+    #[test]
+    fn pause_control_setting_is_validated_and_defaults_to_host() {
+        let mut s = PartySettings::default();
+        assert_eq!(s.pause_control, PauseControl::Host);
+        s.apply(json!({"pauseControl": "everyone"}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(s.pause_control, PauseControl::Everyone);
+        assert_eq!(s.guest_view(2, "x")["pauseControl"], "everyone");
+        assert!(s
+            .apply(json!({"pauseControl": "nobody"}).as_object().unwrap())
+            .is_err());
+        assert!(s
+            .apply(json!({"pauseControl": true}).as_object().unwrap())
+            .is_err());
     }
 
     #[tokio::test]
