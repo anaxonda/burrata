@@ -409,6 +409,15 @@ pub enum ResolverFailure {
     InvalidResponse,
 }
 
+/// Cloudflare answers a managed challenge with 403 and `cf-mitigated: challenge`.
+pub fn is_cloudflare_challenge(status: u16, headers: &reqwest::header::HeaderMap) -> bool {
+    status == 403
+        && headers
+            .get("cf-mitigated")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("challenge"))
+}
+
 pub fn classify_status(status: u16) -> Result<(), ResolverFailure> {
     match status {
         200..=299 => Ok(()),
@@ -504,7 +513,13 @@ impl ResolverClient {
             .map_err(|_| ResolverFailure::Transport)?;
         let status = response.status().as_u16();
         if let Err(error) = classify_status(status) {
-            return Err(error);
+            // A Cloudflare managed challenge answers 403 with `cf-mitigated:
+            // challenge`; it is the person's check to complete, never bypassed.
+            return Err(if is_cloudflare_challenge(status, response.headers()) {
+                ResolverFailure::VerificationRequired
+            } else {
+                error
+            });
         }
         let mut body = Vec::new();
         while let Some(chunk) = response
@@ -1059,6 +1074,11 @@ mod tests {
         assert_eq!(classify_status(403), Err(ResolverFailure::Forbidden));
         assert!(ResolverFailure::Unauthorized.needs_turnstile_refresh());
         assert!(!ResolverFailure::Forbidden.needs_turnstile_refresh());
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(!is_cloudflare_challenge(403, &headers));
+        headers.insert("cf-mitigated", "challenge".parse().unwrap());
+        assert!(is_cloudflare_challenge(403, &headers));
+        assert!(!is_cloudflare_challenge(200, &headers));
         assert_eq!(classify_status(429), Err(ResolverFailure::RateLimited));
         assert!(matches!(
             parse_response(

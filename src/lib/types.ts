@@ -402,6 +402,7 @@ export interface Settings {
   streamingFallbackSources?: string[];
   streamingFallbackPolicyVersion?: number;
   bandcampFallbackEnabled?: boolean;
+  monochromeLosslessEnabled?: boolean;
   backgroundSourcePreparation?: boolean;
   albumYoutubeMusicLinking?: boolean;
   downloadFallbackEnabled?: boolean;

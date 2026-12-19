@@ -34,6 +34,12 @@ pub trait MonochromeAuthSource: Send + Sync {
     async fn fresh_auth(&self) -> Result<Option<AuthConfig>, AuthSourceFailure> {
         Ok(None)
     }
+
+    /// Bare HTTPS origin of the resolver, when the auth source learned one
+    /// (from the person's own check). `None` uses the service's default.
+    fn endpoint(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Adapts an accepted encrypted resource to the bounded native relay. The
@@ -187,6 +193,12 @@ impl MonochromePlaybackService {
             .map_err(|_| MonochromePlaybackFailure::AuthFailed)?
             .ok_or(MonochromePlaybackFailure::AuthUnavailable)?;
 
+        let client = match self.auth.endpoint() {
+            Some(endpoint) => {
+                ResolverClient::new(&endpoint).map_err(|_| MonochromePlaybackFailure::AuthFailed)?
+            }
+            None => self.client.clone(),
+        };
         let request = RecordingRequest {
             title: requested.title.clone(),
             artists: vec![requested.artist.clone()],
@@ -198,7 +210,7 @@ impl MonochromePlaybackService {
         let response = match bounded(
             deadline,
             cancel.clone(),
-            self.client.resolve(&request, &auth),
+            client.resolve(&request, &auth),
         )
         .await?
         {
@@ -207,11 +219,13 @@ impl MonochromePlaybackService {
                 let fresh = bounded(deadline, cancel.clone(), self.auth.fresh_auth())
                     .await?
                     .map_err(|_| MonochromePlaybackFailure::AuthFailed)?
-                    .ok_or(MonochromePlaybackFailure::AuthFailed)?;
+                    // No new proof: keep the resolver's own refusal so the caller
+                    // can tell it needs the person's check.
+                    .ok_or(MonochromePlaybackFailure::Resolver(error))?;
                 bounded(
                     deadline,
                     cancel.clone(),
-                    self.client.resolve(&request, &fresh),
+                    client.resolve(&request, &fresh),
                 )
                 .await?
                 .map_err(MonochromePlaybackFailure::Resolver)?

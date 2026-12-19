@@ -736,6 +736,10 @@ pub struct Settings {
     pub streaming_fallback_policy_version: u8,
     #[serde(default = "default_true")]
     pub bandcamp_fallback_enabled: bool,
+    /// Use Monochrome's lossless resolver (needs a one-time human check in the
+    /// desktop app). Off until the user enables it.
+    #[serde(default)]
+    pub monochrome_lossless_enabled: bool,
     #[serde(default = "default_true")]
     pub background_source_preparation: bool,
     /// Map a request's album once to its YouTube Music album so each track
@@ -1063,6 +1067,7 @@ impl Default for Settings {
             streaming_fallback_sources: default_streaming_fallbacks_v1(),
             streaming_fallback_policy_version: 1,
             bandcamp_fallback_enabled: true,
+            monochrome_lossless_enabled: false,
             background_source_preparation: true,
             album_youtube_music_linking: true,
             download_fallback_enabled: false,

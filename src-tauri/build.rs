@@ -1,4 +1,7 @@
 const COMMANDS: &[&str] = &[
+    "get_monochrome_verification",
+    "open_monochrome_verification",
+    "submit_monochrome_verification",
     "list_track_files",
     "list_track_info_files",
     "locate_missing_track_file",

@@ -8,6 +8,8 @@
   "permissions": [
     "core:default",
     "allow-list-genres",
+    "allow-get-monochrome-verification",
+    "allow-open-monochrome-verification",
     "allow-get-chart",
     "allow-list-snapshots",
     "allow-load-snapshot",
