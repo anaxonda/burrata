@@ -352,7 +352,7 @@ fn lexical_outcome(result: &Result<(), String>) -> &'static str {
 // These IDs are request locators only. Fetching an exact artist profile does
 // not bind it to the recording; artist_credit_aliases still verifies the raw
 // release occurrence before using any profile as performer evidence.
-fn requested_musicbrainz_artist_ids(track: &Track) -> Vec<String> {
+pub(crate) fn requested_musicbrainz_artist_ids(track: &Track) -> Vec<String> {
     let mut ids = Vec::new();
     for credit in track.provenance["artistCredits"]
         .as_array()

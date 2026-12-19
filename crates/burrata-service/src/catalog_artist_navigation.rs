@@ -1615,6 +1615,80 @@ mod tests {
     }
 
     #[test]
+    fn korean_artist_links_by_vetted_alias_only_with_two_shared_releases() {
+        let profile: serde_json::Value = serde_json::from_str(include_str!(
+            "../../burrata-providers/tests/fixtures/search-names/cho-yong-pil.json"
+        ))
+        .unwrap();
+        let names = burrata_providers::search_names::musicbrainz_profile_names(&profile);
+        let mb = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: profile["id"].as_str().unwrap().into(),
+        };
+        let seed = Seed {
+            artist: mb.clone(),
+            name: "조용필".into(),
+            aliases: names.clone(),
+            catalog: CatalogEvidence::default(),
+        };
+        let release = |title: &str| ReleaseEvidence {
+            title: title.into(),
+            year: None,
+            track_count: None,
+            single: false,
+        };
+        let evidence = CatalogEvidence {
+            releases: vec![release("Cho Yongpil 3"), release("Hello 19")],
+            unique_in_anchor_search: Some(true),
+            ..Default::default()
+        };
+        let row = |provider: &str, id: &str, name: &str, shared: bool| {
+            let artist_row =
+                search_row(provider, id.into(), name.into(), String::new(), None, false);
+            Candidate {
+                artist: artist_row.artist.clone(),
+                name: name.into(),
+                is_label: false,
+                official_channel: false,
+                same_name_count_in_provider: 1,
+                verified_alias_match: vetted_alias_match(&seed, &artist_row, &names),
+                catalog: Some(CatalogEvidence {
+                    releases: if shared {
+                        evidence.releases.clone()
+                    } else {
+                        vec![release("Unrelated")]
+                    },
+                    ..Default::default()
+                }),
+            }
+        };
+        let decide = |rows: &[Candidate]| {
+            corroboration::resolve_with_settings(
+                "조용필",
+                &names,
+                None,
+                "spotify",
+                true,
+                false,
+                &evidence,
+                rows,
+                &ArtistLinkingSettings::default(),
+            )
+        };
+        // The vetted alias reaches the provider's romanised name; two shared releases link it.
+        let good = row("spotify", "1234567890123456789012", "Cho Yong Pil", true);
+        assert!(good.verified_alias_match);
+        assert!(matches!(decide(&[good.clone()]), Resolution::Linked { .. }));
+        // The alias alone, without shared releases, is only possible.
+        let weak = row("spotify", "1234567890123456789012", "Cho Yong Pil", false);
+        assert!(!matches!(decide(&[weak]), Resolution::Linked { .. }));
+        // A similar name that is not a MusicBrainz alias is no candidate, even with shared releases.
+        let lookalike = row("spotify", "abcdefghijklmnopqrstuv", "Cho Yong Pill", true);
+        assert!(!lookalike.verified_alias_match);
+        assert!(!matches!(decide(&[lookalike]), Resolution::Linked { .. }));
+    }
+
+    #[test]
     fn reverse_page_discards_a_cached_link_after_manual_unlink() {
         let dir = tempfile::tempdir().unwrap();
         let store =
