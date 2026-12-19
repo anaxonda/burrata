@@ -101,7 +101,7 @@
     {/if}
   {:else}
     <h2>Works</h2>
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Search saved works" listName="saved works" />
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Search saved works" listName="saved works" />
     {#if truncated}<p role="status">Showing works from the first {maxTracks.toLocaleString()} tagged or catalog recordings.</p>{/if}
     {#if matches.length}
       <ul class="work-results">

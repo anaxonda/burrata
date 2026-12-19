@@ -1,0 +1,22 @@
+<script lang="ts">
+  /** The phone Library tab's first page: the shared section list (lib/nav-sections.ts) as one tappable row each. */
+  import { NAV_SECTIONS, type SectionId } from "./lib/nav-sections";
+  import NavIcon from "./NavIcon.svelte";
+  let { lastOpened, onOpen, runningDownloads = 0, failedDownloads = 0 }: {
+    lastOpened: SectionId;
+    onOpen: (id: SectionId) => void;
+    runningDownloads?: number;
+    failedDownloads?: number;
+  } = $props();
+  const downloadNote = $derived([runningDownloads ? ` · ${runningDownloads} running` : "", failedDownloads ? ` · ${failedDownloads} failed` : ""].join(""));
+</script>
+
+<nav class="phone-library-home" aria-label="Library sections">
+  {#each NAV_SECTIONS as section (section.id)}
+    <button type="button" class:last-opened={section.id === lastOpened} onclick={() => onOpen(section.id)}>
+      <span class="phone-home-icon" aria-hidden="true"><NavIcon id={section.id} size={22} /></span>
+      <span class="phone-home-name">{section.label}{#if section.id === "downloaded" && downloadNote}<small>{downloadNote}</small>{/if}</span>
+      <span class="phone-home-chevron" aria-hidden="true">›</span>
+    </button>
+  {/each}
+</nav>

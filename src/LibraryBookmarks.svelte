@@ -158,7 +158,7 @@ import { compareTrackText } from "./lib/track-sort";
     </div>
   {/snippet}
   <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions} trailing={mobileListActions}
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter bookmarks" listName="bookmarks" options={bookmarkOptions} trailing={mobileListActions}
       activeCount={Number(Boolean(onEntitySource && entitySource)) + Number(Boolean(source))}
       onClear={() => { source = ""; onEntitySource?.(""); }} />
     <small>{visible.length === items.length ? `${items.length} of ${total}` : `${visible.length} shown · ${items.length} of ${total} loaded`} bookmarks</small>
@@ -209,7 +209,7 @@ import { compareTrackText } from "./lib/track-sort";
   .note-toggle{flex:none;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer}
   .note-toggle:hover{color:var(--accent)}
   /* Phone: wrap names, notes and track labels instead of truncating them; keep the note toggle a real touch target. */
-  @media (max-width:699px){
+  @media (max-width: PHONE_MAX_WIDTH){
     .bookmark-row{flex-wrap:wrap;white-space:normal;align-items:baseline;min-height:44px;row-gap:2px}
     .bookmark-name,.bookmark-note,.bookmark-track{max-width:none;flex:1 1 100%;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;margin-inline-start:0}
     .bookmark-time{flex:0 0 auto}

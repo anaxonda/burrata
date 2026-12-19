@@ -377,7 +377,7 @@
     </TrackDurationFilter>
   {/snippet}
   <div class="remote-detail-tools sticky-toolbar compact-track-filter-bar">
-    <ListHeader bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} options={detailOptions} trailing={mobileListActions}
+    <ListHeader dock bind:value={filter} ariaLabel="Filter playlist tracks" listName={page?.title || "this playlist"} oninput={cancelRestore} options={detailOptions} trailing={mobileListActions}
       activeCount={Number(downloadAvailability !== "all") + Number(parseDurationBound(minDuration) !== null || parseDurationBound(maxDuration) !== null)}
       onClear={() => { downloadAvailability = "all"; minDuration = ""; maxDuration = ""; cancelRestore(); }} />
   </div>

@@ -109,7 +109,9 @@ textarea:focus-visible {
   color: var(--text);
 }
 .skip-navigation:focus { transform: none; }
-#main-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The container is focused programmatically after navigation: no frame then. Show it only when reached via the skip link. */
+#main-content:focus-visible { outline: none; }
+#main-content[data-skipped]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .app-shell {
   /* Button design tokens: one shape at every width. The phone layout changes only the height (and,
@@ -174,8 +176,17 @@ textarea:focus-visible {
   --accent: #42792e;
   --accent-ink: #ffffff;
   --danger: #a62c29;
+  /* Default buttons keep a visible edge on white and off-white (ghost-looking Clear filters, Done, Permissions, back/forward). */
+  --button-edge: #98a993;
   color-scheme: light;
 }
+/* Light: the phone header, list header and mini-player share the page tint instead of reading as pure-white bands. */
+.app-shell.light.phone > main > header,
+.app-shell.light.phone > footer.player:not(.phone-np),
+.app-shell.light .list-header,
+.app-shell.light .phone-playlists-header { background: var(--base); }
+/* Light: filled accent buttons always carry the dark-enough accent with white text, wherever a card restyles them. */
+.app-shell.light .primary, .app-shell.light button.primary { background: var(--accent); color: var(--accent-ink); }
 select {
   color: var(--text);
   background-color: var(--base);
@@ -586,7 +597,9 @@ h3 {
 }
 .sticky-toolbar {
   position: sticky;
-  top: 0;
+  /* The scroll container pads its content by --sticky-bleed and sticky offsets are measured inside that padding: offset by it so the opaque bar sticks flush with nothing visible above it. */
+  top: calc(-1 * var(--sticky-bleed, 1rem));
+  padding-top: calc(.4rem + var(--sticky-bleed, 1rem));
   flex: none;
   z-index: 4;
   padding-block: .4rem;

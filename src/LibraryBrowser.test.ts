@@ -102,7 +102,7 @@ describe('saved library views', () => {
     expect(detail.compareDocumentPosition(loadMore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('shows the saved album layout toggle alongside search on phones', async () => {
+  it('keeps the search row clean on phones and offers the saved album layout toggle in the sort and filter sheet', async () => {
     viewport.phone = true;
     const browserState = { ...initialLibraryBrowserState(), tab: 'albums' as const };
     const onStateChange = vi.fn();
@@ -111,11 +111,15 @@ describe('saved library views', () => {
 
     const browser = target.querySelector('.library-browser')!;
     const toolbar = browser.querySelector('.library-filter-bar')!;
-    const list = toolbar.querySelector<HTMLButtonElement>('[aria-label="View albums as a list"]')!;
-    const grid = toolbar.querySelector<HTMLButtonElement>('[aria-label="View albums as a grid"]')!;
     expect(browser.firstElementChild).toBe(toolbar);
     expect(toolbar.querySelector('[aria-label="Filter saved albums"]')).not.toBeNull();
-    expect(toolbar.querySelector('[aria-label="Sort and filter"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(toolbar.querySelector('[aria-label^="View albums as"]')).toBeNull();
+    const options = toolbar.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!;
+    expect(options.getAttribute('aria-expanded')).toBe('false');
+    options.click();
+    await settle();
+    const list = document.querySelector<HTMLButtonElement>('[aria-label="View albums as a list"]')!;
+    const grid = document.querySelector<HTMLButtonElement>('[aria-label="View albums as a grid"]')!;
     expect(grid.getAttribute('aria-pressed')).toBe('true');
 
     list.click();

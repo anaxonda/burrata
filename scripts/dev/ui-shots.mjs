@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+// Render the real Svelte app in headless Chromium against a stub Tauri bridge (no daemon, no audio, no user data) and
+// save screenshots at the standard viewports in dark and light.
+//
+//   node scripts/dev/ui-shots.mjs --url http://127.0.0.1:14203 --out DIR [--only name,name]
+//
+// Needs a running Vite dev server (`npx vite --configLoader runner --port 14203 --host 127.0.0.1`) or a built dist
+// served statically. The stub returns synthetic tracks/albums/playlists only.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
+const URL_BASE = arg("url", "http://127.0.0.1:14203");
+const OUT = path.resolve(arg("out", "shots"));
+const ONLY = arg("only", "")?.split(",").filter(Boolean);
+const PORT = Number(arg("port", 19333));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+fs.mkdirSync(OUT, { recursive: true });
+
+const VIEWPORTS = [
+  { name: "1365", width: 1365, height: 800, mobile: false },
+  { name: "760", width: 760, height: 800, mobile: false },
+  { name: "390", width: 390, height: 844, mobile: true },
+  { name: "844x390", width: 844, height: 390, mobile: true },
+];
+
+// Everything the page needs, injected before any script runs.
+const stub = (themeName) => `(() => {
+  const mk = (i, artist, album) => ({ id: "t" + i, provider: "local", providerId: "t" + i, sourceUrl: "", artist, title: ["Night Drive","Glass Harbour","Paper Moons","Slow Bloom","Static Garden","Low Tide Letters","Red Dragonfly","Copper Rain"][i % 8], album, trackNumber: i + 1, durationSeconds: 180 + i * 7, favorite: i % 3 === 0, provenance: {}, localAvailability: "available", localPath: "/music/t" + i + ".flac", artworkUrl: null, dateAdded: "2026-01-0" + (1 + i % 9) });
+  const tracks = Array.from({ length: 40 }, (_, i) => mk(i, ["Aurora Vale","Hollow Pines","Copper Lane"][i % 3], ["Glass Harbour","Static Garden","Low Tide"][i % 3]));
+  const settings = { musicDirectory: "/music", theme: "system", compactPlaybackBar: true, playlistMirroringEnabled: false, preferredDownloadSource: "auto", preferredStreamingSource: "auto", ytDlpPath: "yt-dlp", ffmpegPath: "ffmpeg", ffprobePath: "ffprobe", jsRuntimePath: "deno", streamingFallbackEnabled: true, streamingFallbackSources: [], downloadFallbackEnabled: false, downloadFallbackSources: [] };
+  const collections = [
+    { id: "favorites", name: "Liked Songs", trackCount: 12, durationSeconds: 2400 },
+    { id: "downloads", name: "Downloads", trackCount: 4, durationSeconds: 900 },
+    { id: "c1", name: "Late night", trackCount: 18, durationSeconds: 4100 },
+    { id: "c2", name: "Road trip", trackCount: 32, durationSeconds: 7300 },
+  ];
+  const albums = ["Glass Harbour","Static Garden","Low Tide","Copper Rain","Paper Moons","Night Drive"].map((name, i) => ({ id: "album:" + i, kind: "album", name, artist: ["Aurora Vale","Hollow Pines"][i % 2], trackCount: 8 + i, artworkUrl: null }));
+  const artists = ["Aurora Vale","Hollow Pines","Copper Lane","Silver Fen"].map((name, i) => ({ id: "artist:" + i, kind: "artist", name, trackCount: 20 - i * 3, albumCount: 3 + i, artworkUrl: null }));
+  window.__unknown = [];
+  const handle = (cmd, args) => {
+    switch (cmd) {
+      case "get_factory_reset_status": return { resetId: null, warning: null };
+      case "get_settings": return settings;
+      case "count_assets": return 40;
+      case "get_playlist_artwork": return {};
+      case "list_favorite_track_ids": return [];
+      case "get_radio_stations": return [];
+      case "check_library_files": return { missing: [], warnings: [], checked: 0 };
+      case "list_collections": return collections;
+      case "list_tracks_page": { const o = args?.offset ?? 0, l = args?.limit ?? 200; return { tracks: tracks.slice(o, o + l), total: tracks.length, offset: o, limit: l }; }
+      case "list_library_entities": case "ui_list_library_entities": return { entities: args?.kind === "artist" ? artists : albums, items: args?.kind === "artist" ? artists : albums, total: 6, offset: 0, limit: 100 };
+      case "get_release_setup": return { setupComplete: true, musicDirectory: "/music", radioRecognition: true, mcpCommand: [], browser: { browsers: [] }, toolPaths: [] };
+      case "get_playback_snapshot": case "playback_state": return { queue: [], queueTotal: 0, queueEntryIds: [], index: null, paused: true, position: 0, volume: 0.8, repeat: "off", shuffle: false, offset: 0, limit: 0 };
+      case "list_radio_stations": return [{ id: "r1", name: "Radio Paradise", country: "United States", streamUrl: "http://x", faviconUrl: null }, { id: "r2", name: "The North 103.3", country: "United States", streamUrl: "http://y", faviconUrl: null }];
+      case "get_sidebar_layout": return { sections: [], assignments: {}, names: {} };
+      case "remote_status": return { enabled: false };
+      case "list_playback_history": case "search_playback_history": return { items: [], total: 0 };
+      case "check_dependencies": return [];
+      case "library_stats": return { tracks: 40, albums: 6, artists: 4 };
+      default:
+        if (/^(list|search|get_.*(list|history)|browse)/.test(cmd)) { window.__unknown.push(cmd); return []; }
+        window.__unknown.push(cmd);
+        return /^(get_backup_playback_restore|migrate_native_playback|take_launch|get_relocate|get_restore)/.test(cmd) ? null : { warnings: [], items: [], tracks: [], missing: [], removed: 0, count: 0 };
+    }
+  };
+  window.__TAURI__ = {
+    core: { invoke: async (cmd, args) => { if (cmd === "call_shared_tool") return handle(args.name, args.arguments); return handle(cmd, args); }, convertFileSrc: p => p },
+    event: { listen: async () => () => {} },
+  };
+  localStorage.setItem("burrata.setup.done", "1");
+})();`;
+
+class Cdp {
+  constructor(ws) { this.ws = ws; this.id = 0; this.pending = new Map(); this.events = []; ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && this.pending.has(m.id)) { this.pending.get(m.id)(m); this.pending.delete(m.id); } else if (m.method === "Runtime.exceptionThrown") this.events.push(m.params.exceptionDetails.exception?.description?.slice(0, 300) ?? m.params.exceptionDetails.text); }; }
+  send(method, params = {}, sessionId) { const id = ++this.id; return new Promise((res, rej) => { this.pending.set(id, m => m.error ? rej(new Error(method + ": " + m.error.message)) : res(m.result)); this.ws.send(JSON.stringify({ id, method, params, sessionId })); }); }
+}
+
+const chrome = spawn(process.env.CHROME || "chromium", ["--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", `--remote-debugging-port=${PORT}`, `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "burrata-shots-"))}`, "about:blank"], { stdio: "ignore" });
+process.on("exit", () => chrome.kill());
+let version;
+for (let i = 0; i < 50 && !version; i++) { try { version = await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json(); } catch { await sleep(200); } }
+if (!version) throw new Error("Chromium did not start");
+
+export async function session(viewport, theme) {
+  const ws = new WebSocket(version.webSocketDebuggerUrl);
+  await new Promise(r => (ws.onopen = r));
+  const cdp = new Cdp(ws);
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+  const s = (method, params) => cdp.send(method, params, sessionId);
+  await s("Page.enable"); await s("Runtime.enable");
+  await s("Emulation.setDeviceMetricsOverride", { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.mobile });
+  if (viewport.mobile) await s("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await s("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
+  await s("Page.addScriptToEvaluateOnNewDocument", { source: stub(theme) });
+  return {
+    s,
+    async goto(url) { await s("Page.navigate", { url }); await sleep(2500); if (theme === "light") await this.eval(`document.querySelector('.app-shell')?.classList.add('light')`); },
+    async eval(expression) { const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); return r.result?.value; },
+    async shot(file) { const { data } = await s("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(file, Buffer.from(data, "base64")); },
+    errors: () => cdp.events,
+    close: () => { ws.close(); },
+  };
+}
+
+export const click = (sel) => `(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})][0]; if (!el) return false; el.click(); return true; })()`;
+export const clickText = (sel, text) => `(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(e => (e.textContent || e.getAttribute("aria-label") || "").trim().startsWith(${JSON.stringify(text)})); if (!el) return false; el.click(); return true; })()`;
+
+// Each scene is [name, steps]; steps run on a fresh page.
+export const SCENES = {
+  library: async p => { await p.eval(`localStorage.clear()`); },
+};
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const scenes = JSON.parse(fs.readFileSync(arg("scenes", new URL("./ui-shots.scenes.json", import.meta.url)), "utf8"));
+  for (const theme of ["dark", "light"]) {
+    for (const vp of VIEWPORTS) {
+      for (const scene of scenes) {
+        if (ONLY?.length && !ONLY.includes(scene.name)) continue;
+        const p = await session(vp, theme);
+        await p.goto(URL_BASE + "/");
+        for (const step of scene.steps) {
+          if (step.eval) await p.eval(step.eval);
+          if (step.click) await p.eval(click(step.click));
+          if (step.clickText) await p.eval(clickText(step.clickText[0], step.clickText[1]));
+          if (step.contextmenu) await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(step.contextmenu)}); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom })); return true; })()`);
+          if (step.press) await p.eval(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(step.press)}, bubbles: true }))`);
+          if (step.wait) await sleep(step.wait);
+        }
+        const file = path.join(OUT, `${scene.name}-${vp.name}-${theme}.png`);
+        await p.shot(file);
+        console.log(file, (await p.eval("JSON.stringify([...new Set(window.__unknown)].slice(0,40))")) ?? "", p.errors().slice(0, 3));
+        p.close();
+      }
+    }
+  }
+  process.exit(0);
+}

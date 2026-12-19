@@ -93,7 +93,7 @@
 
 <section class="artist-history" aria-label="Artist listening history">
   <div class="artist-history-controls sticky-toolbar">
-    <ListHeader bind:value={() => query, value => { query = value; visible = VISIBLE_STEP; }}
+    <ListHeader dock bind:value={() => query, value => { query = value; visible = VISIBLE_STEP; }}
       ariaLabel="Filter artist history" listName="listening history" trailing={mobileListActions} />
   </div>
   {#if error}<p class="muted" role="alert">Couldn't read listening history · <button type="button" class="secondary" onclick={() => void scan()}>Retry</button></p>{/if}

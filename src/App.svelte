@@ -476,6 +476,14 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { downloadStateLabel, downloadSourceLabel, downloadPeer, downloadTitle, downloadTransferDetail } from "./lib/download-display";
   import LibrarySidebar from "./LibrarySidebar.svelte";
   import PhoneTabs from "./PhoneTabs.svelte";
+  import PhoneLibraryHome from "./PhoneLibraryHome.svelte";
+  import { headerDock } from "./lib/header-dock.svelte";
+  import NavHistoryMenu from "./NavHistoryMenu.svelte";
+  import { navHistoryTrigger } from "./lib/nav-history-trigger";
+  import { describeRoute, historyEntries, jumpStacks } from "./lib/route-history";
+  import { chromePrefs } from "./lib/chrome-prefs.svelte";
+  import NarrowNavSettings from "./NarrowNavSettings.svelte";
+  import { LIBRARY_VIEW_SECTIONS } from "./lib/nav-sections";
   import PhoneTabSettings from "./PhoneTabSettings.svelte";
   import { dragToDismiss, pullToRefresh, swipeUp, touchGestures } from "./lib/touch-gestures";
   import { isPhone, isPhoneLandscape } from "./lib/phone.svelte";
@@ -1049,6 +1057,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let phoneTabPage = $state(false);
   /** Another device's sections and names arrive through sync: read them again whenever the playlists page opens. */
   $effect(() => { if (phone && phoneRoot === "playlists") void refreshPlaylistOrganization(); });
+  // Wide layouts: list pages dock their search field in this header's slot (lib/header-dock.svelte.ts).
+  $effect(() => { headerDock.host = !phone; return () => { headerDock.host = false; }; });
   $effect(() => { if (view !== "settings" || settingsCategory !== "general") phoneTabPage = false; });
   let connectionsVisited = $state(false);
   let sharingSettingsOpen = $state(false);
@@ -4087,6 +4097,24 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     else { forwardRoutes = forwardRoutes.slice(0, -1); backRoutes = [...backRoutes, current]; }
     return restoreRoute(route);
   }
+
+  async function travelRouteBy(direction: "back" | "forward", n: number): Promise<boolean> {
+    if (restoringRoute) return false;
+    const jump = jumpStacks(direction, backRoutes, forwardRoutes, captureRoute(), n);
+    if (!jump) return false;
+    backRoutes = jump.back; forwardRoutes = jump.forward;
+    return restoreRoute(jump.target);
+  }
+  /** Back / Forward history list (right-click, long press, Shift+F10): the stacks are the only history model. */
+  let navHistory = $state<{ direction: "back" | "forward"; anchor: { x: number; y: number } } | null>(null);
+  const routeTitle = (route: Route) => describeRoute(route, id => namedCollections.find(item => item.id === id)?.name);
+  const navHistoryEntries = $derived(navHistory
+    ? historyEntries(navHistory.direction === "back" ? backRoutes : forwardRoutes, captureRoute(), routeTitle)
+    : []);
+  const openNavHistory = (direction: "back" | "forward") => (x: number, y: number) => {
+    if ((direction === "back" ? backRoutes : forwardRoutes).length) navHistory = { direction, anchor: { x, y } };
+  };
+  $effect(() => { if (restoringRoute) navHistory = null; });
 
   async function restoreRoute(route: Route, fromWorkspaceTab = false): Promise<boolean> {
     const restorationEpoch = ++routeRestorationEpoch;
@@ -10867,7 +10895,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       : null
   );
   $effect(() => { if (phone && phoneHome && phoneRoot === null && !restoringRoute) untrack(() => { phoneHome = false; }); });
-  const phoneSectionIcons: Record<Section, string> = { playlists: "☰", artists: "♪", albums: "◫", works: "♬", tracks: "♫", radio: "◉", downloaded: "⤓", notes: "✎", bookmarks: "⚑", history: "◷", folders: "▤" };
   /** Open a section from the Library list; Back returns to the list. */
   async function openHomeSection(id: Section) {
     if (id === "downloaded" && webDownloads) { openPlayerPanel("downloads"); return; }
@@ -11152,6 +11179,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function closeKiosk() { kioskOpen = false; if (isKioskHash(location.hash)) location.hash = ""; }
   backLayer(() => kioskOpen, () => { kioskOpen = false; });
   backLayer(() => phoneMoreOpen, () => { phoneMoreOpen = false; });
+  backLayer(() => navHistory !== null, () => { navHistory = null; });
   backLayer(() => phoneToolsOpen, () => { phoneToolsOpen = false; });
   // The download activity panel (phone): Back closes it instead of leaving the app.
   backLayer(() => showDownloads, () => openPlayerPanel(null));
@@ -11292,7 +11320,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
 {/snippet}
 <!-- Keep the compact rail and 280px pane minimums in sync with the 624px docking rule in desktop-layout.css. -->
 <div class:light={settings.theme === "light" || settings.theme === "system" && systemLight} class:has-player-panel={showPlayingInfo || showQueue} class:phone class:phone-np={phoneNowPlaying} class:phone-landscape={phone && isPhoneLandscape()} class:seek-top={phone && landscapeSeek === "top"} class:seek-full={phone && landscapeSeekFull} class:np-expanded={phoneNowPlaying && Boolean(phonePanel)} class:phone-more={phone && phoneMoreOpen} class="app-shell" inert={startupPending} aria-busy={startupPending} style={`--player-height: ${playerHeight}px; --library-sidebar-width:${sidebarLayoutWidth}px; --info-panel-width:clamp(280px, calc(${screenWidth - 280}px - var(--library-sidebar-width)), ${infoPanelWidth}px)`}>
-  {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content">Skip to main content</a>{/if}
+  {#if !showFullNowPlaying}<a class="skip-navigation" href="#main-content" onclick={() => { mainElement?.setAttribute("data-skipped", ""); }}>Skip to main content</a>{/if}
   <LibrarySidebar bind:drawerRequested={phoneMoreOpen} sheetMode={phoneSheetMode} restrictedLibrary={guestLibraryPending || Boolean(guestLibraryAccess)} onSettingsCategory={(category) => void phoneSettings(category)} inert={showFullNowPlaying} call={guestLibraryPending || guestLibraryAccess || (startupPending && !startupError) ? undefined : call} signedInSources={signedInSidebarSources} showAccountPlaylists={sidebarAccountPlaylists} onRemotePlaylist={(source,url) => void openRemotePlaylist(source,url)} compact={sidebarCompact} drawerMode={sidebarNarrow} onToggleCollapsed={toggleSidebarCollapsed} favoritesPlaylistId={playlistPreferences.favoritesPlaylistId} playlistNames={sidebarLayout.names??{}} onRadioContext={(station,event)=>radioActions={station,anchor:{x:event.clientX,y:event.clientY}}} {radioStations} activeRadioStationId={selectedRadioStationId} {playingRadioStationId} radioPaused={paused} onRadioStation={selectRadioStation} onAddRadio={()=>{showAddRadio=true;}} width={sidebarWidth} onWidthChange={(width)=>saveLayoutWidth("sidebar",width)} {view} collections={namedCollections} organization={playlistOrganization} browserImports={sidebarImports} {localPlaylistIds} activeSource="all" activeCollectionId={view === "collections" || view === "charts" ? collectionId : ""}
     onDirectoryBrowser={() => { directoryBrowserVisited = true; if (view !== "directory-browser") void navigate("directory-browser"); }}
     selectedFolder={view === "directory-browser" ? directoryLocation : null} rootsRevision={directoryRootsRevision} onSelectFolder={browseFolder} onRootsChanged={() => directoryRootsRevision++}
@@ -11301,9 +11329,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     sections={sidebarLayout.sections} assignments={sidebarLayout.assignments} onCreateSection={createSection} onRenameSection={renameSection} onDeleteSection={deleteSection} onMovePlaylist={movePlaylistToSection} onCreatePlaylist={(sectionId)=>void createNewPlaylist(sectionId)}
     onImport={() => void createNewPlaylist()} onSettings={() => phone ? void phoneSettings() : void phoneOpen("settings", () => navigate("settings"))} settingsBadge={ytSupportBadge} onDownloads={() => { openPlayerPanel("downloads"); void refreshJobs(); }}
     activeJobs={runningDownloads} />
-  <main id="main-content" bind:this={mainElement} data-view={view} tabindex="-1" inert={showFullNowPlaying}>
+  <main id="main-content" bind:this={mainElement} onblur={() => mainElement?.removeAttribute("data-skipped")} data-view={view} tabindex="-1" inert={showFullNowPlaying}>
     {#snippet mobileListBack()}
-      <button type="button" class="icon-button mobile-list-navigation" aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
+      <button type="button" class="icon-button mobile-list-navigation mobile-list-back" aria-label="Go back" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button>
     {/snippet}
     {#snippet mobileListOptions()}
       {#if phonePage}<button type="button" class="icon-button mobile-list-navigation" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>{/if}
@@ -11319,7 +11347,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {#snippet mobileListPrelude()}
       <div class="mobile-list-prelude">{@render mobileListActions()}</div>
     {/snippet}
-    {#if workspaceTabs.length > 1}
+    {#if workspaceTabs.length > 1 && (!phone || chromePrefs.tabs)}
       <WorkspaceTabs tabs={displayedWorkspaceTabs} activeId={activeWorkspaceTab} busy={restoringRoute}
         onSelect={id => void switchWorkspaceTab(id)} onClose={id => void closeWorkspaceTab(id)} onNew={() => void createWorkspaceTab()} />
     {/if}
@@ -11354,7 +11382,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <label class="hide-duplicates" title="Show one row for tracks saved more than once (same artist, title and version)"><input type="checkbox" checked={settings.hideLibraryDuplicates === true} onchange={event => void setHideLibraryDuplicates(event.currentTarget.checked)} /> Hide duplicates</label>
         {/if}
       {/snippet}
-      <ListHeader bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeMainFilterCount} options={listOptions} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
+      <ListHeader dock bind:value={filter} ariaLabel="Filter tracks" listName={view === "library" ? "Tracks" : view === "favorites" ? "Liked Songs" : (pageHeading || "this list")} activeCount={activeMainFilterCount} options={listOptions} onOptionsOpen={refreshLibrarySourceChoices} trailing={phoneTrackListNavigation ? mobileListOptions : phone && playlistHeroVisible ? mobileListActions : undefined} onClear={() => {
         localFilter = "all"; durationMinimum = ""; durationMaximum = ""; classicalOnly = false; notedOnly = false;
         if (view === "library") { librarySource = "all"; libraryAddedFrom = ""; }
       }} />
@@ -11364,7 +11392,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/snippet}
     {#if !phoneListOwnsNavigation}
     <header class:compact-playlist-heading={playlistHeroVisible && !phone} class:phone-home-header={phoneHomeShown} use:touchGestures={{ accepts: () => phone && Boolean(phonePage) && !phoneHomeShown, }}>
-      <div class="navigation-controls"><button aria-label="Go back" disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
+      <div class="navigation-controls"><button aria-label="Go back" title="Back (right-click for history)" use:navHistoryTrigger={openNavHistory("back")} disabled={restoringRoute || !canPageBack} onclick={() => void pageBack()}>←</button><button aria-label="Go forward" title="Forward (right-click for history)" use:navHistoryTrigger={openNavHistory("forward")} disabled={restoringRoute || !forwardRoutes.length} onclick={() => void travelRoute("forward")}>→</button>
         {#if workspaceTabs.length === 1}<button type="button" class="open-workspace-tab" aria-label="New tab" title="New tab" disabled={restoringRoute} onclick={() => void createWorkspaceTab()}>＋</button>{/if}
       </div>
       {#if phone && phoneRoot && (!playlistHeroVisible || phoneHomeShown)}
@@ -11408,6 +11436,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if phone && phonePage && !showQueue && !phoneHomeShown && view !== "directory-browser" && view !== "artist"}
         <button type="button" aria-label="Page options" aria-haspopup="dialog" onclick={openPageOptions}>…</button>
       {/if}
+      {#if !phone}<div class="header-search-slot" data-testid="header-search-slot">
+        <!-- A page's bar can read its own page state for one flush after that page goes away: contain that, and start fresh for the next owner. -->
+        {#key headerDock.owner}<svelte:boundary onerror={() => {}}>{@render headerDock.content?.()}{#snippet failed()}{/snippet}</svelte:boundary>{/key}
+      </div>{/if}
     </header>
     {/if}
     {#if webDevice.active?.guest}
@@ -11417,15 +11449,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/key}
     {/if}
     {#if phoneHomeShown}
-      <nav class="phone-library-home" aria-label="Library sections">
-        {#each sectionIds as id (id)}
-          <button type="button" class:last-opened={id === phoneSection} onclick={() => void openHomeSection(id)}>
-            <span class="phone-home-icon" aria-hidden="true">{phoneSectionIcons[id]}</span>
-            <span class="phone-home-name">{sections[id]}{#if id === "downloaded" && (runningDownloads || failedDownloads.length)}<small>{[runningDownloads ? ` · ${runningDownloads} running` : "", failedDownloads.length ? ` · ${failedDownloads.length} failed` : ""].join("")}</small>{/if}</span>
-            <span class="phone-home-chevron" aria-hidden="true">›</span>
-          </button>
-        {/each}
-      </nav>
+      <PhoneLibraryHome lastOpened={phoneSection} onOpen={id => void openHomeSection(id)} {runningDownloads} failedDownloads={failedDownloads.length} />
     {/if}
     {#if !showFullNowPlaying}{@render notifications(false)}{/if}
     {#if backupHydrationReady && soulseekConfigured}<SoulseekWishlist startupStorage={backupStartupPersistence} visible={showSavedSoulseekSearches} onClose={()=>showSavedSoulseekSearches=false} onReview={async(value)=>{showSavedSoulseekSearches=false;await navigate("search");query=value;catalogSearchSource="soulseek";catalogSearchKind="tracks";catalogSearchRequest++;}} />{/if}
@@ -11507,7 +11531,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {/if}
     {#if view === "library" && !phone}
       <nav class="library-view-tabs section-switcher" aria-label="Library views">
-        {#each [["tracks", "Tracks"], ["artists", "Artists"], ["albums", "Albums"], ["works", "Composers"], ["bookmarks", "Bookmarks"], ["notes", "Notes"]] as [tab, label]}
+        {#each LIBRARY_VIEW_SECTIONS as { id: tab, label }}
           <button aria-pressed={libraryBrowser.tab === tab} onclick={() => switchLibraryTab(tab as LibraryBrowserState["tab"])}>{label}</button>
         {/each}
       </nav>
@@ -11593,9 +11617,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/if}
       </section>
     {:else if phone && phoneRoot === "radio"}
-      <section class="phone-page-list" aria-label="Radio stations">
+      <section class="phone-page-list" aria-label={sections.radio}>
         <header class="phone-list-filter-with-actions">
-          <h1 class="sr-only">Radio stations</h1>
+          <h1 class="sr-only">{sections.radio}</h1>
           {@render mobileListBack()}
           <ListHeader bind:value={phoneRadioFilter} ariaLabel="Filter stations" listName="stations" />
           <button type="button" class="icon-button mobile-list-navigation" aria-label="Add radio station" title="Add radio station" onclick={() => showAddRadio = true}>＋</button>
@@ -11619,6 +11643,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {#if settingsCategory === "general"}
         {#if phone}
           <PhoneTabSettings tabs={phoneTabs} onChange={setPhoneTabs} open={phoneTabPage} onOpen={()=>phoneTabPage=true} onClose={()=>phoneTabPage=false} />
+          {#if !phoneTabPage}<NarrowNavSettings />{/if}
         {/if}
         <SettingsDisclosure headingId="appearance-settings-title" title="Appearance">
           <SettingRow label="Theme"><select id="appearance-theme" bind:value={settings.theme} onchange={()=>void saveSettingsFields(["theme"],"Appearance saved.")}><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></SettingRow>
@@ -11939,6 +11964,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <label>Order<select aria-label="History sort order" bind:value={historyOrder} onchange={()=>void loadHistory()}><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
           <label>Sort tracks<select aria-label="Sort playback history tracks" bind:value={historySortField} onchange={()=>void loadHistory()}><option value="sourceOrder">Play order</option><option value="title" disabled={!historySortAvailability.title}>{trackSortOptionLabel(historySortAvailability, "title", "Title")}</option><option value="artist" disabled={!historySortAvailability.artist}>{trackSortOptionLabel(historySortAvailability, "artist", "Artist")}</option><option value="album" disabled={!historySortAvailability.album}>{trackSortOptionLabel(historySortAvailability, "album", "Album")}</option><option value="duration" disabled={!historySortAvailability.duration}>{trackSortOptionLabel(historySortAvailability, "duration", "Duration")}</option><option value="releaseDate" disabled={!historySortAvailability.releaseDate}>{trackSortOptionLabel(historySortAvailability, "releaseDate", "Release date")}</option><option value="dateAdded" disabled={!historySortAvailability.dateAdded}>{trackSortOptionLabel(historySortAvailability, "dateAdded", "Date added")}</option><option value="bpm" disabled={!historySortAvailability.bpm}>{trackSortOptionLabel(historySortAvailability, "bpm", "BPM")}</option><option value="key" disabled={!historySortAvailability.key}>{trackSortOptionLabel(historySortAvailability, "key", "Key")}</option><option value="plays" disabled={!historySortAvailability.plays}>{trackSortOptionLabel(historySortAvailability, "plays", "Plays")}</option><option value="views" disabled={!historySortAvailability.views}>{trackSortOptionLabel(historySortAvailability, "views", "Views")}</option></select></label>
           {#if historySortField!=="sourceOrder"}<label>Direction<select aria-label="Playback history sort direction" bind:value={historySortDirection} onchange={()=>void loadHistory()}><option value="asc">Ascending</option><option value="desc">Descending</option></select></label>{/if}
+          {#if !phone}<button type="button" class="history-export-option" onclick={()=>showPortableHistory=true}>Export history…</button>{/if}
           <label>Minimum duration<input aria-label="History minimum duration" bind:value={historyMinDuration} placeholder="seconds or mm:ss"/></label><label>Maximum duration<input aria-label="History maximum duration" bind:value={historyMaxDuration} placeholder="seconds or mm:ss"/></label>
               <button type="submit" class="history-apply-filters primary" disabled={historyBusy}>Apply filters</button>
           {/snippet}
@@ -11953,7 +11979,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             }} />
           <button class="history-search-submit" disabled={historyBusy}>Search</button>
         </form>
-        <div class="history-export-action"><button onclick={()=>showPortableHistory=true}>Export history</button></div>
         <div class="detail-actions"><small>{historyTotal} plays</small>{#if !phone}<button class="danger" disabled={!historyItems.length} onclick={clearListeningHistory}>Clear history</button>{/if}</div>
         {#if displayedHistoryItems.length}<TrackList {playbackFailed} {playingFromStream} onAlbum={(track) => void openTrackAlbum(track)} virtualizationThreshold={50} orderedRows={displayedHistoryItems.map((item,index)=>({kind:"track" as const,key:item.sessionId,trackIndex:index}))} focusedRowKey={historyFocusedSessionId} tracks={displayedHistoryItems.map(item=>item.track)} listLabel="Playback history tracks" presentation="playlist" playingTrack={playingTrack} bufferingTrack={loadingPlaybackTrack} playingTrackId={playingTrack?.id??""} bufferingTrackId={loadingPlaybackTrack?.id ?? ""} {paused} position={(_,index)=>index+1} meta={historySource} timestamp={(_,index)=>({label:new Date(displayedHistoryItems[index].playedAt).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"long"}),full:new Date(displayedHistoryItems[index].playedAt).toString()})} onPlay={async (track,list,index)=>{ await startPreview(track,false,false,list,index); }} onDownload={(track)=>openDownloadChooser(track)} onFavorite={favorite} onArtist={(track)=>discoverArtist(track)} onNext={(track)=>queueArtistTracks([track],"next")} onQueue={(track)=>queueArtistTracks([track],"append")} onPlaylist={addArtistTrack} onInfo={(track)=>openPlayerPanel("info",track)} onContext={(track,event)=>{actionTrack=track;actionAnchor={x:event.clientX,y:event.clientY};}} initialScroll={historyScroll} scrollContainer={phone ? mainElement : historyPage} onScroll={(value)=>historyScroll=value}/>
         {:else}<div class="empty"><h2>{historyBusy?"Loading history…":historyQuery||historyProvider||historyFrom||historyTo?"No matching plays":"Nothing played yet"}</h2><p>Songs appear here when audio starts.</p></div>{/if}
@@ -12783,8 +12808,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     {@const libraryPage = view === "library" && phoneRoot === "tracks"}
     {@const listPage = view === "collections" || view === "favorites" || libraryPage}
     <PhoneSheet label="Page options" title={page.label} onClose={() => pinPage = null}>
+      {#if chromePrefs.forward || chromePrefs.tabs}
+        <div class="sheet-group">
+          {#if chromePrefs.forward}<button type="button" class="sheet-row" use:navHistoryTrigger={(x, y) => { pinPage = null; openNavHistory("forward")(x, y); }} disabled={restoringRoute || !forwardRoutes.length} onclick={() => { pinPage = null; void travelRoute("forward"); }}><span aria-hidden="true">→</span><span>Forward</span></button>{/if}
+          {#if chromePrefs.tabs}<button type="button" class="sheet-row" disabled={restoringRoute} onclick={() => { pinPage = null; void createWorkspaceTab(); }}><MenuIcon name="plus" /><span>New tab</span></button>{/if}
+        </div>
+      {/if}
       {#if view === "history"}
         <div class="sheet-group">
+          <button type="button" class="sheet-row" onclick={() => { pinPage = null; showPortableHistory = true; }}><MenuIcon name="download" /><span>Export history…</span></button>
           <button type="button" class="sheet-row danger" disabled={!historyItems.length} onclick={clearListeningHistory}><MenuIcon name="remove" /><span>Clear history</span></button>
         </div>
       {:else if (view === "radio" || phoneRoot === "radio") || listPage || libraryPage}
@@ -12813,6 +12845,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <button class="phone-notice" onclick={() => void phoneSettings("advanced", "release-setup-title")}>Update ready</button>
       {/if}
     {/if}
+  {/if}
+  {#if navHistory}
+    <NavHistoryMenu title={navHistory.direction === "back" ? "Back to" : "Forward to"} entries={navHistoryEntries} anchor={navHistory.anchor}
+      onPick={n => { const direction = navHistory!.direction; navHistory = null; void travelRouteBy(direction, n); }} onClose={() => navHistory = null} />
   {/if}
   <PhoneTabs tabs={phoneTabs} active={phoneTab} badge={ytSupportBadge} onSelect={(tab) => void selectPhoneTab(tab)} />
   <footer use:touchGestures={{ accepts: () => phone && !showFullNowPlaying && Boolean(playingTrack),

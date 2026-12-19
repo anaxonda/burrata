@@ -68,7 +68,7 @@
     <select aria-label="Note type" bind:value={kind}>{#each KIND_FILTERS as filter (filter.value)}<option value={filter.value}>{filter.label}</option>{/each}</select>
   {/snippet}
   <div class="controls">
-    <ListHeader bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} trailing={mobileListActions} activeCount={Number(Boolean(kind))} onClear={() => kind = ""} />
+    <ListHeader dock bind:value={() => query, onQuery} ariaLabel="Filter notes" listName="notes" options={noteOptions} trailing={mobileListActions} activeCount={Number(Boolean(kind))} onClear={() => kind = ""} />
     <small>{items.length} of {total} notes</small>
   </div>
   {#if error}<p role="alert">{error}</p><button onclick={() => void load()}>Retry</button>{/if}
@@ -114,7 +114,7 @@
   .actions button{padding:0 6px;border:0;background:transparent;color:var(--accent);font-size:12px;cursor:pointer}
   .actions .danger{color:var(--danger,#e79a93)}
   /* Phone: let the target label wrap instead of truncating, and make Edit/Delete real touch targets. */
-  @media (max-width:699px){
+  @media (max-width: PHONE_MAX_WIDTH){
     header{flex-wrap:wrap;align-items:center}
     header strong{white-space:normal;overflow-wrap:anywhere;flex:1 1 60%}
     .actions{margin-inline-start:auto}
