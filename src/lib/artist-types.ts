@@ -281,6 +281,8 @@ export interface ArtistPageProps {
   onAddTrackToPlaylist?: (track: Track) => void | Promise<void>;
   onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
   onArtistNavigate?: (artist: ArtistRef, name?: string) => void | Promise<void>;
+  /** Opens a Discogs release or master named in a biography on the in-app release page. */
+  onOpenDiscogsRelease?: (release: { kind: "release" | "master"; id: string }, title: string) => void | Promise<void>;
   playingTrack?: Track | null;
   bufferingTrack?: Track | null;
   playingTrackId?: string;

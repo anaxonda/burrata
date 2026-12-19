@@ -11,7 +11,7 @@ import { compareTrackText } from "./lib/track-sort";
   import { readDiscographyLayout, saveDiscographyLayout, type DiscographyLayout } from "./lib/discography-layout";
   import CompactAlbumCard from "./CompactAlbumCard.svelte";
   import { biographyLinkAction, biographySegments, type BiographyEntities, type BiographySegment } from "./lib/artist-biography";
-  import { biographyResolutionId, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
+  import { biographyResolutionId, hasUnresolvedDiscogsRefs, mergeBiographyEntities, resolveBiographyEntities } from "./lib/artist-biography-entities";
   import { groupRelationships, overviewRelationships, providerStatusChips, relationshipProviderName } from "./lib/artist-relationships";
   import { call } from "./lib/api";
   import LibrarySourcePicker from "./LibrarySourcePicker.svelte";
@@ -90,7 +90,7 @@ import { compareTrackText } from "./lib/track-sort";
     onCancelBandcampReads,
     bandcampPlaybackEnabled = true,
     getArtistTopTracks,
-    onOpenArtistProvider,
+    onOpenArtistProvider, onOpenDiscogsRelease,
     onShowMergedArtist,
     getArtistReleases,
     enrichReleaseIdentity,
@@ -184,9 +184,16 @@ import { compareTrackText } from "./lib/track-sort";
     const id = biographyResolution;
     if (!id) return;
     let current = true;
-    void resolveBiographyEntities(id, discogsArtistId => call<BiographyEntities>("resolve_artist_biography_entities", {discogsArtistId}), () => current)
-      .then(names => {if (names && current) resolvedBiography = {id, names};});
-    return () => {current = false;};
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (again: boolean) => void resolveBiographyEntities(id, discogsArtistId => call<BiographyEntities>("resolve_artist_biography_entities", {discogsArtistId}), () => current)
+      .then(names => {
+        if (names && current) resolvedBiography = {id, names};
+        // One quiet second try when names are still missing (a transient provider miss).
+        const text = untrack(() => shownProfile?.biography ?? "");
+        if (again && current && hasUnresolvedDiscogsRefs(text, mergeBiographyEntities(untrack(() => shownProfile?.biographyEntities), names))) retry = setTimeout(() => attempt(false), 5000);
+      });
+    attempt(true);
+    return () => {current = false; if (retry) clearTimeout(retry);};
   });
   let primaryReleaseUnavailable = $state(false);
   let profileTrackMatchFailed = $state(false);
@@ -1949,8 +1956,10 @@ import { compareTrackText } from "./lib/track-sort";
   }
 
   function openBiographyLink(segment: BiographySegment) {
-    const action = biographyLinkAction(segment, { artist: true, artistName: true });
-    if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.text, sourceUrl: artistCatalogUrl(action.artist) });
+    const action = biographyLinkAction(segment, { artist: true, artistName: true, release: Boolean(onOpenDiscogsRelease) });
+    if (action?.kind === "release" && onOpenDiscogsRelease) onOpenDiscogsRelease(action.release, segment.unnamed ? "" : segment.text);
+    else if (action?.kind === "release") void call("open_external_url", { url: segment.url ?? `https://www.discogs.com/${action.release.kind}/${action.release.id}` });
+    else if (action?.kind === "artist") void openArtist({ artist: action.artist, name: segment.unnamed ? "" : segment.text, sourceUrl: artistCatalogUrl(action.artist) });
     else if (action?.kind === "artistName") { query = action.name; void runSearch(true, true); }
     else if (action?.kind === "url") void call("open_external_url", { url: action.url });
   }
@@ -2428,8 +2437,8 @@ import { compareTrackText } from "./lib/track-sort";
         {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
-            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url}
-              target={segment.artist || segment.artistName ? undefined : "_blank"} rel="noopener noreferrer"
+            style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
+              target={segment.artist || segment.artistName || (segment.release && onOpenDiscogsRelease) ? undefined : "_blank"} rel="noopener noreferrer"
               onclick={(event) => { if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; event.preventDefault(); openBiographyLink(segment); }}
               onauxclick={(event) => { if (event.button === 1 && segment.url) { event.preventDefault(); void call("open_external_url", { url: segment.url }); } }}>{segment.text}</a>{:else}{segment.text}{/if}{/each}</p>
           {#if bioExpanded || bioClipped}
@@ -2790,6 +2799,7 @@ import { compareTrackText } from "./lib/track-sort";
   .artist-summary, .artist-aka { margin: 0; color: var(--muted); font-size: .82rem; }
   .artist-aka { font-size: .76rem; }
   .data-source-picker { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .3rem .6rem; font-size: .85rem; }
+  .bio a.unresolved { color: var(--muted); }
   .overview-heading { margin: .9rem 0 .35rem; font-size: 1.05rem; }
   .overview-heading-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
   .show-all { background: transparent; border: 0; color: var(--accent); padding: .25rem .1rem; min-height: 0; font-size: .85rem; }

@@ -2,16 +2,20 @@ import { linkedCatalogArtist } from "./artist-catalog";
 import type { ArtistRef } from "./artist-types";
 
 /** In-app destination for a link; `url` stays as the browser fallback. */
-export type BiographySegment = { text: string; url?: string; artist?: ArtistRef; artistName?: string; /** The text is a placeholder, not the artist name. */ unnamed?: true };
-type Target = { artist?: ArtistRef; artistName?: string; unnamed?: true };
+/** A Discogs release or master the biography mentions; opens the in-app release page. */
+export type BiographyRelease = { kind: "release" | "master"; id: string };
+export type BiographySegment = { text: string; url?: string; artist?: ArtistRef; artistName?: string; release?: BiographyRelease; /** The text is a placeholder, not the real name. */ unnamed?: true };
+type Target = { artist?: ArtistRef; artistName?: string; release?: BiographyRelease; unnamed?: true };
 
 /** Where a biography link goes given the handlers the host view provides. */
 export type BiographyLinkAction =
   | { kind: "artist"; artist: ArtistRef }
   | { kind: "artistName"; name: string }
+  | { kind: "release"; release: BiographyRelease }
   | { kind: "url"; url: string };
 
-export function biographyLinkAction(segment: BiographySegment, handlers: { artist?: boolean; artistName?: boolean }): BiographyLinkAction | null {
+export function biographyLinkAction(segment: BiographySegment, handlers: { artist?: boolean; artistName?: boolean; release?: boolean }): BiographyLinkAction | null {
+  if (segment.release && handlers.release) return { kind: "release", release: segment.release };
   if (segment.artist && handlers.artist) return { kind: "artist", artist: segment.artist };
   if (segment.artistName && handlers.artistName) return { kind: "artistName", name: segment.artistName };
   return segment.url ? { kind: "url", url: segment.url } : null;
@@ -46,9 +50,9 @@ function safeUrl(value: string): string | undefined {
 function push(result: BiographySegment[], text: string, url?: string, target?: Target) {
   if (!text) return;
   const last = result[result.length - 1];
-  const hasTarget = (value?: Target) => Boolean(value?.artist || value?.artistName);
+  const hasTarget = (value?: Target) => Boolean(value?.artist || value?.artistName || value?.release);
   if (last && last.url === url && !hasTarget(last) && !hasTarget(target)) last.text += text;
-  else result.push({text, ...(url ? {url} : {}), ...(target?.artist ? {artist: target.artist} : {}), ...(target?.artistName ? {artistName: target.artistName} : {}), ...(target?.unnamed ? {unnamed: true as const} : {})});
+  else result.push({text, ...(url ? {url} : {}), ...(target?.artist ? {artist: target.artist} : {}), ...(target?.artistName ? {artistName: target.artistName} : {}), ...(target?.release ? {release: target.release} : {}), ...(target?.unnamed ? {unnamed: true as const} : {})});
 }
 
 /** In-app target for an anchor in an HTML biography, when the link is a known artist page. */
@@ -72,7 +76,7 @@ export function biographySegments(text: string, source?: string | null, entities
 function discogsSegments(text: string, resolved?: BiographyEntities): BiographySegment[] {
   const result: BiographySegment[] = [];
   const tokens = /\[url(?:=([^\]\r\n]+))?\]([\s\S]*?)\[\/url\]|\[([arml]|[rm]=)(\d+)\]|\[([arml])=([^\]\r\n]+)\]|\[\/?(?:b|i|u|s|quote)\]/gi;
-  const entities: Record<string, [string, string]> = {a:["artist","Artist on Discogs"],r:["release","Release on Discogs"],m:["master","Release on Discogs"],l:["label","Label on Discogs"]};
+  const entities: Record<string, [string, string]> = {a:["artist","Artist on Discogs"],r:["release","release"],m:["master","release"],l:["label","Label on Discogs"]};
   let position = 0;
   for (const match of text.matchAll(tokens)) {
     push(result, text.slice(position, match.index));
@@ -84,7 +88,8 @@ function discogsSegments(text: string, resolved?: BiographyEntities): BiographyS
       const kind = match[3][0].toLowerCase(), [path, fallback] = entities[kind];
       const known = resolved?.[`${kind}${match[4]}`];
       const name = typeof known === "string" ? cleanDiscogsName(known) : "";
-      push(result, name || fallback, `https://www.discogs.com/${path}/${match[4]}`, kind === "a" ? {artist: {provider: "discogs", id: match[4]}, ...(name ? {} : {unnamed: true as const})} : undefined);
+      push(result, name || fallback, `https://www.discogs.com/${path}/${match[4]}`, kind === "a" ? {artist: {provider: "discogs", id: match[4]}, ...(name ? {} : {unnamed: true as const})}
+        : kind === "r" || kind === "m" ? {release: {kind: kind === "m" ? "master" : "release", id: match[4]}, ...(name ? {} : {unnamed: true as const})} : undefined);
     } else if (match[5]) {
       const name = match[6].trim(), kind = entities[match[5].toLowerCase()][0];
       if (name) {

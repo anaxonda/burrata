@@ -15,6 +15,8 @@ vi.mock("svelte", async () => {
 import * as phoneLayout from "./lib/phone.svelte";
 import ArtistPage from "./ArtistPage.svelte";
 import { providerNavigationSnapshots } from "./lib/provider-navigation-snapshots";
+import { call } from "./lib/api";
+vi.mock("./lib/api", async (original) => ({ ...(await original<typeof import("./lib/api")>()), call: vi.fn(async () => undefined) }));
 
 const artist = (id: string, name = id): ArtistSearchResult => ({
   artist: { provider: "musicbrainz", id }, name, sourceUrl: `https://musicbrainz.org/artist/${id}`,
@@ -2848,5 +2850,31 @@ describe("ArtistPage compact layout (Overview · Discography · Tracks)", () => 
       pickChip(target, "Release type", kind); await settle();
       expect(titles()).toHaveLength(1); expect(titles()[0]).toContain(title);
     }
+  });
+});
+
+describe("ArtistPage Discogs biography release links", () => {
+  it("opens a referenced release in-app, shows a muted placeholder until resolved and retries resolution once", async () => {
+    const ref: ArtistSearchResult = { artist: { provider: "discogs", id: "70857" }, name: "Beck", sourceUrl: "https://www.discogs.com/artist/70857" };
+    const onOpenDiscogsRelease = vi.fn();
+    const calls = vi.mocked(call);
+    calls.mockImplementation(async (command: string) => { if (command === "resolve_artist_biography_entities") return {}; return undefined as never; });
+    vi.useFakeTimers();
+    const target = render({ initialArtistRef: ref.artist, onOpenDiscogsRelease,
+      getArtistProfile: async () => ({ ...profile(ref), biography: "Debut [r15703] and master [m2] by [l7].", biographySource: "Discogs", sourceCoverage: [{ provider: "discogs", status: "available", detail: "", sourceUrl: "https://www.discogs.com/artist/70857" }] }) });
+    await settle();
+    const links = [...target.querySelectorAll<HTMLAnchorElement>(".artist-biography a")];
+    expect(links.map(link => link.textContent)).toEqual(["release", "release", "Label on Discogs"]);
+    expect(links[0]!.classList.contains("unresolved")).toBe(true);
+    links[0]!.click();
+    expect(onOpenDiscogsRelease).toHaveBeenCalledWith({ kind: "release", id: "15703" }, "");
+    links[2]!.click();
+    expect(onOpenDiscogsRelease).toHaveBeenCalledTimes(1);
+    const resolveCalls = () => calls.mock.calls.filter(([command]) => command === "resolve_artist_biography_entities").length;
+    expect(resolveCalls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5100); await settle();
+    expect(resolveCalls()).toBe(2);
+    await vi.advanceTimersByTimeAsync(20_000); await settle();
+    expect(resolveCalls()).toBe(2);
   });
 });
