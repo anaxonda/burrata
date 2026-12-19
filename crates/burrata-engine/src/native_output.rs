@@ -6411,7 +6411,8 @@ mod tests {
             let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
             let session = Arc::new(DecoderSession::default());
             session.set_startup_deadline(Some(
-                Instant::now() + burrata_providers::playback_sources::playback_resolution_deadline(),
+                Instant::now()
+                    + burrata_providers::playback_sources::playback_resolution_deadline(),
             ));
             let playback = start_playback(
                 &mixer,

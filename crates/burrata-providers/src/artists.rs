@@ -1945,7 +1945,10 @@ impl ArtistService {
         origin: Option<&ArtistRef>,
         name_hint: Option<&str>,
         credentials: &ArtistCredentials,
-        image_for: &(dyn Fn(ArtistRef) -> futures_util::future::BoxFuture<'static, Result<Option<String>, String>>
+        image_for: &(dyn Fn(
+            ArtistRef,
+        )
+            -> futures_util::future::BoxFuture<'static, Result<Option<String>, String>>
               + Send
               + Sync),
     ) -> Result<Option<String>, String> {
@@ -1975,7 +1978,11 @@ impl ArtistService {
         let result = crate::artist_artwork_chain::resolve(&steps, artist, origin, name_hint).await;
         let image = result.image.as_deref().and_then(secure_url);
         if image.is_some() || result.skipped.is_empty() {
-            let ttl = if image.is_some() { PROFILE_TTL } else { ARTWORK_NEGATIVE_TTL };
+            let ttl = if image.is_some() {
+                PROFILE_TTL
+            } else {
+                ARTWORK_NEGATIVE_TTL
+            };
             let _ = self.store.set_provider_cache(
                 ARTWORK_CHAIN_CACHE,
                 &key,
@@ -1991,12 +1998,19 @@ impl ArtistService {
         &self,
         name: &str,
     ) -> Result<Vec<crate::artist_artwork_chain::NamedArtist>, String> {
-        let mut url = Url::parse("https://api.deezer.com/search/artist").map_err(|e| e.to_string())?;
+        let mut url =
+            Url::parse("https://api.deezer.com/search/artist").map_err(|e| e.to_string())?;
         url.query_pairs_mut()
             .append_pair("q", name.trim())
             .append_pair("limit", "10");
         let data = self
-            .get_json("artists.search.deezer.v1", &name.trim().to_lowercase(), url, LIST_TTL, None)
+            .get_json(
+                "artists.search.deezer.v1",
+                &name.trim().to_lowercase(),
+                url,
+                LIST_TTL,
+                None,
+            )
             .await?;
         Ok(data["data"]
             .as_array()
@@ -2011,7 +2025,10 @@ impl ArtistService {
                     .filter(|url| !url.contains("/artist//"))
                     .and_then(secure_url);
                 Some(crate::artist_artwork_chain::NamedArtist {
-                    artist: ArtistRef { provider: "deezer".into(), id },
+                    artist: ArtistRef {
+                        provider: "deezer".into(),
+                        id,
+                    },
                     name,
                     image_url,
                 })
@@ -8590,9 +8607,11 @@ async fn discogs_rate_limit() {
 struct ServiceArtworkSteps<'a> {
     service: &'a ArtistService,
     credentials: &'a ArtistCredentials,
-    image_for: &'a (dyn Fn(ArtistRef) -> futures_util::future::BoxFuture<'static, Result<Option<String>, String>>
-              + Send
-              + Sync),
+    image_for: &'a (dyn Fn(
+        ArtistRef,
+    ) -> futures_util::future::BoxFuture<'static, Result<Option<String>, String>>
+             + Send
+             + Sync),
 }
 
 impl ServiceArtworkSteps<'_> {
@@ -8682,11 +8701,15 @@ impl crate::artist_artwork_chain::ArtworkSteps for ServiceArtworkSteps<'_> {
         let Some(data) = self.relations(artist).await else {
             return Ok(None);
         };
-        let homepage = data["relations"].as_array().into_iter().flatten().find_map(|row| {
-            (row["type"].as_str() == Some("official homepage"))
-                .then(|| row["url"]["resource"].as_str())
-                .flatten()
-        });
+        let homepage = data["relations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|row| {
+                (row["type"].as_str() == Some("official homepage"))
+                    .then(|| row["url"]["resource"].as_str())
+                    .flatten()
+            });
         match homepage {
             Some(url) => crate::artist_artwork_chain::homepage_og_image(url).await,
             None => Ok(None),
@@ -9866,33 +9889,41 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            crate::test_support::open_store(&directory.path().join("artwork-chain.sqlite")).unwrap(),
+            crate::test_support::open_store(&directory.path().join("artwork-chain.sqlite"))
+                .unwrap(),
         );
         let id = "00000000-0000-4000-8000-000000000222";
         let spotify = "4Z8W4fKeB5YxbusRsdQVPb";
         store.set_provider_cache("artists.profile.musicbrainz", id, &json!({"id":id,"relations":[{"type":"free streaming","url":{"resource":format!("https://open.spotify.com/artist/{spotify}")}}]}), 3600).unwrap();
         let mut service = ArtistService::new(store.clone()).unwrap();
         service.endpoints.musicbrainz = "http://127.0.0.1:1/ws/2".into();
-        let artist = ArtistRef { provider: "musicbrainz".into(), id: id.into() };
+        let artist = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: id.into(),
+        };
         let calls = Arc::new(AtomicUsize::new(0));
         let counter = calls.clone();
         // The own provider answers 503; the linked Spotify artist has the picture.
-        let image_for = move |target: ArtistRef| -> BoxFuture<'static, Result<Option<String>, String>> {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move {
-                if target.provider == "spotify" {
-                    Ok(Some("https://images.test/spotify-artist.jpg".into()))
-                } else {
-                    Err("HTTP 503".into())
-                }
-            })
-        };
+        let image_for =
+            move |target: ArtistRef| -> BoxFuture<'static, Result<Option<String>, String>> {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    if target.provider == "spotify" {
+                        Ok(Some("https://images.test/spotify-artist.jpg".into()))
+                    } else {
+                        Err("HTTP 503".into())
+                    }
+                })
+            };
         let credentials = ArtistCredentials::default();
         let image = service
             .get_artist_artwork_chained(&artist, None, None, &credentials, &image_for)
             .await
             .unwrap();
-        assert_eq!(image.as_deref(), Some("https://images.test/spotify-artist.jpg"));
+        assert_eq!(
+            image.as_deref(),
+            Some("https://images.test/spotify-artist.jpg")
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // Positive results are cached: no further provider calls.
         let again = service
@@ -9902,8 +9933,18 @@ mod tests {
         assert_eq!(again, image);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         // A clean miss is cached as a negative, but a miss that skipped a failing step is not.
-        let clean = ArtistRef { provider: "musicbrainz".into(), id: "00000000-0000-4000-8000-000000000333".into() };
-        store.set_provider_cache("artists.profile.musicbrainz", &clean.id, &json!({"id":clean.id,"relations":[]}), 3600).unwrap();
+        let clean = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "00000000-0000-4000-8000-000000000333".into(),
+        };
+        store
+            .set_provider_cache(
+                "artists.profile.musicbrainz",
+                &clean.id,
+                &json!({"id":clean.id,"relations":[]}),
+                3600,
+            )
+            .unwrap();
         let none_calls = Arc::new(AtomicUsize::new(0));
         let none_counter = none_calls.clone();
         let nothing = move |_: ArtistRef| -> BoxFuture<'static, Result<Option<String>, String>> {
@@ -9911,11 +9952,27 @@ mod tests {
             Box::pin(async { Ok(None) })
         };
         for _ in 0..2 {
-            assert_eq!(service.get_artist_artwork_chained(&clean, None, None, &credentials, &nothing).await.unwrap(), None);
+            assert_eq!(
+                service
+                    .get_artist_artwork_chained(&clean, None, None, &credentials, &nothing)
+                    .await
+                    .unwrap(),
+                None
+            );
         }
         assert_eq!(none_calls.load(Ordering::SeqCst), 1);
-        let failing = ArtistRef { provider: "musicbrainz".into(), id: "00000000-0000-4000-8000-000000000444".into() };
-        store.set_provider_cache("artists.profile.musicbrainz", &failing.id, &json!({"id":failing.id,"relations":[]}), 3600).unwrap();
+        let failing = ArtistRef {
+            provider: "musicbrainz".into(),
+            id: "00000000-0000-4000-8000-000000000444".into(),
+        };
+        store
+            .set_provider_cache(
+                "artists.profile.musicbrainz",
+                &failing.id,
+                &json!({"id":failing.id,"relations":[]}),
+                3600,
+            )
+            .unwrap();
         let failing_calls = Arc::new(AtomicUsize::new(0));
         let failing_counter = failing_calls.clone();
         let down = move |_: ArtistRef| -> BoxFuture<'static, Result<Option<String>, String>> {
@@ -9923,7 +9980,13 @@ mod tests {
             Box::pin(async { Err("HTTP 500".into()) })
         };
         for _ in 0..2 {
-            assert_eq!(service.get_artist_artwork_chained(&failing, None, None, &credentials, &down).await.unwrap(), None);
+            assert_eq!(
+                service
+                    .get_artist_artwork_chained(&failing, None, None, &credentials, &down)
+                    .await
+                    .unwrap(),
+                None
+            );
         }
         assert_eq!(failing_calls.load(Ordering::SeqCst), 2);
     }

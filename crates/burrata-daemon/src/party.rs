@@ -2038,10 +2038,17 @@ mod tests {
         // Default: only the host pauses.
         let denied = pause(true).await.unwrap_err();
         assert_eq!(denied.code, ErrorCode::PermissionDenied);
-        assert_eq!(load_settings(ctx).unwrap().pause_control, PauseControl::Host);
+        assert_eq!(
+            load_settings(ctx).unwrap().pause_control,
+            PauseControl::Host
+        );
         // The host opens it up.
         party
-            .tool(ctx, "set_party_settings", &json!({"pauseControl": "everyone"}))
+            .tool(
+                ctx,
+                "set_party_settings",
+                &json!({"pauseControl": "everyone"}),
+            )
             .await
             .unwrap();
         let paused = pause(true).await.unwrap();
@@ -2051,7 +2058,10 @@ mod tests {
         assert_eq!(pause(false).await.unwrap_err().code, ErrorCode::RateLimited);
         // Guests see who paused; resuming clears it.
         let view = CALLER
-            .scope(guest.clone(), party.tool(ctx, "get_party_state", &json!({})))
+            .scope(
+                guest.clone(),
+                party.tool(ctx, "get_party_state", &json!({})),
+            )
             .await
             .unwrap();
         assert_eq!(view["settings"]["pauseControl"], "everyone");
@@ -2112,7 +2122,10 @@ mod tests {
             .unwrap();
         assert_eq!(playback.queue_position().0.len(), 2);
         // A new party can start with an empty queue; invalid values are refused.
-        party.tool(ctx, "party_end", &json!({"savePlaylist": false})).await.unwrap();
+        party
+            .tool(ctx, "party_end", &json!({"savePlaylist": false}))
+            .await
+            .unwrap();
         assert!(party
             .tool(ctx, "party_start", &json!({"startWith": "everything"}))
             .await

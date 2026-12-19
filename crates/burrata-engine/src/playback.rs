@@ -6089,7 +6089,9 @@ impl PlaybackService {
                     settings.playback_startup_timeout(),
                 )
             })
-            .unwrap_or_else(|_| burrata_providers::playback_sources::playback_resolution_deadline());
+            .unwrap_or_else(|_| {
+                burrata_providers::playback_sources::playback_resolution_deadline()
+            });
         self.cancel();
         let position = {
             let mut state = self.inner.state.lock().unwrap();
@@ -7828,7 +7830,9 @@ impl PlaybackService {
                     settings.playback_startup_timeout(),
                 )
             })
-            .unwrap_or_else(|_| burrata_providers::playback_sources::playback_resolution_deadline());
+            .unwrap_or_else(|_| {
+                burrata_providers::playback_sources::playback_resolution_deadline()
+            });
         let started = tokio::time::Instant::now();
         let startup_deadline = started + startup_budget;
         // Soft selection can keep the current track audible briefly. Leave

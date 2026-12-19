@@ -458,8 +458,10 @@ pub const PLAYBACK_RESOLUTION_DEADLINE_MAX: Duration = Duration::from_secs(30);
 /// above 30 s. A slow extractor then lets the exact upload finish before any
 /// fallback is tried, instead of failing at a deadline sized for a fast one.
 pub fn resolution_deadline_for(p90: Duration) -> Duration {
-    (p90 * 2 + Duration::from_secs(4))
-        .clamp(PLAYBACK_RESOLUTION_DEADLINE, PLAYBACK_RESOLUTION_DEADLINE_MAX)
+    (p90 * 2 + Duration::from_secs(4)).clamp(
+        PLAYBACK_RESOLUTION_DEADLINE,
+        PLAYBACK_RESOLUTION_DEADLINE_MAX,
+    )
 }
 
 /// The startup deadline from the learned extraction p90 (see
@@ -15000,8 +15002,14 @@ mod tests {
         let cap = Duration::from_secs(12);
         // 12 s left after a timed-out first attempt: no retry, the search
         // fallback keeps the whole window.
-        assert_eq!(own_source_retry_budget(Duration::from_secs(12), cap, false), None);
-        assert_eq!(own_source_retry_budget(Duration::from_secs(18), cap, false), None);
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(12), cap, false),
+            None
+        );
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(18), cap, false),
+            None
+        );
         // Delay + minimum retry + fair window keeps the reserve.
         assert_eq!(
             own_source_retry_budget(Duration::from_secs(21), cap, false),
@@ -15011,14 +15019,20 @@ mod tests {
             own_source_retry_budget(Duration::from_secs(60), cap, false),
             Some(cap)
         );
-        assert_eq!(own_source_retry_budget(Duration::from_secs(2), cap, false), None);
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(2), cap, false),
+            None
+        );
         // A timeout on a measured-slow machine keeps only a 2 s fallback
         // reserve, so the one alternate-client retry fits after an 18 s try.
         assert_eq!(
             own_source_retry_budget(Duration::from_secs(12), cap, true),
             Some(Duration::from_secs(9))
         );
-        assert_eq!(own_source_retry_budget(Duration::from_secs(8), cap, true), None);
+        assert_eq!(
+            own_source_retry_budget(Duration::from_secs(8), cap, true),
+            None
+        );
         assert_eq!(own_source_retry_budget(Duration::ZERO, cap, false), None);
     }
 

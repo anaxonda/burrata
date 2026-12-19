@@ -370,7 +370,9 @@ pub fn remove_playlist_occurrence_entries(
             .filter(|row| &row.listing_id == track_id)
             .nth(*ordinal)
         {
-            Some(row) => removed.push(json!({"trackId":track_id,"ordinal":ordinal,"occurrenceId":row.occurrence_id})),
+            Some(row) => removed.push(
+                json!({"trackId":track_id,"ordinal":ordinal,"occurrenceId":row.occurrence_id}),
+            ),
             None => absent.push(json!({"trackId":track_id,"ordinal":ordinal})),
         }
     }
@@ -793,14 +795,23 @@ mod tests {
         let (store, dir) = test_store();
         let id = playlist_of(&store, &["a", "b", "a"]);
         let entry = |track: &str, ordinal: usize| (format!("catalog:{track}"), ordinal);
-        let plan = remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1), entry("a", 2)], true, same).unwrap();
+        let plan = remove_playlist_occurrence_entries(
+            &store,
+            &id,
+            &[entry("a", 1), entry("a", 2)],
+            true,
+            same,
+        )
+        .unwrap();
         assert_eq!(plan["removed"].as_array().unwrap().len(), 1);
         assert_eq!(plan["absent"], json!([{"trackId":"catalog:a","ordinal":2}]));
         assert_eq!(order(&store, &id), ["a", "b", "a"]);
-        let done = remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, same).unwrap();
+        let done =
+            remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, same).unwrap();
         assert_eq!(done["removed"].as_array().unwrap().len(), 1);
         assert_eq!(order(&store, &id), ["a", "b"]);
-        let again = remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, same).unwrap();
+        let again =
+            remove_playlist_occurrence_entries(&store, &id, &[entry("a", 1)], false, same).unwrap();
         assert_eq!(again["removed"], json!([]));
         assert_eq!(order(&store, &id), ["a", "b"]);
         std::fs::remove_dir_all(dir).ok();

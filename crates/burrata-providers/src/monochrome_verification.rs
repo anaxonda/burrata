@@ -184,7 +184,11 @@ mod tests {
 
     fn jwt_with(payload: &str) -> String {
         let enc = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
-        format!("{}.{}.sig_nature-1", enc(r#"{"alg":"HS256"}"#), enc(payload))
+        format!(
+            "{}.{}.sig_nature-1",
+            enc(r#"{"alg":"HS256"}"#),
+            enc(payload)
+        )
     }
 
     fn at(secs: u64) -> SystemTime {
@@ -198,7 +202,11 @@ mod tests {
         assert_eq!(jwt_expiry(&jwt_with(r#"{"sub":"x"}"#)), None);
         let store = MonochromeVerification::new();
         for bad in ["", "abc", "a.b", "a.b.c.d", "a b.c.d", "a..c", "a.b.c\nx"] {
-            assert_eq!(store.store_at(bad, at(1_700_000_000)), Err(VerificationError::Malformed), "{bad:?}");
+            assert_eq!(
+                store.store_at(bad, at(1_700_000_000)),
+                Err(VerificationError::Malformed),
+                "{bad:?}"
+            );
         }
         assert!(!store.status_at(at(1_700_000_000)).verified);
     }
@@ -218,7 +226,10 @@ mod tests {
         assert!(!store.status_at(now).verified);
         // No exp claim uses the default hour.
         let plain = jwt_with(r#"{"sub":"x"}"#);
-        assert_eq!(store.store_at(&plain, now).unwrap().expires_in_seconds, 3600);
+        assert_eq!(
+            store.store_at(&plain, now).unwrap().expires_in_seconds,
+            3600
+        );
         // A short exp is honoured.
         let short = jwt_with(r#"{"exp":1700000600}"#);
         assert_eq!(store.store_at(&short, now).unwrap().expires_in_seconds, 600);
@@ -233,25 +244,34 @@ mod tests {
     fn repeating_the_check_replaces_the_proof_and_debug_never_shows_it() {
         let store = MonochromeVerification::new();
         let now = at(1_700_000_000);
-        store.store_at(&jwt_with(r#"{"exp":1700000600}"#), now).unwrap();
+        store
+            .store_at(&jwt_with(r#"{"exp":1700000600}"#), now)
+            .unwrap();
         let fresh = jwt_with(r#"{"exp":1700003000}"#);
         store.store_at(&fresh, now).unwrap();
         assert_eq!(store.current_at(now).as_deref(), Some(fresh.as_str()));
         let debug = format!("{store:?}");
-        assert!(!debug.contains(&fresh) && !debug.contains("sig_nature"), "{debug}");
+        assert!(
+            !debug.contains(&fresh) && !debug.contains("sig_nature"),
+            "{debug}"
+        );
         store.clear();
         assert_eq!(store.status_at(now).expires_in_seconds, 0);
     }
 
     #[test]
     fn only_verification_failures_ask_for_the_check() {
-        assert!(needs_user_verification(&MonochromePlaybackFailure::AuthUnavailable));
-        assert!(needs_user_verification(&MonochromePlaybackFailure::Resolver(
-            ResolverFailure::VerificationRequired
-        )));
-        assert!(!needs_user_verification(&MonochromePlaybackFailure::Resolver(
-            ResolverFailure::RateLimited
-        )));
-        assert!(!needs_user_verification(&MonochromePlaybackFailure::Cancelled));
+        assert!(needs_user_verification(
+            &MonochromePlaybackFailure::AuthUnavailable
+        ));
+        assert!(needs_user_verification(
+            &MonochromePlaybackFailure::Resolver(ResolverFailure::VerificationRequired)
+        ));
+        assert!(!needs_user_verification(
+            &MonochromePlaybackFailure::Resolver(ResolverFailure::RateLimited)
+        ));
+        assert!(!needs_user_verification(
+            &MonochromePlaybackFailure::Cancelled
+        ));
     }
 }
