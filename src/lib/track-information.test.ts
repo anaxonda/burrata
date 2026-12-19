@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import isrcNormalization from "../../docs/fixtures/isrc-normalization.json";
 import type { ArtistProfile, ArtistRef, ArtistSearchPage } from "./artist-types";
 import type { Track } from "./types";
-import { artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./track-information";
+import { artistCorroboratedByAlbum, artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./track-information";
 import type { RecordingCatalogInfo, RecordingInformationResult } from "./recording-information";
 
 const faithMb = { provider: "musicbrainz" as const, id: "ebcd0bad-75ef-4203-b7b3-7af38a9ef198" };
@@ -176,4 +176,34 @@ describe("track artist information loader", () => {
     expect(lookupRecordingArtist).toHaveBeenCalledTimes(2);
   });
 
+
+  describe("radio song artist resolution", () => {
+    const ruby = {provider: "musicbrainz" as const, id: "026a38c8-1111-4111-8111-111111111111"};
+    const homonym = {provider: "musicbrainz" as const, id: "026a38c9-2222-4222-8222-222222222222"};
+    const radio: Track = {...track(), id: "radio_song:ruby", provider: "radio_song", title: "6 Feet Under", artist: "Ruby Waters", album: "Fine Wine", provenance: {sourceKind: "radioSong"}};
+
+    it("retries a transient artist search failure instead of falling back to a name-only page", async () => {
+      const searchArtists = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue(page([result(ruby, "Ruby Waters")]));
+      const loader = createTrackArtistInformationLoader({searchArtists, getArtistProfile: async artist => profile(artist)});
+      expect((await loader.load(radio))?.primaryArtist.artist).toEqual(ruby);
+      expect(searchArtists).toHaveBeenCalledTimes(2);
+    });
+
+    it("picks the same-name artist whose releases include the song's album, and refuses a tie or no match", () => {
+      expect(artistCorroboratedByAlbum("Fine Wine", [{artist: homonym, titles: ["Other"]}, {artist: ruby, titles: ["fine wine"]}])).toEqual(ruby);
+      expect(artistCorroboratedByAlbum("Fine Wine", [{artist: homonym, titles: ["Fine Wine"]}, {artist: ruby, titles: ["Fine Wine"]}])).toBeNull();
+      expect(artistCorroboratedByAlbum("Fine Wine", [{artist: homonym, titles: ["Other"]}, {artist: ruby, titles: ["Else"]}])).toBeNull();
+      expect(artistCorroboratedByAlbum(null, [{artist: ruby, titles: ["Fine Wine"]}])).toBeNull();
+    });
+
+    it("uses corroboration for homonyms, and stays unresolved when none corroborates", async () => {
+      const both = page([result(ruby, "Ruby Waters"), result(homonym, "Ruby Waters")]);
+      const corroborateArtist = vi.fn(async (item: Track, candidates: ArtistRef[]) =>
+        artistCorroboratedByAlbum(item.album, candidates.map(artist => ({artist, titles: artist.id === ruby.id ? ["Fine Wine"] : ["Unrelated"]}))));
+      const loader = createTrackArtistInformationLoader({searchArtists: async () => both, getArtistProfile: async artist => profile(artist), corroborateArtist});
+      expect((await loader.load(radio))?.primaryArtist.artist).toEqual(ruby);
+      const negative = createTrackArtistInformationLoader({searchArtists: async () => both, getArtistProfile: async artist => profile(artist), corroborateArtist});
+      expect(await negative.load({...radio, id: "radio_song:other", album: "Not Hers"})).toBeNull();
+    });
+  });
 });

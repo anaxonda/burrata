@@ -274,7 +274,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
       throw error;
     });
   }
-  import { artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./lib/track-information";
+  import { artistCorroboratedByAlbum, artistFromRecordingInformation, artistRecordingSearchQuery, createTrackArtistInformationLoader } from "./lib/track-information";
   import { createRecordingInformationLoader, type RecordingReleaseInfo } from "./lib/recording-information";
   import DownloadSourceChooser from "./DownloadSourceChooser.svelte";
   import AlbumDownloadOwnership from "./AlbumDownloadOwnership.svelte";
@@ -1919,6 +1919,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     searchArtists: name => searchArtists(name, 1),
     getArtistProfile: artist => call<ArtistProfile>("get_artist_profile", {artist}),
     lookupSpotifyArtist: artistId => call<ArtistRef | null>("cached_spotify_artist_ref", {artistId}),
+    corroborateArtist: async (track, candidates) => {
+      const releasesByArtist = await Promise.all(candidates.map(async artist => {
+        const page = await call<ArtistReleasePage>("get_artist_releases", { artist, cursor: null }).catch(() => null);
+        return { artist, titles: (page?.items ?? []).map(item => item.title) };
+      }));
+      return artistCorroboratedByAlbum(track.album, releasesByArtist);
+    },
     lookupRecordingArtist: async (track, name) => {
       // This bounded lookup is cached by trackArtistInformation. A plain
       // artist/title string searches MusicBrainz's default recording field.

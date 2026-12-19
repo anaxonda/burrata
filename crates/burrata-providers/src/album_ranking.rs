@@ -85,6 +85,21 @@ pub fn preferred_choice(choices: &[AlbumChoice], album: &str, incomplete: bool) 
             return Some(0);
         }
     }
+    // Several editions of the one requested album (same title, same verified
+    // artist) are not a real choice: open the canonical edition and leave the
+    // other editions to the album page.
+    if choices.len() > 1
+        && !album.is_empty()
+        && choices
+            .iter()
+            .all(|choice| key(&choice.release.title) == key(album))
+    {
+        return choices
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, choice)| edition_rank(&choice.release))
+            .map(|(index, _)| index);
+    }
     if incomplete {
         return None;
     }
@@ -100,4 +115,83 @@ pub fn preferred_choice(choices: &[AlbumChoice], album: &str, incomplete: bool) 
         return Some(timelines[0]);
     }
     None
+}
+
+/// Lower is more canonical: MusicBrainz, the earliest year, a CD/digital
+/// format over vinyl, then a stable id.
+fn edition_rank(release: &ArtistReleaseRef) -> (bool, u32, bool, String) {
+    let year = release
+        .year
+        .filter(|year| *year > 0)
+        .or_else(|| {
+            release
+                .release_date
+                .as_deref()
+                .and_then(|date| date.get(..4)?.parse().ok())
+        })
+        .unwrap_or(9999);
+    let vinyl = release.format.as_deref().is_some_and(|format| {
+        let format = format.to_lowercase();
+        format.contains("lp") || format.contains("vinyl") || format.contains("12\"")
+    });
+    (
+        release.release.provider != "musicbrainz",
+        year,
+        vinyl,
+        release.release.id.clone(),
+    )
+}
+
+#[cfg(test)]
+mod edition_tests {
+    use super::*;
+    fn choice(
+        provider: &str,
+        id: &str,
+        title: &str,
+        year: Option<u32>,
+        format: Option<&str>,
+    ) -> AlbumChoice {
+        let mut release: ArtistReleaseRef = serde_json::from_value(serde_json::json!({
+            "release": {"provider": provider, "id": id},
+            "title": title, "credits": [], "sourceUrl": "",
+        }))
+        .unwrap();
+        release.year = year;
+        release.format = format.map(str::to_owned);
+        AlbumChoice {
+            release,
+            artist: ArtistRef {
+                provider: provider.into(),
+                id: "a".into(),
+            },
+            reason: String::new(),
+            evidence: AlbumMembershipEvidence::RadioTracklistMatch,
+        }
+    }
+
+    #[test]
+    fn editions_of_one_album_resolve_to_the_canonical_edition() {
+        let title = "That Sea, the Gambler";
+        let choices = vec![
+            choice("discogs", "1", title, Some(2020), Some("LP, Reissue")),
+            choice("discogs", "2", title, Some(2007), Some("CD")),
+            choice("musicbrainz", "3", title, Some(2007), None),
+            choice("discogs", "4", title, Some(2011), Some("LP")),
+            choice("discogs", "5", title, None, Some("LP")),
+        ];
+        assert_eq!(preferred_choice(&choices, title, true), Some(2));
+        // Without a MusicBrainz edition the earliest CD wins.
+        assert_eq!(preferred_choice(&choices[..2], title, true), Some(1));
+    }
+
+    #[test]
+    fn genuinely_different_albums_stay_ambiguous() {
+        let choices = vec![
+            choice("musicbrainz", "1", "Greatest Hits", Some(1990), None),
+            choice("musicbrainz", "2", "Greatest Hits Live", Some(1995), None),
+        ];
+        assert_eq!(preferred_choice(&choices, "Greatest Hits", true), None);
+        assert_eq!(preferred_choice(&choices, "Greatest Hits", false), None);
+    }
 }
