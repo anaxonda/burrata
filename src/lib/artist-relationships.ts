@@ -146,3 +146,50 @@ export function providerStatusChips(coverage: ArtistSourceCoverage[]): ProviderS
   }
   return chips;
 }
+
+export type OverviewRelationshipKey = "members" | "part-of" | "projects";
+export interface OverviewRelationshipEntry extends RelationshipEntry { former: boolean }
+export interface OverviewRelationshipGroup { key: OverviewRelationshipKey; label: string; entries: OverviewRelationshipEntry[] }
+
+const OVERVIEW_LABELS: Record<OverviewRelationshipKey, string> = { members: "Members", "part-of": "Part of", projects: "Projects & duos" };
+/** Relationship types that are not a person-or-group link: aliases are shown as "Also known as", labels are left out. */
+const OVERVIEW_DROPPED = new Set(["aka", "real-name", "labels"]);
+
+/** True for a dated link that has ended ("1990–1995") or one the source marks as former. */
+function isFormer(entry: RelationshipEntry): boolean {
+  if (entry.attributes.some(attribute => /former|past|ex[- ]/i.test(attribute))) return true;
+  return /[–-]\s*\d{4}\s*$/.test(entry.dates ?? "") || /^until\b/i.test(entry.dates ?? "");
+}
+
+/**
+ * The Overview "Relationships" section: the grouped provider relations folded into Members (bands; current first, former
+ * after), Part of (groups a person belongs to) and Projects & duos (collaborations, sub-groups and anything unclassified).
+ * MusicBrainz and Discogs entries for the same person are merged, so each appears once with its sources as a hint.
+ */
+export function overviewRelationships(items: ArtistCollaboration[], selfName = ""): OverviewRelationshipGroup[] {
+  const self = nameKey(selfName);
+  const buckets = new Map<OverviewRelationshipKey, Map<string, OverviewRelationshipEntry>>();
+  for (const group of groupRelationships(items)) {
+    if (OVERVIEW_DROPPED.has(group.key)) continue;
+    const key: OverviewRelationshipKey = group.key === "members" || group.key === "founded-by" ? "members" : group.key === "member-of" ? "part-of" : "projects";
+    const bucket = buckets.get(key) ?? new Map<string, OverviewRelationshipEntry>();
+    buckets.set(key, bucket);
+    for (const entry of group.entries) {
+      const id = nameKey(entry.name);
+      if (!id || id === self) continue;
+      const existing = bucket.get(id);
+      if (existing) {
+        for (const source of entry.sources) if (!existing.sources.some(s => s.provider === source.provider)) existing.sources.push(source);
+        existing.dates ??= entry.dates;
+        existing.artist ??= entry.artist;
+        existing.former = existing.former && isFormer(entry);
+      } else bucket.set(id, { ...entry, sources: [...entry.sources], former: isFormer(entry) });
+    }
+  }
+  return (["members", "part-of", "projects"] as const).flatMap(key => {
+    const entries = [...(buckets.get(key)?.values() ?? [])];
+    if (!entries.length) return [];
+    entries.sort((a, b) => Number(a.former) - Number(b.former) || compareTrackText(a.name, b.name));
+    return [{ key, label: OVERVIEW_LABELS[key], entries }];
+  });
+}

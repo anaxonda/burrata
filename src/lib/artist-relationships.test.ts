@@ -78,3 +78,28 @@ describe("artist relationships", () => {
     expect(chips.map(c => [c.ok, c.label])).toEqual([[true, "MusicBrainz ✓"], [false, "Discogs: Relationship request failed."]]);
   });
 });
+
+import { overviewRelationships } from "./artist-relationships";
+describe("overviewRelationships", () => {
+  const item = (name: string, role: string, url: string, extra: Record<string, unknown> = {}) => ({
+    credits: [{ name: "Self", role: "artist", sourceUrl: "" }, { name, role, sourceUrl: url }], description: "", sourceUrl: url, ...extra,
+  }) as never;
+  it("groups members, part-of and projects, merges providers and drops aliases and labels", () => {
+    const groups = overviewRelationships([
+      item("Ann", "member", "https://musicbrainz.org/artist/a", { date: "1990 – 1995" }),
+      item("Ann", "member", "https://www.discogs.com/artist/1"),
+      item("Bob", "member", "https://musicbrainz.org/artist/b"),
+      item("The Band", "member of band", "https://musicbrainz.org/artist/c", { description: "direction: forward" }),
+      item("Duo", "collaboration", "https://musicbrainz.org/artist/d"),
+      item("Alias", "is person", "https://musicbrainz.org/artist/e"),
+      item("Label", "label founder", "https://musicbrainz.org/label/f"),
+      item("Odd", "something new", "https://musicbrainz.org/artist/g"),
+    ]);
+    expect(groups.map(group => group.key)).toEqual(["members", "part-of", "projects"]);
+    const members = groups[0]!.entries;
+    expect(members.map(entry => entry.name)).toEqual(["Bob", "Ann"]);
+    expect(members[1]!.former).toBe(true);
+    expect(members[1]!.sources.map(source => source.provider).sort()).toEqual(["discogs", "musicbrainz"]);
+    expect(groups[2]!.entries.map(entry => entry.name)).toEqual(["Duo", "Odd"]);
+  });
+});
