@@ -508,5 +508,14 @@ class GeneratedAndHook(unittest.TestCase):
         self.assertFalse(any("--lib" in c for c in cmds))
 
 
+class HookScope(unittest.TestCase):
+    def test_docs_ui_and_rust(self):
+        self.assertEqual(pc.hook_scope(["docs/a.md", "README.md"]), "docs")
+        self.assertEqual(pc.hook_scope(["docs/a.md", "src/lib/x.svelte", "src/app.css"]), "ui")
+        self.assertEqual(pc.hook_scope(["src/lib/x.ts", "crates/a/src/lib.rs"]), "rust")
+        self.assertEqual(pc.hook_scope(["package.json"]), "rust")
+        self.assertEqual(pc.hook_scope(["scripts/dev/heavy"]), "rust")
+
+
 if __name__ == "__main__":
     unittest.main()

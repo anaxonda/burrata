@@ -32,6 +32,11 @@ on:
         type: boolean
         required: false
         default: false
+      skip_ci_gate:
+        description: Emergency only. Start without a green ci.yml run for this exact commit (also repeats the tests CI already ran)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -152,14 +157,41 @@ jobs:
             scripts/matching-audit -> target
             scripts/heldout-matching -> target
           shared-key: "ci-prepare-${{ runner.os }}-${{ runner.arch }}"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || contains(github.ref_name, 'integration') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Check playback matching before desktop builds
         if: steps.meta.outputs.extensions_only != 'true'
         run: python3 scripts/check_playback_matching.py
 
-  build:
+  # Refuse to spend an hour of release runners unless ci.yml already went green for this exact
+  # commit. When that CI run covered the full matrix, the build job skips the tests it duplicates.
+  ci-gate:
     needs: prepare
+    if: needs.prepare.outputs.extensions_only != 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      ci_full: ${{ steps.gate.outputs.ci_full }}
+      ci_run_id: ${{ steps.gate.outputs.ci_run_id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
+      - id: gate
+        name: Require a successful CI run for the exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKIP_GATE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.skip_ci_gate)) && '--skip' || '' }}
+        run: |
+          python3 scripts/release/verify-ci-for-sha.py --repo "$GITHUB_REPOSITORY" \
+            --sha "${{ needs.prepare.outputs.commit }}" --wait-minutes 120 $SKIP_GATE
+
+  build:
+    needs: [prepare, ci-gate]
     if: needs.prepare.outputs.extensions_only != 'true'
     strategy:
       fail-fast: false
@@ -205,7 +237,7 @@ jobs:
             . -> src-tauri/target
             src-tauri/recognizer -> target
           shared-key: "ci-release-${{ runner.os }}-${{ runner.arch }}"
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/heads/codex/integration-') || startsWith(github.ref, 'refs/tags/') }}
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || contains(github.ref_name, 'integration') || startsWith(github.ref, 'refs/tags/') }}
           cache-on-failure: true
       - name: Install Linux bundle prerequisites
         if: runner.os == 'Linux'
@@ -327,11 +359,21 @@ jobs:
           python3 scripts/test_audit_secrets.py
           python3 scripts/audit_secrets.py
           python3 scripts/check_contracts.py
-      - run: npm run check
-      - run: npm test
-      - run: npm run test:extension
-      - run: npm run test:mcp
-      - run: npm run test:player
+      - name: Run npm run check (skipped when CI already proved this commit)
+        if: needs.ci-gate.outputs.ci_full != 'true'
+        run: npm run check
+      - name: Run npm test (skipped when CI already proved this commit)
+        if: needs.ci-gate.outputs.ci_full != 'true'
+        run: npm test
+      - name: Run npm run test:extension (skipped when CI already proved this commit)
+        if: needs.ci-gate.outputs.ci_full != 'true'
+        run: npm run test:extension
+      - name: Run npm run test:mcp (skipped when CI already proved this commit)
+        if: needs.ci-gate.outputs.ci_full != 'true'
+        run: npm run test:mcp
+      - name: Run npm run test:player (skipped when CI already proved this commit)
+        if: needs.ci-gate.outputs.ci_full != 'true'
+        run: npm run test:player
       - name: Check isolated launcher boundaries
         if: runner.os == 'Linux'
         shell: bash
@@ -351,6 +393,7 @@ jobs:
           cargo run --locked --target-dir scripts/playback-core-audit/target --manifest-path scripts/playback-core-audit/Cargo.toml
           python3 scripts/performance/playback_stream_faults.py --ffmpeg "src-tauri/resources/tools/${{ matrix.target }}/ffmpeg" --output .cache/playback-stream-faults.json
       - name: cargo test --workspace --locked
+        if: needs.ci-gate.outputs.ci_full != 'true'
         shell: bash
         timeout-minutes: 45
         # Public-provider qualification is an explicit live run. Unit fixtures
@@ -384,6 +427,7 @@ jobs:
           python scripts/release/test-native-playback-contract.py --write-fixture "$BURRATA_NATIVE_PLAYBACK_FIXTURE"
           cargo test --workspace --locked --color never | tee "$fixture_dir/suite.log"
       - name: Decode deterministic native playback fixture without audio hardware
+        if: needs.ci-gate.outputs.ci_full != 'true'
         shell: bash
         run: |
           runner_temp="$RUNNER_TEMP"
