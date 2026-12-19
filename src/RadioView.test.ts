@@ -756,8 +756,7 @@ it("removes a saved station independently of the add dialog", async () => {
   });
 
 it("keeps the station history card inside a 390 px phone page (CSS contract: wrapping, shrinkable children, no horizontal scroll)", async () => {
-  const { readFileSync } = await import("node:fs");
-  const source = readFileSync(`${process.cwd()}/src/RadioView.svelte`, "utf8");
+  const source: string = (await import("./RadioView.svelte?raw")).default;
   const css = source.slice(source.indexOf("<style>"));
   // The page never scrolls sideways; the capture rows shrink and wrap instead of overflowing the card.
   expect(css).toMatch(/\.radio-page\{[^}]*overflow-x:hidden/);
