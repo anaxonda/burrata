@@ -36,7 +36,11 @@ const loadApp = () => (appModule ??= import("./App.svelte"));
 /** Browser mode: HTTP transport, pairing screen until the cookie session exists. */
 async function startWeb(): Promise<boolean> {
   const http = new HttpTransport({
-    onUnauthorized: () => location.reload(),
+    onUnauthorized: () => {
+      // Say why the entry form came back (an expired or revoked guest) instead of reloading silently.
+      try { if (sessionStorage.getItem("burrata.guest.active") === "1") sessionStorage.setItem("burrata.guest.endedReason", "Your guest access has ended."); } catch { /* storage unavailable */ }
+      location.reload();
+    },
     confirmDeletion: request => import("./lib/confirm-deletion").then(module => module.confirmDeletion(request)),
     onVersion: (check) => {
       if (check.level === "error") {
@@ -80,6 +84,7 @@ async function startWeb(): Promise<boolean> {
     return false;
   }
   http.setGuest(session.role === "guest");
+  try { if (session.role === "guest") sessionStorage.setItem("burrata.guest.active", "1"); } catch { /* storage unavailable */ }
   http.setEmbedded(session.embedded === true);
   try { localStorage.setItem(PAIRED_HINT_KEY, "1"); } catch { /* storage unavailable: no prefetch next time */ }
   const owner = session.role === "owner";

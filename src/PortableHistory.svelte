@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText as copyToClipboard } from "./lib/copy-text";
   import Dialog from "./Dialog.svelte";
   import { untrack } from "svelte";
   type Call = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -37,7 +38,7 @@
     try {
       preview = await call<Preview>("preview_history_playlist_export", { options: options() });
       const text = await call<string>("render_history_playlist_export", { options: options() });
-      await navigator.clipboard.writeText(text);
+      await copyToClipboard(text);
       message = "Playlist text copied to clipboard.";
     } catch (error) { message = String(error); }
     finally { busy = false; }

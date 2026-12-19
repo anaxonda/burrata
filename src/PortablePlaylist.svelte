@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText as copyToClipboard } from "./lib/copy-text";
   import Dialog from "./Dialog.svelte";
   import { onMount, untrack } from "svelte";
   import type { Collection } from "./lib/types";
@@ -84,7 +85,7 @@
     try {
       preview = await call<Preview>("preview_portable_playlist_export", { collectionId: collection.id, options });
       const text = await call<string>("render_portable_playlist_export", { collectionId: collection.id, options });
-      await navigator.clipboard.writeText(text);
+      await copyToClipboard(text);
       message = "Portable playlist copied to clipboard.";
     } catch (error) { message = String(error); }
     finally { busy = false; }

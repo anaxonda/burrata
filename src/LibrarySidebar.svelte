@@ -60,9 +60,12 @@
     /** Which phone sheet the drawer shows: the More groups, or only the playlists. */
     sheetMode = "more",
     restrictedLibrary = false,
+    hideSearch = false,
     onSettingsCategory,
   }: {
     restrictedLibrary?: boolean;
+    /** A guest whose host did not share Search online has no catalog to open. */
+    hideSearch?: boolean;
     inert?: boolean;
     favoritesPlaylistId?: string;
     call?: <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -428,9 +431,9 @@
   </div>
 
   <nav class="library-primary" aria-label="Main navigation">
-    <button class:active={view === "search"} title="Search" aria-label="Search" onclick={() => { onNavigate("search"); closeDrawer(); }}>
+    {#if !hideSearch}<button class:active={view === "search"} title="Search" aria-label="Search" onclick={() => { onNavigate("search"); closeDrawer(); }}>
       <span class="primary-icon" aria-hidden="true">⌕</span><span class="nav-label">Search</span>
-    </button>
+    </button>{/if}
     <button class:active={view === "library" || view === "collections" || view === "favorites"} title="Library" aria-label="Library" onclick={() => { onNavigate("library"); closeDrawer(); }}>
       <span class="primary-icon" aria-hidden="true">♫</span><span class="nav-label">Library</span>
     </button>

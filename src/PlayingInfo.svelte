@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from "./lib/copy-text";
   import HeartIcon from "./HeartIcon.svelte";
   import ArtworkImage from "./ArtworkImage.svelte";
   import VideoDescriptionText from "./VideoDescriptionText.svelte";
@@ -230,7 +231,7 @@ import { playingSourceNote } from "./lib/playing-source";
     const copiedTrackId = track.id;
     sourceCopyStatus = "";
     try {
-      await navigator.clipboard.writeText(url);
+      await copyText(url);
       if (generation === sourceCopyGeneration && copiedTrackId === track.id && [copyableSourceUrl(sourcePage?.url), copyableSourceUrl(candidate?.url)].includes(url)) sourceCopyStatus = "Source link copied.";
     } catch {
       if (generation === sourceCopyGeneration && copiedTrackId === track.id && [copyableSourceUrl(sourcePage?.url), copyableSourceUrl(candidate?.url)].includes(url)) sourceCopyStatus = "Could not copy the source link.";

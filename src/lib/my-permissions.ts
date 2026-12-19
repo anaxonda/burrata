@@ -66,9 +66,15 @@ const everything: Allowed = {
   youtube: "playlists",
 };
 
+const NOTHING: GuestSwitches = {
+  library: { mode: "none" }, searchOnline: false, playback: "none", browserPlaylists: false, savePlaylistsOnServer: false,
+  exportPlaylists: false, editPlaylists: { mode: "none" }, saveToDevice: false, downloadOnServer: false,
+};
+
 export function allowedFrom(me: MyPermissions | null | undefined): Allowed {
-  if (!me || me.kind !== "guest" || !me.permissions) return everything;
-  const p = me.permissions;
+  if (!me || me.kind !== "guest") return everything;
+  // A guest whose permissions are unknown gets nothing until they load: fail closed.
+  const p = me.permissions ?? NOTHING;
   return {
     library: p.library?.mode ?? "none",
     search: Boolean(p.searchOnline),

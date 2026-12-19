@@ -31,25 +31,38 @@ class WebDevice {
   other = $state<SavedClientSession | null>(null);
   /** What the host lets this browser guest do (everything for owners and paired devices). */
   me = $state<MyPermissions | null>(null);
-  get allowed(): Allowed { return allowedFrom(this.me); }
+  get allowed(): Allowed {
+    // Until a guest's permissions are known (or when they cannot be fetched) nothing is allowed.
+    return allowedFrom(this.me ?? (this.active?.guest ? { kind: "guest", permissions: null } : null));
+  }
+  /** Set once a guest's access has ended (expired or revoked); the shell shows it instead of reloading. */
+  ended = $state("");
   /** The last failed action, for the shell to show once. */
   error = $state("");
   private dismissed = readDismissals();
   private expiry: ReturnType<typeof setTimeout> | undefined;
   private request = 0;
   private permissionsRequest = 0;
+  private permissionFailures = 0;
   private stop: (() => void) | null = null;
 
   attach(player: WebPlayer, http: HttpTransport, guest: boolean): void {
     this.detach();
     this.active = { player, http, guest };
-    const refresh = () => { if (!document.hidden) void this.refreshOther(); };
+    const refresh = () => {
+      if (document.hidden) return;
+      void this.refreshOther();
+      if (guest) void this.refreshGuestPermissions();
+    };
     void this.refreshOther();
     this.me = null;
     if (guest) void this.refreshGuestPermissions();
     document.addEventListener("visibilitychange", refresh);
     const timer = setInterval(refresh, 15_000);
-    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); };
+    const permissionTimer = guest ? setInterval(() => { if (!document.hidden) void this.refreshGuestPermissions(); }, 60_000) : undefined;
+    const changed = () => void this.refreshGuestPermissions();
+    if (guest) window.addEventListener("burrata:guest-permissions-changed", changed);
+    this.stop = () => { document.removeEventListener("visibilitychange", refresh); clearInterval(timer); clearInterval(permissionTimer); window.removeEventListener("burrata:guest-permissions-changed", changed); };
   }
 
   async refreshGuestPermissions() {
@@ -57,6 +70,13 @@ class WebDevice {
     if (!active?.guest) return;
     const request = ++this.permissionsRequest;
     const me = await loadMyPermissions((tool, args) => active.http.callTool(tool, args as Record<string, unknown>));
+    if (me?.expiresAt && me.expiresAt * 1000 <= Date.now()) { this.ended = "Your guest access has ended."; return; }
+    if (request === this.permissionsRequest && this.active?.http === active.http && !me) {
+      // Fail closed: two refreshes in a row without an answer drop what the guest was shown.
+      if (++this.permissionFailures >= 2) { this.me = null; active.http.setGuestPermissions(null); active.http.setGuestCollections(null); }
+      return;
+    }
+    this.permissionFailures = 0;
     if (request === this.permissionsRequest && this.active?.http === active.http && me) {
       this.me = me;
       active.http.setGuestPermissions(me.permissions);
