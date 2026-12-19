@@ -48,6 +48,7 @@ const settings: Setting[] = [
   { category: "playback", label: "Audio analysis", target: "audio-analysis-settings", keywords: "advanced live bpm tempo musical key waveform spectrum" },
   { category: "library", label: "Favorites playlist", target: "playlist-settings-title", keywords: "liked songs heart playlist default" },
   { category: "library", label: "Keep playlist files (M3U) in sync", target: "playlist-mirroring-setting", keywords: "m3u8 mirror sync local copies files playlist" },
+  { category: "library", label: "Keep older copies of playlist files", target: "playlist-snapshot-history-setting", keywords: "playlist history snapshots undo older copies database size" },
   { category: "library", label: "Include yt-dlp search links in exports", target: "playlist-export-settings", keywords: "playlist exports search links" },
   { category: "library", label: "Group editions when a source doesn't specify the release type", target: "group-unspecified-release-types-setting", keywords: "discography album ep single unknown unspecified merge editions grouping" },
   { category: "library", label: "Show catalog provider filter", target: "library-catalog-filter-setting", keywords: "advanced artists albums catalog source spotify musicbrainz discogs" },

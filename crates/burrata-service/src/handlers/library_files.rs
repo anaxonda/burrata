@@ -17,6 +17,7 @@ pub(super) const NAMES: &[&str] = &[
     "check_library_files",
     "locate_missing_track_file",
     "remove_missing_track_file_record",
+    "compact_database",
     "delete_track_file",
     "remove_missing_downloads",
     "preview_relocate_assets",
@@ -375,6 +376,29 @@ pub(super) fn call<'a>(
                 blocking(move || store.remove_missing_track_file_record(&t, &s)).await?;
                 ctx.notify_library();
                 Ok(json!({"trackId": track_id, "assetId": asset_id, "removed": true}))
+            }
+            "compact_database" => {
+                let options: burrata_store::storage::maintenance::CompactOptions =
+                    serde_json::from_value(a.clone()).map_err(|_| {
+                        CommandError::invalid_argument("Invalid compaction options")
+                    })?;
+                if dry_run_requested(&a)? || options.dry_run {
+                    let store = ctx.store.clone();
+                    let report = blocking(move || {
+                        store.compact_database(
+                            burrata_store::storage::maintenance::CompactOptions {
+                                dry_run: true,
+                                ..options
+                            },
+                        )
+                    })
+                    .await?;
+                    return Ok(planned_change("compact_database", json!(report)));
+                }
+                let _guard = ctx.mutations.lock().await;
+                let store = ctx.store.clone();
+                let report = blocking(move || store.compact_database(options)).await?;
+                Ok(json!(report))
             }
             "delete_track_file" => {
                 let track_id = str_arg(&a, "trackId", 300)?;

@@ -384,6 +384,8 @@ export interface Settings {
   downloadAudioVerificationEnabled?: boolean;
   embedLyricsOnDownload?: boolean;
   downloadLayout?: DownloadLayout;
+  playlistSnapshotHistory?: boolean;
+  playlistSnapshotKeep?: number;
   pauseOnSourceOpen?: boolean;
   sourceOpenAtPosition?: boolean;
   previewDelayMs: number;
