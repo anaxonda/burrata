@@ -252,10 +252,7 @@ async fn find_large_artwork(
         }
     }
     // Last resort before a tiny icon: a Wikidata logo for this station's name and website.
-    let home = final_home.or_else(|| {
-        homepage_url
-            .and_then(|h| url::Url::parse(h).ok())
-    });
+    let home = final_home.or_else(|| homepage_url.and_then(|h| url::Url::parse(h).ok()));
     if let Some(home) = home.as_ref() {
         if let Some(url) = wikidata_logo_url(station_name, home).await {
             if let Some(found) = evaluate_source(&LargeSource {
@@ -528,7 +525,12 @@ fn sanitized_svg_edge(mime: &str, bytes: &[u8]) -> Option<u32> {
     if bytes.len() > 256 * 1024 {
         return None;
     }
-    let mime = mime.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
     if mime != "image/svg+xml" && mime != "image/svg" {
         return None;
     }
@@ -581,23 +583,26 @@ fn same_site(website: &url::Url, homepage: &url::Url) -> bool {
 
 /// P154 (logo image) of the first Wikidata entity whose P856 (official website) matches `homepage`.
 fn wikidata_logo_file(entities: &serde_json::Value, homepage: &url::Url) -> Option<String> {
-    entities["entities"].as_object()?.values().find_map(|entity| {
-        let claims = &entity["claims"];
-        let matches = claims["P856"].as_array()?.iter().any(|claim| {
-            claim["mainsnak"]["datavalue"]["value"]
-                .as_str()
-                .and_then(|site| url::Url::parse(site).ok())
-                .is_some_and(|site| same_site(&site, homepage))
-        });
-        if !matches {
-            return None;
-        }
-        claims["P154"].as_array()?.iter().find_map(|claim| {
-            claim["mainsnak"]["datavalue"]["value"]
-                .as_str()
-                .map(str::to_owned)
+    entities["entities"]
+        .as_object()?
+        .values()
+        .find_map(|entity| {
+            let claims = &entity["claims"];
+            let matches = claims["P856"].as_array()?.iter().any(|claim| {
+                claim["mainsnak"]["datavalue"]["value"]
+                    .as_str()
+                    .and_then(|site| url::Url::parse(site).ok())
+                    .is_some_and(|site| same_site(&site, homepage))
+            });
+            if !matches {
+                return None;
+            }
+            claims["P154"].as_array()?.iter().find_map(|claim| {
+                claim["mainsnak"]["datavalue"]["value"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
         })
-    })
 }
 
 /// Bounded Wikidata lookup (two small requests): search by station name, then read websites and logos.
@@ -1286,7 +1291,10 @@ mod tests {
         let logos = jsonld_logos(html, &base());
         assert_eq!(
             logos.iter().map(|u| u.as_str()).collect::<Vec<_>>(),
-            ["https://www.station.test/img/logo-600.png", "https://cdn.station.test/mark.svg"]
+            [
+                "https://www.station.test/img/logo-600.png",
+                "https://cdn.station.test/mark.svg"
+            ]
         );
         assert!(jsonld_logos("<html></html>", &base()).is_empty());
     }
@@ -1302,10 +1310,18 @@ mod tests {
         let kept = images.iter().filter(|u| !looks_dynamic(u)).count();
         assert_eq!(kept, 1);
         assert!(!looks_dynamic(&images[0]));
-        assert!(looks_dynamic(&url::Url::parse("https://x.test/article/12/header.jpg").unwrap()));
-        assert!(looks_dynamic(&url::Url::parse("https://x.test/live/now-playing.jpg").unwrap()));
-        assert!(looks_dynamic(&url::Url::parse("https://x.test/logo.png?v=1766000000").unwrap()));
-        assert!(!looks_dynamic(&url::Url::parse("https://x.test/static/logo.png?v=3").unwrap()));
+        assert!(looks_dynamic(
+            &url::Url::parse("https://x.test/article/12/header.jpg").unwrap()
+        ));
+        assert!(looks_dynamic(
+            &url::Url::parse("https://x.test/live/now-playing.jpg").unwrap()
+        ));
+        assert!(looks_dynamic(
+            &url::Url::parse("https://x.test/logo.png?v=1766000000").unwrap()
+        ));
+        assert!(!looks_dynamic(
+            &url::Url::parse("https://x.test/static/logo.png?v=3").unwrap()
+        ));
     }
 
     #[test]
@@ -1315,8 +1331,16 @@ mod tests {
         <meta property="og:image" content="/og-logo.png">
         <script type="application/ld+json">{"logo":"/schema-logo.png"}</script></head>"#;
         let manifest = vec![
-            IconCandidate { url: url::Url::parse("https://www.station.test/m192.png").unwrap(), declared: 192, touch: false },
-            IconCandidate { url: url::Url::parse("https://www.station.test/m512.png").unwrap(), declared: 512, touch: false },
+            IconCandidate {
+                url: url::Url::parse("https://www.station.test/m192.png").unwrap(),
+                declared: 192,
+                touch: false,
+            },
+            IconCandidate {
+                url: url::Url::parse("https://www.station.test/m512.png").unwrap(),
+                declared: 512,
+                touch: false,
+            },
         ];
         let plan = plan_large_sources(html, &base(), manifest);
         let summary = plan
@@ -1349,7 +1373,10 @@ mod tests {
     #[test]
     fn svg_logos_are_kept_only_when_inert() {
         let ok = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120"><path d="M0 0h10"/></svg>"#;
-        assert_eq!(sanitized_svg_edge("image/svg+xml; charset=utf-8", ok), Some(300));
+        assert_eq!(
+            sanitized_svg_edge("image/svg+xml; charset=utf-8", ok),
+            Some(300)
+        );
         assert_eq!(sanitized_svg_edge("image/png", ok), None);
         for bad in [
             &br#"<svg><script>alert(1)</script></svg>"#[..],
@@ -1359,7 +1386,12 @@ mod tests {
             br#"<svg><style>@import url(x.css);</style></svg>"#,
             b"<html></html>",
         ] {
-            assert_eq!(sanitized_svg_edge("image/svg+xml", bad), None, "{}", String::from_utf8_lossy(bad));
+            assert_eq!(
+                sanitized_svg_edge("image/svg+xml", bad),
+                None,
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
         }
     }
 
@@ -1370,7 +1402,10 @@ mod tests {
                             "P154":[{"mainsnak":{"datavalue":{"value":"Wrong.svg"}}}]}},
             "Q2":{"claims":{"P856":[{"mainsnak":{"datavalue":{"value":"http://station.test"}}}],
                             "P154":[{"mainsnak":{"datavalue":{"value":"Station logo.svg"}}}]}}}});
-        assert_eq!(wikidata_logo_file(&entities, &base()).as_deref(), Some("Station logo.svg"));
+        assert_eq!(
+            wikidata_logo_file(&entities, &base()).as_deref(),
+            Some("Station logo.svg")
+        );
         let none = json!({"entities":{"Q1":{"claims":{"P154":[{"mainsnak":{"datavalue":{"value":"A.svg"}}}]}}}});
         assert_eq!(wikidata_logo_file(&none, &base()), None);
         assert_eq!(
@@ -1392,13 +1427,24 @@ mod tests {
             let result = find_large_artwork(name, Some(home), None).await;
             match result {
                 Ok(data) => {
-                    let (mime, b64) = data.strip_prefix("data:").unwrap().split_once(";base64,").unwrap();
-                    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+                    let (mime, b64) = data
+                        .strip_prefix("data:")
+                        .unwrap()
+                        .split_once(";base64,")
+                        .unwrap();
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(b64)
+                        .unwrap();
                     let dims = png_dimensions(&bytes);
-                    println!("LIVE {name}: {mime} {} bytes dims={dims:?} in {:?}", bytes.len(), started.elapsed());
+                    println!(
+                        "LIVE {name}: {mime} {} bytes dims={dims:?} in {:?}",
+                        bytes.len(),
+                        started.elapsed()
+                    );
                     if let Some(dir) = std::env::var_os("BURRATA_LIVE_OUT") {
                         let ext = if mime.contains("svg") { "svg" } else { "png" };
-                        let file = std::path::Path::new(&dir).join(format!("{}.{ext}", name.replace(' ', "_")));
+                        let file = std::path::Path::new(&dir)
+                            .join(format!("{}.{ext}", name.replace(' ', "_")));
                         std::fs::write(file, bytes).unwrap();
                     }
                 }
