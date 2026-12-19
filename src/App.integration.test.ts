@@ -12472,6 +12472,16 @@ describe("native playback frontend", () => {
     expect(document.querySelector(".player-track-artist")?.textContent).toContain(title.startsWith("<") ? "Rafael, Luch" : `Chapter: ${title}`);
   });
 
+  it("makes the playbar artist names separate links on a wide layout, and keeps the bar one info target", async () => {
+    const track = { ...savedTrack, title: "Gotta Be Cool", artist: "Rafael, Luch" };
+    mountNative(makeNativeSnapshot({ revision: 4, generation: 9, status: "playing", trackId: track.id, track, queue: [track], currentIndex: 0, paused: false, position: 10, duration: 200 }));
+    await settle();
+    const links = [...document.querySelectorAll<HTMLButtonElement>(".player-track-artist .playbar-link")];
+    expect(links.map(link => link.textContent)).toEqual(["Rafael", "Luch"]);
+    expect(links.map(link => link.getAttribute("aria-label"))).toEqual(["Go to artist Rafael", "Go to artist Luch"]);
+    expect(document.querySelector(".now-playing-open button.np-info-open")?.getAttribute("aria-label")).toBe("Show playing track information");
+  });
+
   it("starts with Current display for a source with an existing detection opt-in", async () => {
     const track = { ...savedTrack, title: "Full set", artist: "Set performer" };
     const artwork = "https://example.test/detected-cover.jpg";

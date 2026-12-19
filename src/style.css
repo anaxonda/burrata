@@ -945,7 +945,7 @@ tbody tr.rejected {
   background: var(--raised);
   border-color: var(--line);
 }
-.now-playing-open.click-info:disabled {
+.now-playing-open.click-info:disabled, .now-playing-open.click-info.disabled {
   opacity: 0.65;
   cursor: default;
 }
@@ -2799,3 +2799,10 @@ input[type="checkbox"].setting-switch:focus-visible { outline:2px solid var(--ac
 @media (display-mode: standalone) {
   html, body { overscroll-behavior: none; }
 }
+
+/* Playback bar: the art is its own button; title, artists and station are links on wide layouts. */
+.now-playing-open .np-info-open { display:flex; flex:none; padding:0; border:0; background:none; color:inherit; font:inherit; cursor:pointer; }
+.now-playing-open .np-info-open:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.now-playing-open .playbar-link { display:inline; max-width:100%; min-height:0; height:auto; margin:0; padding:0; border:0; border-radius:2px; background:none; color:inherit; font:inherit; text-align:inherit; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:baseline; }
+.now-playing-open .playbar-link:hover { text-decoration:underline; }
+.now-playing-open .playbar-link:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }

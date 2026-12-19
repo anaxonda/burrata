@@ -199,7 +199,7 @@
   import ArtistSourceOrder from "./ArtistSourceOrder.svelte";
   import { applyArtistSources, DEFAULT_BIOGRAPHY_ORDER, DEFAULT_IMAGE_ORDER, readArtistSourceChoice } from "./lib/artist-sources";
   import { canonicalArtist, dropDuplicateArtistRoute, sameArtistPage } from "./lib/canonical-artist";
-  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
+  import { canBrowseArtistCredit as canBrowseArtistCreditForSources, performerNameTrack, completeSpotifyTrackCredits, composerArtistNameMatches, exactSpotifyArtistCandidates, isSpotifyTrackId, resolveSpotifyTrackCredits, savedAlbumArtistRef, singleCatalogCreditedArtist, type SpotifyTrackArtistRef } from "./lib/artist-navigation";
   import { playbackOperationTrace, type PlaybackOperationTrace, type PlayFromView } from "./lib/native-playback";
 import { isCurrentLiveBpmEstimate, isCurrentLiveKeyEstimate } from "./lib/live-bpm";
 import { readLiveMeasurementCache, saveLiveMeasurements, type LiveMeasurementCacheRecord, type LiveMeasurementCacheApi, type LiveMeasurementResource } from "./lib/live-measurement-cache";
@@ -311,7 +311,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   let renamePlaylistName=$state(""),renamingPlaylist=$state(false),importTargetCollectionId=$state<string|null>(null);
   let selectionAnchorId=$state<string|null>(null);
 
-  import { OPEN_CREDIT_ARTIST, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist, fallbackArtistLabel } from "./lib/track-display";
+  import { OPEN_CREDIT_ARTIST, artistCreditNames, sharedTrackContextName, shortArtistCredit, youtubeFeaturedArtist, fallbackArtistLabel } from "./lib/track-display";
   import { youtubeOutcomeMessage, youtubeProgressLabel, youtubeSupportNeedsAttention, updateYoutubeSupport, type YoutubeSupportStatus, type YoutubeUpdateProgress } from "./lib/youtube-support";
   import { failureNeedsYtDlpUpdate, failureOffersAnotherSource, plainSkipMessage, playAnywayDescription, playAnywayOffer } from "./lib/playback-notices";
   import { type SeekBookmarkMarker, type SeekBookmarkRequest, type TrackBookmark } from "./lib/track-bookmarks";
@@ -10910,6 +10910,12 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (phone) closePhonePlayer(); else showFullNowPlaying = false;
     void discoverArtist(unbound ? { ...track, artist: displayArtist, provider: "unknown", providerId: "" } : track, { resolveFromRecording: true });
   }
+  function openPlayingArtistNamed(name: string) {
+    const track = expandedPlayingTrack ?? playingTrack;
+    if (!track) return;
+    showFullNowPlaying = false;
+    void discoverArtist(performerNameTrack(track, name), { resolveFromRecording: true });
+  }
   const playingAlbumTarget = $derived.by(() => {
     const track = playbackActionTrack ?? playingTrack;
     return track && activeRecordingMatch?.assessment.relationship !== "alternative" && trackAlbumTarget(track) ? track : null;
@@ -11726,7 +11732,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         {/snippet}
         {#each sourceGroups.visible as group (group.id)}{@render phoneSourceGroup(group)}{/each}
         {#if sourceGroups.more.length}
-          <details class="phone-source-group phone-more-sources" open={Boolean(needle)} data-fold="more-sources" use:foldState="more-sources">
+          <details class="phone-source-group phone-more-sources" open={Boolean(needle)} data-fold="more-sources" use:foldState={"more-sources"}>
             <summary use:foldHold={openPlaylistFoldMenu}>More sources<small>{sourceGroups.more.length}</small></summary>
             {#each sourceGroups.more as group (group.id)}{@render phoneSourceGroup(group)}{/each}
           </details>
@@ -12986,11 +12992,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </div>
         {@render playingHeart()}
       {:else}
-      <button class="now-playing-open click-info" aria-label="Show playing track information" disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { infoTrack = null; if (phone) openPhonePlayer(); else openPlayerPanel("info"); }}>
-      {@render miniArt()}
+      <!-- A group, not a button: on wide layouts the title and artists inside are their own links. -->
+      <div class="now-playing-open click-info" role="group" aria-label="Playing track" class:disabled={!playingTrack} oncontextmenu={openPlaybarDisplay} onclick={() => { if (!playingTrack) return; infoTrack = null; if (phone) openPhonePlayer(); else openPlayerPanel("info"); }}>
+      <button type="button" class="np-info-open" aria-label="Show playing track information" disabled={!playingTrack}>{@render miniArt()}</button>
       <div class="player-track-copy">
-        <strong class="player-track-title">{playerDisplayText.title}</strong>
+        {#if !phone && playingTrack && playingAlbumTarget && !liveRadioPlayback}
+          <strong class="player-track-title"><button type="button" class="playbar-link" title={`Open album: ${playingAlbumTarget.album}`} onclick={event => { event.stopPropagation(); openPlayingAlbum(); }}>{playerDisplayText.title}</button></strong>
+        {:else}<strong class="player-track-title">{playerDisplayText.title}</strong>{/if}
+        {#if !phone && playingTrack && playerArtistLine.text && (!liveRadioPlayback || currentRadioSong?.artist)}
+          {@const names = [...new Map(artistCreditNames(playerArtistLine.full).map(name => [name.toLowerCase(), name])).values()]}
+          <small class="player-track-artist">{#if names.length > 1 && !playerArtistLine.truncated}{#each names as name, index (index)}{#if index > 0}<span aria-hidden="true">{", "}</span>{/if}<button type="button" class="playbar-link" aria-label={`Go to artist ${name}`} onclick={event => { event.stopPropagation(); openPlayingArtistNamed(name); }}>{name}</button>{/each}{:else}<button type="button" class="playbar-link" aria-label={`Go to artist ${playerArtistLine.full}`} title={playerArtistLine.truncated ? playerArtistLine.full : undefined} onclick={event => { event.stopPropagation(); openPlayingArtist(); }}>{playerArtistLine.text}</button>{/if}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
+        {:else}
         <small class="player-track-artist" title={playerArtistLine.truncated ? playerArtistLine.full : undefined}>{playerArtistLine.text}{#if playbackDisplay.title === "full" && showSetTitleChoice && activeChapter}<span class="player-chapter-caption"> · Chapter: {activeChapter.title}</span>{/if}</small>
+        {/if}
         {#if musicVideoVersion}<small class="player-source">{musicVideoVersion}</small>{/if}
         <AlternativeSourceNotice matching={activeRecordingMatch} requestedTitle={activeRecordingMatch?.requestedRecording?.title ?? playingTrack?.title} requestedArtist={activeRecordingMatch?.requestedRecording?.artist ?? playingTrack?.artist} />
         <small class="player-status" role={liveRadioPlayback ? undefined : "status"} title={previewStatus}>
@@ -12998,13 +13012,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <span class="radio-status-copy sr-only">{playingRadioStationName}</span>
           {:else if liveRadioPlayback}
             <span class="radio-live-meta"><span class="time">{time(playerPosition)}</span><span class="radio-live-label">Live radio</span></span>
-            <span class="radio-status-copy" title={playingRadioStationName} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`}>{playingRadioStationName}</span>
+            {#if phone}<span class="radio-status-copy" title={playingRadioStationName} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`}>{playingRadioStationName}</span>{:else}<button type="button" class="radio-status-copy playbar-link" title={`Open station: ${playingRadioStationName}`} aria-label={`Station: ${playingRadioStationName}. ${playerStatusMessage}`} onclick={event => { event.stopPropagation(); openPlayingRadioStation(); }}>{playingRadioStationName}</button>{/if}
           {:else}{playerStatusMessage}{/if}
         </small>
         {#if playingTrack}<PlaybackQuality compact track={playingTrack} asset={nativeSnapshot?.quality?.sourceKind === "localAsset" || preview?.kind === "local" || Boolean(playingTrack?.localPath) ? trackAsset(playingTrack) : null} streamQuality={(preview?.kind === "native" ? nativeSnapshot?.quality?.sourceKind !== "localAsset" : preview?.kind === "audio" || !playingTrack?.localPath) ? { codec: nativeSnapshot?.quality?.codec ?? preview?.audioCodec, bitrateKbps: nativeSnapshot?.quality?.bitrateKbps ?? preview?.audioBitrateKbps, sampleRate: nativeSnapshot?.quality?.sampleRate, channels: nativeSnapshot?.quality?.channels, bitrateOrigin: nativeSnapshot?.quality?.bitrateOrigin, live: Boolean(playingRadioStation) } : undefined} />{/if}
         {#if playerAudioSource && !playingRadioStation}<small class="player-source" title={preview?.kind === "local" ? playingTrack?.localPath ?? playerAudioSource : playerAudioSource}>{playerAudioSource}</small>{/if}
       </div>
-      </button>
+      </div>
       {/if}
       {#if phone}{@render playbackShareIndicator()}{/if}
       {#if playingRadioStation && playingTrack}<StationInfo compact track={playingTrack} stationName={playingRadioStation.name} stationUrl={playingRadioStation.homepageUrl ?? playingRadioStation.sourceUrl} streamUrl={playingRadioStation.streamUrl} />{/if}
