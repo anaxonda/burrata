@@ -22,22 +22,22 @@ describe("BeatGridSeek", () => {
   it("window mode: grid, BPM and Camelot key, slim seek line, times", async () => {
     const t = await render({ zoom: 12 });
     expect(t.querySelector(".g-trackline")).not.toBeNull();
-    expect(t.querySelector(".g-bpm")?.textContent).toBe("120 BPM"); expect(t.querySelector(".g-key")?.textContent).toBe("8A");
-    expect(t.querySelector(".g-slim")).not.toBeNull();
+    expect(t.querySelector(".g-info")?.textContent).toContain("120 BPM"); expect(t.querySelector(".g-info")?.textContent).toContain("8A"); expect(t.querySelector(".bgs-grid")?.textContent?.trim()).toBe("");
+    expect(t.querySelector(".slim")).not.toBeNull();
     expect(t.querySelector(".g-dur")?.textContent).toBe("4:00"); expect(t.querySelector(".g-zoom")?.textContent?.trim()).toBe("12 s");
   });
   it("whole track hides the slim line and shows a playhead; the slim line can be switched off", async () => {
     const w = await render({ zoom: "whole" });
-    expect(w.querySelector(".g-slim")).toBeNull(); expect(w.querySelector(".g-playhead")).not.toBeNull(); expect(w.querySelector(".g-zoom")?.textContent?.trim()).toBe("Whole");
-    destroy?.(); const n = await render({ zoom: 12, slim: false }); expect(n.querySelector(".g-slim")).toBeNull();
+    expect(w.querySelector(".slim")).toBeNull(); expect(w.querySelector(".g-playhead")).not.toBeNull(); expect(w.querySelector(".g-zoom")?.textContent?.trim()).toBe("Whole");
+    destroy?.(); const n = await render({ zoom: 12, slim: false }); expect(n.querySelector(".slim")).toBeNull();
   });
   it("reduce motion shows the whole track instead of a sliding window", async () => {
     const t = await render({ zoom: 12, reducedMotion: true }); expect(t.querySelector(".g-trackline")).toBeNull(); expect(t.querySelector(".g-playhead")).not.toBeNull();
   });
   it("live radio: beat ticks only, no waveform, slim line or scrubbing", async () => {
     const t = await render({ isLive: true, duration: 0, track: { ...track, provenance: {} }, live: { generation: 1, seekSerial: 0, trackId: "t", bpm: 120, confidence: 0.8, windowSeconds: 12, lastBeatAgoMs: 100, beatPhaseConfidence: 0.7 }, liveAtMs: 0 });
-    expect(t.querySelector(".g-ticks")).not.toBeNull(); expect(t.querySelector(".g-slim")).toBeNull(); expect(t.querySelector(".g-trackline")).toBeNull();
-    expect(t.querySelector(".bgs-grid")?.getAttribute("aria-disabled")).toBe("true"); expect(t.querySelector(".g-live-tag")?.textContent).toBe("LIVE");
+    expect(t.querySelector(".g-ticks")).not.toBeNull(); expect(t.querySelector(".slim")).toBeNull(); expect(t.querySelector(".g-trackline")).toBeNull();
+    expect(t.querySelector(".bgs-grid")?.getAttribute("aria-disabled")).toBe("true"); expect(t.querySelector(".g-info")?.textContent).toContain("LIVE");
   });
   it("revealed: fades out and is inert; tapping the time asks to reveal the normal bar", async () => {
     const onReveal = vi.fn();

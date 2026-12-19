@@ -12,14 +12,15 @@
   import { beatSource, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
   import { drawTile, drawWhole, tileSignature, TILE_SECONDS, waveformGain, withAlpha } from "./lib/beat-strip-render";
+  import SlimSeekLine from "./SlimSeekLine.svelte";
   import { formatKey } from "./lib/key-display";
   import { formatSeekTime } from "./lib/seek-preview";
   import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], zoom = 12, onZoomChange, slim = true, snap = false, revealed = false, top = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], zoom = 12, onZoomChange, showTitle = false, placement = "bar", slim = true, snap = false, revealed = false, top = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
     live?: LiveBpmEstimate | null; liveAtMs?: number; latencyMs?: number; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
-    bookmarks?: SeekBookmarkMarker[]; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
+    bookmarks?: SeekBookmarkMarker[]; showTitle?: boolean; placement?: "bar" | "across"; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean; /** Dock at the top edge (phone landscape, seek on top). */ top?: boolean;
     pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
   } = $props();
@@ -40,7 +41,7 @@
   let root = $state.raw<HTMLElement>();
   let win = $state.raw<HTMLElement>();
   let trackEl = $state.raw<HTMLElement>(), wholeBase = $state.raw<HTMLCanvasElement>(), wholeAccent = $state.raw<HTMLCanvasElement>(), wholePlayed = $state.raw<HTMLElement>(), playhead = $state.raw<HTMLElement>(), ticksEl = $state.raw<HTMLElement>();
-  let slimFill = $state.raw<HTMLElement>(), slimKnob = $state.raw<HTMLElement>(), slimBox = $state.raw<HTMLElement>(), tipEl = $state.raw<HTMLElement>();
+  let tipEl = $state.raw<HTMLElement>();
   let palette = $state<CoverPalette>(FALLBACK_PALETTE);
   let light = $state(false);
   let width = $state(0), height = $state(0);
@@ -55,7 +56,10 @@
   const pps = $derived(width > 0 ? width / windowSec : 0);
   const plainWaveform = $derived(waveform ? $state.snapshot(waveform) as WaveformSnapshot : null);
   const gain = $derived(waveformGain(plainWaveform));
-  const colors = $derived(light
+  const across = $derived(placement === "across");
+  // Across the artwork the lines sit over the cover and backdrop with no panel: always light lines with a soft dark shadow underneath.
+  const lightUi = $derived(light && !across);
+  const colors = $derived(lightUi
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
   const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gridModel?.grid.firstBeatMs, gridModel?.grid.bpm, bookmarkSecs.join(",")]));
@@ -112,7 +116,7 @@
     lastWholeKey = wholeKey; lastWholeSig = sig;
     const lines = wholeTrackLines(gridModel?.grid ?? null, duration, width);
     const base = { width, height, dpr, waveform: plainWaveform, gain, duration, lines: lines.times, phraseKind: lines.kind };
-    drawWhole(wholeBase, { ...base, color: light ? "rgba(24,22,30,.5)" : "rgba(255,255,255,.5)", lineColor: light ? "rgba(24,22,30,.2)" : "rgba(255,255,255,.18)" });
+    drawWhole(wholeBase, { ...base, color: lightUi ? "rgba(24,22,30,.78)" : "rgba(255,255,255,.78)", lineColor: lightUi ? "rgba(24,22,30,.2)" : "rgba(255,255,255,.18)" });
     drawWhole(wholeAccent, { ...base, color: colors.accent, lineColor: withAlpha(colors.accent, 0.55) });
   }
   $effect(() => { if (whole) { untrack(() => { clearTiles(); }); } else { lastWholeKey = ""; } });
@@ -152,10 +156,6 @@
     } else if (!isLive && trackEl && pps > 0) {
       ensureTiles(eff, now);
       trackEl.style.transform = `translate3d(${(width / 2 - eff * pps).toFixed(2)}px,0,0)`;
-    }
-    if (showSlim && slimFill && slimBox && duration > 0) {
-      const f = Math.max(0, Math.min(1, pos / duration)), w = slimBox.clientWidth;
-      if (Math.abs(f - lastSlim) > 0.0004) { lastSlim = f; slimFill.style.transform = `scaleX(${f.toFixed(4)})`; if (slimKnob) slimKnob.style.transform = `translate3d(${(f * w).toFixed(1)}px,0,0)`; }
     }
   }
   $effect(() => {
@@ -238,12 +238,6 @@
     const now = performance.now(); if (now - lastWheel < 140) return; lastWheel = now;
     setZoom(stepZoom(effZoom, e.deltaY > 0 ? 1 : -1));
   }
-  function slimDown(e: PointerEvent) {
-    if (!seekable || !slimBox) return;
-    const r = slimBox.getBoundingClientRect();
-    const t = Math.max(0, Math.min(duration, (e.clientX - r.left) / r.width * duration));
-    pending = { t, until: performance.now() + 900 }; onSeek?.(t);
-  }
   function key(e: KeyboardEvent) {
     if (!seekable) return;
     const step = e.shiftKey ? 15 : 5;
@@ -252,11 +246,14 @@
     else if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(stepZoom(effZoom, -1)); }
     else if (e.key === "-") { e.preventDefault(); setZoom(stepZoom(effZoom, 1)); }
   }
+  const infoText = $derived([isLive ? "LIVE" : "", bpmLabel, !isLive && keyLabel ? keyLabel : "", barText ? barText.replace(" · ", ".") : ""].filter(Boolean).join(" · "));
+  const pos0 = $derived(positionSec);
   const zoomLabel = $derived(whole ? "Whole track" : `${effZoom} s`);
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bgs" class:revealed class:top class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+<div class="bgs" class:across class:touched class:revealed class:top class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+  {#if showTitle}<div class="g-title"><strong>{track.title}</strong>{#if track.artist}<span>{track.artist}</span>{/if}</div>{/if}
   <div class="bgs-grid" class:whole bind:this={win} role="slider" tabindex="0" aria-label={isLive ? "Live beat grid" : "Beat grid, drag to seek"} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(positionSec)} aria-valuetext={`${formatSeekTime(positionSec)} of ${formatSeekTime(duration)}`}
     aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key}>
     {#if whole}
@@ -271,18 +268,13 @@
       <div class="g-trackline" bind:this={trackEl}></div>
       <i class="g-nowline"></i>
     {/if}
-    <div class="g-head" class:touched><span class="g-bpm">{bpmLabel}</span>{#if keyLabel && !isLive}<span class="g-dot">·</span><span class="g-key">{keyLabel}</span>{/if}{#if isLive}<span class="g-live-tag">LIVE</span>{/if}<span class="g-bar">{barText}</span>{#if !isLive && duration > 0}<button type="button" class="g-zoom" title="Zoom" aria-label={`Zoom: ${zoomLabel}. Tap to change`} onpointerdown={(e) => e.stopPropagation()} onclick={(e) => { e.stopPropagation(); setZoom(cycleZoom(effZoom)); }}><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>{whole ? "Whole" : `${effZoom} s`}</button>{/if}</div>
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
-  {#if showSlim}
-    <div class="g-slim" bind:this={slimBox} onpointerdown={slimDown} role="presentation">
-      <div class="g-track"><div class="g-fill" bind:this={slimFill}></div>{#each bookmarkSecs as t (t)}<i class="g-sbm" style:left={`${t / duration * 100}%`}></i>{/each}</div>
-      <i class="g-knob" bind:this={slimKnob}></i>
-    </div>
-  {/if}
+  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={(t) => { pending = { t, until: performance.now() + 900 }; onSeek?.(t); }} /></div>{/if}
   <div class="g-times">
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
-    <button type="button" class="g-dur" onclick={() => remaining = !remaining} aria-label="Toggle remaining time">{isLive ? "" : remaining ? "−" + formatSeekTime(Math.max(0, duration - curSec)) : formatSeekTime(duration)}</button>
+    <span class="g-info">{infoText}</span>
+    <span class="g-right">{#if !isLive && duration > 0}<button type="button" class="g-zoom" title="Zoom" aria-label={`Zoom: ${zoomLabel}. Tap to change`} onclick={() => setZoom(cycleZoom(effZoom))}><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 10l4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>{whole ? "Whole" : `${effZoom} s`}</button>{/if}<button type="button" class="g-dur" onclick={() => remaining = !remaining} aria-label="Toggle remaining time">{isLive ? "" : remaining ? "−" + formatSeekTime(Math.max(0, duration - curSec)) : formatSeekTime(duration)}</button></span>
   </div>
 </div>
 
@@ -311,32 +303,32 @@
   .g-nowline::before { content: ""; position: absolute; left: 50%; top: -3px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--bg-accent); }
   .bgs-grid::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(8,8,12,.28) 0, transparent 8%, transparent 92%, rgba(8,8,12,.28) 100%); }
   .bgs.light .bgs-grid::after { background: linear-gradient(90deg, rgba(250,248,246,.5) 0, transparent 8%, transparent 92%, rgba(250,248,246,.5) 100%); }
-  .g-head { position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: baseline; gap: 7px; padding: 8px 14px 0; font-size: 10.5px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase; color: color-mix(in srgb, var(--bg-ink) 84%, transparent); white-space: nowrap; pointer-events: none; z-index: 2; text-shadow: 0 1px 6px rgba(0,0,0,.35); }
-  .bgs.light .g-head { text-shadow: none; }
-  .g-head > span:first-child, .g-head > .g-bar { padding: 1px 7px; border-radius: 999px; background: rgba(8,8,12,.34); } .bgs.light .g-head > span:first-child, .bgs.light .g-head > .g-bar { background: rgba(255,255,255,.55); }
-  .g-bpm { color: var(--bg-ink); } .g-key { color: #fff; background: color-mix(in srgb, var(--bg-accent) 70%, #000); padding: 0 6px; border-radius: 999px; } .bgs.light .g-head .g-key { color: #fff; } .g-head .g-key { color: #fff; } .bgs.light .g-key { color: var(--bg-accent); } .g-dot { opacity: .5; }
-  .g-zoom { pointer-events: auto; display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; padding: 1px 7px; border: 0; border-radius: 999px; background: rgba(8,8,12,.34); color: inherit; font: inherit; letter-spacing: .08em; cursor: pointer; opacity: 0; transition: opacity .2s; }
-  .bgs.light .g-zoom { background: rgba(255,255,255,.55); }
-  .bgs-grid:hover .g-zoom, .bgs-grid:focus-within .g-zoom, .g-head.touched .g-zoom, .g-zoom:focus-visible { opacity: 1; }
-  .g-live-tag { color: var(--bg-accent); } .g-bar { margin-left: auto; }
+  .g-title { position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); display: flex; gap: 10px; justify-content: center; align-items: baseline; font-size: 14px; white-space: nowrap; overflow: hidden; pointer-events: none; text-shadow: 0 1px 8px rgba(0,0,0,.25); }
+  .g-title strong { font-weight: 650; } .g-title span { color: var(--bg-soft); }
+  .bgs.light .g-title { text-shadow: none; }
   .g-tip { position: absolute; top: -26px; transform: translateX(-50%); padding: 2px 7px; border-radius: 6px; background: rgba(8,8,12,.82); color: #fff; font-size: 11px; opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 3; }
   /* Whole track */
   .g-wc { display: block; position: absolute; left: 0; top: 0; }
   .g-played { position: absolute; left: 0; top: 0; bottom: 0; width: 0; overflow: hidden; }
   .g-playhead { position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; margin-left: -.75px; border-radius: 2px; background: var(--bg-ink); will-change: transform; pointer-events: none; }
-  .g-bm { position: absolute; bottom: 5px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px var(--bg-accent); pointer-events: none; }
+  .g-bm { position: absolute; bottom: 8px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px var(--bg-accent); pointer-events: none; }
   /* Live: beat ticks only */
   .g-ticks { position: absolute; left: 0; top: 50%; height: 12px; margin-top: -6px; will-change: transform; background-image: radial-gradient(circle at 50% 50%, var(--bg-accent) 0 2.6px, transparent 3.2px); background-repeat: repeat-x; background-position: 0 50%; opacity: .85; }
   .live .bgs-grid { cursor: default; }
   /* Slim seek line */
-  .g-slim { position: relative; height: 16px; margin-top: 6px; display: flex; align-items: center; cursor: pointer; touch-action: none; }
-  .g-slim .g-track { position: relative; width: 100%; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--bg-ink) 38%, transparent); overflow: visible; }
-  .g-slim .g-fill { position: absolute; inset: 0; border-radius: 2px; transform-origin: 0 50%; transform: scaleX(0); background: linear-gradient(90deg, var(--bg-tint), var(--bg-accent)); will-change: transform; }
-  .g-slim .g-knob { position: absolute; left: 0; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-accent) 35%, transparent), 0 1px 4px rgba(0,0,0,.4); opacity: 0; transition: opacity .15s; will-change: transform; pointer-events: none; }
-  .g-slim:hover .g-knob { opacity: 1; }
-  .g-sbm { position: absolute; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--bg-accent); box-shadow: 0 0 0 1.5px rgba(255,255,255,.85); }
-  .g-times { display: flex; align-items: baseline; justify-content: space-between; margin-top: 0; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
-  .g-times .g-cur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
-  .g-times .g-cur:hover { text-decoration: none; background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
-  .g-times .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: inherit; font: inherit; cursor: pointer; border-radius: 6px; }
+  /* Across the artwork: no box. Waveform and lines drawn straight onto the art with a very soft shadow underneath and faded ends. */
+  .bgs.across .bgs-grid { position: fixed; left: 16px; right: 16px; bottom: 196px; background: none; box-shadow: none; border-radius: 0; overflow: visible; -webkit-mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); mask-image: linear-gradient(90deg, transparent, #000 7%, #000 93%, transparent); }
+  .bgs.across .bgs-grid::before { inset: -30px 0; opacity: 1; z-index: -1; background: radial-gradient(ellipse 50% 50% at 50% 50%, rgba(8,8,12,.3), rgba(8,8,12,.14) 60%, transparent 100%); }
+  .bgs.across .bgs-grid::after { display: none; }
+  .bgs.across .g-trackline, .bgs.across .g-wc { filter: drop-shadow(0 0 3px rgba(0,0,0,.55)); }
+  @media (max-width: 700px) and (orientation: portrait) { .bgs.across .bgs-grid { bottom: auto; top: calc(var(--np-stage, 430px) - 92px); } }
+  @media (orientation: landscape) and (max-height: 600px) { .bgs.across .bgs-grid { bottom: 24%; left: 12px; right: calc(100% - var(--np-left, 50%) + 12px); } }
+  .g-slimwrap { margin-top: 6px; }
+  .g-times { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-top: 2px; padding: 0 4px; font-size: 11.5px; color: var(--bg-soft); }
+  .g-cur, .g-dur { background: transparent; border: 0; padding: 4px 6px; margin: -4px -6px; color: var(--bg-ink); font: inherit; cursor: pointer; border-radius: 6px; }
+  .g-cur:hover, .g-dur:hover { background: color-mix(in srgb, var(--bg-ink) 10%, transparent); }
+  .g-cur { justify-self: start; } .g-right { justify-self: end; display: inline-flex; align-items: center; gap: 14px; }
+  .g-info { width: 23ch; text-align: center; letter-spacing: .04em; font-size: 11px; white-space: nowrap; }
+  .g-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--bg-ink) 12%, transparent); color: var(--bg-ink); font: inherit; font-size: 10.5px; letter-spacing: .06em; cursor: pointer; opacity: 0; transition: opacity .2s; }
+  .bgs:hover .g-zoom, .bgs:focus-within .g-zoom, .bgs.touched .g-zoom { opacity: 1; }
 </style>
