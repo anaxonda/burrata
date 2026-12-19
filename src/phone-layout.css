@@ -1056,3 +1056,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
   .app-shell.phone > main > header { min-height: 40px; max-height: 44px; }
   .app-shell.phone .settings > h2 { margin-block: 4px; font-size: 15px; }
 }
+
+/* Full-screen artwork on a phone: nothing but the cover; Back or a tap returns to Now Playing. */
+.app-shell.phone.phone-art-full .phone-np-handle { display: none; }
+.app-shell.phone.phone-art-full .now-playing-view { bottom: 0 !important; }
+.app-shell.phone.phone-art-full .now-playing-view .artwork-stage { padding: 0; height: 100dvh; display: grid; place-items: center; }
