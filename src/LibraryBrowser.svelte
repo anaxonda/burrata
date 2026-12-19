@@ -722,4 +722,8 @@
   .entity-list .entity-card>strong,.entity-list .entity-card>small{width:auto}
   .entity-list .entity-card>strong{min-width:0;flex-basis:9rem;white-space:normal;overflow-wrap:anywhere}
   .entity-list .entity-card>small{min-width:0;white-space:normal}
+  /* Grid cards: nothing leaves the card; titles clamp to 2 lines, artist and meta lines to 1. */
+  .entity-grid:not(.entity-list) .entity-card{overflow:hidden}
+  .entity-grid:not(.entity-list) .entity-card>strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+  .entity-grid:not(.entity-list) .entity-card>small,.entity-grid:not(.entity-list) .album-card-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>

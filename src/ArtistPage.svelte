@@ -2751,7 +2751,7 @@ import { compareTrackText } from "./lib/track-sort";
   .release-list.discography-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(190px,100%),1fr)); align-items:start; }
   .edition-select { display:flex; flex-direction:column; align-items:stretch; gap:.2rem; }
   .edition-credit-note { color:var(--muted); font-size:.78rem; line-height:1.4; }
-  .album-card-meta { color:var(--muted); }
+  .album-card-meta { color:var(--muted); display:block; max-width:100%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .catalog-provider-details { position:relative; }
   .catalog-provider-details > button { margin-top: .35rem; }
   .release-pagination{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem}

@@ -85,10 +85,13 @@
   .card-art { width:3.25rem; aspect-ratio:1; overflow:hidden; border-radius:6px; background:var(--raised); }
   .grid:not(.expanded) .card-art { flex:1 0 100%; width:100%; }
   .grid:not(.expanded) .album-copy { flex-basis:100%; }
-  .album-copy { display:grid; flex:1 1 8rem; gap:.15rem; min-width:0; overflow-wrap:anywhere; }
-  .album-title { width:fit-content; max-width:100%; padding:0; border:0; background:transparent; color:inherit; text-align:left; white-space:normal; overflow-wrap:anywhere; }
-  .album-artist { color:var(--muted); font-size:.82rem; }
+  .album-copy { display:grid; grid-template-columns:minmax(0,1fr); flex:1 1 8rem; gap:.15rem; min-width:0; overflow-wrap:anywhere; }
+  .album-title { width:fit-content; max-width:100%; min-width:0; padding:0; border:0; background:transparent; color:inherit; text-align:left; white-space:normal; overflow-wrap:anywhere; }
+  .album-title > strong { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; overflow:hidden; min-width:0; max-width:100%; }
+  .album-artist { display:block; max-width:100%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:.82rem; }
   button.album-artist { justify-self:start; padding:0; border:0; background:none; text-align:left; text-decoration:underline; }
+  .grid .album-copy > :global(*) { min-width:0; max-width:100%; }
+  .grid:not(.expanded) .album-head { overflow:hidden; }
   .album-actions { display:flex; align-items:center; flex-wrap:wrap; gap:.3rem; min-width:0; }
   .album-actions > button { min-height:34px; padding-inline:.5rem; font-size:.78rem; }
   .release-more { display:grid; place-items:center; box-sizing:border-box; min-width:34px; min-height:34px; padding-inline:.35rem; border:1px solid var(--border,var(--line)); border-radius:6px; background:var(--surface); cursor:pointer; }
