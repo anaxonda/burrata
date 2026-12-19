@@ -7373,7 +7373,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     return matchArtistPlaybackSources(profile.topTracks, [profile.artist.name, ...profile.aliases].filter(Boolean));
   }
   async function loadArtistProfileArtwork(artist: ArtistRef) {
-    return call<{imageUrl?:string|null}>("get_artist_artwork", { artist });
+    // The linked catalog artist the person came from (Spotify first) backs up an artist with no image of its own.
+    const others = linkedArtistRefs.filter(ref => ref.provider !== artist.provider);
+    const origin = others.find(ref => ref.provider === "spotify") ?? others[0];
+    return call<{imageUrl?:string|null}>("get_artist_artwork", { artist, ...(origin ? { origin } : {}), ...(activeArtistName ? { name: activeArtistName } : {}) });
   }
   async function getArtistReleases(artist: ArtistRef, cursor?: string | null) {
     if (artist.provider === "spotify") return (await spotifyCatalogArtist(artist, cursor)).releases;
