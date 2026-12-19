@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { readableTitle } from "./lib/track-title-display";
   import MenuIcon from "./MenuIcon.svelte";
   import { downloadLink } from "./lib/download-link.svelte";
   import { isPhone } from "./lib/phone.svelte";
@@ -749,7 +750,7 @@
         {/snippet}
         {#snippet titleButton(label: string)}
           <span class="title-line"><button class="track-title" disabled={upcomingYoutube} aria-label={upcomingYoutube ? `Upcoming YouTube video: ${track.title}` : onPlay ? `Play ${track.title}` : track.title} title={trackTitle?.(track, index) ?? track.title} onclick={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) onRowSelect?.(track, event, index); else onPlay?.(track, tracks, index); }}>
-            <strong>{label}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
+            <strong>{readableTitle(label)}{#if displayVersion}<small>{" "}({displayVersion})</small>{/if}</strong>
           </button>
           {#if jellyfinMatch}
             {#if onPlay}
