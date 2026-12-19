@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Notice from "./Notice.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   import ListCount from "./ListCount.svelte";
   import ListHeader from "./ListHeader.svelte";
@@ -622,7 +623,7 @@
 </script>
 
 <section class="spotify-artist" class:album-view={Boolean(albumPage)} aria-label={initialAlbumId || albumPage ? "Spotify album" : "Spotify artist"} bind:this={scrollElement} onscroll={(event) => { scrollTop = (event.currentTarget as HTMLElement).scrollTop; onScroll(scrollTop); }}>
-  {#if !albumPage}{@render mobilePrelude?.()}{/if}
+  {#if !albumPage && (!mobileListActions || !(topTracks.length || albums.length))}{@render mobilePrelude?.()}{/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if albumPage && albumQueueStatus}<p class={albumQueueStatus.loading ? "notice" : "notice error"} role={albumQueueStatus.loading ? "status" : "alert"}>{albumQueueStatus.text}</p>{/if}
   {#if albumPage}
@@ -673,16 +674,16 @@
       <h2 id="spotify-top-tracks-title">Top tracks {#if topTracksTotal != null}<span>{topTracksTotal}</span>{/if}</h2>
       {#if topTracks.length}
         <div class="track-controls sticky-toolbar artist-search-toolbar" aria-label="Top tracks controls">
-          <ListHeader dock bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" spec={topFilterSpec} bind:filter={() => topFilterView, setTopFilterView} resultCount={visibleTopTracks.length} />
+          <ListHeader dock trailing={mobileListActions} bind:value={topTrackQuery} ariaLabel="Filter top tracks" listName="top tracks" spec={topFilterSpec} bind:filter={() => topFilterView, setTopFilterView} resultCount={visibleTopTracks.length} />
         </div>
         <ListStatusLine spec={topFilterSpec} filter={topFilterView} shown={visibleTopTracks.length} total={topTracks.length} onReset={setTopFilterView} />
         <ListCount shown={visibleTopTracks.length} total={topTracksTotal ?? topTracks.length} spec={topFilterSpec} filter={topFilterView} />
         <TrackList {showProviderCounts} showLibraryStatus presentation="playlist" tracks={visibleTopTracks} isCurrentRow={playingTrack ? (_, index) => visibleTopTrackOccurrences[index]?.sourceIndex === currentTopTrackIndex : undefined} selectionContext={`artist-top:${artistId}`} selectionKeys={visibleTopTrackOccurrences.map(row => String(row.sourceIndex))} selectionTracks={topTracks} selectionTrackKeys={topTracks.map((_, index) => String(index))} listLabel={`${page.artist.name} top tracks`} onPlay={onPlay} onDownload={onDownload} onFavorite={onFavorite} onNext={onNext} onQueue={onQueue} onPlaylist={onPlaylist} onArtist={onArtist} onAlbum={onTrackAlbum} onContext={onContext} {onAddSelectedToPlaylist} {onQueueSelected} {playingTrack} {bufferingTrack} {playingTrackId} {bufferingTrackId} {paused} />
-      {:else if topTracksBusy}<p class="notice" role="status">Loading Spotify top tracks…</p>
-      {:else if topTracksError}<p class="notice error" role="alert">{topTracksError}</p>
-      {:else}<p class="notice" role="status">{page.topTracksUnavailable || "No top tracks are available for this artist."}</p>{/if}
-      {#if topTracksError && topTracks.length}<p class="notice error" role="alert">{topTracksError}</p>{/if}
-      {#if topTracksNotice}<p class="notice" role="status">{topTracksNotice}</p>{/if}
+      {:else if topTracksBusy}<Notice>Loading Spotify top tracks…</Notice>
+      {:else if topTracksError}<Notice kind="error">{topTracksError}</Notice>
+      {:else}<Notice>{page.topTracksUnavailable || "No top tracks are available for this artist."}</Notice>{/if}
+      {#if topTracksError && topTracks.length}<Notice kind="error">{topTracksError}</Notice>{/if}
+      {#if topTracksNotice}<Notice>{topTracksNotice}</Notice>{/if}
       {#if topTracksError}<button disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Retry top tracks</button>{/if}
       {#if topTracksCursor}<button use:autoPage={{key:`${artistId}:${topTracks.length}`,enabled:!restoring && !topTracksBusy && !topTracksError,onMore:()=>loadTopTracks(artistId, topTracksCursor)}} disabled={topTracksBusy} onclick={() => void loadTopTracks(artistId, topTracksCursor)}>Load more top tracks</button>{/if}
     </section>
@@ -691,7 +692,7 @@
       {#if onShowSharedDiscography}<button type="button" aria-label="Shared discography" aria-pressed="false" onclick={onShowSharedDiscography}>Shared discography · Off</button>{/if}
     {/snippet}
     <div class="release-controls sticky-toolbar artist-search-toolbar" aria-label="Discography filters">
-      <ListHeader dock bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" spec={releaseFilterSpec} bind:filter={() => releaseFilterView, setReleaseFilterView} sourceControls={onShowSharedDiscography ? releaseTools : undefined} resultCount={visibleAlbums.length} noun="release" />
+      <ListHeader dock trailing={mobileListActions} bind:value={releaseQuery} ariaLabel="Search discography" listName="releases" spec={releaseFilterSpec} bind:filter={() => releaseFilterView, setReleaseFilterView} sourceControls={onShowSharedDiscography ? releaseTools : undefined} resultCount={visibleAlbums.length} noun="release" />
     </div>
     <ListCount shown={albums.length} total={page.totalAlbums ?? undefined} noun="release" />
     <div class="albums" class:discography-grid={discographyLayout === "grid"}>
@@ -720,7 +721,7 @@
             {#if action}<p class:error={!action.loading} role={action.loading ? "status" : "alert"}>{action.text}</p>{/if}
           {/snippet}
           {#snippet tracks()}
-            {#if disclosure?.loading}<p class="notice" role="status">Loading Spotify album tracks…</p>
+            {#if disclosure?.loading}<Notice>Loading Spotify album tracks…</Notice>
             {:else if disclosure?.error}<p class="error" role="alert">{disclosure.error}</p><button type="button" onclick={() => void showInlineAlbum(album)}>Retry</button>
             {:else if disclosure?.tracks.length}
               {@const inlineIndex = currentAlbumIndex(playingTrack, disclosure.tracks)}
@@ -733,7 +734,7 @@
         </CompactAlbumCard>
       {/each}
     </div>
-    {#if releaseQuery.trim() && !visibleAlbums.length}<p class="notice">No loaded releases match this search.</p>{/if}
+    {#if releaseQuery.trim() && !visibleAlbums.length}<Notice role="none">No loaded releases match this search.</Notice>{/if}
     {#if albumCursor}<button use:autoPage={{key:`${artistId}:${albums.length}`,enabled:!restoring && !busy && !error,onMore:()=>loadArtist(artistId, albumCursor!)}} disabled={busy} onclick={() => { cancelRestore(); void loadArtist(artistId, albumCursor!); }}>Load more releases</button>{/if}
   {:else if busy}<p role="status">Loading Spotify artist…</p>{/if}
 </section>
@@ -758,13 +759,13 @@
   .album-library-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .album-tracks-title { margin: 0; }
   .artist-genres{margin:.25rem 0;color:var(--muted,#a3a8ae)}
-  .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}.notice{padding:.7rem;border-radius:7px;background:var(--surface,#202328);color:var(--muted,#a3a8ae)}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
+  .spotify-artist{height:100%;min-height:0;overflow:auto;padding:1rem;display:flex;flex-direction:column;gap:.8rem;color:var(--text,#eee);background:var(--base,#17191c);border-radius:12px}.spotify-artist button,.spotify-artist input,.spotify-artist select{font:inherit;color:inherit;background:var(--surface,#202328);border:1px solid var(--border,#454a50);border-radius:7px;padding:.5rem .7rem}.spotify-artist button{cursor:pointer}.spotify-artist button:disabled{opacity:.5}.browse-provider{display:block;margin-top:.45rem;font-size:.85rem}h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.release-controls{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}.release-controls label{display:flex;align-items:center;gap:.35rem}.track-controls{display:flex;gap:.4rem;flex-wrap:wrap}.track-controls input{width:5.5rem}.error{color:var(--danger)}
   .spotify-artist .track-controls{align-items:center;gap:6px 8px;min-width:0}
 
   .spotify-artist .track-controls select,.spotify-artist .track-controls input,.spotify-artist .album-library-actions .save-album-to-library{box-sizing:border-box;flex:none;height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem;line-height:normal}
 
   .spotify-artist .album-tracks-title{margin:0;font-size:1.1rem}
-  .spotify-artist .release-controls label{display:flex;flex-direction:row;align-items:center;gap:.35rem;margin:0;font-size:.8rem}.spotify-artist .release-controls select{height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem}.spotify-artist>h2{margin:0;line-height:1.2}.spotify-artist>.notice{margin:0}
+  .spotify-artist .release-controls label{display:flex;flex-direction:row;align-items:center;gap:.35rem;margin:0;font-size:.8rem}.spotify-artist .release-controls select{height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem}.spotify-artist>h2{margin:0;line-height:1.2}
   .top-tracks h2{margin:0;line-height:1.2}.top-tracks h2 span{font-size:.8rem;color:var(--muted,#a3a8ae);font-weight:400}.top-tracks .track-controls{align-items:center;margin-block:.35rem}.top-tracks .track-controls input,.top-tracks .track-controls select{height:34px;min-height:34px;padding:.3rem .5rem;font-size:.8rem}
 
   @media (min-width:901px) {

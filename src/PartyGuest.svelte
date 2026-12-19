@@ -212,7 +212,6 @@
   .now-art { width: min(100%, 18rem); aspect-ratio: 1; border-radius: 12px; overflow: hidden; display: grid; place-items: center; background: rgba(255,255,255,.08); font-size: 3rem; }
   .now-art img { width: 100%; height: 100%; object-fit: cover; }
   .skip { margin-top: 0.5rem; min-height: 48px; padding: 0 1.2rem; }
-  .notice { margin: 0; padding: 0.4rem 1rem; color: #e879f9; }
   .mini { display: flex; align-items: center; gap: 0.5rem; min-height: 56px; padding: 0 0.5rem 0 1rem; border-top: 1px solid rgba(255,255,255,.12); background: color-mix(in srgb, var(--bg, #101412) 92%, #e879f9 8%); }
   .mini-open { flex: 1; min-width: 0; display: grid; text-align: left; border: 0; background: transparent; color: inherit; min-height: 56px; }
   .mini .line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

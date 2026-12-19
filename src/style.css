@@ -512,6 +512,10 @@ h3 {
   border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
   background: color-mix(in srgb, var(--danger) 9%, var(--surface));
 }
+/* The one inline notice (Notice.svelte): muted, single line, red when it is an error. */
+.notice { margin: .35rem 0; color: var(--muted); font-size: .85rem; line-height: 1.45; overflow-wrap: anywhere; }
+.notice.error { color: var(--danger); }
+.notice button { margin-left: .5rem; }
 .banner.notice {
   color: var(--accent);
 }
@@ -870,31 +874,6 @@ tbody tr.rejected {
 }
 .candidate .detail-actions {
   margin-bottom: 0;
-}
-.empty {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-  padding: 50px 25px;
-  color: var(--muted);
-  min-height: 260px;
-}
-.empty > span {
-  font-size: 43px;
-  color: var(--accent);
-  opacity: 0.65;
-}
-.empty h2 {
-  color: var(--text);
-  font-weight: 500;
-  margin: 16px 0 7px;
-}
-.empty p {
-  font-size: 12px;
-  line-height: 1.6;
-  max-width: 380px;
 }
 .details-empty {
   text-align: center;

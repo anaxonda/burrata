@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
   import MenuIcon from "./MenuIcon.svelte";
   // The Downloads page: a normal track list. Every row is a track with its download status. Search, filters and
   // sort live in the shared ListHeader; multi-select uses the shared SelectionBar. The list reads `download_jobs`
@@ -261,7 +262,7 @@
       {/if}
     {/each}
   </ul>
-  {#if !rows.length && !loading}<div class="empty"><span>↓</span><h2>{status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"}</h2><p>Choose a recording, compare its sources, then start a download.</p></div>{/if}
+  {#if !rows.length && !loading}<EmptyState title={status === "all" && !filters.query ? "Your queue is clear" : "No downloads match"} hint="Choose a recording, compare its sources, then start a download." />{/if}
   {#if total > items.length}<button type="button" class="download-list-more" onclick={() => void load(true)} disabled={loading}>Load more</button>{/if}
   {#if menu}<ActionSheet class="download-menu" label={`Actions for ${downloadTitle(menu.job)}`} title={downloadTitle(menu.job)} closeLabel="Close download actions" anchorRect={menu.rect} groups={rowGroups(menu.job)} onClose={() => menu = null} />{/if}
 </section>

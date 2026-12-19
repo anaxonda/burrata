@@ -1,4 +1,5 @@
 <script lang="ts">
+  import EmptyState from "./EmptyState.svelte";
   import { onMount } from "svelte";
   import NoteBody from "./NoteBody.svelte";
   import { openNoteEditor } from "./lib/note-editor";
@@ -42,13 +43,12 @@
       <NoteBody body={note.body} />
     </section>
   {:else}
-    <p class="empty">No notes for this track, album or artist.</p>
+    <EmptyState tag="p" title="No notes for this track, album or artist." />
   {/each}
 </article>
 
 <style>
   .now-playing-notes section{padding:6px 0;border-top:1px solid var(--line)}
   .now-playing-notes small{display:block;margin-bottom:2px;color:var(--muted)}
-  .empty{margin:0;color:var(--muted);font-size:12px}
   .anchor{padding:0;border:0;background:transparent;color:var(--accent);font-size:inherit;cursor:pointer}
 </style>

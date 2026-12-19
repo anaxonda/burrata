@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Notice from "./Notice.svelte";
   import { onMount, untrack } from "svelte";
   import { modalDialog } from "./lib/modal-dialog";
   import type { Settings } from "./lib/types";
@@ -754,7 +755,7 @@
     </dialog>
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+  {#if notice}<Notice>{notice}</Notice>{/if}
 </section>
 
 <style>
@@ -782,6 +783,6 @@
   .reset-confirmation{display:grid;gap:5px}
   .reset-destructive{color:var(--danger,#e48585)}
   .progress{display:grid;gap:7px;padding:12px;border-radius:8px;background:var(--surface-2);font-size:.85rem}.progress progress{width:100%;height:7px;accent-color:var(--accent)}
-  .error,.notice{margin:0;padding:10px 12px;border-radius:7px;font-size:.86rem;line-height:1.45}.error{color:var(--danger,#e48585);background:color-mix(in srgb,var(--danger,#e48585) 10%,transparent)}.notice{color:var(--success,#74c69d);background:color-mix(in srgb,var(--success,#74c69d) 10%,transparent)}
+  .error{margin:0;padding:10px 12px;border-radius:7px;font-size:.86rem;line-height:1.45}.error{color:var(--danger,#e48585);background:color-mix(in srgb,var(--danger,#e48585) 10%,transparent)}
   @media(max-width:520px){.mode-choice{grid-template-columns:1fr}.mode-choice legend{grid-column:auto}.actions{flex-wrap:wrap}.actions button{flex:1}}
 </style>
