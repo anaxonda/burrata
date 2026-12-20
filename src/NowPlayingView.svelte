@@ -133,7 +133,7 @@
     const still = discState !== "running" || reducedMotion;
     if (artworkStyle !== "record" || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
     if (!discAnim) { discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1800, iterations: Infinity, easing: "steps(54, end)" /* 30 steps a second at base speed: half the compositing cost of a 60 fps rotation, 6.7° per step is not visible as judder */ }); discAnim.pause(); }
-    const anim = discAnim, target = still ? 0 : 1.8 / Math.max(0.2, seconds);
+    const anim = discAnim, target = still || !Number.isFinite(seconds) ? 0 : 1.8 / Math.max(0.2, seconds);
     if (target > 0 && anim.playState !== "running") { anim.playbackRate = Math.max(shownRate, 0.01); anim.play(); }
     const from = shownRate, start = performance.now();
     let frame = 0;

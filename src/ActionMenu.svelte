@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { restoreFocusTo } from "./lib/restore-focus";
   import { pushLayer } from "./lib/back-stack";
   import { onMount, type Snippet } from "svelte";
   import { positionContextMenu, type MenuAnchorRect } from "./lib/menu-geometry";
@@ -68,7 +69,7 @@
     return () => {
       window.removeEventListener("resize", dismissForLayout);
       window.removeEventListener("scroll", dismissForScroll, true);
-      if (restoreFocus && trigger?.isConnected && (dialog.contains(document.activeElement) || document.activeElement === document.body)) trigger.focus();
+      if (restoreFocus && trigger?.isConnected && (dialog.contains(document.activeElement) || document.activeElement === document.body || document.activeElement === trigger)) restoreFocusTo(trigger);
     };
   });
 </script>

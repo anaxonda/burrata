@@ -1,4 +1,5 @@
 import { pushLayer } from "./back-stack";
+import { restoreFocusTo } from "./restore-focus";
 
 type Options = { onCancel: () => void; /** Close when the backdrop is clicked (menu-like dialogs; not for forms with unsaved input). */ outside?: boolean; /** Phone sheets: focus the sheet, not its first field, so no keyboard opens by itself. */ noAutofocus?: boolean };
 
@@ -28,7 +29,7 @@ export function modalDialog(node: HTMLDialogElement, options: (() => void) | Opt
       node.removeEventListener("click", onBackdrop);
       releaseBack();
       if (node.open && typeof node.close === "function") node.close();
-      if (restoreFocus?.isConnected) restoreFocus.focus();
+      restoreFocusTo(restoreFocus);
     },
   };
 }

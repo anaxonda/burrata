@@ -122,7 +122,7 @@ it("says when the beat grid comes from this stream's own analysis", async () => 
 it("Spin speed appears only for the Record cover, applies live and is part of the config", async () => {
   const h = setup({ config: { ...DEFAULT_NP_DISPLAY, style: "record" } }); await tick();
   const spin = group("Spin speed");
-  expect([...spin.querySelectorAll("button")].map(b => b.textContent)).toEqual(["33⅓ rpm", "One turn per bar", "One turn per beat"]);
+  expect([...spin.querySelectorAll("button")].map(b => b.textContent)).toEqual(["−", "Still", "33⅓ rpm", "One turn per bar", "One turn per beat", "+"]);
   byText("One turn per bar", spin).click();
   expect(h.onChange).toHaveBeenCalledWith({ spinSpeed: "bar" });
   cleanup?.(); document.body.innerHTML = "";

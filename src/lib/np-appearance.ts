@@ -13,9 +13,10 @@ export function loadNpAppearance(storage: Pick<Storage, "getItem">): { backgroun
 /** The disc turns only while audio plays and the page is visible; otherwise the animation is paused (it keeps its angle). */
 export function recordPlayState(playing: boolean, pageHidden: boolean): "running" | "paused" { return playing && !pageHidden ? "running" : "paused"; }
 
-export type SpinSpeed = "record" | "bar" | "beat";
+/** "still": the record keeps its look but does not turn (no animation at all). */
+export type SpinSpeed = "still" | "record" | "bar" | "beat";
 export const spinSpeedKey = "burrata.np-spin-speed.v1";
-export const parseSpinSpeed = (value: string | null | undefined): SpinSpeed => value === "bar" || value === "beat" ? value : "record";
+export const parseSpinSpeed = (value: string | null | undefined): SpinSpeed => value === "still" || value === "bar" || value === "beat" ? value : "record";
 /** Tempo the disc follows. One place to change when a live beat source ({source, bpm, phase, confidence}) replaces track BPM. */
 export interface TempoSource { bpm?: number | null; confidence?: number | null }
 export function trackTempo(track: { bpm?: number | null } | null | undefined, live?: TempoSource | null): TempoSource | null {
@@ -25,12 +26,31 @@ export function trackTempo(track: { bpm?: number | null } | null | undefined, li
 export const RECORD_RPM = 100 / 3;
 /** Revolutions per minute: 33 1/3 unless a follow-tempo mode has a usable BPM (60-220 after no folding; low confidence falls back). */
 export function spinRpm(mode: SpinSpeed, tempo: TempoSource | null | undefined): number {
+  if (mode === "still") return 0;
   const bpm = tempo?.bpm;
   if (mode === "record" || !bpm || !Number.isFinite(bpm) || bpm < 40 || bpm > 260) return RECORD_RPM;
   if (tempo?.confidence != null && tempo.confidence < 0.4) return RECORD_RPM;
   return mode === "bar" ? bpm / 4 : bpm;
 }
 export const spinSeconds = (rpm: number) => 60 / rpm;
+
+/** Manual fine-tuning of the record's speed: a multiplier on whichever mode is selected, in fixed steps (clamped 0.25-4). */
+export const SPIN_MULTIPLIERS = [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2] as const;
+export const spinMultiplierKey = "burrata.np-spin-multiplier.v1";
+export const clampSpinMultiplier = (m: number) => Number.isFinite(m) ? Math.min(4, Math.max(0.25, m)) : 1;
+/** Any stored value snaps to the nearest step. */
+export function parseSpinMultiplier(value: string | number | null | undefined): number {
+  const n = clampSpinMultiplier(typeof value === "number" ? value : value == null || value === "" ? NaN : Number(value));
+  return SPIN_MULTIPLIERS.reduce((best, step) => Math.abs(step - n) < Math.abs(best - n) ? step : best, 1 as number);
+}
+/** One step up (+1) or down (-1); stays at the ends. */
+export function stepSpinMultiplier(current: number, direction: 1 | -1): number {
+  const at = SPIN_MULTIPLIERS.indexOf(parseSpinMultiplier(current) as (typeof SPIN_MULTIPLIERS)[number]);
+  return SPIN_MULTIPLIERS[Math.min(SPIN_MULTIPLIERS.length - 1, Math.max(0, at + direction))]!;
+}
+/** Seconds per turn: the mode's speed times the multiplier (turning is reduced to a stop elsewhere under reduced motion). */
+export const spinSecondsWith = (rpm: number, multiplier: number) => rpm > 0 ? 60 / (rpm * clampSpinMultiplier(multiplier)) : Infinity;
+export const spinMultiplierLabel = (m: number) => `×${m}`;
 
 /** Ambient background movement: Still / Slow drift (default) / Lively. Reduce-motion forces Still. */
 export type BackgroundMovement = "still" | "drift" | "lively";

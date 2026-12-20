@@ -104,6 +104,7 @@
     identifyingCurrentAudio = false,
     onIdentifyRadio,
     onCancelIdentifyRadio,
+    compactTools = false,
     onPlayRadioTrack,
     onContextRadioTrack,
     onInfoTrack,
@@ -185,6 +186,8 @@
     identifyingCurrentAudio?: boolean;
     onIdentifyRadio?: () => void;
     onCancelIdentifyRadio?: () => void;
+    /** Full-screen Now Playing (desktop): selection and sort rows live in the header's ⋯ menu so the first track sits right under the filter. */
+    compactTools?: boolean;
     onPlayRadioTrack?: (track: Track) => void;
     onDownloadRadioTrack?: (track: Track) => void;
     onFavoriteRadioTrack?: (track: Track) => void;
@@ -494,9 +497,10 @@
     {:else}
       <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{queueTotal}</span></h2></div>
       {@render identifyControl()}
+      {#if compactTools}<button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>{/if}
       {#if selectedRows.length}
         <button type="button" class="clear-queue secondary" disabled={movingRows} onclick={clearSelection}>Clear selection</button>
-      {:else if tracks.length}
+      {:else if tracks.length && !compactTools}
         <button type="button" class="clear-queue danger" title="Keeps the currently playing track" disabled={movingRows || queueTotal <= 1} onclick={() => onClearQueue ? void onClearQueue() : removeQueueRows(tracks.map((_, index) => index))}>Clear queue</button>
       {/if}
     {/if}
@@ -531,7 +535,7 @@
       </div>
     {/if}
   {/snippet}
-  {#if phone && queueToolsOpen}
+  {#if (phone || compactTools) && queueToolsOpen}
     <dialog class="phone-actions" aria-label="Queue actions and filters" use:modalDialog={{ onCancel: () => queueToolsOpen = false, outside: true }}>
       <h2>Queue</h2>
       <button disabled={!tracks.length || movingRows} onclick={() => { selecting = true; queueToolsOpen = false; }}>Select</button>
@@ -564,10 +568,10 @@
     {#if tracks.length}
       <section class="queue-list" aria-label="Queued tracks">
         {#if moveError}<p role="alert">{moveError}</p>{/if}
-        {#if !phone || selecting}
+        {#if compactTools ? selecting || selectedRows.length > 0 : !phone || selecting}
           <div class="queue-selection" aria-label="Queue selection actions"><SelectionBar compact={phone} count={selectedRows.length} hint="Select tracks" actions={queueSelectionActions} removeLabel="Remove from queue" onCancel={clearSelection} /></div>
         {/if}
-        {#if !phone}{@render sortControls()}{/if}
+        {#if !phone && !compactTools}{@render sortControls()}{/if}
         {#each visibleQueueRows as {track,index} (track.id + ":" + index)}
           {@const heading = queueSectionHeadings.get(index)}
           {@const trackChapters = chaptersByTrack[track.id] ?? []}
@@ -711,6 +715,7 @@
   .close { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; background: transparent; color: var(--muted); }
   .queue-content { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
   .queue-list { padding: 5px 9px 8px; }
+  .queue-header .queue-tools-toggle { display:grid; place-items:center; min-width:36px; padding:0; }
   .queue-selection { display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 2px 3px 6px; }
   .queue-selection span { flex: 1; color: var(--muted); font-size: 10px; }
   .queue-selection button { min-height: 28px; padding: 4px 7px; font-size: 10px; }

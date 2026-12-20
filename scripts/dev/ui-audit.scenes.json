@@ -384,5 +384,77 @@
     "wait": 900
    }
   ]
+ },
+ {
+  "name": "cover-tint-red",
+  "playing": true,
+  "init": "(() => {  const inv = window.__TAURI__.core.invoke; const url = \"data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20200%20200%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23d6283a%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234a0d1a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width%3D%22200%22%20height%3D%22200%22%20fill%3D%22url%28%23g%29%22/%3E%3Ccircle%20cx%3D%22100%22%20cy%3D%22100%22%20r%3D%2246%22%20fill%3D%22%234a0d1a%22%20opacity%3D%22.6%22/%3E%3C/svg%3E\"; const fix = v => { if (v && typeof v === 'object') { if (v.id === 'q0') v.artworkUrl = url; for (const k of ['track','queue']) { const x = v[k]; if (Array.isArray(x)) x.forEach(fix); else if (x) fix(x); } } return v; }; window.__TAURI__.core.invoke = async (c, a) => fix(await inv(c, a)); })();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1200
+   },
+   {
+    "eval": "document.querySelector('footer.player .queue-toggle')?.click()",
+    "wait": 2500
+   }
+  ]
+ },
+ {
+  "name": "cover-tint-red-off",
+  "playing": true,
+  "init": "(() => { localStorage.setItem('burrata.np-cover-tint.v1','off'); const inv = window.__TAURI__.core.invoke; const url = \"data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20200%20200%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23d6283a%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234a0d1a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width%3D%22200%22%20height%3D%22200%22%20fill%3D%22url%28%23g%29%22/%3E%3Ccircle%20cx%3D%22100%22%20cy%3D%22100%22%20r%3D%2246%22%20fill%3D%22%234a0d1a%22%20opacity%3D%22.6%22/%3E%3C/svg%3E\"; const fix = v => { if (v && typeof v === 'object') { if (v.id === 'q0') v.artworkUrl = url; for (const k of ['track','queue']) { const x = v[k]; if (Array.isArray(x)) x.forEach(fix); else if (x) fix(x); } } return v; }; window.__TAURI__.core.invoke = async (c, a) => fix(await inv(c, a)); })();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1200
+   },
+   {
+    "eval": "document.querySelector('footer.player .queue-toggle')?.click()",
+    "wait": 2500
+   }
+  ]
+ },
+ {
+  "name": "cover-tint-teal",
+  "playing": true,
+  "init": "(() => {  const inv = window.__TAURI__.core.invoke; const url = \"data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20200%20200%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%231fb6b0%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230b3b4a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width%3D%22200%22%20height%3D%22200%22%20fill%3D%22url%28%23g%29%22/%3E%3Ccircle%20cx%3D%22100%22%20cy%3D%22100%22%20r%3D%2246%22%20fill%3D%22%230b3b4a%22%20opacity%3D%22.6%22/%3E%3C/svg%3E\"; const fix = v => { if (v && typeof v === 'object') { if (v.id === 'q0') v.artworkUrl = url; for (const k of ['track','queue']) { const x = v[k]; if (Array.isArray(x)) x.forEach(fix); else if (x) fix(x); } } return v; }; window.__TAURI__.core.invoke = async (c, a) => fix(await inv(c, a)); })();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1200
+   },
+   {
+    "eval": "document.querySelector('footer.player .queue-toggle')?.click()",
+    "wait": 2500
+   }
+  ]
+ },
+ {
+  "name": "cover-tint-teal-off",
+  "playing": true,
+  "init": "(() => { localStorage.setItem('burrata.np-cover-tint.v1','off'); const inv = window.__TAURI__.core.invoke; const url = \"data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%20200%20200%22%3E%3Cdefs%3E%3ClinearGradient%20id%3D%22g%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%221%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%231fb6b0%22/%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%230b3b4a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect%20width%3D%22200%22%20height%3D%22200%22%20fill%3D%22url%28%23g%29%22/%3E%3Ccircle%20cx%3D%22100%22%20cy%3D%22100%22%20r%3D%2246%22%20fill%3D%22%230b3b4a%22%20opacity%3D%22.6%22/%3E%3C/svg%3E\"; const fix = v => { if (v && typeof v === 'object') { if (v.id === 'q0') v.artworkUrl = url; for (const k of ['track','queue']) { const x = v[k]; if (Array.isArray(x)) x.forEach(fix); else if (x) fix(x); } } return v; }; window.__TAURI__.core.invoke = async (c, a) => fix(await inv(c, a)); })();",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 1200
+   },
+   {
+    "eval": "document.querySelector('footer.player .queue-toggle')?.click()",
+    "wait": 2500
+   }
+  ]
  }
 ]

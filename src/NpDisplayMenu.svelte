@@ -8,12 +8,16 @@
   import ActionSheet from "./ActionSheet.svelte";
   import type { MenuAnchorRect } from "./lib/menu-geometry";
   import { cleanPresetName, MAX_PRESET_NAME, type NpDisplayConfig, type NpPreset } from "./lib/np-display";
+  import type { CoverTintMode } from "./lib/cover-tint";
+  import { stepSpinMultiplier, spinMultiplierLabel, SPIN_MULTIPLIERS } from "./lib/np-appearance";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, hideControls = true, onHideControls, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, hideControls = true, onHideControls, spinMultiplier = 1, onSpinMultiplier, coverTint = "fullscreen", onCoverTint, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
     /** Auto-hide of the playback controls in the artwork view (a separate stored setting, not part of presets). */
     hideControls?: boolean; onHideControls?: (value: boolean) => void;
+    /** Tint the player chrome with the cover colours (a device setting, not part of presets). */ coverTint?: CoverTintMode; onCoverTint?: (value: CoverTintMode) => void;
+    /** Manual record speed: multiplier on the selected spin mode. */ spinMultiplier?: number; onSpinMultiplier?: (value: number) => void;
     /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
     latencyMs?: number; onLatency?: (ms: number) => void;
     /** Output delay of the current device (system report, measurement) shown above the fine adjustment. */
@@ -78,13 +82,23 @@
       <section aria-label="Background">
         <h3>Background</h3>
         {@render seg("Background", [{ value: "ambient", label: "Ambient" }, { value: "black", label: "Black" }], config.background, (value) => onChange({ background: value }))}
+        {@render seg("Tint player", [{ value: "fullscreen", label: "Full screen" }, { value: "everywhere", label: "Everywhere" }, { value: "off", label: "Off" }] as { value: CoverTintMode; label: string }[], coverTint, (value) => onCoverTint?.(value))}
         {#if config.background === "ambient"}{@render seg("Movement", movements, config.movement, (value) => onChange({ movement: value }))}{/if}
       </section>
 
       <section aria-label="Cover">
         <h3>Cover</h3>
         {@render seg("Cover", [{ value: "square", label: "Square" }, { value: "record", label: "Record" }], config.style, (value) => onChange({ style: value }))}
-        {#if config.style === "record"}{@render seg("Spin speed", [{ value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }], config.spinSpeed, (value) => onChange({ spinSpeed: value }))}{/if}
+        {#if config.style === "record"}
+          <div class="dm-row dm-spin" role="radiogroup" aria-label="Spin speed">
+            <span class="dm-label">Spin speed{#if spinMultiplier !== 1} <button type="button" class="dm-link dm-mult" title="Back to ×1" aria-label={`Speed ${spinMultiplierLabel(spinMultiplier)}, reset to ×1`} onclick={() => onSpinMultiplier?.(1)}>{spinMultiplierLabel(spinMultiplier)}</button>{/if}</span>
+            <span class="dm-seg">
+              <button type="button" class="dm-step" aria-label="Slower" title="Slower" disabled={config.spinSpeed === "still" || spinMultiplier <= SPIN_MULTIPLIERS[0]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, -1))}>−</button>
+              {#each [{ value: "still", label: "Still" }, { value: "record", label: "33⅓ rpm" }, { value: "bar", label: "One turn per bar" }, { value: "beat", label: "One turn per beat" }] as option (option.value)}<button type="button" role="radio" aria-checked={config.spinSpeed === option.value} class:on={config.spinSpeed === option.value} onclick={() => onChange({ spinSpeed: option.value as NpDisplayConfig["spinSpeed"] })}>{option.label}</button>{/each}
+              <button type="button" class="dm-step" aria-label="Faster" title="Faster" disabled={config.spinSpeed === "still" || spinMultiplier >= SPIN_MULTIPLIERS[SPIN_MULTIPLIERS.length - 1]} onclick={() => onSpinMultiplier?.(stepSpinMultiplier(spinMultiplier, 1))}>+</button>
+            </span>
+          </div>
+        {/if}
         {#if config.style === "record"}{@render seg("Record label", [{ value: "none", label: "None" }, { value: "cover", label: "Cover" }], config.recordLabel, (value) => onChange({ recordLabel: value }))}{/if}
       </section>
 
@@ -140,6 +154,8 @@
   .dm-row { display: grid; gap: 5px; }
   .dm-label { font-size: 13px; color: var(--text); }
   .dm-row small { color: var(--muted); font-size: 12px; }
+  .dm-mult { margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .dm-step { min-width: 36px; padding: 0 !important; }
   .dm-seg { display: flex; flex-wrap: wrap; gap: 4px; }
   /* The phone sheet and the popover style every button as a full-width row: these are chips. */
   .dm :is(.dm-seg button, .dm-chip, .dm-actions button, .dm-name button, .dm-link) { width: auto !important; flex: 0 0 auto; justify-content: center; text-align: center; }
