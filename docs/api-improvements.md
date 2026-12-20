@@ -438,3 +438,8 @@ Set the download daemon's music directory to the existing music library before e
 - [cli] `burrata-cli tools --format json` prints nothing (use `--raw`) and `burrata-cli ... | head` panics with a broken pipe on stdout → print JSON for `--format json` and ignore EPIPE.
 - [library] A first `add_directory_root` with `scan:false` still indexed the files before any `start_directory_scan`, and the scan job key is `index.rootId`/`root.id`, not `id` → make `scan:false` index nothing and return `id` for the job.
 - [artist search] Searching a Latin spelling did not find an artist whose MusicBrainz primary name is in another script ("Fairuz" → فيروز) → done: plain artist queries also search the exact alias phrase.
+
+## 2026-12-20 live-test fixes
+- `GET /v1/assets/artwork/track?track=<id>` (new): a library track's embedded cover, authorized like streaming that track. Scoped guests cannot use `/v1/assets/artwork?key=` (no grant in a cache key), so their rows had no artwork. `search_tracks`/`list_*` still return `artworkUrl: null` for local tracks; the page derives this URL from `assetId`. A server-signed `artworkUrl` for local tracks in guest/remote track JSON would remove that client step.
+- `search_tracks` MusicBrainz: plain "artist title" queries are now ranked by artist credit + title; no CLI/MCP flag yet to ask for covers/remixes explicitly (it is inferred from the query words).
+- No tool reports free space of the disk SQLite temp files use; the "database or disk is full" error now names the folder.

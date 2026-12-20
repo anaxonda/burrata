@@ -39,6 +39,8 @@ class WebDevice {
   ended = $state("");
   /** The last failed action, for the shell to show once. */
   error = $state("");
+  /** A one-line hint about the last download to this device (plain-http browsers warn about it). */
+  downloadHint = $state("");
   private dismissed = readDismissals();
   private expiry: ReturnType<typeof setTimeout> | undefined;
   private request = 0;
@@ -142,12 +144,18 @@ class WebDevice {
     const active = this.active;
     if (!active) return;
     this.error = "";
+    this.downloadHint = insecureDownloadHint();
     try {
       await downloadToThisDevice(trackId, { sign: (id) => active.http.signStream(id) });
     } catch (failure) {
       this.error = failure instanceof Error ? failure.message : String(failure);
     }
   }
+}
+
+/** Chrome warns "File can't be downloaded securely" for downloads from a plain-http page (local links are not https). */
+export function insecureDownloadHint(protocol: string = typeof location === "undefined" ? "https:" : location.protocol): string {
+  return protocol === "http:" ? "Your browser may warn because this local link isn't https; choose Keep." : "";
 }
 
 export const webDevice = new WebDevice();

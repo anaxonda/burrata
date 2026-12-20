@@ -1492,6 +1492,7 @@ fn build_router(
         .route("/v1/web/setup", get(setup))
         .route("/v1/web/ca.crt", get(ca_certificate))
         .route("/v1/assets/artwork", get(artwork))
+        .route("/v1/assets/artwork/track", get(track_artwork))
         .route("/v1/assets/artwork/sign", post(sign_artwork))
         .route("/v1/stream/sign", post(sign_stream));
     if loopback.is_some() {
@@ -2471,8 +2472,71 @@ async fn artwork(
             "bad artwork key",
         );
     }
+    serve_artwork(&state, &headers, query.key, may_fetch_urls).await
+}
+
+#[derive(Deserialize)]
+struct TrackArtworkQuery {
+    track: String,
+}
+
+/// Embedded cover of a library track the caller may already play, by track id. Scoped guests cannot
+/// use cache keys (those carry no grant), so this is their way to see a shared track's artwork.
+async fn track_artwork(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<TrackArtworkQuery>,
+) -> Response {
+    if !any_reader(&state, &headers) {
+        return error_response(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
+    if query.track.is_empty() || query.track.len() > 300 || query.track.chars().any(char::is_control)
+    {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "bad track id");
+    }
+    let ctx = &state.remote.service().ctx;
+    let device = session_device(&state, &headers);
+    if device.as_ref().is_some_and(|device| device.is_party_guest())
+        && !crate::party::guest_may_stream(ctx, &query.track)
+    {
+        return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
+    }
+    if crate::stream::authorize_guest_stream(
+        ctx,
+        &state.web.devices,
+        device.as_ref(),
+        &query.track,
+        false,
+        false,
+    )
+    .await
+    .is_err()
+    {
+        return error_response(StatusCode::FORBIDDEN, "TOKEN_SCOPE_DENIED", "not shared");
+    }
+    let store = ctx.store.clone();
+    let id = query.track.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        let track = store.get_track(&id).ok().flatten()?;
+        let asset = store.get_asset_by_id(track.asset_id.as_deref()?).ok().flatten()?;
+        Some(format!("asset:{}:{}", asset.id, asset.hash))
+    })
+    .await
+    .ok()
+    .flatten();
+    match key {
+        Some(key) => serve_artwork(&state, &headers, key, false).await,
+        None => error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "artwork is not cached"),
+    }
+}
+
+async fn serve_artwork(
+    state: &WebState,
+    headers: &HeaderMap,
+    key: String,
+    may_fetch_urls: bool,
+) -> Response {
     let directory = state.web.data_dir.join("artwork");
-    let key = query.key;
     let lookup = {
         let (directory, key) = (directory.clone(), key.clone());
         move || read_cached_artwork(&directory, &key)

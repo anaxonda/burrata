@@ -12119,6 +12119,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       </div>{/if}
     </header>
     {/if}
+    {#if webDevice.downloadHint}<p class="banner" role="status" data-testid="download-hint">{webDevice.downloadHint} <button type="button" onclick={() => { webDevice.downloadHint = ""; }}>Dismiss</button></p>{/if}
     {#if webDevice.active?.guest && webDevice.ended}<p class="banner error" role="alert" data-testid="guest-ended">{webDevice.ended}</p>{/if}
     {#if webDevice.active?.guest}
       {@const guestTransport = webDevice.active.http}

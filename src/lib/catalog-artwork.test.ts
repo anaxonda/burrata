@@ -14,3 +14,13 @@ it("falls back to the recording search result's release group", () => {
   expect(trackArtworkSources({ provider: "musicbrainz", artworkUrl, provenance: { releaseGroupId: id } } as Track))
     .toEqual([artworkUrl, `https://coverartarchive.org/release-group/${id}/front-250`, null]);
 });
+
+import { setTransport, transport } from "./transport";
+it("points a browser's local track without artwork at the daemon's track-scoped cover", () => {
+  const previous = transport();
+  setTransport({ capabilities: () => ({ web: true }), assetUrl: (key: string) => `/x/${key}` } as never);
+  try {
+    expect(trackArtworkSources({ id: "t1", assetId: "a1", artworkUrl: null } as never)).toContain("/x/track-artwork:t1");
+    expect(trackArtworkSources({ id: "t2", assetId: "a1", artworkUrl: "https://e/x.jpg" } as never)).not.toContain("/x/track-artwork:t2");
+  } finally { setTransport(previous); }
+});

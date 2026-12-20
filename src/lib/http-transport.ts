@@ -538,6 +538,8 @@ export class HttpTransport implements Transport {
    */
   assetUrl(keyOrUrl: string): string {
     if (/^(data:|blob:|https:)/.test(keyOrUrl)) return keyOrUrl;
+    // A library track's own cover, authorized like playing that track (works for scoped guests).
+    if (keyOrUrl.startsWith("track-artwork:")) return `${this.base}/v1/assets/artwork/track?track=${encodeURIComponent(keyOrUrl.slice("track-artwork:".length))}`;
     return `${this.base}/v1/assets/artwork?key=${encodeURIComponent(keyOrUrl)}`;
   }
 }
