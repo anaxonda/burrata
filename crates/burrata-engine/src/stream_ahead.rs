@@ -249,6 +249,7 @@ fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
         WholeTrackCapture::new_with_waveform(generation, resource, duration, 0.0)
     }
     .ok()?;
+    capture.budget_pcm(ahead_pcm_limit())?;
     let mut pcm = Vec::with_capacity(4096 * channels as usize);
     let mut frames = 0u64;
     let mut publish = 1.0;
@@ -271,9 +272,6 @@ fn decode(reader: Prefix) -> Option<WholeTrackAnalysis> {
                 interleaved: &pcm,
             })
             .ok()?;
-        if frames == (pcm.len() / channels as usize) as u64 {
-            capture.reserve_pcm()?;
-        }
         if end >= estimate && grid.is_none() && estimate <= 32.0 {
             grid = capture.preview_grid();
             estimate *= 2.0;
