@@ -717,14 +717,24 @@ pub async fn remote_audio_preload(
 }
 
 #[tauri::command]
-pub fn remote_audio_control(
+pub async fn remote_audio_control(
     state: State<'_, RemoteMode>,
     action: String,
     generation: Option<u64>,
     value: Option<f64>,
-) -> Result<(), String> {
-    let Some(player) = state.lock().player.clone() else {
-        return Ok(());
+) -> Result<Value, String> {
+    let player = state.lock().player.clone();
+    if matches!(action.as_str(), "measure_signal" | "measure_music") {
+        let player = player.ok_or("No active output")?;
+        return player
+            .measure_output_delay(
+                generation.ok_or("Load a track first")?,
+                action == "measure_signal",
+            )
+            .await;
+    }
+    let Some(player) = player else {
+        return Ok(Value::Null);
     };
     match action.as_str() {
         "pause" => player.pause(),
@@ -737,7 +747,8 @@ pub fn remote_audio_control(
         "volume" => player.volume(value.unwrap_or(1.0) as f32),
         "clear_preload" => player.clear_preload(generation.unwrap_or(0)),
         _ => Err("unknown audio action".into()),
-    }
+    }?;
+    Ok(Value::Null)
 }
 
 #[cfg(test)]

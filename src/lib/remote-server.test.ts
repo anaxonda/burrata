@@ -91,3 +91,18 @@ describe("RemoteDesktopTransport", () => {
     await expect(new RemoteDesktopTransport(bridge({ remote_pair: () => { throw "That code is wrong or has expired."; } }).api, BASE, {}).call("remote_pair")).rejects.toThrow("wrong or has expired");
   });
 });
+
+it("measures the active native desktop generation and keeps its settings local", async () => {
+  const b = bridge({ remote_audio_control: args => args, call_shared_tool: args => args });
+  const fetchMock = vi.fn(async () => new Response(JSON.stringify({ structuredContent: { result: { delayMs: 99 } }, isError: false })));
+  const http = new RemoteDesktopTransport(b.api, BASE, { fetch: fetchMock }, () => ({ generationId: 5, paused: false }));
+  const playback = { usesDaemonPlayback: false };
+  http.setPlayback(playback as never);
+  expect(await http.call("measure_output_delay")).toMatchObject({ action: "measure_signal", generation: 5 });
+  expect(await http.call("measure_output_delay", { method: "music" })).toMatchObject({ action: "measure_music", generation: 5 });
+  expect(await http.call("set_output_delay", { measuredDelayMs: 3800 })).toMatchObject({ name: "set_output_delay", arguments: { measuredDelayMs: 3800 } });
+  expect(fetchMock).not.toHaveBeenCalled();
+  playback.usesDaemonPlayback = true;
+  await http.call("measure_output_delay", { method: "signal" });
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
