@@ -13,6 +13,8 @@ export interface SignedStream {
   expiresInSeconds: number;
   /** What a HEAD would report, answered with the signature (saves a round trip). */
   info?: { transcoded: boolean; duration: number | null; mimeType: string | null };
+  /** The server's probe was refused: report it instead of resolving again with a HEAD. */
+  probeError?: { status: number };
 }
 
 export interface WebPlaybackDeps {
@@ -614,6 +616,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const fresh = await this.deps.signStream(track.id, { probe: true, ...(this.deps.preferAac ? { format: "aac" } : {}) });
     const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
+    if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
     this.signed.delete(track.id);
     this.signed.set(track.id, entry);
     // Bounded: drop expired entries, then the oldest beyond the cap (Map keeps insertion order).
@@ -634,10 +637,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   }
 
+  private refusalMessage(status: number): string {
+    return status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`;
+  }
+
   private async probe(base: string): Promise<StreamInfo> {
     const response = await this.fetchImpl(this.streamUrl(base), { method: "HEAD" });
     if (!response.ok) {
-      throw new Error(response.status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${response.status}).`);
+      throw new Error(this.refusalMessage(response.status));
     }
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
@@ -658,6 +665,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       try {
         const urls = await this.urlsFor(track);
         if (slot.entryId !== entryId) return false;
+        if (urls.probeError) throw new Error(this.refusalMessage(urls.probeError.status));
         slot.baseUrl = urls.url;
         slot.info = urls.info
           ? { transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }

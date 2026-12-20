@@ -327,6 +327,14 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot()).toMatchObject({ trackId: "a", paused: true, status: "paused" });
   });
 
+  it("does not repeat a refused probe with a HEAD", async () => {
+    const { backend, signStream, fetchCalls } = setup();
+    signStream.mockResolvedValue({ url: "/v1/stream/a?sig=s", downloadUrl: "/d/a", expiresInSeconds: 3600, probeError: { status: 404 } } as never);
+    await backend.command({ action: "play", tracks: [track("a")], index: 0 });
+    expect(fetchCalls).toEqual([]);
+    expect(backend.snapshot()).toMatchObject({ status: "failed", playerMessage: "This track has no playable source." });
+  });
+
   it("plays the shuffle track it preloaded", async () => {
     const { backend, signStream } = setup();
     const tracks = Array.from({ length: 30 }, (_, i) => track(`t${i}`));
