@@ -2352,7 +2352,7 @@
     <p id="unsupported-result-kinds" class="scope-hint" role="note">To search YouTube playlists and channels, connect YouTube in Settings or enable Browser-assisted access in the Burrata extension.</p>
   {:else if selectedSourceUnsupportedKinds.length}<p id="unsupported-result-kinds" class="scope-hint" role="note">{selectedSource?.name} does not support {selectedSourceUnsupportedKinds.map(item => item.label.toLowerCase()).join(", ")} result types.{#if selectedSource?.id === "bandcamp" && onOpenBandcampPlaylist} Paste a public Bandcamp playlist link to preview it.{/if}</p>{/if}
   {#if trackControlsApplicable}
-    {#if !phone}<div class="results-text-filter sticky-toolbar">
+    {#if !phone && submitted}<div class="results-text-filter sticky-toolbar">
       <ListHeader dock bind:value={resultFilter} ariaLabel="Filter results" listName="results" />
     </div>{/if}
     <div class="track-toolbar">
