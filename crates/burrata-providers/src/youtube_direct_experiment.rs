@@ -73,14 +73,31 @@ pub async fn resolve_explicit(
     resolve_explicit_format(video_id, 251, budget_ms, cancel).await
 }
 
-/// AAC-only alternate transport for an already verified source. Keep this
-/// fixed-format entry point separate from the opt-in Opus startup experiment.
+/// Best-quality direct transport for an already verified source (Opus when
+/// decodable, else AAC).
 pub async fn resolve_explicit_aac(
     video_id: &str,
     budget_ms: u64,
     cancel: watch::Receiver<bool>,
 ) -> std::result::Result<DirectResolved, DirectFailure> {
-    resolve_explicit_format(video_id, 140, budget_ms, cancel).await
+    // Shared quality rule (`burrata_core::audio_format_rank`): Opus (itag 251)
+    // beats AAC (itag 140) when this engine can decode it; AAC only when
+    // Opus is not offered or not decodable. Both attempts share one budget.
+    let started = Instant::now();
+    if burrata_core::audio_format_rank::current_capabilities().opus {
+        match resolve_explicit_format(video_id, 251, budget_ms, cancel.clone()).await {
+            Ok(resolved) => return Ok(resolved),
+            Err(failure)
+                if failure.stage == "format"
+                    && matches!(failure.code, "FORMAT_MISMATCH" | "FORMAT_UNAVAILABLE") => {}
+            Err(failure) => return Err(failure),
+        }
+    }
+    let remaining = budget_ms.saturating_sub(started.elapsed().as_millis() as u64);
+    if remaining == 0 {
+        return Err(fail("TIMEOUT", "request"));
+    }
+    resolve_explicit_format(video_id, 140, remaining, cancel).await
 }
 
 async fn resolve_explicit_format(

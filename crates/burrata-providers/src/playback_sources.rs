@@ -576,6 +576,7 @@ pub struct SourceTrace {
     recovery_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     direct_misses: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     bandcamp_linked_album_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    monochrome_lossless_attempted: std::sync::Arc<std::sync::atomic::AtomicBool>,
     catalog_duration_enriched: bool,
     catalog_artist_variants: Vec<String>,
     classical_disc_track: Option<Arc<Track>>,
@@ -738,6 +739,7 @@ impl SourceTrace {
             recovery_attempts: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             direct_misses: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             bandcamp_linked_album_started: Default::default(),
+            monochrome_lossless_attempted: Default::default(),
             catalog_duration_enriched: false,
             catalog_artist_variants: Vec::new(),
             classical_disc_track: None,
@@ -5224,6 +5226,156 @@ fn start_canonical_warmup(
     }))
 }
 
+/// Why the Monochrome lossless attempt does not apply to this play, or `None`
+/// when it should run. Pure so the decision is testable. A user-chosen or
+/// pinned source always wins; with lossless enabled a saved/verified lossy
+/// catalog link does NOT block the attempt (the setting would otherwise do
+/// nothing for tracks already played once), and it is tried first even when
+/// Monochrome is not in the configured streaming order.
+fn monochrome_lossless_skip_reason(
+    track: &Track,
+    settings: &Settings,
+    pinned: bool,
+    selected: bool,
+    retry_after_failure: bool,
+    service_available: bool,
+) -> Option<&'static str> {
+    if !settings.monochrome_lossless_enabled {
+        return Some("lossless_disabled");
+    }
+    if pinned || selected {
+        return Some("pinned_or_user_selected");
+    }
+    if retry_after_failure {
+        return Some("retry_after_failure");
+    }
+    if matches!(
+        track.provider.as_str(),
+        "youtube" | "soundcloud" | "bandcamp"
+    ) {
+        return Some("own_provider_source");
+    }
+    if track.title.trim().is_empty() || track.artist.trim().is_empty() {
+        return Some("insufficient_metadata");
+    }
+    if !service_available {
+        return Some("service_unavailable");
+    }
+    None
+}
+
+/// Opt-in lossless attempt through the injected Monochrome resolver service.
+/// It does its own recording match (`monochrome_resolver_assessment`), so the
+/// search-candidate gate never applies. Missing/expired proof makes the auth
+/// source emit `monochrome-check-needed` and returns immediately, so the
+/// normal source plays this time.
+async fn try_monochrome_lossless(
+    store: &Store,
+    acquisition: &AcquisitionManager,
+    track: &Track,
+    settings: &Settings,
+    pinned: bool,
+    selected: bool,
+    failed: &[FailedPlaybackCandidate],
+    cancel: watch::Receiver<bool>,
+    trace: &SourceTrace,
+    deadline: PlaybackDeadline,
+) -> Result<Option<ResolvedSource>, String> {
+    let service =
+        acquisition.app_service::<crate::monochrome_playback::MonochromePlaybackService>();
+    let retry = !failed.is_empty() || trace.recorded_acquisition_attempt;
+    if let Some(reason) =
+        monochrome_lossless_skip_reason(track, settings, pinned, selected, retry, service.is_some())
+    {
+        if settings.monochrome_lossless_enabled {
+            trace.event("monochrome_skipped", "monochrome", json!({"reason":reason}));
+        }
+        return Ok(None);
+    }
+    let Some(service) = service else {
+        return Ok(None);
+    };
+    if trace
+        .monochrome_lossless_attempted
+        .swap(true, std::sync::atomic::Ordering::AcqRel)
+    {
+        trace.event(
+            "monochrome_skipped",
+            "monochrome",
+            json!({"reason":"already_attempted"}),
+        );
+        return Ok(None);
+    }
+    trace.event(
+        "monochrome_attempt",
+        "monochrome",
+        json!({"hasIsrc":track.isrc.is_some(),"preferredSource":settings.preferred_streaming_source}),
+    );
+    let deadline = PlaybackDeadline::at(deadline.cap(Duration::from_secs(8)));
+    let started = Instant::now();
+    let ffmpeg = crate::tools::executable(&settings.ffmpeg_path, "ffmpeg");
+    let assess =
+        |candidate: &Candidate| monochrome_resolver_assessment(store, settings, track, candidate);
+    match service
+        .resolve(
+            track,
+            settings.matching_level,
+            &assess,
+            ffmpeg,
+            trace.webview_generation.unwrap_or_default(),
+            deadline,
+            cancel,
+        )
+        .await
+    {
+        Ok(Some(resolved)) => {
+            let same_candidate = resolved.candidate.provider == "monochrome"
+                && resolved
+                    .candidate
+                    .source_metadata
+                    .as_ref()
+                    .is_some_and(|metadata| {
+                        metadata.get("resolverSource").and_then(Value::as_str)
+                            == resolved.quality.get("source").and_then(Value::as_str)
+                    });
+            if same_candidate {
+                trace.event(
+                    "monochrome_resolver_end",
+                    "monochrome",
+                    json!({"ok":true,"elapsedMs":started.elapsed().as_millis(),"quality":resolved.quality}),
+                );
+                return Ok(Some(ResolvedSource {
+                    origin: ResolvedSourceOrigin::Existing,
+                    duration: resolved.duration,
+                    source: resolved.source,
+                    candidate: Some(resolved.candidate),
+                    quality: resolved.quality,
+                    station: None,
+                }));
+            }
+            trace.event(
+                "monochrome_resolver_end",
+                "monochrome",
+                json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":"source_binding_mismatch"}),
+            );
+        }
+        Ok(None) => trace.event(
+            "monochrome_resolver_end",
+            "monochrome",
+            json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":"unsupported_or_unmatched"}),
+        ),
+        Err(crate::monochrome_playback::MonochromePlaybackFailure::Cancelled) => {
+            return Err("Cancelled".into())
+        }
+        Err(error) => trace.event(
+            "monochrome_resolver_end",
+            "monochrome",
+            json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":error.code(),"needsCheck":crate::monochrome_verification::needs_user_verification(&error)}),
+        ),
+    }
+    Ok(None)
+}
+
 async fn resolve_inner_prepared(
     store: &Store,
     acquisition: &AcquisitionManager,
@@ -5258,6 +5410,22 @@ async fn resolve_inner_prepared(
         .await;
     }
     let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
+    if let Some(source) = try_monochrome_lossless(
+        store,
+        acquisition,
+        track,
+        &settings,
+        pinned,
+        selected.is_some(),
+        failed,
+        cancel.clone(),
+        trace,
+        deadline,
+    )
+    .await?
+    {
+        return Ok(source);
+    }
     let alias_preparation_skip_reason = catalog_alias_preparation_skip_reason(
         store,
         track,
@@ -8344,81 +8512,6 @@ async fn resolve_serial(
                 Err(error) => {
                     failures.record(error);
                     continue;
-                }
-            }
-        }
-        // The lossless resolver path is opt-in through an injected service and
-        // runs only when the user enabled Monochrome lossless. It never
-        // replaces a selected/pinned candidate or consumes extra fallback
-        // attempts; absent auth/service preserves the legacy route.
-        if provider == "monochrome"
-            && !pinned
-            && settings.monochrome_lossless_enabled
-            && candidates.is_empty()
-        {
-            if let Some(service) =
-                acquisition.app_service::<crate::monochrome_playback::MonochromePlaybackService>()
-            {
-                let started = Instant::now();
-                let assess = |candidate: &Candidate| {
-                    monochrome_resolver_assessment(store, &settings, track, candidate)
-                };
-                match service
-                    .resolve(
-                        track,
-                        settings.matching_level,
-                        &assess,
-                        ffmpeg.clone(),
-                        trace.webview_generation.unwrap_or_default(),
-                        deadline,
-                        cancel.clone(),
-                    )
-                    .await
-                {
-                    Ok(Some(resolved)) => {
-                        let same_candidate = resolved.candidate.provider == "monochrome"
-                            && resolved
-                                .candidate
-                                .source_metadata
-                                .as_ref()
-                                .is_some_and(|metadata| {
-                                    metadata.get("resolverSource").and_then(Value::as_str)
-                                        == resolved.quality.get("source").and_then(Value::as_str)
-                                });
-                        if same_candidate {
-                            trace.event(
-                                "monochrome_resolver_end",
-                                "monochrome",
-                                json!({"ok":true,"elapsedMs":started.elapsed().as_millis(),"quality":resolved.quality}),
-                            );
-                            return Ok(ResolvedSource {
-                                origin: ResolvedSourceOrigin::Existing,
-                                duration: resolved.duration,
-                                source: resolved.source,
-                                candidate: Some(resolved.candidate),
-                                quality: resolved.quality,
-                                station: None,
-                            });
-                        }
-                        trace.event(
-                            "monochrome_resolver_end",
-                            "monochrome",
-                            json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":"source_binding_mismatch"}),
-                        );
-                    }
-                    Ok(None) => trace.event(
-                        "monochrome_resolver_end",
-                        "monochrome",
-                        json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":"unsupported_or_unmatched"}),
-                    ),
-                    Err(crate::monochrome_playback::MonochromePlaybackFailure::Cancelled) => {
-                        return Err("Cancelled".into())
-                    }
-                    Err(error) => trace.event(
-                        "monochrome_resolver_end",
-                        "monochrome",
-                        json!({"ok":false,"elapsedMs":started.elapsed().as_millis(),"reason":error.code()}),
-                    ),
                 }
             }
         }
@@ -19406,6 +19499,102 @@ mod tests {
                 .counts
                 .get("versionConflictReasonFlagAsciiCaseInsensitive"),
             Some(&1)
+        );
+    }
+
+    fn monochrome_get_lucky_candidate(isrc: &str) -> Candidate {
+        Candidate {
+            id: "monochrome:155142501534011392".into(),
+            provider: "monochrome".into(),
+            url: "https://tracks.monochrome.st/track/155142501534011392".into(),
+            title: "Daft Punk - Get Lucky".into(),
+            uploader: Some("Daft Punk".into()),
+            duration_seconds: Some(369.626),
+            confidence: "review".into(),
+            permission: "unknown".into(),
+            source_metadata: Some(json!({
+                "provider":"monochrome","trackId":"155142501534011392",
+                "isrc":isrc,"catalogTitle":"Get Lucky","artistNames":["Daft Punk"]
+            })),
+            ..Candidate::default()
+        }
+    }
+
+    #[test]
+    fn monochrome_search_candidate_with_equal_isrc_passes_the_gate_and_conflicting_isrc_does_not() {
+        let track = Track {
+            id: "musicbrainz:test".into(),
+            provider: "catalog".into(),
+            title: "Get Lucky".into(),
+            artist: "Daft Punk".into(),
+            isrc: Some("USQX91300108".into()),
+            duration_seconds: Some(369.0),
+            ..Track::default()
+        };
+        use crate::recording_match::{assess, Comparison, MatchLevel, MatchStage};
+        let same = monochrome_get_lucky_candidate("USQX91300108");
+        let a = assess(&track, &same, MatchLevel::Balanced, MatchStage::Search);
+        assert_eq!(a.dimensions.isrc, Comparison::Agree, "{a:?}");
+        assert!(evaluate_candidate_gate(&track, &[], &same).accepted());
+        let other = monochrome_get_lucky_candidate("USQX91301322");
+        let a = assess(&track, &other, MatchLevel::Balanced, MatchStage::Search);
+        assert_eq!(a.dimensions.isrc, Comparison::Conflict, "{a:?}");
+    }
+
+    #[test]
+    fn monochrome_lossless_skip_reasons_cover_the_decision() {
+        let mut settings = Settings::default();
+        let track = Track {
+            provider: "catalog".into(),
+            title: "Get Lucky".into(),
+            artist: "Daft Punk".into(),
+            ..Track::default()
+        };
+        // Disabled: nothing changes.
+        assert_eq!(
+            monochrome_lossless_skip_reason(&track, &settings, false, false, false, true),
+            Some("lossless_disabled")
+        );
+        settings.monochrome_lossless_enabled = true;
+        // Preferred YouTube with Monochrome absent from the order still attempts.
+        settings.preferred_streaming_source = "youtube".into();
+        settings.streaming_fallback_sources = vec!["soundcloud".into()];
+        assert_eq!(
+            monochrome_lossless_skip_reason(&track, &settings, false, false, false, true),
+            None
+        );
+        // A user-chosen / pinned source wins; a saved lossy link does not.
+        assert_eq!(
+            monochrome_lossless_skip_reason(&track, &settings, true, false, false, true),
+            Some("pinned_or_user_selected")
+        );
+        assert_eq!(
+            monochrome_lossless_skip_reason(&track, &settings, false, true, false, true),
+            Some("pinned_or_user_selected")
+        );
+        assert_eq!(
+            monochrome_lossless_skip_reason(&track, &settings, false, false, true, true),
+            Some("retry_after_failure")
+        );
+        let own = Track {
+            provider: "youtube".into(),
+            ..track.clone()
+        };
+        assert_eq!(
+            monochrome_lossless_skip_reason(&own, &settings, false, false, false, true),
+            Some("own_provider_source")
+        );
+        let untitled = Track {
+            title: " ".into(),
+            ..track.clone()
+        };
+        assert_eq!(
+            monochrome_lossless_skip_reason(&untitled, &settings, false, false, false, true),
+            Some("insufficient_metadata")
+        );
+        assert_eq!(
+            monochrome_lossless_skip_reason(&track, &settings, false, false, false, false),
+            Some("service_unavailable")
         );
     }
 

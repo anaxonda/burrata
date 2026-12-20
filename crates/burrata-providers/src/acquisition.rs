@@ -7436,6 +7436,64 @@ pub fn preview_audio_from_metadata(
     preview_audio_from_metadata_scoped(candidate, info, false)
 }
 
+/// When yt-dlp selected a format that carries video although the response also
+/// lists audio-only HTTPS formats, returns the response re-targeted at the best
+/// audio-only format (shared rank: lossless > effective bitrate, only codecs
+/// this engine decodes). `None` when the selection is already audio-only or no
+/// audio-only alternative exists.
+fn youtube_audio_only_replacement(info: &Value) -> Option<Value> {
+    if info["vcodec"].as_str().is_none_or(|codec| codec == "none") {
+        return None;
+    }
+    let formats = info["formats"].as_array()?;
+    let usable = formats
+        .iter()
+        .filter(|format| {
+            format["protocol"].as_str() == Some("https")
+                && format["vcodec"]
+                    .as_str()
+                    .is_some_and(|codec| codec == "none")
+                && format["acodec"]
+                    .as_str()
+                    .is_some_and(|codec| codec != "none")
+                && format["url"].as_str().is_some()
+                && matches!(format["ext"].as_str(), Some("m4a" | "webm" | "mp4"))
+        })
+        .collect::<Vec<_>>();
+    let ranked = usable
+        .iter()
+        .map(|format| burrata_core::audio_format_rank::AudioFormat {
+            format_id: format["format_id"].as_str().unwrap_or_default().to_owned(),
+            codec: format["acodec"].as_str().unwrap_or_default().to_owned(),
+            bitrate_kbps: format["abr"].as_f64(),
+        })
+        .collect::<Vec<_>>();
+    let (index, _) = burrata_core::audio_format_rank::select_best(
+        &ranked,
+        burrata_core::audio_format_rank::current_capabilities(),
+    )?;
+    let format = usable[index];
+    let mut merged = info.clone();
+    let target = merged.as_object_mut()?;
+    for field in [
+        "url",
+        "format_id",
+        "acodec",
+        "vcodec",
+        "ext",
+        "protocol",
+        "abr",
+        "filesize",
+        "http_headers",
+    ] {
+        target.remove(field);
+        if let Some(value) = format.get(field) {
+            target.insert(field.into(), value.clone());
+        }
+    }
+    Some(merged)
+}
+
 pub fn preview_audio_from_metadata_scoped(
     candidate: &Candidate,
     info: &Value,
@@ -7445,6 +7503,13 @@ pub fn preview_audio_from_metadata_scoped(
         || matches!(info["_type"].as_str(), Some("playlist" | "multi_video"))
     {
         return Err("Audio preview requires one individual recording".into());
+    }
+    // A muxed video format (e.g. itag 18) is a last resort: when the response
+    // lists any playable audio-only format, use the best of those instead.
+    if candidate.provider == "youtube" {
+        if let Some(audio_only) = youtube_audio_only_replacement(info) {
+            return preview_audio_from_metadata_scoped(candidate, &audio_only, exact_release);
+        }
     }
     let stream_url = info["url"]
         .as_str()
@@ -7726,7 +7791,9 @@ pub fn split_youtube_preview_audio(
     if (identity_duration - stream_duration).abs() > 1.0 {
         return Err("Split extraction responses disagree on duration".into());
     }
-    if direct.selected_format_has_video || direct.selected_format_id.as_deref() != Some("140") {
+    if direct.selected_format_has_video
+        || !matches!(direct.selected_format_id.as_deref(), Some("140" | "251"))
+    {
         return Err("Split extraction transport format changed".into());
     }
     Ok(PreviewAudio {
@@ -20738,6 +20805,37 @@ Remixer: Bugz in the Attic"
             .expect("later caller resolves successfully");
         assert_eq!(second_audio.url, "https://cdn.example/second-caller-audio");
         drop(first_cancel_tx);
+    }
+
+    #[test]
+    fn muxed_video_selection_is_replaced_by_the_best_audio_only_format() {
+        let candidate = Candidate {
+            id: "youtube:NnC2MtBSdsg".into(),
+            provider: "youtube".into(),
+            url: "https://www.youtube.com/watch?v=NnC2MtBSdsg".into(),
+            ..Candidate::default()
+        };
+        let fmt = |id: &str, ext: &str, acodec: &str, vcodec: &str, abr: f64| {
+            serde_json::json!({"format_id":id,"ext":ext,"acodec":acodec,"vcodec":vcodec,"abr":abr,
+                "protocol":"https","url":format!("https://rr1.googlevideo.com/{id}")})
+        };
+        let mut info = fmt("18", "mp4", "mp4a.40.2", "avc1.42001E", 96.0);
+        info["id"] = serde_json::json!("NnC2MtBSdsg");
+        info["duration"] = serde_json::json!(200.0);
+        info["title"] = serde_json::json!("Song");
+        info["formats"] = serde_json::json!([
+            fmt("18", "mp4", "mp4a.40.2", "avc1.42001E", 96.0),
+            fmt("140", "m4a", "mp4a.40.2", "none", 129.5),
+            fmt("251", "webm", "opus", "none", 134.0),
+        ]);
+        let audio = preview_audio_from_metadata(&candidate, &info).unwrap();
+        assert_eq!(audio.selected_format_id.as_deref(), Some("251"));
+        assert!(!audio.selected_format_has_video);
+        // Without any audio-only alternative the muxed format is still usable.
+        info["formats"] = serde_json::json!([fmt("18", "mp4", "mp4a.40.2", "avc1.42001E", 96.0)]);
+        let muxed = preview_audio_from_metadata(&candidate, &info).unwrap();
+        assert_eq!(muxed.selected_format_id.as_deref(), Some("18"));
+        assert!(muxed.selected_format_has_video);
     }
 
     #[tokio::test]

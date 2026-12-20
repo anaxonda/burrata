@@ -1645,6 +1645,8 @@ pub fn phase_is_allowed(value: &str) -> bool {
             | "playback_provider_search_page"
             | "provider_cooldown"
             | "monochrome_resolver_end"
+            | "monochrome_attempt"
+            | "monochrome_skipped"
             | "monochrome_client_setup_start"
             | "monochrome_client_setup_end"
             | "monochrome_probe_start"
