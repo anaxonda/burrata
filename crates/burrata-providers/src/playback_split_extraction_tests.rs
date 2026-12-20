@@ -384,10 +384,13 @@ fn split_combination_rejects_any_disagreement_between_the_two_responses() {
         direct_stream("R7GsuqCTnQc", 160.0)
     )
     .is_err());
-    // Only the fixed audio-only AAC transport is accepted.
+    // Only the fixed audio-only AAC (140) and Opus (251) transports are accepted.
     let mut opus = direct_stream("R7GsuqCTnQc", 160.0);
     opus.selected_format_id = Some("251".into());
-    assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, opus).is_err());
+    assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, opus).is_ok());
+    let mut other = direct_stream("R7GsuqCTnQc", 160.0);
+    other.selected_format_id = Some("18".into());
+    assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, other).is_err());
     let mut muxed = direct_stream("R7GsuqCTnQc", 160.0);
     muxed.selected_format_has_video = true;
     assert!(acquisition::split_youtube_preview_audio(&candidate, &metadata, muxed).is_err());

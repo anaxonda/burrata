@@ -2043,24 +2043,26 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
     >,
 ) -> Result<ResolvedSource, String> {
     let user_chose = selected.is_some();
-    let resolved = resolve_with_trace_context_excluding_until_attempt_limit_collecting(
-        store,
-        acquisition,
-        track,
-        selected,
-        cancel,
-        native_operation_id,
-        native_seek_operation_id,
-        webview_generation,
-        failed,
-        deadline,
-        attempt_limit,
-        preparation,
-        bypass_local,
-        provider_attempts,
-        None,
-        None,
-        None,
+    let resolved = Box::pin(
+        resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+            store,
+            acquisition,
+            track,
+            selected,
+            cancel,
+            native_operation_id,
+            native_seek_operation_id,
+            webview_generation,
+            failed,
+            deadline,
+            attempt_limit,
+            preparation,
+            bypass_local,
+            provider_attempts,
+            None,
+            None,
+            None,
+        ),
     )
     .await?;
     // "Skip lower quality": an automatic choice that cannot meet a lossless target is refused.
@@ -5357,7 +5359,8 @@ async fn try_monochrome_lossless(
     let ffmpeg = crate::tools::executable(&settings.ffmpeg_path, "ffmpeg");
     let assess =
         |candidate: &Candidate| monochrome_resolver_assessment(store, settings, track, candidate);
-    match service
+    match Box::pin(
+        service
         .resolve(
             track,
             settings.matching_level,
@@ -5368,7 +5371,8 @@ async fn try_monochrome_lossless(
             cancel,
             burrata_core::audio_quality::QualityTarget::from_settings(settings),
         )
-        .await
+        )
+    .await
     {
         Ok(Some(resolved)) => {
             let same_candidate = resolved.candidate.provider == "monochrome"
@@ -5452,7 +5456,7 @@ async fn resolve_inner_prepared(
         .await;
     }
     let pinned = source_resolution_is_pinned(track, selected.is_some(), &settings, true);
-    if let Some(source) = try_monochrome_lossless(
+    if let Some(source) = Box::pin(try_monochrome_lossless(
         store,
         acquisition,
         track,
@@ -5463,7 +5467,7 @@ async fn resolve_inner_prepared(
         cancel.clone(),
         trace,
         deadline,
-    )
+    ))
     .await?
     {
         return Ok(source);
