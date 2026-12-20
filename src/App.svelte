@@ -456,6 +456,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
   import { liveBeatFrom } from "./lib/beat-source";
   import { trackWithStreamGrid } from "./lib/stream-grid";
+  import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSeconds, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
   import {providerNavigationSnapshots} from "./lib/provider-navigation-snapshots";
@@ -2879,6 +2880,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const playbackDetectionMarkerSourceOffset = $derived(playingTrack?.playbackRange?.startTime ?? 0);
   let liveBpmPollStatus = $state<"warming" | "estimating" | "insufficient" | "unavailable" | "unsupported" | "waiting">("warming");
   let liveBpmPollReason = $state<string | null>(null);
+  /** Locked live tempo for the beat views: follows slow drift, survives dropouts (see lib/tempo-lock.ts). Reset with every poll session. */
+  const npTempoLock = new TempoLock();
+  let npLocked = $state<{ estimate: LiveBpmEstimate; atMs: number } | null>(null);
+  let npLockBase: LiveBpmEstimate | null = null;
+  function feedTempoLock(estimate: LiveBpmEstimate | null) {
+    if (estimate) npLockBase = estimate;
+    const locked = npTempoLock.feed(estimate, performance.now());
+    npLocked = locked && npLockBase ? lockedAsEstimate(locked, npLockBase) : null;
+  }
 
   $effect(() => {
     const trackId = liveBpmTrackId;
@@ -2888,6 +2898,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const serial = seekSerial;
     const nativeSerial = liveBpmNativeSeekSerial;
     const shouldPoll = liveBpmCanPoll;
+    npTempoLock.reset(); npLocked = null; npLockBase = null;
     if (!shouldPoll || generation === null || trackId === null) {
       liveBpmEstimate = null;
       liveKeyEstimate = null;
@@ -2915,6 +2926,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         const validKey = isCurrentLiveKeyEstimate(key, latestOwner) ? key : null;
         liveBpmEstimate = validBpm;
         liveBpmReceivedAt = performance.now();
+        feedTempoLock(validBpm);
         liveKeyEstimate = validKey;
         if (validBpm || validKey) {
           void persistLiveMeasurementUpdate(measurementResource, { bpm: validBpm, key: validKey }, nativeSnapshot?.position ?? null);
@@ -2922,7 +2934,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         liveBpmPollStatus = validBpm || validKey ? "estimating"
           : Date.now() - startedAt < 15000 ? "warming" : "insufficient";
       } catch {
-        if (active) { liveBpmEstimate = null; liveKeyEstimate = null; liveBpmPollStatus = "unavailable"; }
+        if (active) { liveBpmEstimate = null; feedTempoLock(null); liveKeyEstimate = null; liveBpmPollStatus = "unavailable"; }
       } finally { inFlight = false; }
     };
     void poll();
@@ -13327,7 +13339,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {/if}
   {#if npGridMode && playingTrack}
     <BeatGridSeek track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
-      live={liveBpmEstimate && liveBpmEstimate.trackId === playingTrack.id ? liveBpmEstimate : null} liveAtMs={liveBpmReceivedAt} latencyMs={npBeatLatency} waveform={playbackWaveformForDisplay}
+      live={npLocked && npLocked.estimate.trackId === playingTrack.id ? npLocked.estimate : null} liveAtMs={npLocked?.atMs ?? 0} latencyMs={npBeatLatency} waveform={playbackWaveformForDisplay}
       coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} bookmarks={playingBookmarkMarkers}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed}
       onSeek={(value) => void seekPlayer(value)} onReveal={() => npReveal?.poke()} />
@@ -13340,7 +13352,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: npBeatPulse, ring: npBeatRing, latencyMs: npBeatLatency, live: liveBpmEstimate && liveBpmEstimate.trackId === playingTrack?.id ? liveBpmEstimate : null, liveAtMs: liveBpmReceivedAt }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: npBeatPulse, ring: npBeatRing, latencyMs: npBeatLatency, live: npLocked && npLocked.estimate.trackId === playingTrack?.id ? npLocked.estimate : null, liveAtMs: npLocked?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}

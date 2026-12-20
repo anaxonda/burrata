@@ -31,6 +31,8 @@
   /** Reduce motion: no sliding waveform, the whole track with a moving playhead instead. */
   const effZoom = $derived<GridZoom>(isLive ? 12 : reducedMotion ? "whole" : zoom);
   const whole = $derived(effZoom === "whole" && !isLive);
+  /** Streams with only a live tempo (no grid for this audio): beat ticks projected across the whole width, past and future, from the locked BPM and phase. */
+  const projected = $derived(Boolean(model) && model!.source === "live" && !isLive && !whole);
   const windowSec = $derived(windowSeconds(effZoom, duration));
   const showSlim = $derived(slim && !whole && !isLive && duration > 0);
   const visible = $derived(!revealed && !pageHidden);
@@ -145,7 +147,7 @@
       if (src.bar !== lastBar) { lastBar = src.bar ?? -1; }
       const text = src.bar != null ? `Bar ${src.bar} · ${src.beatInBar + 1}` : isLive ? `Beat ${src.beatInBar + 1}` : "";
       if (text !== barText) barText = text;
-      if (isLive && ticksEl && pps > 0) {
+      if ((isLive || projected) && ticksEl && pps > 0) {
         const P = src.periodMs / 1000 * pps, K = Math.ceil(width / 2 / P) + 1;
         ticksEl.style.width = `${(width / P + 4) * P}px`;
         ticksEl.style.backgroundSize = `${P}px 100%`;
@@ -271,6 +273,7 @@
       <i class="g-nowline"></i>
     {:else}
       <div class="g-trackline" bind:this={trackEl}></div>
+      {#if projected}<div class="g-ticks g-proj" bind:this={ticksEl}></div>{/if}
       <i class="g-nowline"></i>
     {/if}
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
@@ -327,6 +330,7 @@
   .g-bm { position: absolute; bottom: 8px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px var(--bg-accent); pointer-events: none; }
   /* Live: beat ticks only */
   .g-ticks { position: absolute; left: 0; top: 50%; height: 12px; margin-top: -6px; will-change: transform; background-image: radial-gradient(circle at 50% 50%, var(--bg-accent) 0 2.6px, transparent 3.2px); background-repeat: repeat-x; background-position: 0 50%; opacity: .85; }
+  .g-ticks.g-proj { opacity: .55; pointer-events: none; }
   .live .bgs-grid { cursor: default; }
   /* Slim seek line */
   /* Across the artwork / Full width (top, centre): no box. Waveform and lines are drawn straight onto the view with a very soft shadow

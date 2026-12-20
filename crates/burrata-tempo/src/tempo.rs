@@ -530,4 +530,57 @@ mod tests {
         assert!(analyze_tempo(&vec![0.0; 22050 * 30]).is_none());
         assert!(analyze_tempo(&drum_loop(120.0, 5.0)).is_none());
     }
+
+    /// A drifting recording (120 -> 126 BPM linearly over 180 s): how far does a stored constant/sectioned grid drift from the real beats,
+    /// compared with the per-beat positions the tracker also finds? Numbers are printed (cargo test -- --nocapture) for the design decision
+    /// "store per-beat positions"; the assertions only pin the qualitative result.
+    #[test]
+    fn drifting_tempo_grid_error_versus_per_beat_positions() {
+        let (rate, seconds) = (22050.0, 180.0);
+        let n = (rate * seconds) as usize;
+        let mut x = vec![0.0f32; n];
+        let mut truth = Vec::new();
+        let (mut t, mut i) = (0.3, 0usize);
+        while t < seconds - 0.4 {
+            truth.push(t);
+            let start = (t * rate) as usize;
+            let (amp, freq, len) = if i % 4 == 0 { (0.9, 55.0, 2500) } else { (0.5, 70.0, 2000) };
+            for k in 0..len.min(n - start) {
+                let tt = k as f64 / rate;
+                x[start + k] += (amp * (-tt * 28.0).exp() * (std::f64::consts::TAU * freq * tt).sin()) as f32;
+            }
+            let bpm = 120.0 + 6.0 * t / seconds;
+            t += 60.0 / bpm;
+            i += 1;
+        }
+        let a = analyze_tempo(&x).expect("analysis");
+        // Constant/sectioned grid as the app reconstructs it: first beat, then each section's tempo.
+        let first = a.first_beat_seconds().unwrap();
+        let k0 = truth.iter().position(|b| (b - first).abs() < 0.1).unwrap_or(0);
+        let mut worst_grid: f64 = 0.0;
+        for (k, tr) in truth.iter().enumerate().skip(k0) {
+            let idx = (k - k0) as f64;
+            let mut pos = first;
+            let mut left = idx;
+            for w in 0..a.sections.len() {
+                let end_t = a.sections.get(w + 1).map(|s| s.start_seconds).unwrap_or(f64::INFINITY);
+                let period = 60.0 / a.sections[w].bpm;
+                let beats_here = ((end_t - pos) / period).max(0.0).floor();
+                if left <= beats_here || w + 1 == a.sections.len() { pos += left * period; break; }
+                pos += beats_here * period; left -= beats_here;
+            }
+            worst_grid = worst_grid.max((pos - tr).abs());
+        }
+        let mut errs: Vec<f64> = a.beats.iter().map(|b| truth.iter().map(|tr| (tr - b).abs()).fold(f64::INFINITY, f64::min)).collect();
+        errs.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let worst_beats = *errs.last().unwrap();
+        let p95 = errs[(errs.len() as f64 * 0.95) as usize];
+        eprintln!("per-beat tracker: median {:.0} ms, p95 {:.0} ms", errs[errs.len() / 2] * 1000.0, p95 * 1000.0);
+        eprintln!(
+            "DRIFT 120->126/180s: bpm={:.2} sections={} grid max error = {:.0} ms; per-beat tracker max error = {:.0} ms ({} beats)",
+            a.bpm, a.sections.len(), worst_grid * 1000.0, worst_beats * 1000.0, a.beats.len()
+        );
+        // The constant/sectioned grid cannot follow a 5 % drift: it is off by more than a beat period's worth of tolerance.
+        assert!(worst_grid > 0.3, "constant grid error {worst_grid}");
+    }
 }
