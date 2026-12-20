@@ -12,13 +12,13 @@
   let busy = $state(false);
   let error = $state("");
   let epoch = 0;
-  async function page(status: string): Promise<Page> {
-    const response = await call<Partial<Page>>("list_enrichment_suggestions", { status, limit: 50, offset: 0 });
+  async function page(status: string, offset = 0): Promise<Page> {
+    const response = await call<Partial<Page>>("list_enrichment_suggestions", { status, limit: 50, offset });
     return { items: Array.isArray(response?.items) ? response.items : [], total: Number(response?.total) || 0 };
   }
-  async function load() {
+  async function load(message = "") {
     const mine = ++epoch;
-    busy = true; error = "";
+    busy = true; error = message;
     try {
       const [next, done] = await Promise.all([page("suggested"), page("applied")]);
       if (mine === epoch) { suggested = next; applied = done; }
@@ -26,13 +26,37 @@
     finally { if (mine === epoch) busy = false; }
   }
   $effect(() => { if (!open) { epoch++; return; } untrack(() => void load()); });
+  async function showMore() {
+    if (busy) return;
+    const mine = ++epoch;
+    busy = true; error = "";
+    try {
+      const next = await page("applied", applied.items.length);
+      if (mine !== epoch) return;
+      const seen = new Set(applied.items.map(item => item.trackId));
+      const items = next.items.filter(item => !seen.has(item.trackId));
+      if (!items.length && applied.items.length < next.total) {
+        await load("Applied changes have shifted. The list has been refreshed.");
+        return;
+      }
+      applied = { items: [...applied.items, ...items], total: next.total };
+    } catch (failure) { if (mine === epoch) error = failure instanceof Error ? failure.message : String(failure); }
+    finally { if (mine === epoch) busy = false; }
+  }
   async function act(command: string, item: EnrichmentItem) {
     if (busy) return;
     busy = true; error = "";
-    try { await call(command, { trackId: item.trackId }); onChanged(); }
+    try {
+      const args: Record<string, unknown> = { trackId: item.trackId };
+      if (command === "accept_enrichment_suggestion" && item.match?.source === "local-retag") {
+        args.revision = item.updatedAt;
+      }
+      await call(command, args);
+      onChanged();
+    }
     catch (failure) { error = failure instanceof Error ? failure.message : String(failure); }
     busy = false;
-    await load();
+    await load(error);
   }
   const retagTarget = (item: EnrichmentItem) => [item.match?.artist, item.match?.title].filter(Boolean).join(" · ");
   const label = (item: EnrichmentItem) => item.track?.title ?? item.trackId;
@@ -62,6 +86,9 @@
             {:else}Filled {enrichmentFieldList(item.changes)} · {enrichmentSourceName(item.match?.source)}{/if}</small></span>
           <button type="button" disabled={busy} onclick={() => void act("undo_enrichment", item)}>Undo</button></li>
       {/each}</ul>
+      {#if applied.items.length < applied.total}
+        <button type="button" disabled={busy} onclick={() => void showMore()}>Show more</button>
+      {/if}
     {:else if !busy}<p class="enrichment-empty">No changes to undo.</p>{/if}
   </dialog>
 {/if}

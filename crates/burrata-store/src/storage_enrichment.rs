@@ -37,7 +37,20 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
             attempts INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL
          );
-         CREATE INDEX IF NOT EXISTS catalog_enrichment_state ON catalog_enrichment(state,updated_at);",
+         CREATE INDEX IF NOT EXISTS catalog_enrichment_state ON catalog_enrichment(state,updated_at);
+         CREATE TABLE IF NOT EXISTS retag_memberships(
+             collection_id TEXT NOT NULL, recording_id TEXT NOT NULL, track_id TEXT NOT NULL,
+             position INTEGER NOT NULL, PRIMARY KEY(collection_id,recording_id,track_id));
+         CREATE TRIGGER IF NOT EXISTS retag_member_deleted AFTER DELETE ON collection_members BEGIN
+             DELETE FROM retag_memberships WHERE collection_id=OLD.collection_id AND recording_id=OLD.recording_id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS retag_member_updated AFTER UPDATE ON collection_members
+         WHEN OLD.position<>NEW.position OR OLD.collection_id<>NEW.collection_id OR OLD.recording_id<>NEW.recording_id BEGIN
+             DELETE FROM retag_memberships WHERE collection_id=OLD.collection_id AND recording_id=OLD.recording_id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS retag_member_replaced AFTER INSERT ON collection_members BEGIN
+             DELETE FROM retag_memberships WHERE collection_id=NEW.collection_id AND recording_id=NEW.recording_id;
+         END;",
     )
     .map_err(err)
 }
@@ -56,6 +69,179 @@ fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EnrichmentRecord
 
 const COLUMNS: &str = "track_id,state,matched,changes,attempts,updated_at";
 
+// A delete followed by a re-add can reproduce even the same position.
+// Keep a witness only for memberships involved in an outstanding merge.
+fn capture_memberships(tx: &Connection, listing: &str, primary: &str) -> Result<serde_json::Value> {
+    // If both sides were present, INSERT OR IGNORE may have kept the later
+    // position. Align membership with the first surviving occurrence.
+    tx.execute(
+        "WITH first_entry AS (
+        SELECT e.collection_id,MIN(e.position) AS position
+        FROM catalog_listings l JOIN playlist_ordered_entries e ON e.listing_id=l.id
+        WHERE l.recording_id=?1 GROUP BY e.collection_id)
+        UPDATE collection_members AS m SET position=f.position FROM first_entry f
+        WHERE m.collection_id=f.collection_id AND m.recording_id=?1 AND m.position<>f.position",
+        [primary],
+    )
+    .map_err(err)?;
+    tx.execute("INSERT INTO retag_memberships(collection_id,recording_id,track_id,position)
+        SELECT collection_id,recording_id,?1,position FROM collection_members WHERE recording_id=?2",
+        params![listing,primary]).map_err(err)?;
+    Ok(serde_json::json!({"favorites":favorites_id(tx)?, "ordered":ordered_entries(tx,primary)?}))
+}
+
+fn favorites_id(tx: &Connection) -> Result<Option<String>> {
+    tx.query_row("SELECT (SELECT NULLIF(json_extract(value,'$.favoritesPlaylistId'),'') FROM settings WHERE key='playlistPreferences.v1')",[],|r|r.get(0)).map_err(err)
+}
+
+fn ordered_entries(tx: &Connection, primary: &str) -> Result<serde_json::Value> {
+    let mut stmt = tx
+        .prepare(
+            "SELECT e.collection_id,e.position,e.listing_id,e.occurrence_id
+        FROM catalog_listings l JOIN playlist_ordered_entries e ON e.listing_id=l.id
+        WHERE l.recording_id=?1 ORDER BY e.collection_id,e.position",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([primary], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(err)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(err)?;
+    Ok(serde_json::json!(rows))
+}
+
+fn undo_retag(
+    tx: &Connection,
+    snapshot: &serde_json::Value,
+    listing: &str,
+    primary: &str,
+    other: &str,
+) -> Result<()> {
+    let post = &snapshot["postMerge"];
+    if !post["ordered"].is_array() {
+        return Err(
+            "Cannot safely undo this older merge because its playlist history is missing".into(),
+        );
+    }
+    let favorites = favorites_id(tx)?;
+    if favorites.as_deref() != post["favorites"].as_str() {
+        return Err("Cannot safely undo because the selected favorites playlist changed".into());
+    }
+    let entries = ordered_entries(tx, primary)?;
+    let mut safe = snapshot.clone();
+    let members = safe["other"]["members"]
+        .as_array_mut()
+        .ok_or("Missing retag memberships")?;
+    let mut restore = Vec::new();
+    for member in members.drain(..) {
+        let id = member[0].as_str().ok_or("Invalid retag membership")?;
+        let unchanged:bool=tx.query_row("SELECT EXISTS(
+            SELECT 1 FROM retag_memberships w JOIN collection_members m USING(collection_id,recording_id,position)
+            WHERE w.track_id=?1 AND w.collection_id=?2 AND w.recording_id=?3)
+            AND NOT EXISTS(SELECT 1 FROM collection_members WHERE collection_id=?2 AND recording_id=?4)
+            AND NOT EXISTS(SELECT 1 FROM playlist_ordered_collections WHERE collection_id=?2)",
+            params![listing,id,primary,other],|r|r.get(0)).map_err(err)?;
+        if unchanged {
+            restore.push(member);
+        }
+    }
+    *members = restore;
+    Store::undo_merge_in(tx, &safe)?;
+    tx.execute("DELETE FROM retag_memberships WHERE track_id=?1", [listing])
+        .map_err(err)?;
+
+    // Listing IDs remain authoritative across a split. Preserve every live
+    // occurrence (including repeats and moves), projecting its first position.
+    let changed = entries != post["ordered"];
+    let mut ordered = std::collections::BTreeSet::new();
+    for row in entries.as_array().into_iter().flatten() {
+        if !changed && row[2] != listing {
+            continue;
+        }
+        ordered.insert(row[0].as_str().ok_or("Invalid ordered retag membership")?);
+    }
+    for id in ordered {
+        tx.execute(
+            "DELETE FROM collection_members WHERE collection_id=?1 AND recording_id IN (?2,?3)",
+            params![id, primary, other],
+        )
+        .map_err(err)?;
+        tx.execute("INSERT INTO collection_members(collection_id,recording_id,position)
+            SELECT e.collection_id,l.recording_id,MIN(e.position) FROM playlist_ordered_entries e
+            JOIN catalog_listings l ON l.id=e.listing_id WHERE e.collection_id=?1 AND l.recording_id IN (?2,?3)
+            GROUP BY l.recording_id",params![id,primary,other]).map_err(err)?;
+    }
+    if let Some(id) = favorites {
+        tx.execute(
+            "UPDATE recordings SET favorite=EXISTS(SELECT 1 FROM collection_members
+            WHERE collection_id=?1 AND recording_id=recordings.id) WHERE id IN (?2,?3)",
+            params![id, primary, other],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
+// Include every listing (aliases included) and asset on both sides. Keep the
+// digest private and omit mutable playback, favorite and disposition fields.
+fn retag_identity(conn: &Connection, matched: &serde_json::Value) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut stmt=conn.prepare_cached(
+        "SELECT json_array(r.id,r.version,r.manual_metadata,
+            (SELECT json_group_array(json_array(id,in_library,
+                json_extract(metadata,'$.artist','$.title','$.durationSeconds','$.version',
+                    '$.assetId','$.codec','$.localPath')) ORDER BY id)
+                FROM catalog_listings WHERE recording_id=r.id),
+            (SELECT json_group_array(json_array(id,path,hash,
+                json_extract(payload,'$.sourceCodec','$.finalCodec','$.durationSeconds',
+                    '$.track.id','$.track.artist','$.track.title','$.track.durationSeconds')) ORDER BY id)
+                FROM local_assets WHERE recording_id=r.id))
+         FROM recordings r WHERE r.id=?1"
+    ).map_err(err)?;
+    for key in ["originalRecording", "newRecording"] {
+        let row = stmt
+            .query_row([matched[key].as_str()], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(err)?;
+        digest.update(row.unwrap_or_default().as_bytes());
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn stale_retag(conn: &Connection, record: &EnrichmentRecord) -> Result<bool> {
+    Ok(record.state == "suggested"
+        && record.matched["source"] == "local-retag"
+        && record.matched["identity"] != retag_identity(conn, &record.matched)?)
+}
+
+// Filter before LIMIT/OFFSET so a stale suggestion never consumes a page slot.
+fn stale_suggestions(conn: &Connection, state: &str) -> Result<String> {
+    let mut ids = Vec::new();
+    if state == "suggested" {
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM catalog_enrichment
+            WHERE state='suggested' AND json_extract(matched,'$.source')='local-retag'"
+            ))
+            .map_err(err)?;
+        for row in stmt.query_map([], record_from_row).map_err(err)? {
+            let record = row.map_err(err)?;
+            if stale_retag(conn, &record)? {
+                ids.push(record.track_id);
+            }
+        }
+    }
+    encode(&ids)
+}
+
 impl Store {
     pub(super) fn suggest_retag(
         conn: &Connection,
@@ -70,12 +256,13 @@ impl Store {
             )
             .map_err(err)
         };
-        let matched = serde_json::json!({
+        let mut matched = serde_json::json!({
             "originalRecording":recording(&old.id)?, "newRecording":recording(&new.id)?,
             "source":"local-retag", "targetId":old.track.id, "artist":old.track.artist,
             "title":old.track.title, "assetId":new.id, "oldAssetId":old.id,
             "oldHash":old.hash, "newHash":new.hash,
         });
+        matched["identity"] = retag_identity(conn, &matched)?.into();
         // Never replace a previous decision or an applied merge's undo record.
         conn.execute(
             "INSERT OR IGNORE INTO catalog_enrichment(track_id,state,matched,updated_at)
@@ -107,7 +294,10 @@ impl Store {
             )
             .map_err(err)?;
         let stale = "This retag suggestion no longer matches the Library";
-        if &current != record || record.matched["source"] != "local-retag" {
+        if &current != record
+            || record.matched["source"] != "local-retag"
+            || stale_retag(&tx, record)?
+        {
             return Err(stale.into());
         }
         let field = |key: &str| record.matched[key].as_str().ok_or(stale);
@@ -144,7 +334,9 @@ impl Store {
                     return Err(stale.into());
                 }
                 Self::merge_recordings_in(&tx, target, std::slice::from_ref(listing))?;
+                let post = capture_memberships(&tx, listing, primary)?;
                 current.changes = snapshot;
+                current.changes["postMerge"] = post;
                 current.state = "applied".into();
             }
             "applied" => {
@@ -172,7 +364,7 @@ impl Store {
                 {
                     return Err(stale.into());
                 }
-                Self::undo_merge_in(&tx, snapshot)?;
+                undo_retag(&tx, snapshot, listing, primary, other)?;
                 tx.execute("DELETE FROM sync_meta WHERE key=?1", [key])
                     .map_err(err)?;
                 current.state = "undone".into();
@@ -196,13 +388,20 @@ impl Store {
 
     pub fn get_enrichment(&self, track_id: &str) -> Result<Option<EnrichmentRecord>> {
         let conn = self.lock_connection()?;
-        conn.query_row(
-            &format!("SELECT {COLUMNS} FROM catalog_enrichment WHERE track_id=?1"),
-            [track_id],
-            record_from_row,
-        )
-        .optional()
-        .map_err(err)
+        let record = conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM catalog_enrichment WHERE track_id=?1"),
+                [track_id],
+                record_from_row,
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some(r) = &record {
+            if stale_retag(&conn, r)? {
+                return Ok(None);
+            }
+        }
+        Ok(record)
     }
 
     /// Insert or replace the record; `updated_at` is set here.
@@ -250,12 +449,18 @@ impl Store {
         let mut statement = conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM catalog_enrichment WHERE state=?1
+                 AND track_id NOT IN (SELECT value FROM json_each(?4))
                  ORDER BY updated_at DESC,track_id LIMIT ?2 OFFSET ?3"
             ))
             .map_err(err)?;
         let rows = statement
             .query_map(
-                params![state, limit.min(500) as i64, offset as i64],
+                params![
+                    state,
+                    limit.min(500) as i64,
+                    offset as i64,
+                    stale_suggestions(&conn, state)?
+                ],
                 record_from_row,
             )
             .map_err(err)?
@@ -267,8 +472,8 @@ impl Store {
     pub fn count_enrichments(&self, state: &str) -> Result<u64> {
         let conn = self.lock_read_connection()?;
         conn.query_row(
-            "SELECT COUNT(*) FROM catalog_enrichment WHERE state=?1",
-            [state],
+            "SELECT COUNT(*) FROM catalog_enrichment WHERE state=?1 AND track_id NOT IN (SELECT value FROM json_each(?2))",
+            params![state,stale_suggestions(&conn,state)?],
             |row| row.get::<_, i64>(0),
         )
         .map(|count| count.max(0) as u64)

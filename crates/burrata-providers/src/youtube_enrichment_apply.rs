@@ -296,11 +296,26 @@ where
 
 /// Accept a stored suggestion: apply it like a strong match.
 pub fn accept(store: &Store, track_id: &str) -> Result<EnrichmentRecord, String> {
+    accept_revision(store, track_id, None)
+}
+
+pub fn accept_revision(
+    store: &Store,
+    track_id: &str,
+    revision: Option<&str>,
+) -> Result<EnrichmentRecord, String> {
     let _guard = locked();
     let record = store
         .get_enrichment(track_id)?
         .filter(|r| r.state == "suggested")
         .ok_or("There is no pending suggestion for this track")?;
+    if (revision.is_some() || record.matched["source"] == "local-retag")
+        && revision != Some(record.updated_at.as_str())
+    {
+        return Err(
+            "This suggestion changed. Review the current suggestion before accepting.".into(),
+        );
+    }
     if record.matched["source"] == "local-retag" {
         return store.review_retag(&record);
     }

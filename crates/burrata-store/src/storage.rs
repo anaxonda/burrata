@@ -21180,6 +21180,126 @@ mod tests {
         );
     }
 
+    fn retag_review_fixture() -> (tempfile::TempDir, Store, Track, Track) {
+        let (dir, store) = db();
+        let path = dir.path().join("song.flac");
+        let mut old = asset("old", &track("a", ""), &path, "oldhash");
+        old.processing = "existing-local-file".into();
+        let new = asset("new", &track("b", ""), &path, "newhash");
+        store.save_asset(&old).unwrap();
+        store
+            .replace_local_file(&old, &new, None, |_, _| true)
+            .unwrap();
+        (dir, store, old.track, new.track)
+    }
+
+    fn retag_review_members(store: &Store, id: &str) -> Vec<(String, i64)> {
+        let conn = store.lock_connection().unwrap();
+        let mut stmt=conn.prepare("SELECT recording_id,position FROM collection_members WHERE collection_id=?1 ORDER BY position").unwrap();
+        stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn retag_review_preserves_removal_readd_and_untouched_memberships() {
+        let (_dir, s, a, b) = retag_review_fixture();
+        let ids = ["removed", "moved", "readded", "unchanged"].map(|name| {
+            let id = s.create_collection(name).unwrap().id;
+            s.add_to_collection(&id, std::slice::from_ref(&b)).unwrap();
+            id
+        });
+        let applied = s
+            .review_retag(&s.get_enrichment(&b.id).unwrap().unwrap())
+            .unwrap();
+        for id in &ids[..3] {
+            s.remove_from_collection(id, std::slice::from_ref(&a.id))
+                .unwrap();
+        }
+        s.add_to_collection(&ids[1], &[track("c", ""), a.clone()])
+            .unwrap();
+        s.add_to_collection(&ids[2], std::slice::from_ref(&a))
+            .unwrap();
+        let expected = ids.each_ref().map(|id| retag_review_members(&s, id));
+        s.review_retag(&applied).unwrap();
+        for i in [1, 0, 2] {
+            assert_eq!(retag_review_members(&s, &ids[i]), expected[i]);
+        }
+        assert_eq!(retag_review_members(&s, &ids[3])[0].0, b.id);
+    }
+
+    #[test]
+    fn retag_review_favorites_removal_survives_split() {
+        let (_dir, s, a, b) = retag_review_fixture();
+        let id = s.create_collection("hearts").unwrap().id;
+        s.set_json_preference(
+            "playlistPreferences.v1",
+            &serde_json::json!({"favoritesPlaylistId":id}),
+        )
+        .unwrap();
+        s.add_to_collection(&id, std::slice::from_ref(&b)).unwrap();
+        s.set_favorite(&b, true).unwrap();
+        let applied = s
+            .review_retag(&s.get_enrichment(&b.id).unwrap().unwrap())
+            .unwrap();
+        s.remove_from_collection(&id, std::slice::from_ref(&a.id))
+            .unwrap();
+        s.review_retag(&applied).unwrap();
+        assert!(retag_review_members(&s, &id).is_empty());
+        for t in [a, b] {
+            assert!(!s.get_track(&t.id).unwrap().unwrap().favorite);
+        }
+    }
+
+    #[test]
+    fn retag_review_ordered_occurrences_follow_live_listings() {
+        let (_dir, s, a, b) = retag_review_fixture();
+        let id = s.create_collection("ordered").unwrap().id;
+        s.append_playlist_entries(&id, &[b.clone(), b.clone()])
+            .unwrap();
+        let applied = s
+            .review_retag(&s.get_enrichment(&b.id).unwrap().unwrap())
+            .unwrap();
+        s.append_playlist_entries(&id, std::slice::from_ref(&a))
+            .unwrap();
+        let entries = || {
+            let conn = s.lock_connection().unwrap();
+            let mut stmt=conn.prepare("SELECT occurrence_id,listing_id FROM playlist_ordered_entries WHERE collection_id=?1 ORDER BY position").unwrap();
+            stmt.query_map([&id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let before = entries();
+        s.review_retag(&applied).unwrap();
+        assert_eq!(entries(), before);
+        assert_eq!(retag_review_members(&s, &id), vec![(b.id, 0), (a.id, 2)]);
+    }
+
+    #[test]
+    fn retag_review_rechecks_both_identities() {
+        for sql in [
+            "UPDATE recordings SET manual_metadata='{\"title\":\"corrected\"}' WHERE id='fixture:a'",
+            "UPDATE catalog_listings SET metadata=json_set(metadata,'$.artist','corrected') WHERE id='fixture:b'",
+            "UPDATE local_assets SET payload=json_set(payload,'$.finalCodec','mp3') WHERE id='old'",
+            "UPDATE local_assets SET payload=json_set(payload,'$.durationSeconds',42) WHERE id='new'",
+            "UPDATE catalog_listings SET recording_id='fixture:a' WHERE id='fixture:c'",
+            "UPDATE local_assets SET hash='new-content' WHERE id='new'",
+        ] {
+            let (_dir, s, _a, b) = retag_review_fixture();
+            s.save_track(&track("c", "")).unwrap();
+            let pending = s.get_enrichment(&b.id).unwrap().unwrap();
+            s.lock_connection().unwrap().execute(sql, []).unwrap();
+            assert!(s.review_retag(&pending).is_err(), "{sql}");
+            assert!(s.get_enrichment(&b.id).unwrap().is_none());
+            assert!(s.list_enrichments("suggested", 50, 0).unwrap().is_empty());
+            assert_eq!(s.count_enrichments("suggested").unwrap(), 0);
+        }
+    }
+
     fn asset(id: &str, track: &Track, path: &Path, hash: &str) -> LocalAsset {
         LocalAsset {
             id: id.into(),

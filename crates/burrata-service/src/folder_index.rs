@@ -837,7 +837,14 @@ mod tests {
             .playlist_asset_paths("favorites")
             .unwrap()
             .contains(&legacy.path));
-        assert_eq!(apply::accept(&store, &track.id).unwrap().state, "applied");
+        assert!(apply::accept(&store, &track.id).is_err());
+        assert!(apply::accept_revision(&store, &track.id, Some("stale")).is_err());
+        assert_eq!(
+            apply::accept_revision(&store, &track.id, Some(&suggestions[0].updated_at))
+                .unwrap()
+                .state,
+            "applied"
+        );
         assert_eq!(store.recording_id(&track.id).unwrap(), old);
         assert_eq!(
             store.get_track(&legacy.track.id).unwrap().unwrap().title,
