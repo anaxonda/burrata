@@ -108,7 +108,7 @@
 <div class="waveform-seek-frame">
   <div class="waveform-seek" class:empty={!current} class:disabled use:measureWidth>
     <div class="waveform-played-region" style={`transform:scaleX(${safePosition / duration})`} aria-hidden="true"></div>
-    <canvas class="waveform" bind:this={canvas} aria-hidden="true" data-bars={plan.bars.length} data-unknown-runs={plan.unknown.length}></canvas>
+    <canvas class="waveform" bind:this={canvas} aria-hidden="true" data-bars={plan.bars.length} data-unknown-runs={plan.unknown.length} data-first-bin={plan.bars[0]?.x}></canvas>
     <div class="waveform-elapsed-rail" style={`transform:scaleX(${safePosition / duration})`} aria-hidden="true"></div>
     <input class="waveform-range" type="range" min="0" max={duration} step="0.1"
       value={gesture.target ?? safePosition} {disabled} aria-label="Playback position, waveform" aria-describedby={waveformId}
