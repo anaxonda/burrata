@@ -736,6 +736,11 @@ impl Store {
     /// Diff the live tables against the last synced state and log a local op
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
+        self.sync_retry_unmaterialized()?;
+        self.collect_after_retry()
+    }
+
+    fn collect_after_retry(&self) -> Result<usize> {
         // The diff is computed from a WAL reader; the writer is then taken for
         // short transactions of COLLECT_CHUNK records each, so one big local
         // change never holds the writer (and every request behind it) for seconds.
@@ -829,6 +834,9 @@ impl Store {
             let device = sync_device_id_in(&conn)?;
             let tx = conn.transaction().map_err(err)?;
             for (k, payload, fp) in chunk {
+                if materialization_pending(&tx, &k.0, &k.1)? {
+                    continue;
+                }
                 // Re-check under the writer: a sync apply may have landed in between.
                 let current: Option<(String, bool, String)> = tx
                     .query_row(
@@ -888,15 +896,7 @@ impl Store {
                 }
                 // A record that could not be written into the live tables is not
                 // a deletion: never turn it into a tombstone.
-                let held = meta_get(&tx, &format!("unmat:{}|{}", k.0, k.1))?.is_some()
-                    || (k.0 == KIND_ENTRY
-                        && k.1.split_once('/').is_some_and(|(pid, _)| {
-                            meta_get(&tx, &format!("unmat:entries|{pid}"))
-                                .ok()
-                                .flatten()
-                                .is_some()
-                        }));
-                if held {
+                if materialization_pending(&tx, &k.0, &k.1)? {
                     continue;
                 }
                 let hlc = Self::next_hlc(&tx, &device)?;
@@ -1567,7 +1567,7 @@ impl Store {
         let (mut outcome, touched, keep_both) =
             self.sync_apply_records(ops, categories, collect)?;
         if !touched.is_empty() {
-            outcome.playlist_organization_changed = self.sync_materialize(&touched)?;
+            outcome.playlist_organization_changed |= self.sync_materialize(&touched)?;
         }
         for (kind, key, text, name) in keep_both {
             self.keep_both_texts(&kind, &key, &text, &name)?;
@@ -1590,10 +1590,12 @@ impl Store {
         Vec<(String, String, String, String)>,
     )> {
         // Fold in local edits first so they take part in the merge.
-        if collect {
-            self.sync_collect()?;
-        }
         let mut outcome = ApplyOutcome::default();
+        if collect {
+            (_, outcome.playlist_organization_changed) =
+                self.sync_retry_unmaterialized_with_organization()?;
+            self.collect_after_retry()?;
+        }
         let mut touched: Vec<(String, String)> = Vec::new();
         // Concurrent edits of one note: (kind, key, losing text, losing device's name).
         let mut keep_both: Vec<(String, String, String, String)> = Vec::new();
@@ -2032,6 +2034,18 @@ fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String,
 /// Where the superseded clock of a note or bookmark record is remembered.
 fn base_meta_key(kind: &str, key: &str) -> String {
     format!("base|{kind}|{key}")
+}
+
+fn materialization_pending(conn: &Connection, kind: &str, key: &str) -> Result<bool> {
+    if meta_get(conn, &format!("unmat:{kind}|{key}"))?.is_some() {
+        return Ok(true);
+    }
+    if kind == KIND_ENTRY {
+        if let Some((pid, _)) = key.split_once('/') {
+            return Ok(meta_get(conn, &format!("unmat:entries|{pid}"))?.is_some());
+        }
+    }
+    Ok(false)
 }
 
 fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String> {
@@ -4853,6 +4867,63 @@ mod tests {
                 "new"
             );
         }
+    }
+
+    #[test]
+    fn recovery_collect_retries_and_skips_unwritten_updates() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.set_note("artist", "name:x", "X", "old", None).unwrap();
+        settle(&a, &b);
+        b.set_note("artist", "name:x", "X", "new", None).unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        a.sync_apply_records(&ops, &all(), false).unwrap();
+        a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER block BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        a.sync_collect().unwrap();
+        assert_eq!(
+            a.sync_record(KIND_NOTE, "artist|name:x")
+                .unwrap()
+                .unwrap()
+                .1["body"],
+            "new"
+        );
+        a.lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER block")
+            .unwrap();
+        a.sync_collect().unwrap();
+        assert_eq!(a.get_note("artist", "name:x").unwrap().unwrap().body, "new");
+    }
+
+    #[test]
+    fn recovery_pending_setting_is_not_overwritten_by_live_default() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let mut settings = b.settings().unwrap();
+        settings.play_radio_on_click = !settings.play_radio_on_click;
+        b.save_settings(&settings).unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        a.lock_connection().unwrap().execute_batch("CREATE TEMP TRIGGER block_setting BEFORE INSERT ON settings WHEN new.key='application' BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+        a.sync_apply_with(&ops, &all(), false).unwrap();
+        a.sync_collect().unwrap();
+        assert_eq!(
+            a.sync_record(KIND_SETTING, "playRadioOnClick")
+                .unwrap()
+                .unwrap()
+                .1,
+            json!(settings.play_radio_on_click)
+        );
+        a.lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER block_setting")
+            .unwrap();
+        a.sync_collect().unwrap();
+        assert_eq!(
+            a.settings().unwrap().play_radio_on_click,
+            settings.play_radio_on_click
+        );
     }
 
     fn synced_playlist_pair() -> (tempfile::TempDir, Store, tempfile::TempDir, Store, String) {
