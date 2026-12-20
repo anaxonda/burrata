@@ -244,6 +244,17 @@ where
         Saved::UserChosen(candidate) => {
             let result = run(None, failed.to_vec()).await;
             match result {
+                Err(error)
+                    if !cancelled()
+                        && error != "Cancelled"
+                        && !crate::playback_sources::is_definitive_source_failure(&error) =>
+                {
+                    // A timeout, outage or rate limit: fall back for this play only. The saved
+                    // "Play anyway" choice stays for the next play.
+                    let mut excluded = failed.to_vec();
+                    excluded.push(failed_from(&candidate));
+                    run(None, excluded).await
+                }
                 Err(error) if !cancelled() && error != "Cancelled" => {
                     let _ = store.clear_user_chosen_playback_source(&track.id);
                     let mut stale = lean_candidate(&candidate);
@@ -434,7 +445,7 @@ mod tests {
                 if retry {
                     Ok(source(candidate("DDDDDDDDDDD", accepted())))
                 } else {
-                    Err("Video unavailable".to_owned())
+                    Err("The video is unavailable".to_owned())
                 }
             }
         };
@@ -460,6 +471,51 @@ mod tests {
             .user_chosen_playback_source(&track.id)
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_transient_failure_falls_back_without_removing_the_user_chosen_source() {
+        let (_dir, store) = store();
+        let track = track();
+        let chosen = candidate("CCCCCCCCCCC", json!({"userChosenSource":true}));
+        store
+            .set_user_chosen_playback_source(&track.id, &json!({"id": chosen.id}))
+            .unwrap();
+        assert!(store
+            .user_chosen_playback_source(&track.id)
+            .unwrap()
+            .is_some());
+        let run = |selected: Option<Candidate>, failed: Vec<FailedPlaybackCandidate>| {
+            let retry = !failed.is_empty();
+            async move {
+                assert!(selected.is_none());
+                if retry {
+                    Ok(source(candidate("DDDDDDDDDDD", accepted())))
+                } else {
+                    Err("request timed out".to_owned())
+                }
+            }
+        };
+        let result = resolve_with_saved(
+            &store,
+            &track,
+            true,
+            Some(chosen),
+            None,
+            &[],
+            || false,
+            &run,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.candidate.unwrap().id, "youtube:DDDDDDDDDDD");
+        assert!(
+            store
+                .user_chosen_playback_source(&track.id)
+                .unwrap()
+                .is_some(),
+            "a timeout must not remove the saved choice"
+        );
     }
 
     #[test]

@@ -162,6 +162,8 @@ export function jobItem(job: ServerJob, reports: Map<string, ImportReport>): Ser
   };
 }
 
+const MAX_REPORTS = 200;
+
 /**
  * Follows the downloads running on the server: single tracks (download jobs)
  * and albums/playlists (operations), with the import status the server
@@ -203,11 +205,17 @@ export class ServerDownloadTracker {
     if (this.timer) clearTimeout(this.timer);
     if (this.poll) clearInterval(this.poll);
     this.timer = this.poll = null;
+    this.reports.clear();
   }
 
   private noteStatus(payload: unknown): void {
     const { jobId, status, message } = (payload ?? {}) as { jobId?: string; status?: ImportStatus; message?: string | null };
-    if (typeof jobId === "string" && typeof status === "string") this.reports.set(jobId, { status, message });
+    if (typeof jobId === "string" && typeof status === "string") {
+      this.reports.delete(jobId);
+      this.reports.set(jobId, { status, message });
+      // Bounded: only recent jobs need a live report; older ones are in the persisted job state.
+      while (this.reports.size > MAX_REPORTS) this.reports.delete(this.reports.keys().next().value as string);
+    }
   }
 
   private scheduleRefresh(): void {

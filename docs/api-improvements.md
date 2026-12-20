@@ -448,3 +448,7 @@ Set the download daemon's music directory to the existing music library before e
 
 - 2026-12-20 (audit UX pass 3): `remove_playlist_entries` ordinals are occurrence counts in playlist order; a UI that filters/sorts the list has no server-side way to target a row by entry id. A stable per-entry id in list results would make removal safe under filters. Also `search_playback_history` has no unfiltered count flag (the UI sends an empty query to learn the total before Clear history).
 - Guest browser playlists (audit 2fe8fe63): no command lists/removes a playlist entry by position for browser-kept playlists on the host side (handled in `src/lib/guest-collections.ts` as `remove_playlist_entries` with `positions`); the guest download uses `download_on_server` with `trackId` (no guest-visible job status, by design).
+## 2026-12-21 audit-fix round (perf/bugs)
+- `POST /v1/stream/sign` with `probe:true` now returns `probeError:{status}` when the server-side probe is refused (browser skips the repeat HEAD). Other clients may ignore it.
+- Playing/shuffling a whole artist or album still reads track pages from the client (now 5 pages in parallel); a server-side `play_tracks_by_query` (snapshot-validated, ordered) would remove up to 50 round trips (audit perf #11).
+- `measure_output_delay` returns no `deviceKey` of the measured output; callers must remember the key at start (audit bugs S8).

@@ -147,7 +147,7 @@ pub fn read_persisted_session(profile: &Path, now: SystemTime) -> Option<(String
         return None;
     }
     let expires = expires as u64;
-    if (UNIX_EPOCH + Duration::from_secs(expires)) <= now + PERSISTED_MARGIN {
+    if epoch_plus(expires)? <= now + PERSISTED_MARGIN {
         return None;
     }
     Some((session, expires))
@@ -179,6 +179,11 @@ impl std::fmt::Debug for MonochromeVerification {
 /// Seconds since the epoch from the JWT payload's `exp` claim, when readable.
 /// The signature is not checked: the resolver does that; this only bounds how
 /// long the app keeps using the token.
+/// `UNIX_EPOCH + secs`, or `None` when the platform cannot represent it (a garbage expiry must not panic).
+fn epoch_plus(secs: u64) -> Option<SystemTime> {
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
+}
+
 pub fn jwt_expiry(jwt: &str) -> Option<u64> {
     let payload = jwt.split('.').nth(1)?;
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -261,7 +266,9 @@ impl MonochromeVerification {
         }
         let latest = now + MAX_LIFETIME;
         let expires_at = match jwt_expiry(jwt) {
-            Some(exp) => (UNIX_EPOCH + Duration::from_secs(exp)).min(latest),
+            Some(exp) => epoch_plus(exp)
+                .ok_or(VerificationError::Malformed)?
+                .min(latest),
             None => now + DEFAULT_LIFETIME,
         };
         if expires_at <= now + EXPIRY_MARGIN {
@@ -329,7 +336,9 @@ impl MonochromeVerification {
         }
         let latest = now + MAX_SESSION_LIFETIME;
         let expires_at = match expires.filter(|exp| *exp > 0) {
-            Some(exp) => (UNIX_EPOCH + Duration::from_secs(exp)).min(latest),
+            Some(exp) => epoch_plus(exp)
+                .ok_or(VerificationError::Malformed)?
+                .min(latest),
             None => now + DEFAULT_LIFETIME,
         };
         if expires_at <= now + EXPIRY_MARGIN {
@@ -395,12 +404,20 @@ impl MonochromeVerification {
             .is_ok()
     }
 
-    /// The site answered 401 to the held session: drop it and remember it so the persisted copy is not loaded again.
-    pub fn reject_session(&self) {
-        let held = self.1.lock().unwrap().take().map(|stored| stored.session);
-        if let Some(session) = held {
-            self.2.lock().unwrap().rejected = Some(session);
+    /// The site answered 401 to `session`: drop it and remember it so the persisted copy is not loaded again.
+    /// A newer session obtained while that request was in flight is left alone.
+    pub fn reject_session(&self, session: &str) {
+        {
+            let mut held = self.1.lock().unwrap();
+            if held
+                .as_ref()
+                .is_some_and(|stored| stored.session != session)
+            {
+                return;
+            }
+            held.take();
         }
+        self.2.lock().unwrap().rejected = Some(session.to_owned());
     }
 
     pub fn status(&self) -> VerificationStatus {
@@ -525,8 +542,8 @@ impl MonochromeAuthSource for VerificationAuthSource {
     }
 
     /// The site refused the session (401): forget it and ask the person again.
-    async fn session_rejected(&self) {
-        self.verification.reject_session();
+    async fn session_rejected(&self, session: &str) {
+        self.verification.reject_session(session);
         self.notify("expired");
     }
 }
@@ -858,7 +875,7 @@ mod tests {
         let v = MonochromeVerification::new();
         v.set_persisted_profile(dir.path().to_path_buf());
         assert!(v.load_persisted_session_at(now));
-        v.reject_session();
+        v.reject_session("first");
         assert!(
             !v.load_persisted_session_at(now),
             "401: the same value is not reused"
@@ -866,6 +883,38 @@ mod tests {
         fixture(dir.path(), Some(utf16(&json("second", 1_000_000 + 7200))));
         assert!(v.load_persisted_session_at(now));
         assert_eq!(v.current_session_at(now).unwrap().0, "second");
+    }
+
+    #[test]
+    fn a_late_rejection_of_an_old_session_keeps_the_newer_one() {
+        let now = at(1_000_000);
+        let v = MonochromeVerification::new();
+        v.store_session_at("old", Some(1_000_000 + 7200), None, now)
+            .unwrap();
+        v.store_session_at("new", Some(1_000_000 + 7200), None, now)
+            .unwrap();
+        v.reject_session("old");
+        assert_eq!(v.current_session_at(now).unwrap().0, "new");
+        v.reject_session("new");
+        assert!(v.current_session_at(now).is_none());
+    }
+
+    #[test]
+    fn an_unrepresentable_expiry_is_rejected_without_panicking() {
+        let now = at(1_000_000);
+        let v = MonochromeVerification::new();
+        assert_eq!(
+            v.store_session_at("abc", Some(u64::MAX), None, now)
+                .unwrap_err(),
+            VerificationError::Malformed
+        );
+        let dir = tempfile::tempdir().unwrap();
+        fixture(
+            dir.path(),
+            Some(utf16(r#"{"session":"abc","expires":1e30}"#)),
+        );
+        v.set_persisted_profile(dir.path().to_path_buf());
+        assert!(!v.load_persisted_session_at(now));
     }
 
     #[test]

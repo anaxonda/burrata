@@ -158,7 +158,7 @@ export class HttpTransport implements Transport {
   async signStream(
     trackId: string,
     options: { probe?: boolean; format?: string } = {},
-  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } }> {
+  ): Promise<{ url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } }> {
     const response = await this.fetchImpl(`${this.base}/v1/stream/sign`, {
       method: "POST",
       credentials: "same-origin",
@@ -167,7 +167,7 @@ export class HttpTransport implements Transport {
     });
     if (response.status === 401) this.options.onUnauthorized?.();
     if (!response.ok) throw new WebCallError("Could not authorize audio for this track.", "FAILED", response.status);
-    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null } };
+    const body = (await response.json()) as { url: string; downloadUrl: string; expiresInSeconds: number; info?: { transcoded: boolean; duration: number | null; mimeType: string | null }; probeError?: { status: number } };
     return { ...body, url: `${this.base}${body.url}`, downloadUrl: `${this.base}${body.downloadUrl}` };
   }
 

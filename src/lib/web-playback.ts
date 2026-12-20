@@ -14,6 +14,8 @@ export interface SignedStream {
   expiresInSeconds: number;
   /** What a HEAD would report, answered with the signature (saves a round trip). */
   info?: { transcoded: boolean; duration: number | null; mimeType: string | null };
+  /** The server's probe was refused: report it instead of resolving again with a HEAD. */
+  probeError?: { status: number };
 }
 
 export interface WebPlaybackDeps {
@@ -51,6 +53,7 @@ interface Slot {
 }
 
 const SIGN_REFRESH_MARGIN_MS = 5 * 60_000;
+const SIGNED_CACHE_LIMIT = 32;
 const PLAYED_AFTER_SECONDS = 5;
 const SESSION_POSITION_INTERVAL_MS = 5_000;
 
@@ -211,6 +214,23 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (this.index < 0) {
       this.stopAudio();
       this.status = "idle";
+      this.paused = true;
+      this.publish();
+      return;
+    }
+    if (!play) {
+      // Restore paused without preparing audio: resolving a provider here would block startup (and
+      // could skip through the queue). The resume path loads the unloaded slot on demand.
+      this.release(this.current);
+      this.release(this.standby);
+      const entryId = this.entryIds[this.index];
+      this.played.add(entryId);
+      this.generation++;
+      this.seekSerial = 0;
+      this.naturalQueueEnd = false;
+      this.message = "";
+      this.lastPosition = Math.max(0, session.position ?? 0);
+      this.status = "paused";
       this.paused = true;
       this.publish();
       return;
@@ -435,6 +455,9 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (this.repeat === "one") return this.index;
     if (this.shuffle) {
       const candidates = this.entryIds.map((id, i) => ({ id, i })).filter(({ id }) => !this.played.has(id));
+      // Keep the entry that was already preloaded so the handover plays what was prepared.
+      const planned = this.plannedNext ? this.entryIds.indexOf(this.plannedNext) : -1;
+      if (planned >= 0 && planned !== this.index && (!this.played.has(this.entryIds[planned]) || !candidates.length)) return planned;
       if (candidates.length) return candidates[Math.floor(Math.random() * candidates.length)].i;
       if (this.repeat === "all") {
         const others = this.entryIds.map((_, i) => i).filter((i) => i !== this.index);
@@ -609,7 +632,16 @@ export class WebPlaybackBackend implements PlaybackBackend {
     if (cached && cached.expiresAt - this.now() > SIGN_REFRESH_MARGIN_MS) return cached;
     const fresh = await this.deps.signStream(track.id, { probe: true, ...(this.deps.preferAac ? { format: "aac" } : {}) });
     const entry = { ...fresh, expiresAt: this.now() + fresh.expiresInSeconds * 1000 };
+    if (fresh.probeError) return entry; // a refusal is not cached: the next attempt asks again
+    this.signed.delete(track.id);
     this.signed.set(track.id, entry);
+    // Bounded: drop expired entries, then the oldest beyond the cap (Map keeps insertion order).
+    const now = this.now();
+    for (const [id, value] of this.signed) if (value.expiresAt <= now) this.signed.delete(id);
+    while (this.signed.size > SIGNED_CACHE_LIMIT) {
+      const oldest = this.signed.keys().next().value as string;
+      this.signed.delete(oldest);
+    }
     return entry;
   }
 
@@ -621,10 +653,14 @@ export class WebPlaybackBackend implements PlaybackBackend {
     return `${base}${base.includes("?") ? "&" : "?"}${extra.join("&")}`;
   }
 
+  private refusalMessage(status: number): string {
+    return status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${status}).`;
+  }
+
   private async probe(base: string): Promise<StreamInfo> {
     const response = await this.fetchImpl(this.streamUrl(base), { method: "HEAD" });
     if (!response.ok) {
-      throw new Error(response.status === 404 ? "This track has no playable source." : `The server could not stream this track (HTTP ${response.status}).`);
+      throw new Error(this.refusalMessage(response.status));
     }
     const duration = Number(response.headers.get("x-burrata-duration"));
     return {
@@ -645,6 +681,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       try {
         const urls = await this.urlsFor(track);
         if (slot.entryId !== entryId) return false;
+        if (urls.probeError) throw new Error(this.refusalMessage(urls.probeError.status));
         slot.baseUrl = urls.url;
         slot.info = urls.info
           ? { transcoded: urls.info.transcoded, duration: urls.info.duration, mimeType: urls.info.mimeType }

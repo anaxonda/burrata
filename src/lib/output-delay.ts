@@ -256,8 +256,7 @@ export async function measureInBrowser(audio: HTMLMediaElement, seconds = MEASUR
     const micSource = ctx.createMediaStreamSource(stream);
     const silent = ctx.createGain(); silent.gain.value = 0; silent.connect(ctx.destination);
     const refNode = ctx.createScriptProcessor(2048, 1, 1), micNode = ctx.createScriptProcessor(2048, 1, 1);
-    source.connect(refNode); micSource.connect(micNode);
-    refNode.connect(silent); micNode.connect(silent);
+    source.connect(refNode); refNode.connect(silent);
     let refEnd = -1; // reference fill at the moment the recording completed, so both end together
     refNode.onaudioprocess = (e) => {
       if (refEnd >= 0) return;
@@ -272,6 +271,10 @@ export async function measureInBrowser(audio: HTMLMediaElement, seconds = MEASUR
       micBuf.set(d.subarray(0, n), micFill); micFill += n;
       if (micFill >= micBuf.length) refEnd = refFill;
     };
+    // The estimator needs a reference longer than the recording by the whole search window: record the
+    // reference alone for that long (pre-roll) before the microphone starts.
+    await new Promise((r) => setTimeout(r, MAX_DELAY_SECONDS * 1000));
+    micSource.connect(micNode); micNode.connect(silent);
     const started = performance.now();
     while (refEnd < 0 && performance.now() - started < (seconds + 3) * 1000) await new Promise((r) => setTimeout(r, 50));
     refNode.onaudioprocess = null; micNode.onaudioprocess = null;

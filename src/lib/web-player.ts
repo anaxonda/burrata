@@ -121,7 +121,9 @@ export async function installWebPlayer(
   // Resume this browser's own last session, paused.
   try {
     let saved: ClientSession | null = null;
-    if (options.guest) {
+    if (nativeOnly) {
+      // The native engine is the only output: a browser session would be discarded, so don't fetch it.
+    } else if (options.guest) {
       saved = JSON.parse(storage.getItem(GUEST_SESSION_KEY) ?? "null");
     } else {
       saved = (await http.callTool<SavedClientSession | null>("session_get", { deviceId }))?.session ?? null;
@@ -137,7 +139,7 @@ export async function installWebPlayer(
     // may still be starting); the browser backend is never selected for playback in this mode.
     for (let attempt = 0; attempt < 5 && (output.current as string) !== "daemon"; attempt += 1) {
       try { await output.refresh(); } catch { /* retry */ }
-      if ((output.current as string) !== "daemon") await new Promise((resolve) => setTimeout(resolve, 400));
+      if ((output.current as string) !== "daemon" && attempt < 4) await new Promise((resolve) => setTimeout(resolve, 400));
     }
     void output.watchServer();
   } else if (output) {

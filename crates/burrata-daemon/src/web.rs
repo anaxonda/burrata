@@ -2413,8 +2413,11 @@ async fn sign_stream(
                     "mimeType": info.mime_type,
                 });
             }
-            // The client falls back to a HEAD, which reports the same refusal.
-            Err(_) => {}
+            // Report the refusal with the signature so the client does not repeat the
+            // resolution with a HEAD (older clients ignore the field and still fall back).
+            Err(refusal) => {
+                answer["probeError"] = json!({ "status": refusal.status().as_u16() });
+            }
         }
     }
     json_response(StatusCode::OK, answer)

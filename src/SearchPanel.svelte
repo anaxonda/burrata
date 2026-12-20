@@ -972,12 +972,16 @@
     const sourceIds = appendSource ? [appendSource] : activeIds.filter(id => sourceSupports(id));
     for (const sourceId of activeIds.filter(id => !sourceSupports(id))) statuses = { ...statuses, [sourceId]: "Not available for this result type" };
     if (!sourceIds.length) return;
+    let scopesPending: Promise<Record<string, string | null>> | null = null;
     if (!appendSource) {
-      const scopes=!guest&&sourceIds.some(id=>id==="spotify"||id==="youtube")?await searchNavigationScopes(call,sourceIds):Object.fromEntries(sourceIds.map(id=>[id,publicSearchNavigationScope(id)]));
-      if(request!==generation||navigationDestroyed)return;
-      navigationAccountScopes=scopes;navigationNotice="";
+      // Read the account scope concurrently: only the Spotify/YouTube searches wait for it, so public sources
+      // are not delayed by a status round trip.
+      scopesPending=!guest&&sourceIds.some(id=>id==="spotify"||id==="youtube")?searchNavigationScopes(call,sourceIds):null;
+      navigationAccountScopes=Object.fromEntries(sourceIds.map(id=>[id,publicSearchNavigationScope(id)]));navigationNotice="";
+      if(scopesPending)void scopesPending.then(scopes=>{if(request===generation&&!navigationDestroyed)navigationAccountScopes=scopes;});
     }
     await Promise.all(sourceIds.map(async sourceId => {
+      if(scopesPending&&(sourceId==="spotify"||sourceId==="youtube")){await scopesPending;if(request!==generation||navigationDestroyed)return;}
       loadingSourceRequests = { ...loadingSourceRequests, [sourceId]: request };
       statuses = { ...statuses, [sourceId]: appendSource ? "Loading more…" : "Searching…" };
       errors = { ...errors, [sourceId]: "" };

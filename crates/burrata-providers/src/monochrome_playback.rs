@@ -49,7 +49,7 @@ pub trait MonochromeAuthSource: Send + Sync {
 
     /// The site refused the session; forget it and ask the person to open the
     /// site again.
-    async fn session_rejected(&self) {}
+    async fn session_rejected(&self, _session: &str) {}
 }
 
 /// In-memory playback session value and its HTTPS monochrome.st origin.
@@ -414,7 +414,7 @@ impl MonochromePlaybackService {
         match response.status().as_u16() {
             200..=299 => {}
             401 => {
-                self.auth.session_rejected().await;
+                self.auth.session_rejected(&session.session).await;
                 return Err(MonochromePlaybackFailure::Resolver(
                     ResolverFailure::Unauthorized,
                 ));

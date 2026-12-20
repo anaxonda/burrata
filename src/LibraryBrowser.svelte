@@ -375,10 +375,8 @@
     let expectedRevision: string | null = null;
     const isServer = snapshot.entity.provider === 'subsonic' || snapshot.entity.provider === 'jellyfin';
     const serverTrackIds = new Set<string>();
-    for (let offset = 0; expectedTotal === null || offset < expectedTotal; offset += limit) {
-      if (!isCurrent()) return null;
-      const page = await call<{ tracks: Track[]; total: number; snapshotId?: string }>('list_library_entity_tracks', trackQueryArgs(snapshot, limit, offset));
-      if (!isCurrent()) return null;
+    type Page = { tracks: Track[]; total: number; snapshotId?: string };
+    const accept = (page: Page, offset: number) => {
       if (expectedTotal === null) {
         expectedTotal = page.total;
         expectedRevision = page.snapshotId ?? null;
@@ -398,7 +396,21 @@
       if (page.tracks.length !== expectedPageLength) {
         throw new Error('Could not load every matching saved track. Nothing was queued or played; try again.');
       }
-      all.push(...page.tracks);
+    };
+    // The first page validates the total and revision; the rest load in bounded parallel waves (in order).
+    const fetchPage = (offset: number) => call<Page>('list_library_entity_tracks', trackQueryArgs(snapshot, limit, offset));
+    const first = await fetchPage(0);
+    if (!isCurrent()) return null;
+    accept(first, 0);
+    all.push(...first.tracks);
+    const total = expectedTotal ?? 0;
+    const concurrency = 5;
+    for (let wave = limit; wave < total; wave += limit * concurrency) {
+      const offsets: number[] = [];
+      for (let offset = wave; offset < total && offsets.length < concurrency; offset += limit) offsets.push(offset);
+      const pages = await Promise.all(offsets.map(fetchPage));
+      if (!isCurrent()) return null;
+      pages.forEach((page, i) => { accept(page, offsets[i]!); all.push(...page.tracks); });
     }
     return all;
   }
