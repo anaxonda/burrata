@@ -38,6 +38,12 @@ export function scrubTime(startSec: number, dxPx: number, widthPx: number, windo
 }
 export const wholeTrackTime = (xPx: number, widthPx: number, duration: number): number => widthPx > 0 ? Math.max(0, Math.min(duration, xPx / widthPx * duration)) : 0;
 
+/** Time under a pointer in the scrolling window: the now-line (centre of the surface) is `centreSec`, the surface spans `windowSec`. */
+export function windowTrackTime(xPx: number, widthPx: number, centreSec: number, windowSec: number, duration: number): number {
+  if (!(widthPx > 0)) return centreSec;
+  return Math.max(0, Math.min(duration, centreSec + (xPx - widthPx / 2) / widthPx * windowSec));
+}
+
 /** Nearest beat of the analysed grid (seconds); falls back to the input when there is no grid or the beat would be outside the track. */
 export function snapToBeat(tSec: number, grid: BeatGrid | null | undefined, duration = Infinity): number {
   if (!grid) return tSec;

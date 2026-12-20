@@ -11,16 +11,22 @@
   import type { SeekBookmarkMarker } from "./lib/track-bookmarks";
   import { beatSource, liveBeatFrom, PositionClock, resolveBeatModel } from "./lib/beat-source";
   import { FALLBACK_PALETTE, loadCoverPalette, type CoverPalette } from "./lib/cover-palette";
-  import { drawTile, drawWhole, tileSignature, TILE_SECONDS, waveformGain, withAlpha } from "./lib/beat-strip-render";
+  import { drawWhole, tileSignature, waveformGain, withAlpha } from "./lib/beat-strip-render";
+  import { createRedrawGate, createTileStrip } from "./lib/seek-canvas";
+  import { seekInteraction } from "./lib/seek-interaction.svelte";
+  import SeekMarkers from "./SeekMarkers.svelte";
+  import type { NoteAnchor } from "./lib/notes";
+  import type { DetectedTrackObservation } from "./lib/playing-track-detection";
+  import type { SeekBookmarkRequest } from "./lib/track-bookmarks";
   import SlimSeekLine from "./SlimSeekLine.svelte";
   import { formatKey } from "./lib/key-display";
   import { formatSeekTime } from "./lib/seek-preview";
-  import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, type GridZoom } from "./lib/beat-grid-seek";
+  import { cycleZoom, scrubTime, snapToBeat, stepZoom, toggleWhole, wholeTrackLines, wholeTrackTime, windowSeconds, windowTrackTime, type GridZoom } from "./lib/beat-grid-seek";
 
-  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
+  let { track, positionSec = 0, duration = 0, playing = false, canSeek = true, isLive = false, live = null, liveAtMs = 0, latencyMs = 0, waveform = null, coverUrl = null, bookmarks = [], noteAnchors = [], detections = [], detectionSourceOffset = 0, onBookmarkRequest, zoom = 12, onZoomChange, showTitle = false, placement = "bar", gridVertical = "bottom", album = "", onArtist, onAlbum, slim = true, snap = false, revealed = false, pageHidden = false, reducedMotion = false, onSeek, onReveal }: {
     track: Track; positionSec?: number; duration?: number; playing?: boolean; canSeek?: boolean; isLive?: boolean;
     live?: LiveBpmEstimate | null; liveAtMs?: number; latencyMs?: number; waveform?: WaveformSnapshot | null; coverUrl?: string | null;
-    bookmarks?: SeekBookmarkMarker[]; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
+    bookmarks?: SeekBookmarkMarker[]; noteAnchors?: NoteAnchor[]; detections?: DetectedTrackObservation[]; detectionSourceOffset?: number; onBookmarkRequest?: (request: SeekBookmarkRequest) => void; showTitle?: boolean; placement?: "bar" | "across" | "full"; gridVertical?: "top" | "centre" | "bottom"; album?: string; onArtist?: () => void; onAlbum?: () => void; zoom?: GridZoom; onZoomChange?: (zoom: GridZoom) => void; slim?: boolean; snap?: boolean;
     /** The normal playback bar is showing: the grid fades out. */ revealed?: boolean;
     pageHidden?: boolean; reducedMotion?: boolean; onSeek?: (seconds: number) => void; onReveal?: () => void;
   } = $props();
@@ -39,6 +45,7 @@
   const bpmLabel = $derived(model ? `${Math.round(model.source === "grid" ? model.grid.bpm : model.live.bpm)} BPM` : "");
   const keyLabel = $derived(track.key ? formatKey(track.key, "camelot") : "");
   const bookmarkSecs = $derived(bookmarks.map(b => b.positionSeconds).filter(t => Number.isFinite(t)));
+  const snapFn = $derived(snap && gridModel ? (t: number) => snapToBeat(t, gridModel.grid, duration) : undefined);
 
   let root = $state.raw<HTMLElement>();
   let win = $state.raw<HTMLElement>();
@@ -49,8 +56,12 @@
   let width = $state(0), height = $state(0);
   let remaining = $state(false), curSec = $state(0);
   let touched = $state(false);
+  /** The Now Playing page is scrolled down over its cards: the bar docks to the bottom on an opaque backdrop (no overlap, no duplicate title). */
+  let docked = $state(false);
   let barText = $state(""), curText = $state("0:00"), tipText = $state("");
-  let dragging = $state(false);
+  /** The one seek gesture (shared with the playback bar): owner/identity/release rules and snap-to-beat live in seekInteraction. */
+  const gesture = seekInteraction(() => track.id, () => !seekable, () => duration, t => { pending = { t, until: performance.now() + 900 }; onSeek?.(t); }, undefined, t => snapFn ? snapFn(t) : t);
+  const dragging = $derived(gesture.target !== null);
   let lastWindowZoom: GridZoom = 12;
   $effect(() => { if (zoom !== "whole") lastWindowZoom = zoom; });
   const dpr = typeof window !== "undefined" ? Math.min(3, window.devicePixelRatio || 1) : 1;
@@ -69,8 +80,8 @@
   const colors = $derived(lightUi
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
-  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gridModel?.grid, bookmarkSecs.join(",")]));
-  const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, duration, gridModel?.grid, bookmarkSecs.length]));
+  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gridModel?.grid]));
+  const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, duration, gridModel?.grid]));
 
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
   $effect(() => { if (!dragging) clock.update(positionSec, performance.now(), playing); });
@@ -89,46 +100,33 @@
     mo?.observe(shell!, { attributes: true, attributeFilter: ["class"] });
     const ro = new ResizeObserver(() => requestAnimationFrame(() => { if (win) { width = win.clientWidth; height = win.clientHeight; } }));
     if (win) { ro.observe(win); width = win.clientWidth; height = win.clientHeight; }
-    return () => { mo?.disconnect(); ro.disconnect(); cancelAnimationFrame(raf); clearTiles(); };
+    const onScroll = (e: Event) => { const el = e.target; if (el instanceof HTMLElement && el.classList.contains("now-playing-view")) docked = el.scrollTop > 8; };
+    document.addEventListener("scroll", onScroll, true);
+    // The page reserves room for the docked bar: its height is published for the cards' bottom padding.
+    const dockRo = root && shell instanceof HTMLElement ? new ResizeObserver(() => { if (root) (shell as HTMLElement).style.setProperty("--npg-dock-h", `${root.offsetHeight}px`); }) : null;
+    if (root) dockRo?.observe(root);
+    return () => { mo?.disconnect(); ro.disconnect(); dockRo?.disconnect(); (shell as HTMLElement | null)?.style.removeProperty("--npg-dock-h"); document.removeEventListener("scroll", onScroll, true); cancelAnimationFrame(raf); clearTiles(); };
   });
 
-  // --- drawing: tiles (window mode) or the whole-track canvases ---
-  const tiles = new Map<number, { canvas: HTMLCanvasElement; sig: string; key: string }>();
-  let lastTileCheck = 0, lastWholeKey = "", lastWholeSig = "";
-  function clearTiles() { for (const t of tiles.values()) t.canvas.remove(); tiles.clear(); }
+  // --- drawing: tiles (window mode) or the whole-track canvases; both only when their inputs change ---
+  const strip = createTileStrip();
+  const wholeGate = createRedrawGate();
+  const clearTiles = () => strip.clear();
   function ensureTiles(eff: number, now: number) {
-    if (!trackEl || pps <= 0 || height <= 0) return;
-    const lo = Math.floor((eff - windowSec / 2 - 1) / TILE_SECONDS), hi = Math.floor((eff + windowSec / 2 + 1) / TILE_SECONDS);
-    const recheck = now - lastTileCheck > 600; if (recheck) lastTileCheck = now;
-    for (let i = Math.max(0, lo); i <= hi; i++) {
-      let t = tiles.get(i);
-      if (!t) {
-        const canvas = document.createElement("canvas");
-        canvas.style.position = "absolute"; canvas.style.top = "0";
-        trackEl.appendChild(canvas); t = { canvas, sig: "", key: "" }; tiles.set(i, t);
-      }
-      const sig = recheck || !t.sig || t.key !== tileKey ? tileSignature(plainWaveform, i * TILE_SECONDS) : t.sig;
-      if (t.key !== tileKey || t.sig !== sig) {
-        t.canvas.style.left = `${i * TILE_SECONDS * pps}px`;
-        drawTile(t.canvas, { startSec: i * TILE_SECONDS, pps, height, dpr, variant: "a", colors, waveform: plainWaveform, gain, grid: gridModel?.grid ?? null, cum: gridModel?.cum ?? [], bookmarks: bookmarkSecs });
-        t.sig = sig; t.key = tileKey;
-      }
-    }
-    for (const [i, t] of tiles) if (i < lo - 1 || i > hi + 1) { t.canvas.remove(); tiles.delete(i); }
+    if (!trackEl) return;
+    strip.ensure({ host: trackEl, centreSec: eff, windowSec, pps, height, key: tileKey, waveform: plainWaveform, nowMs: now,
+      request: () => ({ dpr, variant: "a", colors, gain, grid: gridModel?.grid ?? null, cum: gridModel?.cum ?? [] }) });
   }
-  let lastWholeWaveform: WaveformSnapshot | null = null;
   function ensureWhole() {
     if (!wholeBase || !wholeAccent || width <= 0 || height <= 0 || !(duration > 0)) return;
     const sig = tileSignature(plainWaveform, 0) + "|" + (plainWaveform?.bins.length ?? 0);
-    if (wholeKey === lastWholeKey && sig === lastWholeSig && plainWaveform === lastWholeWaveform) return;
-    lastWholeWaveform = plainWaveform;
-    lastWholeKey = wholeKey; lastWholeSig = sig;
+    if (!wholeGate.changed(wholeKey + sig, plainWaveform)) return;
     const lines = wholeTrackLines(gridModel?.grid ?? null, duration, width);
     const base = { width, height, dpr, waveform: plainWaveform, gain, duration, lines: lines.times, phraseKind: lines.kind };
     drawWhole(wholeBase, { ...base, color: withAlpha(lightUi ? colors.accent : colors.tint, lightUi ? 0.42 : 0.55), lineColor: withAlpha(lightUi ? colors.accent : colors.tint, 0.22) });
     drawWhole(wholeAccent, { ...base, color: colors.accent, lineColor: withAlpha(colors.accent, 0.35) });
   }
-  $effect(() => { if (whole) { untrack(() => { clearTiles(); }); } else { lastWholeKey = ""; } });
+  $effect(() => { if (whole) { untrack(() => { clearTiles(); }); } else { wholeGate.reset(); } });
 
   // --- per-frame ---
   const STRIP_FRAME_MS = 1000 / 30;
@@ -190,22 +188,18 @@
   let pinchStart = 0, lastWheel = 0;
   const setZoom = (z: GridZoom) => { if (z !== effZoom) onZoomChange?.(z); };
   function tipAt(t: number, x: number) { tipText = formatSeekTime(t); if (tipEl && win) { const w = win.clientWidth; tipEl.style.left = `${Math.max(24, Math.min(w - 24, x))}px`; tipEl.style.opacity = "1"; } }
-  function finish(t: number) {
-    const target = Math.max(0, Math.min(duration, snap && gridModel ? snapToBeat(t, gridModel.grid, duration) : t));
-    pending = { t: target, until: performance.now() + 900 };
-    onSeek?.(target);
-  }
+  /** Seek without snapping (the slim line). */
+  function jump(t: number) { pending = { t, until: performance.now() + 900 }; onSeek?.(t); }
+  const rectOf = () => win!.getBoundingClientRect();
   function down(e: PointerEvent) {
     touched = true; clearTimeout(touchTimer); touchTimer = setTimeout(() => touched = false, 3500);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchStart = Math.hypot(a!.x - b!.x, a!.y - b!.y); dragging = false; if (tipEl) tipEl.style.opacity = "0"; return; }
+    if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinchStart = Math.hypot(a!.x - b!.x, a!.y - b!.y); gesture.cancel(); if (tipEl) tipEl.style.opacity = "0"; return; }
     try { win?.setPointerCapture(e.pointerId); } catch { /* synthetic or already-released pointer */ }
     startX = e.clientX; startY = e.clientY; moved = false; vertical = false;
     startT = currentPosition(performance.now());
-    if (seekable && win) {
-      if (whole) { dragT = wholeTrackTime(e.clientX - win.getBoundingClientRect().left, win.clientWidth, duration); }
-      else dragT = startT;
-    }
+    dragT = whole && seekable && win ? wholeTrackTime(e.clientX - rectOf().left, win.clientWidth, duration) : startT;
+    if (seekable) gesture.begin(e.pointerId);
   }
   function move(e: PointerEvent) {
     if (!pointers.has(e.pointerId)) return;
@@ -217,32 +211,40 @@
     }
     const dx = e.clientX - startX, dy = e.clientY - startY;
     if (!moved && !vertical && Math.hypot(dx, dy) > 8) {
-      if (e.pointerType === "touch" && dy < 0 && Math.abs(dy) > Math.abs(dx) * 1.5) { vertical = true; onReveal?.(); return; }
+      if (e.pointerType === "touch" && dy < 0 && Math.abs(dy) > Math.abs(dx) * 1.5) { vertical = true; gesture.cancel(); onReveal?.(); return; }
       moved = true;
-      if (seekable) dragging = true;
     }
     if (vertical || !moved || !seekable || !win) return;
-    const rect = win.getBoundingClientRect();
+    const rect = rectOf();
     dragT = whole ? wholeTrackTime(e.clientX - rect.left, rect.width, duration) : scrubTime(startT, dx, rect.width, windowSec, duration);
-    const shown = snap && gridModel ? snapToBeat(dragT, gridModel.grid, duration) : dragT;
-    tipAt(shown, whole ? e.clientX - rect.left : rect.width / 2);
+    gesture.drag(dragT);
+    tipAt(gesture.target ?? dragT, whole ? e.clientX - rect.left : rect.width / 2);
     tick(performance.now());
   }
   function up(e: PointerEvent) {
     pointers.delete(e.pointerId);
     if (pointers.size > 0) return;
     if (tipEl) tipEl.style.opacity = "0";
-    const wasDragging = dragging; dragging = false;
     if (vertical) { vertical = false; return; }
-    if (wasDragging && seekable) { finish(dragT); return; }
+    // A drag was committed by the shared gesture when the pointer was released (window-level listener).
+    if (moved && seekable) return;
     if (!moved) {
       const now = performance.now();
-      if (now - lastTap < 320) { lastTap = 0; setZoom(toggleWhole(effZoom, lastWindowZoom)); return; }
+      if (now - lastTap < 320) { lastTap = 0; gesture.cancel(); setZoom(toggleWhole(effZoom, lastWindowZoom)); return; }
       lastTap = now;
-      if (whole && seekable && win) finish(wholeTrackTime(e.clientX - win.getBoundingClientRect().left, win.clientWidth, duration));
+      if (whole && seekable && win) gesture.seekTo(wholeTrackTime(e.clientX - rectOf().left, win.clientWidth, duration));
     }
   }
-  function cancel(e: PointerEvent) { pointers.delete(e.pointerId); dragging = false; if (tipEl) tipEl.style.opacity = "0"; }
+  function cancel(e: PointerEvent) { pointers.delete(e.pointerId); gesture.cancel(); if (tipEl) tipEl.style.opacity = "0"; }
+  function contextMenu(e: MouseEvent) {
+    if (!onBookmarkRequest || isLive || !(duration > 0) || !win) return;
+    e.preventDefault();
+    gesture.cancel(); pointers.clear();
+    const rect = rectOf(), x = e.clientX - rect.left, here = currentPosition(performance.now());
+    const keyboard = e.clientX === 0 && e.clientY === 0;
+    const positionSeconds = keyboard ? here : whole ? wholeTrackTime(x, rect.width, duration) : windowTrackTime(x, rect.width, here, windowSec, duration);
+    onBookmarkRequest({ kind: "add", positionSeconds, anchor: { x: e.clientX, y: e.clientY } });
+  }
   function wheel(e: WheelEvent) {
     if (isLive) return;
     e.preventDefault();
@@ -252,8 +254,8 @@
   function key(e: KeyboardEvent) {
     if (!seekable) return;
     const step = e.shiftKey ? 15 : 5;
-    if (e.key === "ArrowLeft") { e.preventDefault(); finish(currentPosition(performance.now()) - step); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); finish(currentPosition(performance.now()) + step); }
+    if (e.key === "ArrowLeft") { e.preventDefault(); gesture.step(currentPosition(performance.now()), -step); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); gesture.step(currentPosition(performance.now()), step); }
     else if (e.key === "+" || e.key === "=") { e.preventDefault(); setZoom(stepZoom(effZoom, -1)); }
     else if (e.key === "-") { e.preventDefault(); setZoom(stepZoom(effZoom, 1)); }
   }
@@ -263,26 +265,26 @@
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
-  {#if showTitle}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
+<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:docked class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+  {#if showTitle && !docked}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
   <div class="bgs-grid" class:whole bind:this={win} role="slider" tabindex="0" aria-label={isLive ? "Live beat grid" : "Beat grid, drag to seek"} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(positionSec)} aria-valuetext={`${formatSeekTime(positionSec)} of ${formatSeekTime(duration)}`}
-    aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key}>
+    aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key} oncontextmenu={contextMenu}>
     {#if whole}
       <canvas class="g-wc g-base" bind:this={wholeBase}></canvas>
       <div class="g-played" bind:this={wholePlayed}><canvas class="g-wc" bind:this={wholeAccent}></canvas></div>
-      {#each bookmarkSecs as t (t)}<i class="g-bm" style:left={`${duration > 0 ? t / duration * 100 : 0}%`}></i>{/each}
+      <SeekMarkers {duration} interactive={false} {bookmarks} {noteAnchors} {detections} {detectionSourceOffset} accent={colors.accent} />
       <i class="g-playhead" bind:this={playhead}></i>
     {:else if isLive}
       <div class="g-ticks" bind:this={ticksEl}></div>
       <i class="g-nowline"></i>
     {:else}
-      <div class="g-trackline" bind:this={trackEl}></div>
+      <div class="g-trackline" bind:this={trackEl}><SeekMarkers {duration} {pps} interactive={false} {bookmarks} {noteAnchors} {detections} {detectionSourceOffset} accent={colors.accent} /></div>
       {#if projected}<div class="g-ticks g-proj" bind:this={ticksEl}></div>{/if}
       <i class="g-nowline"></i>
     {/if}
     <div class="g-tip" bind:this={tipEl}>{tipText}</div>
   </div>
-  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={(t) => { pending = { t, until: performance.now() + 900 }; onSeek?.(t); }} /></div>{/if}
+  {#if showSlim}<div class="g-slimwrap"><SlimSeekLine positionSec={pos0} {duration} bookmarks={bookmarkSecs} canSeek={seekable} accent={colors.accent} tint={colors.tint} onSeek={jump} /></div>{/if}
   <div class="g-times">
     <button type="button" class="g-cur" onclick={() => onReveal?.()} aria-label="Show playback controls" title="Show playback controls">{curText}</button>
     <span class="g-info">{infoText}</span>
@@ -297,6 +299,12 @@
   :global(.app-shell.np-side) .bgs .g-title { display: none; }
   :global(.app-shell.np-side) .bgs.over .bgs-grid { left: 16px; right: calc(50% + 16px); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
+  /* Docked (page scrolled): bottom of the screen, opaque, grid in the flow, like the normal playback bar. Placed last in the cascade on purpose. */
+  .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + env(safe-area-inset-bottom, 0px)); border-radius: 14px 14px 0 0;
+    background: color-mix(in srgb, var(--bg-deep) 94%, #000); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 -10px 28px -8px rgba(0,0,0,.45); }
+  .bgs.docked.light { background: color-mix(in srgb, var(--bg-accent) 8%, rgb(250 248 246 / .97)); box-shadow: 0 -10px 28px -8px rgba(40,30,60,.25); }
+  .bgs.docked .bgs-grid { position: relative !important; left: auto !important; right: auto !important; top: auto !important; translate: none !important; overflow: hidden; border-radius: 12px; }
+  .bgs.docked.full .g-slimwrap, .bgs.docked.full .g-times { margin-left: 4px; margin-right: 4px; }
   .bgs.revealed { opacity: 0; pointer-events: none; }
   @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
   /* Phone landscape with the grid in a bar: the cover fills the left column, so the chrome takes the right column, centred vertically. */
@@ -331,7 +339,6 @@
   .g-wc { display: block; position: absolute; left: 0; top: 0; }
   .g-played { position: absolute; left: 0; top: 0; bottom: 0; width: 0; overflow: hidden; }
   .g-playhead { position: absolute; left: 0; top: 4px; bottom: 4px; width: 1.5px; margin-left: -.75px; border-radius: 2px; background: var(--bg-ink); will-change: transform; pointer-events: none; }
-  .g-bm { position: absolute; bottom: 8px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px var(--bg-accent); pointer-events: none; }
   /* Live: beat ticks only */
   .g-ticks { position: absolute; left: 0; top: 50%; height: 12px; margin-top: -6px; will-change: transform; background-image: radial-gradient(circle at 50% 50%, var(--bg-accent) 0 2.6px, transparent 3.2px); background-repeat: repeat-x; background-position: 0 50%; opacity: .85; }
   .g-ticks.g-proj { opacity: .55; pointer-events: none; }

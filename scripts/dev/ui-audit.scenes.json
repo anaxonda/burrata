@@ -456,5 +456,38 @@
     "wait": 2500
    }
   ]
+ },
+ {
+  "name": "npgrid",
+  "playing": true,
+  "init": "localStorage.setItem('burrata.np-beat-gridbar.v1','1')",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 2500
+   }
+  ]
+ },
+ {
+  "name": "npgrid-scrolled",
+  "playing": true,
+  "init": "localStorage.setItem('burrata.np-beat-gridbar.v1','1')",
+  "steps": [
+   {
+    "wait": 1500
+   },
+   {
+    "eval": "(document.querySelector('footer.player button[aria-label=\"Full-screen Now Playing\"]:not(:disabled)')||document.querySelector('footer.player .now-playing-open'))?.click()",
+    "wait": 2500
+   },
+   {
+    "eval": "(()=>{const v=document.querySelector('.now-playing-view');v.scrollTop=Math.max(300,v.clientHeight*0.8);return v.scrollTop})()",
+    "wait": 1200,
+    "print": true
+   }
+  ]
  }
 ]

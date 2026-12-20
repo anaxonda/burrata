@@ -77,3 +77,14 @@ describe("reveal timer", () => {
     expect(cycleZoom(8)).toBe(12); expect(cycleZoom(16)).toBe("whole"); expect(cycleZoom("whole")).toBe(8);
   });
 });
+
+import { windowTrackTime } from "./beat-grid-seek";
+describe("windowTrackTime", () => {
+  it("maps a pointer in the scrolling window to track time around the now-line and clamps to the track", () => {
+    expect(windowTrackTime(300, 600, 63, 12, 240)).toBe(63);
+    expect(windowTrackTime(450, 600, 63, 12, 240)).toBeCloseTo(66);
+    expect(windowTrackTime(0, 600, 2, 12, 240)).toBe(0);
+    expect(windowTrackTime(600, 600, 239, 12, 240)).toBe(240);
+    expect(windowTrackTime(10, 0, 63, 12, 240)).toBe(63);
+  });
+});

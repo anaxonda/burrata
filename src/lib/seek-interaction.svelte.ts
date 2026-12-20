@@ -7,6 +7,8 @@ export function seekInteraction(
   duration: () => number,
   seek: (position: number) => void,
   onActive?: (active: boolean) => void,
+  /** Beat-grid mode: dragged, clicked and stepped times snap to this (the nearest beat). The playback bar leaves it out. */
+  snap?: (position: number) => number,
 ) {
   let target = $state<number | null>(null);
   let hover = $state<number | null>(null);
@@ -81,6 +83,34 @@ export function seekInteraction(
 
   onDestroy(cancel);
 
+  const clampTime = (t: number) => Math.max(0, Math.min(duration() || 1, snap ? snap(t) : t));
+  /** Surface mode (the beat grid's own pointer handling, no native range input): the same owner, identity and release rules as the range input path. */
+  function begin(pointerId: number): boolean {
+    if (disabled() || (pointer !== null && pointer !== pointerId)) return false;
+    invalidated = null;
+    clearPending();
+    owner = { identity: identity() };
+    pointer = pointerId;
+    onActive?.(true);
+    addGlobalListeners();
+    return true;
+  }
+  function drag(time: number) {
+    if (!isCurrent() || !Number.isFinite(time)) return;
+    target = clampTime(time);
+  }
+  /** A whole gesture in one go: click on a whole-track surface, a keyboard step, a marker. */
+  function seekTo(time: number) {
+    if (disabled() || !Number.isFinite(time)) return;
+    pointer = null;
+    removeGlobalListeners();
+    clearPending();
+    owner = { identity: identity() };
+    onActive?.(true);
+    target = clampTime(time);
+    commit();
+  }
+
   return {
     get target() { return target; },
     get preview() { return target ?? hover; },
@@ -124,6 +154,11 @@ export function seekInteraction(
       clearTimeout(timer);
       if (pointer === null) timer = setTimeout(commit, 150);
     },
+    begin,
+    drag,
+    seekTo,
+    /** Move relative to `from` (keyboard arrows). */
+    step(from: number, delta: number) { seekTo(from + delta); },
     commit,
     pointerUp,
     pointerCancel,

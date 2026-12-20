@@ -73,4 +73,78 @@ describe("BeatGridSeek", () => {
       expect(bgs.classList.contains("full")).toBe(true); expect(bgs.classList.contains("over")).toBe(over); if (cls) expect(bgs.classList.contains(cls)).toBe(true);
     }
   });
+  it("shared marker layer: bookmarks, note anchors and detected spans show as passive markers in window and whole mode", async () => {
+    const bookmarks = [{ id: "b1", name: "A", note: "", positionSeconds: 60 }, { id: "b2", name: "B", note: "", positionSeconds: 120 }];
+    const noteAnchors = [{ id: "n1", positionSeconds: 90, body: "x" }];
+    const w = await render({ zoom: 12, bookmarks, noteAnchors });
+    expect(w.querySelectorAll(".g-trackline .mk-dot")).toHaveLength(2); expect(w.querySelectorAll(".g-trackline .mk-note")).toHaveLength(1);
+    expect(w.querySelectorAll("button.bookmark-marker")).toHaveLength(0);
+    destroy?.(); const whole = await render({ zoom: "whole", bookmarks, noteAnchors });
+    const dots = whole.querySelectorAll<HTMLElement>(".bgs-grid > .seek-markers .mk-dot, .bgs-grid .mk-dot");
+    expect(dots).toHaveLength(2); expect(dots[0]!.style.left).toBe("25%");
+  });
+  function gridWithSurface(t: HTMLElement, width = 600) {
+    const grid = t.querySelector(".bgs-grid") as HTMLElement;
+    Object.defineProperty(grid, "clientWidth", { value: width }); grid.getBoundingClientRect = () => ({ left: 0, top: 0, width, height: 64, right: width, bottom: 64, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    grid.setPointerCapture = () => {};
+    const ev = (type: string, x: number) => { const e = new MouseEvent(type, { clientX: x, clientY: 10, bubbles: true }) as any; e.pointerId = 1; e.pointerType = "mouse"; return e; };
+    return { grid, ev };
+  }
+  it("seek gesture is shared: a click on the whole track seeks there, a keyboard step seeks relative to now, both snapping in beat-grid mode", async () => {
+    const onSeek = vi.fn();
+    const t = await render({ zoom: "whole", snap: true, onSeek, canSeek: true });
+    const { grid, ev } = gridWithSurface(t);
+    grid.dispatchEvent(ev("pointerdown", 301)); grid.dispatchEvent(ev("pointerup", 301)); // 301/600 * 240 = 120.4 -> nearest 0.5 s beat
+    expect(onSeek).toHaveBeenCalledTimes(1); expect(onSeek.mock.calls[0]![0]).toBeCloseTo(120.5, 5);
+    onSeek.mockClear();
+    grid.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(onSeek).toHaveBeenCalledTimes(1); expect(onSeek.mock.calls[0]![0]).toBeCloseTo(125.5, 5); // the seek just made is still held (120.5) + 5 s, on a beat
+    onSeek.mockClear();
+    grid.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true }));
+    expect(onSeek.mock.calls[0]![0]).toBeCloseTo(110.5, 5); // 125.5 - 15 s
+  });
+  it("without snap the same gestures seek to the exact time; a drag does not seek until release", async () => {
+    const onSeek = vi.fn();
+    const t = await render({ zoom: 12, snap: false, onSeek, canSeek: true });
+    const { grid, ev } = gridWithSurface(t);
+    grid.dispatchEvent(ev("pointerdown", 300)); grid.dispatchEvent(ev("pointermove", 275)); await tick();
+    expect(onSeek).not.toHaveBeenCalled(); expect(t.querySelector(".g-tip")?.textContent).toBe("1:03"); // 63.5 s shown as 1:03
+    grid.dispatchEvent(ev("pointerup", 275));
+    expect(onSeek).toHaveBeenCalledTimes(1); expect(onSeek.mock.calls[0]![0]).toBeCloseTo(63.5, 5);
+  });
+  it("not seekable: no gesture seeks", async () => {
+    const onSeek = vi.fn();
+    const t = await render({ zoom: "whole", onSeek, canSeek: false });
+    const { grid, ev } = gridWithSurface(t);
+    grid.dispatchEvent(ev("pointerdown", 300)); grid.dispatchEvent(ev("pointerup", 300));
+    grid.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(onSeek).not.toHaveBeenCalled();
+  });
+  it("context menu asks for a bookmark at the time under the pointer (window and whole)", async () => {
+    const onBookmarkRequest = vi.fn();
+    const t = await render({ zoom: 12, onBookmarkRequest });
+    const { grid } = gridWithSurface(t);
+    const menu = (x: number) => grid.dispatchEvent(new MouseEvent("contextmenu", { clientX: x, clientY: 20, bubbles: true, cancelable: true }));
+    menu(450); // 150 px right of the now-line = +3 s of a 12 s / 600 px window
+    expect(onBookmarkRequest).toHaveBeenCalledTimes(1);
+    expect(onBookmarkRequest.mock.calls[0]![0]).toMatchObject({ kind: "add", anchor: { x: 450, y: 20 } });
+    expect(onBookmarkRequest.mock.calls[0]![0].positionSeconds).toBeCloseTo(66, 1);
+    destroy?.(); const w = await render({ zoom: "whole", onBookmarkRequest: onBookmarkRequest.mockClear() });
+    const s2 = gridWithSurface(w); s2.grid.dispatchEvent(new MouseEvent("contextmenu", { clientX: 150, clientY: 20, bubbles: true, cancelable: true }));
+    expect(onBookmarkRequest.mock.calls[0]![0].positionSeconds).toBeCloseTo(60, 5);
+  });
+  it("docks to the bottom with no duplicate title while the Now Playing page is scrolled, and publishes its height for the page padding", async () => {
+    const shell = document.createElement("div"); shell.className = "app-shell"; document.body.append(shell);
+    const view = document.createElement("div"); view.className = "now-playing-view"; shell.append(view);
+    raf = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(() => 1 as never);
+    const mountAt = document.createElement("div"); shell.append(mountAt);
+    const instance = mount(BeatGridSeek, { target: mountAt, props: { track, duration: 240, positionSec: 63, showTitle: true } as never });
+    destroy = () => unmount(instance); await tick(); await tick();
+    const root = mountAt.querySelector(".bgs")!;
+    expect(root.classList.contains("docked")).toBe(false); expect(mountAt.querySelector(".g-title")).not.toBeNull();
+    view.scrollTop = 300; view.dispatchEvent(new Event("scroll")); await tick();
+    expect(root.classList.contains("docked")).toBe(true); expect(mountAt.querySelector(".g-title")).toBeNull();
+    view.scrollTop = 0; view.dispatchEvent(new Event("scroll")); await tick();
+    expect(root.classList.contains("docked")).toBe(false); expect(mountAt.querySelector(".g-title")).not.toBeNull();
+  });
 });

@@ -1458,6 +1458,13 @@ function sortControl() {
   } as unknown as HTMLSelectElement;
 }
 
+/** The playback-bar waveform is one canvas; stand-ins for its bars (count and first bin) read from its data attributes. */
+function waveRects(): { getAttribute: (name: string) => string | null }[] {
+  const canvas = document.querySelector(".waveform[data-bars]");
+  const n = Number(canvas?.getAttribute("data-bars") ?? 0), first = Number(canvas?.getAttribute("data-first-bin"));
+  return Array.from({ length: n }, (_, i) => ({ getAttribute: (name: string) => name === "x" && i === 0 ? String(first + 0.15) : null }));
+}
+
 describe("collapsible sidebar", () => {
   const toggle = () => document.querySelector<HTMLButtonElement>(".library-topbar .rail-toggle")!;
   const content = () => document.getElementById(toggle().getAttribute("aria-controls")!)!;
@@ -10303,10 +10310,10 @@ describe("native playback frontend", () => {
     // The complete local waveform is available from cache; it should appear
     // all at once on the first settled render.
     await settle();
-    expect(document.querySelectorAll('.waveform rect')).toHaveLength(1200);
+    expect(waveRects()).toHaveLength(1200);
     expect(document.querySelector('.waveform-status')?.textContent).toContain("Full audio waveform");
     for(let i=0;i<20&&!document.querySelector('.waveform-status')?.textContent?.includes("Full audio waveform");i++)await settle();
-    expect(document.querySelectorAll('.waveform rect')).toHaveLength(1200);
+    expect(waveRects()).toHaveLength(1200);
     expect(document.querySelector('.waveform-status')?.textContent).toContain("Full audio waveform");
     expect(mocks.call).toHaveBeenCalledWith("get_local_waveform_analysis",expect.objectContaining({assetId:asset.id,expectedHash:hash}));
     document.querySelector<HTMLButtonElement>('[aria-label="Show track info"]')!.click();
@@ -10362,7 +10369,7 @@ describe("native playback frontend", () => {
     fullWaveButton.click();
     for (let attempt = 0; attempt < 20 && !document.querySelector(".waveform-status")?.textContent?.includes("Full audio waveform"); attempt += 1) await settle();
     expect(document.querySelector(".waveform-status")?.textContent).toContain("Full audio waveform");
-    expect(document.querySelectorAll(".waveform rect")).toHaveLength(1200);
+    expect(waveRects()).toHaveLength(1200);
 
     const range = document.querySelector<HTMLInputElement>('[aria-label="Playback position, waveform"]')!;
     range.value = "8";
@@ -10373,20 +10380,20 @@ describe("native playback frontend", () => {
     emitNative({ ...snapshot, revision: 2, generation: 11, seekSerial: 1, position: 8 });
     for (let attempt = 0; attempt < 20 && (mocks.call.mock.calls.filter(([command, args]) => command === "get_local_waveform_analysis" && (args as Record<string, unknown>)?.assetId === assetA.id).length < 2 || !document.querySelector(".waveform-status")?.textContent?.includes("Full audio waveform")); attempt += 1) await settle();
     expect(document.querySelector(".waveform-status")?.textContent).toContain("Full audio waveform");
-    expect(document.querySelectorAll(".waveform rect")).toHaveLength(1200);
+    expect(waveRects()).toHaveLength(1200);
     expect(mocks.call.mock.calls.filter(([command, args]) => command === "get_local_waveform_analysis" && (args as Record<string, unknown>)?.assetId === assetA.id).length).toBeGreaterThanOrEqual(2);
 
     savedAssets = savedAssets.map(asset => asset.id === assetA.id ? { ...asset, hash: "c".repeat(64) } : asset);
     emitNative({ ...snapshot, revision: 3, generation: 12, track, quality: { sourceKind: "localAsset", assetId: assetA.id } });
     await settle();
-    expect(document.querySelectorAll(".waveform rect")).toHaveLength(0);
+    expect(waveRects()).toHaveLength(0);
     expect(document.querySelector(".waveform-status")?.textContent).toContain("Standard seek bar shown");
     expect(document.querySelector('[aria-label="Playback position"]')).not.toBeNull();
     expect(mocks.call.mock.calls.filter(([command, args]) => command === "get_local_waveform_analysis" && (args as Record<string, unknown>)?.assetId === assetA.id)).toHaveLength(2);
 
     emitNative({ ...snapshot, revision: 4, generation: 13, track, quality: { sourceKind: "localAsset", assetId: assetB.id } });
     await settle();
-    expect(document.querySelectorAll(".waveform rect")).toHaveLength(0);
+    expect(waveRects()).toHaveLength(0);
     expect(document.querySelector(".waveform-status")?.textContent).toContain("Standard seek bar shown");
     expect(document.querySelector('[aria-label="Playback position"]')).not.toBeNull();
     expect(mocks.call.mock.calls.some(([command, args]) => command === "get_local_waveform_analysis" && (args as Record<string, unknown>)?.assetId === assetB.id)).toBe(false);
@@ -11631,14 +11638,14 @@ describe("native playback frontend", () => {
     mountNative(makeNativeSnapshot({ revision: 62, generation: 14, seekSerial: 3, status: "paused", trackId: track.id, track, candidate,
       queue: [track], currentIndex: 0, paused: true, duration: 240, quality: { ...variant, formatHasVideo: false, sourceKind: "stream" } }));
     await settle();
-    for (let attempt = 0; attempt < 40 && !document.querySelector(".waveform rect"); attempt++) {
+    for (let attempt = 0; attempt < 40 && !waveRects()[0]; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 5));
       await settle();
     }
     expect(mocks.call).toHaveBeenCalledWith("get_playback_waveform", expect.objectContaining({ generation: 14, binCount: 1200 }));
     expect(mocks.call).toHaveBeenCalledWith("read_analysis_cache_record", { namespace: "observed-waveform-v1", key: cacheKey });
     expect(mocks.call).toHaveBeenCalledWith("get_playing_track_detections", { trackId: track.id, generation: 14, seekSerial: 3 });
-    const renderedBins = [...document.querySelectorAll<SVGRectElement>(".waveform rect")];
+    const renderedBins = waveRects();
     expect(renderedBins).toHaveLength(1);
     expect(Number(renderedBins[0]?.getAttribute("x"))).toBeGreaterThan(4);
     expect(Number(renderedBins[0]?.getAttribute("x"))).toBeLessThan(5);
@@ -11664,7 +11671,7 @@ describe("native playback frontend", () => {
     localStorage.setItem("burrata.waveform-enabled.v1", "true");
     mountNative(makeNativeSnapshot({ generation: 14, status: "paused", trackId: track.id, track, candidate,
       queue: [track], currentIndex: 0, paused: true, duration: 240 }));
-    await waitFor(() => expect(document.querySelectorAll(".waveform rect")).toHaveLength(24));
+    await waitFor(() => expect(waveRects()).toHaveLength(24));
     window.dispatchEvent(new Event("pagehide"));
     const saved = JSON.parse(localStorage.getItem("burrata.observed-waveform-cache.v1") ?? '{"records":[]}');
     for (const record of saved.records) expect(record.bins[23]).toBeNull();
@@ -11700,11 +11707,11 @@ describe("native playback frontend", () => {
     localStorage.setItem("burrata.waveform-enabled.v1", "true");
     mountNative(makeNativeSnapshot({ revision: 62, generation: 14, seekSerial: 3, status: "paused", trackId: track.id, track, candidate,
       queue: [track], currentIndex: 0, paused: true, duration: 240, quality: { ...variant, formatHasVideo: false } }));
-    for (let attempt = 0; attempt < 300 && document.querySelectorAll(".waveform rect").length < 2; attempt++) {
+    for (let attempt = 0; attempt < 300 && waveRects().length < 2; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 5));
       await settle();
     }
-    expect(document.querySelectorAll(".waveform rect")).toHaveLength(2);
+    expect(waveRects()).toHaveLength(2);
     expect(mocks.call).toHaveBeenCalledWith("read_analysis_cache_record", { namespace: "observed-waveform-v1", key: cacheKey });
     window.dispatchEvent(new Event("pagehide"));
     const stored = JSON.parse(localStorage.getItem("burrata.observed-waveform-cache.v1")!) as { records: { key: string; bins: ([number, number] | null)[] }[] };
@@ -11736,12 +11743,12 @@ describe("native playback frontend", () => {
     localStorage.setItem("burrata.waveform-enabled.v1", "true");
     mountNative(makeNativeSnapshot({ revision: 62, generation: 14, seekSerial: 3, status: "paused", trackId: track.id, track, candidate,
       queue: [track], currentIndex: 0, paused: true, duration: 10, quality: { ...variant, formatHasVideo: false } }));
-    for (let attempt = 0; attempt < 40 && !document.querySelector(".waveform rect"); attempt++) {
+    for (let attempt = 0; attempt < 40 && !waveRects()[0]; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 5));
       await settle();
     }
     expect(mocks.call).toHaveBeenCalledWith("get_playback_waveform", expect.objectContaining({ generation: 14, startSeconds: 100, durationSeconds: 10 }));
-    expect(document.querySelectorAll(".waveform rect")).toHaveLength(1);
+    expect(waveRects()).toHaveLength(1);
   });
 
   it("keeps the newest observed binding when an older stable waveform hash resolves late", async () => {
