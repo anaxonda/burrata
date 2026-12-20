@@ -1295,6 +1295,12 @@ mod tests {
             "delete_playlist",
             "clear_playback_history",
             "local_ownership",
+            // Host-only actions the guest UI must not offer either: likes, bookmarks, notes.
+            "set_favorite",
+            "create_track_bookmark",
+            "delete_track_bookmark",
+            "set_note",
+            "delete_note",
         ] {
             if let Some(s) = burrata_service::catalog::registry().lookup(tool) {
                 assert!(

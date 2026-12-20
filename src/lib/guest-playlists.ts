@@ -127,7 +127,11 @@ export class GuestPlaylists {
   /** The playlist as JSON the guest can keep (needs the "Export playlists" switch on the host for server-rendered formats; this one is local). */
   async exportJson(id: string): Promise<string | null> {
     const playlist = await this.get(id);
-    return playlist ? JSON.stringify({ name: playlist.name, trackIds: playlist.trackIds }, null, 2) : null;
+    if (!playlist) return null;
+    // Version 2 carries the track snapshots: the playlist reader only shows tracks it has a snapshot for.
+    const snapshots = new Map((playlist.tracks ?? []).map(track => [track.id, track]));
+    const tracks = [...new Set(playlist.trackIds)].flatMap(trackId => snapshots.get(trackId) ?? []);
+    return JSON.stringify({ format: EXPORT_FORMAT, version: 2, name: playlist.name, trackIds: playlist.trackIds, tracks }, null, 2);
   }
 
   /**
@@ -147,6 +151,32 @@ export class GuestPlaylists {
     }
     return created.playlistId;
   }
+}
+
+export const EXPORT_FORMAT = "burrata-guest-playlist";
+
+export interface ParsedGuestExport {
+  name: string;
+  trackIds: string[];
+  tracks: Track[];
+  /** Track ids in the file that have no snapshot (older exports): they cannot be shown or played. */
+  unresolved: number;
+}
+
+/** Reads a file written by `exportJson` (version 2, or the older ids-only shape). Throws when it is not a playlist. */
+export function parseGuestExport(text: string, fallbackName = "Imported playlist"): ParsedGuestExport {
+  const data = JSON.parse(text) as { name?: unknown; trackIds?: unknown; tracks?: unknown };
+  if (!data || typeof data !== "object" || !Array.isArray(data.trackIds)) throw new Error("not a playlist");
+  const trackIds = data.trackIds.filter((id): id is string => typeof id === "string");
+  const tracks = (Array.isArray(data.tracks) ? data.tracks : []).filter(
+    (track): track is Track => Boolean(track) && typeof (track as Track).id === "string");
+  const known = new Set(tracks.map(track => track.id));
+  return {
+    name: typeof data.name === "string" && data.name.trim() ? data.name.trim() : fallbackName,
+    trackIds,
+    tracks,
+    unresolved: trackIds.filter(id => !known.has(id)).length,
+  };
 }
 
 /** Shown beside the guest's playlists: they are stored per address of the host. */

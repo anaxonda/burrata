@@ -52,7 +52,8 @@ export class GuestCollections {
       case "append_playlist_entries": {
         if (!isGuestCollection(id)) return { handled: false };
         const tracks = Array.isArray(args.tracks) ? (args.tracks as Track[]) : [];
-        const ids = tracks.length ? tracks.map(track => track.id) : Array.isArray(args.trackIds) ? (args.trackIds as string[]) : [];
+        // Explicit ids keep an imported playlist's order and repeats; `tracks` then only supplies the snapshots.
+        const ids = Array.isArray(args.trackIds) ? (args.trackIds as string[]) : tracks.map(track => track.id);
         await this.store.add(localId(id), ids, tracks);
         return { handled: true, value: id };
       }
@@ -60,6 +61,13 @@ export class GuestCollections {
         if (!isGuestCollection(id)) return { handled: false };
         const gone = new Set(Array.isArray(args.trackIds) ? (args.trackIds as string[]) : []);
         await this.store.removeIds(localId(id), gone);
+        return { handled: true, value: id };
+      }
+      case "remove_playlist_entries": {
+        if (!isGuestCollection(id)) return { handled: false };
+        // Highest first, so earlier removals do not shift the later positions.
+        const positions = (Array.isArray(args.positions) ? (args.positions as unknown[]) : []).map(Number).filter(Number.isInteger).sort((a, b) => b - a);
+        for (const position of positions) await this.store.removeAt(localId(id), position);
         return { handled: true, value: id };
       }
       case "move_playlist_entry":
@@ -71,7 +79,16 @@ export class GuestCollections {
         if (!isGuestCollection(collection)) return { handled: false };
         const playlist = await this.store.get(localId(collection));
         const snapshots = new Map((playlist?.tracks ?? []).map(track => [track.id, track]));
-        const all = (playlist?.trackIds ?? []).flatMap(trackId => snapshots.get(trackId) ?? []);
+        const everything = (playlist?.trackIds ?? []).flatMap((trackId, position) => {
+          const track = snapshots.get(trackId);
+          // `guestPosition` is the entry's place in the stored order, so removing or moving one copy of a repeated track is exact.
+          return track ? [{ ...track, guestPosition: position }] : [];
+        });
+        const folded = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+        const needle = folded(String(args.query ?? "").trim());
+        const all = needle
+          ? everything.filter(track => folded([track.title, track.artist, track.album].filter(Boolean).join(" ")).includes(needle))
+          : everything;
         const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? all.length);
         return { handled: true, value: { tracks: all.slice(offset, offset + limit), total: all.length } };
       }

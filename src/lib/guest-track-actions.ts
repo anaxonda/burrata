@@ -6,12 +6,15 @@ import type { ActionHandlers } from "./track-actions";
  * still refuses them; this keeps the menu from offering host-only actions. One check for every track menu.
  */
 export function limitToGuest(handlers: ActionHandlers, allowed: Allowed): ActionHandlers {
+  // A guest listens and queues on their own device; the host playback switch only governs the host's speakers.
+  const listens = allowed.library !== "none" || allowed.search;
   const gates: Record<string, boolean> = {
-    play: allowed.fullControl,
+    play: listens,
     radio: allowed.fullControl,
-    next: allowed.queue,
-    queue: allowed.queue,
-    playlist: allowed.browserPlaylists,
+    next: listens,
+    queue: listens,
+    // Any destination the guest may write to: their browser, a host playlist they may edit, or a new host playlist.
+    playlist: allowed.browserPlaylists || allowed.editPlaylists !== "none" || allowed.savePlaylistsOnServer,
     searchYouTube: allowed.youtube !== "off",
     download: allowed.downloadOnServer,
     deviceDownload: allowed.saveToDevice,
