@@ -772,7 +772,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     durationSeconds: number; scope: "wholeTrack"; coverage: number; measuredAt: string;
     bpm?: { bpm: number; confidence: number; relatedTempoAlternativeBpm?: number | null } | null;
     key?: { key: string; confidence: number; wholeTrackKey: string; windowKeys: Array<string | null>; agreementCount: number } | null;
-    beatGrid?: { version: number; firstBeatMs: number; beatsPerBar: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections: Array<{ startMs: number; bpm: number }> } | null;
+    beatGrid?: { version: number; firstBeatMs: number; beatsPerBar: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections: Array<{ startMs: number; bpm: number }>; beatDeltasMs?: number[] } | null;
     waveform?: { analyzerVersion: string; binCount: number; durationSeconds: number; bins: Array<{ min: number; max: number } | null>; scope: "wholeTrack"; complete: boolean; measuredAt: string } | null;
   };
   type SelectedAnalysisResult = { assetId: string; recordingId: string; status: string; analysis: WholeTrackAnalysisDto | null; error?: string | null; kind?: "asset" | "stream"; sourceProvider?: string | null; sourceId?: string | null };

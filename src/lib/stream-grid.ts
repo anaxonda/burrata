@@ -4,7 +4,7 @@ import type { Track } from "./types";
 /** Beat grid of a whole-track stream analysis (same compact shape as a library track's `bpmAnalysis.beatGrid`). */
 export interface StreamGridAnalysis {
   bpm?: { bpm: number; confidence: number } | null;
-  beatGrid?: { version?: number; firstBeatMs: number; beatsPerBar?: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections?: { startMs: number; bpm: number }[] } | null;
+  beatGrid?: { version?: number; firstBeatMs: number; beatsPerBar?: number; downbeatOffsetMs?: number | null; downbeatConfidence?: number; beatCount?: number; sections?: { startMs: number; bpm: number }[]; beatDeltasMs?: number[] } | null;
 }
 
 export type BeatGridOrigin = "library" | "stream" | null;

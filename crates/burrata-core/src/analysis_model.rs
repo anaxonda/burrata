@@ -286,6 +286,10 @@ pub struct BeatGridMeasurement {
     pub downbeat_confidence: f64,
     pub beat_count: usize,
     pub sections: Vec<BeatGridSection>,
+    /// Per-beat storage: whole-millisecond gaps between consecutive (cleaned) beats, starting at `first_beat_ms`. Empty in records written
+    /// before per-beat storage; readers then fall back to `sections`. Follows tempo drift that constant or sectioned grids cannot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beat_deltas_ms: Vec<u16>,
 }
 
 impl BeatGridMeasurement {
@@ -298,6 +302,9 @@ impl BeatGridMeasurement {
             || !self.downbeat_confidence.is_finite()
             || !(0.0..=1.0).contains(&self.downbeat_confidence)
             || self.beat_count == 0
+            || (!self.beat_deltas_ms.is_empty()
+                && (self.beat_deltas_ms.len() + 1 != self.beat_count
+                    || self.beat_deltas_ms.iter().any(|d| !(150..=3000).contains(d))))
             || self.sections.is_empty()
             || self.sections.iter().any(|s| !ms_ok(s.start_ms) || !s.bpm.is_finite() || !(30.0..=300.0).contains(&s.bpm))
         {

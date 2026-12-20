@@ -197,13 +197,15 @@ pub fn beat_grid_from_pcm(samples: &[f32]) -> Option<burrata_core::analysis_mode
     use burrata_core::analysis_model::{BeatGridMeasurement, BeatGridSection};
     let t = tempo_from_pcm(samples)?;
     let ms = |s: f64| (s * 1000.0).round();
+    let beats = t.beat_deltas_ms();
     Some(BeatGridMeasurement {
         version: 1,
-        first_beat_ms: ms(t.first_beat_seconds()?),
+        beat_count: beats.as_ref().map_or(t.beats.len(), |(_, d)| d.len() + 1),
+        beat_deltas_ms: beats.as_ref().map(|(_, d)| d.clone()).unwrap_or_default(),
+        first_beat_ms: beats.as_ref().map_or_else(|| ms(t.first_beat_seconds().unwrap_or(0.0)), |(f, _)| f64::from(*f)),
         beats_per_bar: t.beats_per_bar,
         downbeat_offset_ms: t.first_downbeat_seconds().map(ms),
         downbeat_confidence: (t.downbeat_confidence * 100.0).round() / 100.0,
-        beat_count: t.beats.len(),
         sections: t.sections.iter().map(|s| BeatGridSection { start_ms: ms(s.start_seconds), bpm: (s.bpm * 100.0).round() / 100.0 }).collect(),
     })
 }
@@ -1006,7 +1008,8 @@ pub fn add_tempo_analysis(
         let round2 = |v: f64| (v * 100.0).round() / 100.0;
         let ms = |s: f64| (s * 1000.0).round();
         track.bpm = Some(round2(t.bpm));
-        let first = t.first_beat_seconds().unwrap_or(0.0);
+        let beats = t.beat_deltas_ms();
+        let first = beats.as_ref().map_or_else(|| t.first_beat_seconds().unwrap_or(0.0), |(f, _)| f64::from(*f) / 1000.0);
         track.provenance["bpmAnalysis"] = serde_json::json!({
             "source": "decoded audio",
             "method": method,
@@ -1023,10 +1026,11 @@ pub fn add_tempo_analysis(
                 "beatsPerBar": t.beats_per_bar,
                 "downbeatOffsetMs": t.first_downbeat_seconds().map(ms),
                 "downbeatConfidence": round2(t.downbeat_confidence),
-                "beatCount": t.beats.len(),
+                "beatCount": beats.as_ref().map_or(t.beats.len(), |(_, d)| d.len() + 1),
                 "sections": t.sections.iter().map(|s| serde_json::json!({
                     "startMs": ms(s.start_seconds), "bpm": round2(s.bpm)
                 })).collect::<Vec<_>>(),
+                "beatDeltasMs": beats.as_ref().map(|(_, d)| d.clone()).unwrap_or_default(),
             },
         });
     } else if let Some(error) = error {
@@ -9029,6 +9033,11 @@ mod beat_grid_from_pcm_tests {
         assert_eq!(grid.beats_per_bar, 4);
         assert!(grid.downbeat_offset_ms.is_some());
         assert!(grid.validate(40.0).is_ok());
+        // Per-beat storage: first beat plus ~500 ms gaps, one per beat after the first.
+        assert_eq!(grid.beat_deltas_ms.len() + 1, grid.beat_count);
+        assert!(grid.beat_count > 60 && grid.beat_deltas_ms.iter().all(|d| (480..=520).contains(d)), "{:?}", &grid.beat_deltas_ms[..8]);
+        let json = serde_json::to_value(&grid).unwrap();
+        assert!(json["beatDeltasMs"].is_array());
     }
 
     #[test]

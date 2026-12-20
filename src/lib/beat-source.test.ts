@@ -156,4 +156,24 @@ describe("settings parsing", () => {
     expect(parseBeatVariant("b")).toBe("b");
     expect(parseBeatVariant("z")).toBeNull();
   });
+
+  it("per-beat storage follows a drifting recording where sections cannot", () => {
+    // 120 -> 126 BPM linear over 180 s: true beat times by integrating the tempo.
+    const truth: number[] = []; let t = 480;
+    while (t < 179_000) { truth.push(t); t += 60000 / (120 + 6 * (t / 1000) / 180); }
+    const deltas = truth.slice(1).map((b, i) => Math.round(b) - Math.round(truth[i]!));
+    const sectioned = { version: 1, firstBeatMs: 480, beatsPerBar: 4, downbeatOffsetMs: 480, downbeatConfidence: 0.8, beatCount: truth.length, sections: [{ startMs: 480, bpm: 123.09 }] };
+    const prov = (extra: object) => ({ bpmAnalysis: { status: "complete", bpm: 123.09, confidence: 0.9, beatGrid: { ...sectioned, ...extra } } });
+    const worst = (g: NonNullable<ReturnType<typeof parseBeatGrid>>) => Math.max(...truth.map((tt, k) => Math.abs(gridBeatTimeMs(g, k) - tt)));
+    const old = parseBeatGrid(prov({}))!, exact = parseBeatGrid(prov({ beatDeltasMs: deltas }))!;
+    expect(worst(old)).toBeGreaterThan(500);
+    expect(worst(exact)).toBeLessThan(2);
+    // position <-> time round trip, and extrapolation past both ends with the end intervals
+    expect(gridBeatPosition(exact, truth[100]! + 10)).toBeCloseTo(100 + 10 / (truth[101]! - truth[100]!), 1);
+    expect(gridBeatPosition(exact, gridBeatTimeMs(exact, 250.5))).toBeCloseTo(250.5, 6);
+    expect(gridBeatPosition(exact, 0)).toBeLessThan(0);
+    expect(gridBeatTimeMs(exact, truth.length + 3)).toBeGreaterThan(truth[truth.length - 1]!);
+    const s = beatSource(resolveBeatModel({ provenance: prov({ beatDeltasMs: deltas }) })!, { positionSec: truth[200]! / 1000 + 0.05, nowMs: 0 }, 0);
+    expect(s.beat).toBe(200); expect(s.bpm).toBeGreaterThan(123); expect(s.bpm).toBeLessThan(126.5);
+  });
 });
