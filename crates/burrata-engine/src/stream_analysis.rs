@@ -374,6 +374,11 @@ impl Drop for PcmLease {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn pcm_used_bytes() -> usize {
+    PCM_USED.load(Ordering::Relaxed)
+}
+
 fn ahead_limit(available_mib: Option<usize>) -> usize {
     // Keep at least 256 MiB free and spend at most 1/8 of remaining
     // headroom. Unknown hosts use the conservative mobile ceiling.

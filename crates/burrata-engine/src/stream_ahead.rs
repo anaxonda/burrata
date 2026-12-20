@@ -7,13 +7,65 @@ use rodio::Source;
 use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// A visible waveform/beat view holds a lease that expires unless renewed, so
+/// a vanished client (closed tab, dropped connection) cannot keep analysis on.
+pub const DEMAND_LEASE: Duration = Duration::from_secs(45);
+const DEMAND_IDLE_POLL: Duration = Duration::from_millis(100);
+const PERMIT_REFRESH: Duration = Duration::from_millis(250);
+
+/// Which clients currently show something that consumes look-ahead analysis.
+/// With no lease the look-ahead stays parked (default: not active).
+#[derive(Default)]
+pub struct Demand {
+    leases: Mutex<HashMap<String, Instant>>,
+    always: bool,
+}
+impl Demand {
+    #[cfg(test)]
+    fn always() -> Arc<Self> {
+        Arc::new(Self {
+            always: true,
+            ..Default::default()
+        })
+    }
+    pub fn set(&self, client: &str, active: bool, now: Instant) {
+        let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
+        leases.retain(|_, expiry| *expiry > now);
+        if active {
+            leases.insert(client.to_owned(), now + DEMAND_LEASE);
+        } else {
+            leases.remove(client);
+        }
+    }
+    pub fn active(&self, now: Instant) -> bool {
+        self.always
+            || self
+                .leases
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .any(|expiry| *expiry > now)
+    }
+}
+
+pub fn demand() -> &'static Arc<Demand> {
+    static DEMAND: OnceLock<Arc<Demand>> = OnceLock::new();
+    DEMAND.get_or_init(Default::default)
+}
+
+/// Record that `client` does (or no longer does) show a waveform or beat view.
+pub fn set_waveform_demand(client: &str, active: bool) {
+    demand().set(client, active, Instant::now());
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +132,10 @@ impl Slots {
     pub fn pending(&self, generation: u64) -> Option<Weak<Job>> {
         let slots = self.0.lock().ok()?;
         let job = slots.iter().find(|s| s.generation == generation)?;
+        // Setting off: never start (no reopened handle, no worker thread).
+        if job.manager.upgrade().is_some_and(|m| !m.ahead_enabled()) {
+            return None;
+        }
         if job
             .preview
             .lock()
@@ -111,6 +167,7 @@ struct Gate {
     running: bool,
     faults: (u64, u64),
     recover_at: Option<std::time::Instant>,
+    permit: Option<(Instant, bool)>,
 }
 impl Gate {
     fn ready(
@@ -134,8 +191,30 @@ struct Owner {
     cancel: Arc<AtomicBool>,
     reserve: Reserve,
     gate: Arc<Mutex<Gate>>,
+    demand: Arc<Demand>,
 }
 impl Owner {
+    /// Setting on and a visible consumer. Re-evaluated at most every 250 ms so
+    /// the decode loop does not touch the settings snapshot per block.
+    fn permitted(&self) -> bool {
+        let now = Instant::now();
+        let Ok(mut gate) = self.gate.lock() else {
+            return false;
+        };
+        if let Some((at, value)) = gate.permit {
+            if now.duration_since(at) < PERMIT_REFRESH {
+                return value;
+            }
+        }
+        let enabled = self
+            .job
+            .upgrade()
+            .and_then(|job| job.manager.upgrade())
+            .is_none_or(|m| m.ahead_enabled());
+        let value = enabled && self.demand.active(now);
+        gate.permit = Some((now, value));
+        value
+    }
     fn ready(&self) -> bool {
         self.gate
             .lock()
@@ -144,8 +223,18 @@ impl Owner {
     fn wait(&self) -> bool {
         // A drained queue at natural EOF may never refill. Do not pin
         // the process-wide worker or its PCM indefinitely.
-        let start = std::time::Instant::now();
-        while self.active() && start.elapsed() < Duration::from_secs(30) {
+        // Parked (no visible consumer, or setting off) is not an underrun:
+        // keep the thread asleep without spending the 30 s refill budget.
+        let mut start = Instant::now();
+        while self.active() {
+            if !self.permitted() {
+                thread::sleep(DEMAND_IDLE_POLL);
+                start = Instant::now();
+                continue;
+            }
+            if start.elapsed() >= Duration::from_secs(30) {
+                break;
+            }
             if self.ready() {
                 return true;
             }
@@ -206,6 +295,18 @@ pub(crate) fn start(
     cancel: Arc<AtomicBool>,
     reserve: Reserve,
 ) -> Option<thread::JoinHandle<()>> {
+    start_with(job, file, length, available, cancel, reserve, demand().clone())
+}
+
+pub(crate) fn start_with(
+    job: Weak<Job>,
+    file: Option<File>,
+    length: Option<u64>,
+    available: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    reserve: Reserve,
+    demand: Arc<Demand>,
+) -> Option<thread::JoinHandle<()>> {
     let file = file?;
     let length = length.filter(|n| *n > 0 && *n <= MAX_ASSET_BYTES)?;
     let owner = Owner {
@@ -213,6 +314,7 @@ pub(crate) fn start(
         cancel,
         reserve,
         gate: Default::default(),
+        demand,
     };
     thread::Builder::new()
         .name("burrata-stream-ahead".into())
@@ -384,6 +486,17 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
 mod tests {
     use super::*;
     use std::io::Write;
+    // Existing fixtures exercise the decoder with demand always present.
+    fn start(
+        job: Weak<Job>,
+        file: Option<File>,
+        length: Option<u64>,
+        available: Arc<AtomicU64>,
+        cancel: Arc<AtomicBool>,
+        reserve: Reserve,
+    ) -> Option<thread::JoinHandle<()>> {
+        start_with(job, file, length, available, cancel, reserve, Demand::always())
+    }
     fn resource() -> AnalysisResource {
         AnalysisResource::Stream {
             recording_id: "fixture".into(),
@@ -446,6 +559,7 @@ mod tests {
                     (ms, 0, 0)
                 }),
                 gate: Default::default(),
+                demand: Demand::always(),
             };
             let mut reader = Prefix {
                 file: tempfile::tempfile().unwrap(),
@@ -510,6 +624,7 @@ mod tests {
             cancel: cancel.clone(),
             reserve: Arc::new(|| (500, 0, 0)),
             gate: Default::default(),
+            demand: Demand::always(),
         };
         let worker = start(
             owner.job.clone(),
@@ -624,5 +739,84 @@ mod tests {
         );
         assert!(slots.pending(8).is_none());
         assert!(slots.preview(8, 32.).unwrap().complete);
+    }
+
+    fn parked_owner(demand: Arc<Demand>, slots: &Slots) -> Owner {
+        Owner {
+            job: slots.pending(7).unwrap(),
+            cancel: Arc::default(),
+            reserve: Arc::new(|| (500, 0, 0)),
+            gate: Default::default(),
+            demand,
+        }
+    }
+
+    #[test]
+    fn demand_leases_are_per_client_and_expire() {
+        let demand = Demand::default();
+        let t0 = Instant::now();
+        assert!(!demand.active(t0), "default is not active");
+        demand.set("a", true, t0);
+        demand.set("b", true, t0);
+        demand.set("a", false, t0);
+        assert!(demand.active(t0), "another client still shows a view");
+        assert!(demand.active(t0 + DEMAND_LEASE - Duration::from_secs(1)));
+        assert!(!demand.active(t0 + DEMAND_LEASE + Duration::from_secs(1)));
+        demand.set("b", false, t0);
+        assert!(!demand.active(t0));
+    }
+
+    #[test]
+    fn worker_parks_without_demand_and_starts_mid_song_when_it_appears() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let demand = Arc::new(Demand::default());
+        let owner = parked_owner(demand.clone(), &slots);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = owner.clone();
+        let worker = thread::spawn(move || tx.send(waiter.wait()).unwrap());
+        assert!(
+            rx.recv_timeout(Duration::from_millis(700)).is_err(),
+            "must not start without demand"
+        );
+        demand.set("web", true, Instant::now());
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn demand_dropping_pauses_and_cancel_still_ends_a_parked_worker() {
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Weak::new(), None);
+        let demand = Arc::new(Demand::default());
+        demand.set("web", true, Instant::now());
+        let owner = parked_owner(demand.clone(), &slots);
+        assert!(owner.wait());
+        demand.set("web", false, Instant::now());
+        thread::sleep(PERMIT_REFRESH + Duration::from_millis(50));
+        assert!(!owner.permitted());
+        let cancel = owner.cancel.clone();
+        let waiter = owner.clone();
+        let worker = thread::spawn(move || waiter.wait());
+        thread::sleep(Duration::from_millis(300));
+        cancel.store(true, Ordering::Release);
+        assert!(!worker.join().unwrap());
+    }
+
+    #[test]
+    fn setting_off_never_registers_a_pending_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::open_test_store(&dir.path().join("library.sqlite")).unwrap());
+        let manager = ObservedAnalysis::new(store.clone());
+        let slots = Slots::default();
+        slots.register(7, "fixture", resource(), 32., Arc::downgrade(&manager), None);
+        assert!(slots.pending(7).is_some(), "on by default");
+        let mut settings = store.settings().unwrap();
+        settings.analyze_streams_ahead = false;
+        store.save_settings(&settings).unwrap();
+        assert!(slots.pending(7).is_none(), "off never starts look-ahead");
+        settings.analyze_streams_ahead = true;
+        store.save_settings(&settings).unwrap();
+        assert!(slots.pending(7).is_some());
     }
 }

@@ -28,6 +28,7 @@ pub(super) const NAMES: &[&str] = &[
     "set_volume",
     "inspect_native_output",
     "get_live_bpm",
+    "set_waveform_demand",
 ];
 
 fn frontend(ctx: &ServiceCtx) -> Result<&dyn PlaybackFrontend, CommandError> {
@@ -177,6 +178,23 @@ pub(super) fn call<'a>(
                 frontend(ctx)?
                     .playback("seek", vec![], None, Some(n), None)
                     .await?
+            }
+            "set_waveform_demand" => {
+                let active = a
+                    .get("active")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| CommandError::invalid_argument("active must be a boolean"))?;
+                let client = match a.get("clientId") {
+                    None | Some(Value::Null) => "default",
+                    Some(Value::String(id)) if !id.is_empty() && id.len() <= 64 => id,
+                    Some(_) => {
+                        return Err(CommandError::invalid_argument(
+                            "clientId must be a string of 1 to 64 characters",
+                        ))
+                    }
+                };
+                burrata_engine::stream_ahead::set_waveform_demand(client, active);
+                json!({"active":active,"leaseSeconds":burrata_engine::stream_ahead::DEMAND_LEASE.as_secs()})
             }
             "set_volume" => {
                 let n = a

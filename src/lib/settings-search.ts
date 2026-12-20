@@ -29,6 +29,7 @@ const settings: Setting[] = [
   { category: "general", label: "Show play and view counts", target: "provider-counts-setting", keywords: "appearance spotify plays youtube views provider counts popularity" },
   { category: "general", label: "Compact playback bar", target: "compact-playback-setting", keywords: "appearance mini player layout size", wideOnly: true },
   { category: "general", label: "Tint player with cover colors", target: "np-cover-tint-setting", keywords: "now playing display cover color colour accent tint glass queue playback bar full screen theme" },
+  { category: "general", label: "Analyze streams ahead of playback", target: "np-analyze-ahead-setting", keywords: "now playing display waveform beat grid look-ahead stream analysis memory ram preview" },
   { category: "general", label: "Artwork background", target: "np-background-setting", keywords: "now playing display ambient blur black cover screen" },
   { category: "general", label: "Background movement", target: "np-movement-setting", keywords: "now playing display ambient drift blurred cover animation motion still" },
   { category: "general", label: "Hide controls in artwork view", target: "np-hide-controls-setting", keywords: "now playing display fade playback controls idle" },
