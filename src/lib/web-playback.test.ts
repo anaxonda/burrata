@@ -308,11 +308,34 @@ describe("WebPlaybackBackend", () => {
     const other = setup();
     await other.backend.adopt({ ...session, position: 33 }, false);
     expect(other.backend.snapshot()).toMatchObject({ trackId: "b", paused: true, status: "paused" });
-    expect(other.audios[0].currentTime).toBe(0);
+    // Restoring resolves nothing: no signing, no HEAD, no source set until resume.
+    expect(other.signStream).not.toHaveBeenCalled();
+    expect(other.fetchCalls).toEqual([]);
+    expect(other.backend.snapshot().position).toBe(33);
+    await other.backend.command({ action: "resume" });
+    expect(other.signStream).toHaveBeenCalledTimes(1);
     other.audios[0].fire("loadedmetadata");
     expect(other.audios[0].currentTime).toBe(33);
-    await other.backend.command({ action: "resume" });
     expect(other.backend.snapshot().paused).toBe(false);
+  });
+
+  it("restores a session paused even when the provider cannot resolve it", async () => {
+    const { backend, signStream } = setup();
+    signStream.mockRejectedValue(new Error("provider down"));
+    await backend.adopt({ queue: [track("a"), track("b")] as never, index: 0, position: 4, repeat: "off", shuffle: false, volume: 1 }, false);
+    expect(signStream).not.toHaveBeenCalled();
+    expect(backend.snapshot()).toMatchObject({ trackId: "a", paused: true, status: "paused" });
+  });
+
+  it("plays the shuffle track it preloaded", async () => {
+    const { backend, signStream } = setup();
+    const tracks = Array.from({ length: 30 }, (_, i) => track(`t${i}`));
+    await backend.command({ action: "shuffle", enabled: true });
+    await backend.command({ action: "play", tracks, index: 0 });
+    await settle();
+    const preloaded = signStream.mock.calls[signStream.mock.calls.length - 1][0];
+    await backend.command({ action: "next" });
+    expect(backend.snapshot().trackId).toBe(preloaded);
   });
 
   it("sets volume locally and emits state and position events", async () => {
