@@ -4850,10 +4850,9 @@ impl PlaybackService {
         )
     }
 
-    /// Measure the real output delay with the microphone: record while the
-    /// music plays and correlate against the PCM the engine consumed. The
-    /// microphone exists only for the recording; nothing is stored.
-    pub async fn measure_output_delay(&self) -> Result<Value, String> {
+    /// Record only during this call. Calibration holds the music decoder
+    /// on the existing device mixer until the recording guard drops.
+    pub async fn measure_output_delay(&self, signal: bool) -> Result<Value, String> {
         use crate::output_delay as od;
         if !self.native_enabled() {
             return Err("Measuring needs playback from this app".into());
@@ -4867,48 +4866,20 @@ impl PlaybackService {
             )
         };
         let (playing, generation, seek_serial) = snapshot_state(self);
-        if !playing {
+        if !playing && !signal {
             return Err("Play some music, then measure".into());
         }
-        let tap = self.inner.output.tap();
-        if tap.available_seconds(generation) < 3.0 {
-            return Err(od::DelayError::TooShort.message());
-        }
-        let compensated_ms = crate::output_buffer::extra_latency_seconds() * 1000.0;
+        let service = self.clone();
         let measured = tokio::task::spawn_blocking(move || {
-            let started = std::time::Instant::now();
-            let (mic_rate, mic) = od::record_microphone(od::MEASURE_SECONDS)?;
-            let (rate, channels, pcm) = tap.capture_pcm(generation, od::REFERENCE_SECONDS)?;
-            let cpu_started = std::time::Instant::now();
-            let reference = od::to_mono_8k(&pcm, rate, channels);
-            let mic = od::to_mono_8k(&mic, mic_rate, 1);
-            let mic_level = od::level(&mic);
-            let estimate = od::estimate_delay(&reference, &mic).map_err(|e| e.message());
-            Ok::<_, String>((
-                estimate,
-                mic_level,
-                cpu_started.elapsed().as_secs_f64() * 1000.0,
-                started.elapsed().as_secs_f64(),
-            ))
+            od::measure_native(&service.inner.output, generation, signal)
         })
         .await
-        .map_err(|error| format!("Output delay measurement failed: {error}"))??;
-        let (estimate, mic_level, cpu_ms, wall_s) = measured;
+        .map_err(|error| format!("Output delay measurement failed: {error}"))?;
         let (still_playing, g2, s2) = snapshot_state(self);
-        if !still_playing || g2 != generation || s2 != seek_serial {
+        if still_playing != playing || g2 != generation || s2 != seek_serial {
             return Err("Playback changed during the measurement — try again".into());
         }
-        let estimate = estimate?;
-        let reported = (estimate.delay_ms - compensated_ms).max(0.0);
-        Ok(json!({
-            "delayMs": reported.round(),
-            "rawDelayMs": estimate.delay_ms.round(),
-            "bufferCompensatedMs": compensated_ms.round(),
-            "confidence": (estimate.confidence * 10.0).round() / 10.0,
-            "micLevel": mic_level,
-            "analysisCpuMs": cpu_ms.round(),
-            "recordedSeconds": (wall_s * 10.0).round() / 10.0,
-        }))
+        measured
     }
 
     /// Compatibility getter for clients that still request only live BPM.

@@ -461,7 +461,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./lib/stream-grid";
   import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
-  import { recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { nativeDelayOutput, recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
   import { activeWebAudio } from "./lib/web-playback";
   import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
   import { estimateTapDelay, periodicBeats, playClickTrack, CLICK_PERIOD_MS, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
@@ -1352,8 +1352,13 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   let outputDelayPending = $state<{ deviceKey: string; delayMs: number; confidence?: number; spreadMs?: number; method: MeasureMethod } | null>(null);
   let outputDelayError = $state("");
   const visualDelayMs = $derived((outputDelay ? recordDeviceDelayMs(outputDelay) : 0) + npBeatLatency);
-  const nativeOutputDelay = () => capabilities().tauri === true;
-  const outputDelayMeasureNote = $derived(nativeOutputDelay() || canMeasureWithMic() ? "" : INSECURE_MESSAGE);
+  const nativeOutputDelay = () => nativeDelayOutput(capabilities());
+  const outputDelayMeasureNote = $derived.by(() => {
+    const caps = capabilities();
+    if (caps.tauri || caps.remoteServer || (caps.embedded && nativeOutputDelay())) return "";
+    if (location.protocol !== "https:") return INSECURE_MESSAGE;
+    return outputDelay?.kind !== "web" || canMeasureWithMic() ? "" : INSECURE_MESSAGE;
+  });
   async function refreshOutputDelay() {
     let record: OutputDelayRecord;
     try {
@@ -1363,9 +1368,9 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         // Android: the system names the route (speaker, wired, Bluetooth) and reports its delay.
         if (route) { record.deviceKey = route.key; record.label = route.label; record.kind = route.kind; record.systemDelayMs = route.latencyMs; }
         // The host cannot always see the output (Android, Windows, macOS): the webview's own audio stack can.
-        if (record.systemDelayMs == null) record.systemDelayMs = webSystemDelayMs(webAudioContext());
+        if (record.systemDelayMs == null && (capabilities().tauri || capabilities().embedded || capabilities().remoteServer && capabilities().browserAudio)) record.systemDelayMs = webSystemDelayMs(webAudioContext());
       } else {
-        record = loadWebRecord(localStorage, webDeviceKey(), "This browser", webSystemDelayMs(webAudioContext()));
+        record = loadWebRecord(localStorage, webDeviceKey(activeWebAudio()?.sinkId), "This browser", webSystemDelayMs(webAudioContext()));
       }
     } catch { return; }
     const changed = !outputDelay || outputDelay.deviceKey !== record.deviceKey;
@@ -1414,18 +1419,19 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const timer = setInterval(() => { if (!document.hidden) void refreshOutputDelay(); }, 15000);
     return () => clearInterval(timer);
   });
-  async function measureOutputDelayNow() {
+  async function measureOutputDelayNow(method: "signal" | "music") {
     outputDelayBusy = true; outputDelayError = ""; outputDelayPending = null;
-    const measuredKey = outputDelay?.deviceKey ?? "";
     try {
+      await refreshOutputDelay();
+      const measuredKey = outputDelay?.deviceKey ?? "";
       if (nativeOutputDelay()) {
         if (!(await ensureAndroidMic())) { outputDelayError = "Microphone access was not allowed — use the slider"; return; }
-        const result = await call<{ delayMs: number; confidence: number }>("measure_output_delay", {});
+        const result = await call<{ delayMs: number; confidence: number }>("measure_output_delay", { method });
         outputDelayPending = { deviceKey: measuredKey, delayMs: result.delayMs, confidence: result.confidence, method: "mic" };
       } else {
         const audio = activeWebAudio();
         if (!audio) { outputDelayError = "Play some music in this browser, then measure"; return; }
-        const result = await measureInBrowser(audio);
+        const result = await measureInBrowser(audio, method, () => !paused && activeWebAudio() === audio);
         if (result.ok) outputDelayPending = { deviceKey: measuredKey, delayMs: Math.round(result.delayMs), confidence: result.confidence, method: "mic" };
         else outputDelayError = result.message;
       }
@@ -1438,6 +1444,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const pending = outputDelayPending;
     outputDelayPending = null;
     if (!pending) return;
+    await refreshOutputDelay();
     // The route may have changed since the measurement: never store it against a different output.
     if (pending.deviceKey && outputDelay && pending.deviceKey !== outputDelay.deviceKey) { outputDelayError = "The output changed since this was measured — measure again"; return; }
     await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
@@ -1498,7 +1505,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   }
   const outputDelayControlProps = $derived({
     record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: startTapBeat, onTapClicks: () => void startTapClicks(),
-    onMeasure: () => void measureOutputDelayNow(), onAccept: () => void acceptOutputDelay(), onDiscard: () => { outputDelayPending = null; },
+    onMeasure: (method: "signal" | "music") => void measureOutputDelayNow(method), onAccept: () => void acceptOutputDelay(), onDiscard: () => { outputDelayPending = null; },
     onReset: () => { outputDelayError = ""; npBeatLatency = 0; void persistOutputDelay({ reset: true }); },
   });
   let liveBpmReceivedAt = 0;

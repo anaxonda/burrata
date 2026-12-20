@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  describeDelay, downsampleTo8k, effectiveMs, estimateDelay, loadWebRecord, recordFromHost, saveWebRecord, webSystemDelayMs,
+  measureInBrowser, nativeDelayOutput, calibrationSignal, estimateSignal, withMusicPaused, canMeasureWithMic, describeDelay, downsampleTo8k, effectiveMs, estimateDelay, loadWebRecord, recordFromHost, saveWebRecord, webSystemDelayMs,
   WEAK_MESSAGE, type OutputDelayRecord,
 } from "./output-delay";
 
@@ -15,7 +15,7 @@ function song(seconds: number): Float32Array {
   return out;
 }
 function scenario(delayMs: number, noise: number, gain: number) {
-  const ref = song(11), m = 8 * FS, r = ref.length, lag = Math.round(delayMs / 1000 * FS), rnd = lcg(99);
+  const ref = song(12), m = 8 * FS, r = ref.length, lag = Math.round(delayMs / 1000 * FS), rnd = lcg(99);
   const mic = new Float32Array(m);
   for (let i = 0; i < m; i++) { const idx = r - m + i - lag; mic[i] = (idx >= 0 ? ref[idx] : 0) * gain + noise * rnd(); }
   return { ref, mic };
@@ -23,7 +23,7 @@ function scenario(delayMs: number, noise: number, gain: number) {
 const rec = (p: Partial<OutputDelayRecord> = {}): OutputDelayRecord => ({ deviceKey: "k", label: "Living room", kind: "airplay", systemDelayMs: null, measuredDelayMs: null, measuredAt: null, manualAdjustMs: 0, ...p });
 
 describe("estimateDelay", () => {
-  it.each([0, 120, 1840, 2900])("finds a %i ms delay", (ms) => {
+  it.each([0, 120, 1840, 2900, 3800])("finds a %i ms delay", (ms) => {
     const { ref, mic } = scenario(ms, 0.02, 0.3);
     const e = estimateDelay(ref, mic);
     expect(e.ok).toBe(true);
@@ -74,4 +74,99 @@ describe("browser store", () => {
     expect(webSystemDelayMs({ outputLatency: 0.18, baseLatency: 0.01 })).toBe(190);
     expect(webSystemDelayMs({ baseLatency: 0.01 })).toBeNull();
   });
+});
+
+describe("test sound", () => {
+  it.each([50, 500, 2270, 3800])("matches both sweeps at %i ms with reverb and masking", ms => {
+    const signal = calibrationSignal(FS), random = lcg(432);
+    const mic = Float32Array.from({ length: 8 * FS }, (_, i) => {
+      const j = i - ms * 8;
+      return 0.05 * ((signal[j] ?? 0) + 0.45 * (signal[j - 337] ?? 0)) + 0.004 * random() + 0.015 * Math.sin(i * 2 * Math.PI * 440 / FS);
+    });
+    const e = estimateSignal(mic);
+    expect(e.ok && Math.abs(e.delayMs - ms) < 3).toBe(true);
+  });
+  it("rejects inconsistent sweeps and silence", () => {
+    const mic = new Float32Array(8 * FS), s = calibrationSignal(FS);
+    expect(estimateSignal(mic)).toMatchObject({ reason: "silent" });
+    mic.set(s.subarray(0, 12000), 800);
+    mic.set(s.subarray(12000), 13600);
+    expect(estimateSignal(mic)).toMatchObject({ reason: "ambiguous" });
+  });
+  it.each([true, false])("restores playback even on error, initially paused %s", async paused => {
+    const audio = { paused, currentTime: 17.2, pause() { this.paused = true; }, async play() { this.paused = false; } };
+    await expect(withMusicPaused(audio as HTMLMediaElement, async () => {
+      expect(audio.paused).toBe(true);
+      throw Error("capture failed");
+    })).rejects.toThrow("capture failed");
+    expect(audio).toMatchObject({ paused, currentTime: 17.2 });
+  });
+  it("requires HTTPS even on a trusted HTTP origin", () => {
+    const win = { isSecureContext: true, navigator: { mediaDevices: { getUserMedia() {} } } };
+    expect(canMeasureWithMic({ ...win, location: { protocol: "http:" } })).toBe(false);
+    expect(canMeasureWithMic({ ...win, location: { protocol: "https:" } })).toBe(true);
+  });
+});
+
+it("ignores a louder unrelated music window when the other three agree", () => {
+  const { ref, mic } = scenario(2270, 0, 0.05);
+  mic.set(ref.subarray(32000 - 400, 48000 - 400));
+  const result = estimateDelay(ref, mic);
+  expect(result.ok && Math.abs(result.delayMs - 2270) < 1).toBe(true);
+});
+
+it("chooses the mixer that owns the audible player", () => {
+  expect(nativeDelayOutput({ tauri: true })).toBe(true);
+  expect(nativeDelayOutput({ tauri: false, webPlayback: true, browserAudio: false })).toBe(true);
+  expect(nativeDelayOutput({ tauri: false, webPlayback: true, browserAudio: true, remoteServer: true })).toBe(true);
+  expect(nativeDelayOutput({ tauri: false, webPlayback: true, browserAudio: true })).toBe(false);
+});
+
+it("uses one selected Web Audio destination for music and both sweeps and releases the mic", async () => {
+  const stop = vi.fn(), setSinkId = vi.fn(), destination = {};
+  const node = () => ({ connect: vi.fn(), disconnect: vi.fn() });
+  const music = node(), processor = { ...node(), onaudioprocess: null as null | ((event: unknown) => void) };
+  const audio = { src: "track", paused: true, volume: 0.4, currentTime: 18, sinkId: "speaker" };
+  const samples = new Float32Array(3 * FS);
+  const test = {
+    ...node(), stop: vi.fn(),
+    start() {
+      const ref = new Float32Array(8 * FS), mic = new Float32Array(ref.length);
+      ref.set(samples, 2000);
+      mic.set(samples, 2000 + 2270 * 8);
+      processor.onaudioprocess?.({ inputBuffer: { length: ref.length, getChannelData: (i: number) => i ? mic : ref } });
+    },
+  };
+  class Context {
+    sampleRate = FS;
+    currentTime = 0;
+    destination = destination;
+    setSinkId = setSinkId;
+    async resume() {}
+    createMediaStreamSource = node;
+    createMediaElementSource = () => music;
+    createBufferSource = () => test;
+    createBuffer = () => ({ getChannelData: () => samples });
+    createScriptProcessor = () => processor;
+    createChannelMerger = node;
+  }
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("location", { protocol: "https:" });
+  vi.stubGlobal("AudioContext", Context);
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop }] }) } });
+  try {
+    const result = await measureInBrowser(audio as HTMLMediaElement);
+    expect(result.ok && Math.abs(result.delayMs - 2270) < 1).toBe(true);
+    expect(setSinkId).toHaveBeenCalledWith("speaker");
+    expect(music.connect).toHaveBeenCalledWith(destination);
+    expect(test.connect).toHaveBeenCalledWith(destination);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(audio).toMatchObject({ paused: true, currentTime: 18 });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it("does not undo a user pause made while calibration holds playback", async () => {
+  const audio = { paused: false, currentTime: 9, pause() { this.paused = true; }, play: vi.fn() };
+  await withMusicPaused(audio as unknown as HTMLMediaElement, async () => undefined, () => false);
+  expect(audio.play).not.toHaveBeenCalled();
 });

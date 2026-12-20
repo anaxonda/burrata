@@ -214,6 +214,19 @@ impl RemotePlayer {
         })
     }
 
+    pub async fn measure_output_delay(
+        &self,
+        generation: u64,
+        signal: bool,
+    ) -> Result<serde_json::Value, String> {
+        let output = self.output.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::output_delay::measure_native(&output, generation, signal)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     pub fn pause(&self) -> Result<(), String> {
         self.output.send(OutputCommand::Pause)
     }

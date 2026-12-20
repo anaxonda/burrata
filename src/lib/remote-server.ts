@@ -106,6 +106,7 @@ export class RemoteDesktopTransport extends HttpTransport {
     private readonly bridge: NativeAudioBridge,
     proxyBase: string,
     options: HttpTransportOptions,
+    private readonly currentAudio: () => { generationId: number | null; paused: boolean } | null = () => null,
   ) {
     super({ ...options, base: proxyBase });
   }
@@ -115,6 +116,24 @@ export class RemoteDesktopTransport extends HttpTransport {
   }
 
   override async call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
+    // The desktop's local "audio element" is a native decoder. When the
+    // listener selects server speakers, leave all three tools on the server.
+    if (this.capabilities().browserAudio) {
+      if (command === "get_output_delay" || command === "set_output_delay") {
+        return this.bridge.invoke<T>("call_shared_tool", { name: command, arguments: args });
+      }
+      if (command === "measure_output_delay") {
+        const audio = this.currentAudio();
+        if (audio?.generationId == null) throw Error("Load a track first");
+        if (args.method === "music" && audio.paused) throw Error("Play some music, then measure");
+        const generation = audio.generationId;
+        const result = await this.bridge.invoke<T>("remote_audio_control", {
+          action: args.method === "music" ? "measure_music" : "measure_signal", generation,
+        });
+        if (this.currentAudio()?.generationId !== generation || !this.capabilities().browserAudio) throw Error("Playback changed during measurement");
+        return result;
+      }
+    }
     if (command.startsWith("remote_")) {
       try {
         return await this.bridge.invoke<T>(command, args);
@@ -151,10 +170,10 @@ export async function startRemoteDesktop(bridge: NativeAudioBridge, onRevoked: (
     onUnauthorized: onRevoked,
     openWindow: (url) => void bridge.invoke("open_external_url", { url }).catch(() => undefined),
   };
-  const http = new RemoteDesktopTransport(bridge, base, options);
+  const hub = new NativeAudioHub(bridge, base);
+  const http = new RemoteDesktopTransport(bridge, base, options, () => hub.active);
   // Fails fast (and readably) when the server is offline or the pin no longer matches.
   await http.callTool("get_capabilities");
-  const hub = new NativeAudioHub(bridge, base);
   await hub.start();
   setTransport(http);
   const player = await installWebPlayer(http, { guest: false, createAudio: hub.createAudio, preferAac: false, deviceName: "Burrata desktop", fetch: fetchImpl });
