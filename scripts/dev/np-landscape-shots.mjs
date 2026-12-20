@@ -76,6 +76,6 @@ for (const theme of themes) for (const [w, h] of sizes) {
   }
   console.log(bad.length ? "FAIL" : "PASS", theme, `${w}x${h}`, bad.join("; "), file);
   if (bad.length) failed = true;
-  p.close();
+  await p.close();
 }
 process.exit(failed ? 1 : 0);

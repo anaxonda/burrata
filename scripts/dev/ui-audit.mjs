@@ -28,20 +28,21 @@ const scenes = JSON.parse(fs.readFileSync(new URL("./ui-audit.scenes.json", impo
 for (const theme of THEMES) for (const [w, h] of VPS) for (const sc of scenes) {
   if (ONLY.length && !ONLY.includes(sc.name)) continue;
   const p = await session({ name: `${w}x${h}`, width: w, height: h, mobile: w < 700 || h < 500 }, theme);
-  await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
-  if (sc.playing) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing });
-  if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
-  await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : ""));
-  for (const st of sc.steps) {
-    if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
-    if (st.click) await p.eval(click(st.click));
-    if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);
-    await sleep(st.wait ?? 600);
-  }
-  const file = path.join(OUT, `${sc.name}-${w}x${h}-${theme}.png`);
-  await p.shot(file);
-  const ov = await p.eval(`(() => { const o = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && getComputedStyle(e).position !== "fixed" && !e.closest("[aria-hidden=true],.sr-only")) { o.push((e.className?.baseVal ?? e.className ?? "").toString().slice(0, 40) + "@" + Math.round(b.left) + "-" + Math.round(b.right)); if (o.length > 4) break; } } return o.join(" | "); })()`);
-  console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2), process.env.UNK ? await p.eval("JSON.stringify([...new Set(window.__unknown)])") : "");
-  p.close();
+  try {
+    await p.s("Page.addScriptToEvaluateOnNewDocument", { source: `(() => { const inv = window.__TAURI__.core.invoke; window.__TAURI__.core.invoke = async (c, a) => ["get_backup_frontend_preferences", "get_backup_playback_restore"].includes(c === "call_shared_tool" ? a.name : c) ? null : inv(c, a); })()` });
+    if (sc.playing) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: playing });
+    if (sc.init) await p.s("Page.addScriptToEvaluateOnNewDocument", { source: sc.init });
+    await p.goto(URL_BASE + (sc.url ?? "/") + (sc.url && theme === "light" ? "?light=1" : ""));
+    for (const st of sc.steps) {
+      if (st.eval) { const v = await p.eval(st.eval); if (st.print) console.log("EVAL", JSON.stringify(v)); }
+      if (st.click) await p.eval(click(st.click));
+      if (st.clickText) await p.eval(`(() => { const t = ${JSON.stringify(st.clickText[1])}; const el = [...document.querySelectorAll(${JSON.stringify(st.clickText[0])})].filter(e => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && getComputedStyle(e).visibility !== "hidden"; }).filter(e => (e.textContent || "").includes(t)).sort((a, b) => (a.textContent || "").length - (b.textContent || "").length)[0]; if (!el) return false; el.click(); return true; })()`);
+      await sleep(st.wait ?? 600);
+    }
+    const file = path.join(OUT, `${sc.name}-${w}x${h}-${theme}.png`);
+    await p.shot(file);
+    const ov = await p.eval(`(() => { const o = []; for (const e of document.querySelectorAll("body *")) { const b = e.getBoundingClientRect(); if (b.width && (b.right > innerWidth + 1 || b.left < -1) && getComputedStyle(e).position !== "fixed" && !e.closest("[aria-hidden=true],.sr-only")) { o.push((e.className?.baseVal ?? e.className ?? "").toString().slice(0, 40) + "@" + Math.round(b.left) + "-" + Math.round(b.right)); if (o.length > 4) break; } } return o.join(" | "); })()`);
+    console.log(path.basename(file), ov ? "OVERFLOW " + ov : "", p.errors().slice(0, 2), process.env.UNK ? await p.eval("JSON.stringify([...new Set(window.__unknown)])") : "");
+  } finally { await p.close(); }
 }
 process.exit(0);

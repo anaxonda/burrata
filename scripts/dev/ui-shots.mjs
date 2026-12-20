@@ -113,24 +113,39 @@ export async function session(viewport, theme) {
   const ws = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise(r => (ws.onopen = r));
   const cdp = new Cdp(ws);
-  const { browserContextId } = await cdp.send("Target.createBrowserContext"); // fresh storage per scene
-  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId });
-  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-  const s = (method, params) => cdp.send(method, params, sessionId);
-  await s("Page.enable"); await s("Runtime.enable");
-  await s("Emulation.setDeviceMetricsOverride", { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.mobile });
-  if (viewport.mobile) await s("Emulation.setTouchEmulationEnabled", { enabled: true });
-  await s("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
-  await s("Page.addScriptToEvaluateOnNewDocument", { source: stub(theme) });
-  return {
-    s,
-    browserSend: (m, a) => cdp.send(m, a),
-    async goto(url) { await s("Page.navigate", { url }); await sleep(2500); if (theme === "light") await this.eval(`document.querySelector('.app-shell')?.classList.add('light')`); },
-    async eval(expression) { const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); return r.result?.value; },
-    async shot(file) { const { data } = await s("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(file, Buffer.from(data, "base64")); },
-    errors: () => cdp.events,
-    close: () => { ws.close(); },
-  };
+  let browserContextId, targetId;
+  async function close() {
+    try {
+      if (targetId) await cdp.send("Target.closeTarget", { targetId });
+    } finally {
+      try {
+        if (browserContextId) await cdp.send("Target.disposeBrowserContext", { browserContextId });
+      } finally { ws.close(); }
+    }
+  }
+  try {
+    ({ browserContextId } = await cdp.send("Target.createBrowserContext", { disposeOnDetach: true }));
+    ({ targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId }));
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+    const s = (method, params) => cdp.send(method, params, sessionId);
+    await s("Page.enable"); await s("Runtime.enable");
+    await s("Emulation.setDeviceMetricsOverride", { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.mobile });
+    if (viewport.mobile) await s("Emulation.setTouchEmulationEnabled", { enabled: true });
+    await s("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
+    await s("Page.addScriptToEvaluateOnNewDocument", { source: stub(theme) });
+    return {
+      s,
+      browserSend: (m, a) => cdp.send(m, a),
+      async goto(url) { await s("Page.navigate", { url }); await sleep(2500); if (theme === "light") await this.eval(`document.querySelector('.app-shell')?.classList.add('light')`); },
+      async eval(expression) { const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); return r.result?.value; },
+      async shot(file) { const { data } = await s("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(file, Buffer.from(data, "base64")); },
+      errors: () => cdp.events,
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 export const click = (sel) => `(() => { const el = [...document.querySelectorAll(${JSON.stringify(sel)})][0]; if (!el) return false; el.click(); return true; })()`;
@@ -149,19 +164,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       for (const scene of scenes) {
         if (ONLY?.length && !ONLY.includes(scene.name)) continue;
         const p = await session(vp, theme);
-        await p.goto(URL_BASE + "/");
-        for (const step of scene.steps) {
-          if (step.eval) { const v = await p.eval(step.eval); if (step.print) console.log("EVAL", JSON.stringify(v)); }
-          if (step.click) await p.eval(click(step.click));
-          if (step.clickText) await p.eval(clickText(step.clickText[0], step.clickText[1]));
-          if (step.contextmenu) await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(step.contextmenu)}); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom })); return true; })()`);
-          if (step.press) await p.eval(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(step.press)}, bubbles: true }))`);
-          if (step.wait) await sleep(step.wait);
-        }
-        const file = path.join(OUT, `${scene.name}-${vp.name}-${theme}.png`);
-        await p.shot(file);
-        console.log(file, (await p.eval("JSON.stringify([...new Set(window.__unknown)].slice(0,40))")) ?? "", p.errors().slice(0, 3));
-        p.close();
+        try {
+          await p.goto(URL_BASE + "/");
+          for (const step of scene.steps) {
+            if (step.eval) { const v = await p.eval(step.eval); if (step.print) console.log("EVAL", JSON.stringify(v)); }
+            if (step.click) await p.eval(click(step.click));
+            if (step.clickText) await p.eval(clickText(step.clickText[0], step.clickText[1]));
+            if (step.contextmenu) await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(step.contextmenu)}); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom })); return true; })()`);
+            if (step.press) await p.eval(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(step.press)}, bubbles: true }))`);
+            if (step.wait) await sleep(step.wait);
+          }
+          const file = path.join(OUT, `${scene.name}-${vp.name}-${theme}.png`);
+          await p.shot(file);
+          console.log(file, (await p.eval("JSON.stringify([...new Set(window.__unknown)].slice(0,40))")) ?? "", p.errors().slice(0, 3));
+        } finally { await p.close(); }
       }
     }
   }

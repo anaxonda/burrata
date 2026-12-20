@@ -64,7 +64,7 @@ for (const theme of themes) for (const [w, h] of sizes) {
     if (await p.eval(`Boolean(document.querySelector(".now-playing-view"))`)) break;
   }
   await sleep(2800);
-  if (arg("nonp", "") !== "1" && !(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; p.close(); continue; }
+  if (arg("nonp", "") !== "1" && !(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; await p.close(); continue; }
   if (TOUCH) { await p.eval(`(() => { const g = document.querySelector(".bgs-grid"); const o = { pointerType: "touch", pointerId: 7, clientX: 180, clientY: 500, bubbles: true }; g.dispatchEvent(new PointerEvent("pointerdown", o)); g.dispatchEvent(new PointerEvent("pointerup", o)); })()`); await sleep(400); }
   if (IDLE) { await sleep(5500); }
   if (HOVER && desktop) { await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 90, pointerType: "mouse" }); await sleep(500); }
@@ -122,6 +122,6 @@ for (const theme of themes) for (const [w, h] of sizes) {
   await p.shot(file);
   console.log(await p.eval(`JSON.stringify({ bv: Boolean(document.querySelector(".bv")), grid: Boolean(document.querySelector(".bgs")), revealed: Boolean(document.querySelector(".bgs.revealed")), shell: document.querySelector(".app-shell")?.className.includes("np-gridbar"), tiles: document.querySelectorAll(".trackline canvas").length, segs: document.querySelectorAll(".bv-dot-beat").length })`), file);
   if (p.errors().length) console.log("page errors", p.errors().slice(0, 3));
-  p.close();
+  await p.close();
 }
 process.exit(process.exitCode ?? 0);

@@ -69,12 +69,12 @@ for (const [name, c] of Object.entries(CASES)) {
       if (await p.eval(`Boolean(document.querySelector(".now-playing-view"))`)) break;
     }
     await sleep(2500);
-    if (!(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open ${name} ${w}x${h} ${theme}`); process.exitCode = 1; p.close(); continue; }
+    if (!(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open ${name} ${w}x${h} ${theme}`); process.exitCode = 1; await p.close(); continue; }
     const out = path.join(OUT, `${name}-${style}-${w}x${h}-${theme}.png`);
     await p.shot(out);
     console.log(out, await p.eval(`JSON.stringify({ gen: Boolean(document.querySelector(".hero-art img.generated-cover")), logo: Boolean(document.querySelector(".hero-art .logo-image")), bg: document.querySelector(".hero-art .image-frame")?.style.background })`));
     if (p.errors().length) console.log("page errors", p.errors().slice(0, 3));
-    p.close();
+    await p.close();
   }
 }
 process.exit(process.exitCode ?? 0);
