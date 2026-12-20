@@ -92,28 +92,74 @@
   let spacerEl = $state<HTMLElement>();
   let scrolledAway = $state(false);
   let barHeight = $state(0);
+  // A bar that sits above its scroller (not inside it) leaves no gap when docked: the spacer only keeps the place of a bar that scrolls with the page.
+  let scrollsWithPage = $state(true);
+  let fixedScrollTop = 0;
   function scrollParent(node: HTMLElement): HTMLElement | null {
     for (let parent = node.parentElement; parent; parent = parent.parentElement) {
       if (/(auto|scroll|overlay)/.test(getComputedStyle(parent).overflowY)) return parent;
     }
     return null;
   }
+  // The element that sticks (the bar, or a padded `.sticky-toolbar` wrapper around it) and where its top edge stops, in
+  // px below the scroller's top edge. Pages wrap the bar differently, so this is read from the DOM, not assumed.
+  let sticky: { el: HTMLElement; stop: number } | null = null;
+  function findSticky(bar: HTMLElement, root: HTMLElement | null) {
+    // The outermost sticky element wins: the bar is itself sticky inside a sticky toolbar wrapper, and the wrapper is what pins.
+    let found: HTMLElement | null = null;
+    for (let node: HTMLElement | null = bar; node && node !== root; node = node.parentElement) {
+      if (getComputedStyle(node).position === "sticky") found = node;
+    }
+    if (!found) return null;
+    const padding = root ? parseFloat(getComputedStyle(root).paddingTop) || 0 : 0;
+    return { el: found, stop: (parseFloat(getComputedStyle(found).top) || 0) + padding };
+  }
+  // Pinned = scrolled so far that the bar is at (or past) the place where it would stick. This works whether the page
+  // wraps the bar in a padded sticky toolbar (the bar itself is then never clipped) or sticks the bar directly. When the
+  // bar is not inside a scroller at all (a fixed bar above a sibling `.track-scroll`), any scrolled sibling pins it.
   $effect(() => {
-    const target = scrolledAway ? spacerEl : barEl;
-    if (!target) return;
-    if (!dock || phone || typeof IntersectionObserver === "undefined") { scrolledAway = false; return; }
-    const root = scrollParent(target);
-    const observer = new IntersectionObserver(entries => {
-      const entry = entries[entries.length - 1];
-      if (!entry) return;
-      // Pinned: clipped by the scroller's top edge while the scroller has been scrolled.
-      const clippedTop = (entry.boundingClientRect?.top ?? 0) < (entry.rootBounds?.top ?? 0);
-      const pinned = (!entry.isIntersecting || (entry.intersectionRatio ?? 0) < 1) && clippedTop && (root ? root.scrollTop > 0 : window.scrollY > 0);
+    if (!dock || phone) { scrolledAway = false; return; }
+    const anchor = scrolledAway ? spacerEl : barEl;
+    if (!anchor) return;
+    const root = scrollParent(anchor);
+    scrollsWithPage = Boolean(root);
+    if (!scrolledAway && barEl) sticky = findSticky(barEl, root);
+    let frame = 0;
+    const evaluate = () => {
+      frame = 0;
+      // Undocked, the sticky element is measured; docked, the spacer (or its wrapper, now static) holds the same place.
+      const el = !sticky || sticky.el === barEl || !sticky.el.isConnected ? anchor : sticky.el;
+      if (!el) return;
+      const stuckAt = sticky?.stop ?? 0;
+      let pinned: boolean;
+      if (root) {
+        pinned = root.scrollTop > 0 && el.getBoundingClientRect().top - root.getBoundingClientRect().top <= stuckAt + 1;
+      } else {
+        pinned = fixedScrollTop > 0;
+      }
       if (pinned && !scrolledAway) { barHeight = barEl?.offsetHeight ?? barHeight; scrolledAway = true; }
       else if (!pinned && scrolledAway) scrolledAway = false;
-    }, { root, rootMargin: "-1px 0px 0px 0px", threshold: [0, 0.99, 1] });
-    observer.observe(target);
-    return () => observer.disconnect();
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(evaluate); };
+    const onAnyScroll = (event: Event) => {
+      const source = event.target;
+      if (!(source instanceof HTMLElement) || source.contains(anchor)) return;
+      const scope = anchor.closest("section, .track-area, .workspace, main");
+      if (!scope || !scope.contains(source)) return;
+      fixedScrollTop = source.scrollTop;
+      schedule();
+    };
+    const scroller: HTMLElement | Window = root ?? window;
+    scroller.addEventListener("scroll", schedule, { passive: true });
+    if (!root) document.addEventListener("scroll", onAnyScroll, { capture: true, passive: true });
+    window.addEventListener("resize", schedule);
+    schedule();
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      scroller.removeEventListener("scroll", schedule);
+      document.removeEventListener("scroll", onAnyScroll, true);
+      window.removeEventListener("resize", schedule);
+    };
   });
   $effect(() => {
     if (!dock || phone || !scrolledAway) return;
@@ -168,12 +214,12 @@
   {@render trailing?.()}
 </div>
 {/snippet}
-{#if !docked}{@render bar()}{:else}<div class="list-header-spacer" bind:this={spacerEl} style:height="{barHeight}px" aria-hidden="true"></div>{/if}
+{#if !docked}{@render bar()}{:else}<div class="list-header-spacer" bind:this={spacerEl} style:height="{scrollsWithPage ? barHeight : 0}px" aria-hidden="true"></div>{/if}
 {#if open && phone && hasOptions}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
-  .list-header-spacer { position: sticky; top: 0; }
+  .list-header-spacer { position: static; flex: none; }
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
   /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
   .list-header > :global(.mobile-list-back) { order: -1; }
