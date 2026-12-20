@@ -234,17 +234,16 @@ pub async fn index_root_path(
         s.missing = missing.len();
     });
     for (done, file) in todo.iter().enumerate() {
-        let previous = known.get(&file.relative).cloned();
         let outcome = {
             let _guard = mutations.lock().await;
-            read_one(&store, file, previous.as_ref()).await
+            crate::local_import::import_path(&store, &file.path, None).await
         };
         match outcome {
-            Ok((track_id, was_update)) => {
+            Ok((track, was_update)) => {
                 known.insert(
                     file.relative.clone(),
                     Entry {
-                        track_id,
+                        track_id: track.id,
                         ..file.entry.clone()
                     },
                 );
@@ -280,60 +279,6 @@ pub async fn index_root_path(
         s.finished_at_ms = Some(chrono::Utc::now().timestamp_millis());
     });
     on_change();
-}
-
-/// How much a duration may differ between a file and its recorded asset and still be the same audio
-/// (tag edits do not change the audio; estimating durations from headers can differ slightly).
-const SAME_AUDIO_DURATION_TOLERANCE_SECONDS: f64 = 1.0;
-
-/// Whether a re-read file still carries the audio its registered asset was made from (a tag edit),
-/// as far as codec and duration can tell. When it cannot be told, it is a replacement.
-fn same_audio(
-    asset: &burrata_core::models::LocalAsset,
-    read: &burrata_core::models::Track,
-) -> bool {
-    let codec = read.provenance["codec"].as_str().unwrap_or("unknown");
-    if asset.source_codec != codec {
-        return false;
-    }
-    match (asset.track.duration_seconds, read.duration_seconds) {
-        (None, None) => true,
-        (Some(old), Some(new)) => (old - new).abs() <= SAME_AUDIO_DURATION_TOLERANCE_SECONDS,
-        _ => false,
-    }
-}
-
-/// Read one file: a new track, or the new tags of a changed file's track. Returns the track id and whether it was an update.
-/// A changed file whose audio is different (replaced, not retagged) never inherits the old track.
-async fn read_one(
-    store: &Store,
-    file: &Found,
-    previous: Option<&Entry>,
-) -> Result<(String, bool), String> {
-    if previous.is_some() {
-        let canonical = std::fs::canonicalize(&file.path).map_err(|e| e.to_string())?;
-        if let Some(asset) = store.get_asset_by_path(&canonical.to_string_lossy())? {
-            let before = crate::local_import::file_seal(&canonical)?;
-            let hash = burrata_core::file_identity::hash_file(&canonical)?;
-            if hash == asset.hash {
-                return Ok((asset.track.id, true));
-            }
-            let read = crate::local_import::inspect(&canonical, store).await?;
-            if crate::local_import::file_seal(&canonical)? != before {
-                return Err("The file changed while it was being read".into());
-            }
-            if same_audio(&asset, &read) {
-                let track = store.refresh_local_file_tags(&asset.id, &asset.hash, &hash, &read)?;
-                return Ok((track.id, true));
-            }
-            let replacement = crate::local_import::imported_asset(&canonical, hash, read);
-            let track = store.replace_local_file(&asset, &replacement)?;
-            return Ok((track.id, false));
-        }
-    }
-    let path = file.path.to_string_lossy().into_owned();
-    let track = crate::local_import::import_file(store, &path, None).await?;
-    Ok((track.id, false))
 }
 
 // ---- watching ----
@@ -784,8 +729,10 @@ mod tests {
             "My title"
         );
 
-        // Different audio at the same path (three seconds, not one) is a different recording.
-        std::fs::write(music.join("song.wav"), wav_of("Other song", 48000)).unwrap();
+        // Identical codec and duration, different samples.
+        let mut different = wav("Other song");
+        different[100] = 42;
+        std::fs::write(music.join("song.wav"), different).unwrap();
         let third = pass().await;
         assert_eq!(
             (third.added, third.updated),
@@ -811,6 +758,31 @@ mod tests {
             store.get_track(&new.track.id).unwrap().unwrap().title,
             "Other song"
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_audio_evidence_requires_matching_original_bytes() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        for backfill in [false, true] {
+            let path = dir.path().join(format!("legacy-{backfill}.wav"));
+            std::fs::write(&path, wav(&format!("Original {backfill}"))).unwrap();
+            let import = || crate::local_import::import_path(&store, &path, None);
+            let hash = burrata_core::file_identity::hash_file(&path).unwrap();
+            let first = crate::local_import::inspect(&path, &store).await.unwrap();
+            let legacy = crate::local_import::imported_asset(&path, hash, first);
+            store.save_asset(&legacy).unwrap();
+            let first = legacy.track;
+            if backfill {
+                assert_eq!(import().await.unwrap().0.id, first.id);
+            }
+            std::fs::write(&path, wav(&format!("New tags {backfill}"))).unwrap();
+            let (next, updated) = import().await.unwrap();
+            assert_eq!((next.id == first.id, updated), (backfill, backfill));
+        }
     }
 
     #[tokio::test]

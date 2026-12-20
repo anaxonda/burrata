@@ -1862,6 +1862,9 @@ impl Store {
         // Hydration and paged effective-value lookups are keyed by recording.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
+             CREATE TABLE IF NOT EXISTS local_audio_hashes(
+                file_hash TEXT PRIMARY KEY, packet_hash TEXT NOT NULL
+             );
              CREATE INDEX IF NOT EXISTS local_assets_path ON local_assets(path);
              CREATE INDEX IF NOT EXISTS catalog_listings_recording ON catalog_listings(recording_id);
              CREATE INDEX IF NOT EXISTS catalog_import_source_url ON catalog_listings(provider,source_url);",
@@ -8616,6 +8619,29 @@ impl Store {
             .map_err(err)?;
         rows.map(|row| { let (asset_id,input_hash,version,status,payload)=row.map_err(err)?; Ok(serde_json::json!({"assetId":asset_id,"inputHash":input_hash,"version":version,"status":status,"payload":decode::<serde_json::Value>(payload)?})) }).collect()
     }
+    /// Key by immutable file digest so a moved asset keeps its evidence and a
+    /// replacement can never borrow the old digest merely by sharing a path.
+    pub fn local_audio_hash(&self, file_hash: &str) -> Result<Option<String>> {
+        self.lock_connection()?
+            .query_row(
+                "SELECT packet_hash FROM local_audio_hashes WHERE file_hash=?1",
+                [file_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)
+    }
+
+    pub fn remember_local_audio_hash(&self, file_hash: &str, packet_hash: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "INSERT OR IGNORE INTO local_audio_hashes(file_hash,packet_hash) VALUES(?1,?2)",
+                params![file_hash, packet_hash],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
     pub fn find_asset_by_hash(&self, hash: &str) -> Result<Option<LocalAsset>> {
         let conn = self.lock_connection()?;
         let mut stmt = conn

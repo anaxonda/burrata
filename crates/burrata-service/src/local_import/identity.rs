@@ -1,0 +1,86 @@
+//! Compute the registration digest and tag-independent audio identity in one pass.
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{self, Cursor, Read},
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use symphonia::core::{
+    codecs::CODEC_TYPE_NULL,
+    errors::Error,
+    io::{MediaSource, MediaSourceStream, ReadOnlySource},
+    probe::Hint,
+};
+
+struct HashingReader(Arc<Mutex<(File, Sha256)>>);
+
+impl Read for HashingReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut state = self.0.lock().unwrap();
+        let n = state.0.read(buf)?;
+        state.1.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+pub(super) fn hashes(path: &Path) -> io::Result<(String, Option<String>)> {
+    let file = File::open(path)?;
+    let mut hint = Hint::new();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    hint.with_extension(ext);
+    // MP4 can put its sample table after the audio. Allow seeking in memory
+    // for ordinary M4As. Larger files must demux sequentially or fail closed.
+    if ext.eq_ignore_ascii_case("m4a") && file.metadata()?.len() <= 64 * 1024 * 1024 {
+        let mut bytes = Vec::new();
+        file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err(io::Error::other("File grew during import"));
+        }
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        return Ok((hash, audio_hash(&hint, Box::new(Cursor::new(bytes)))));
+    }
+    let state = Arc::new(Mutex::new((file, Sha256::new())));
+    let source = ReadOnlySource::new(HashingReader(state.clone()));
+    let audio = audio_hash(&hint, Box::new(source));
+    // The demuxer may stop before trailing tags or reject the format.
+    let (mut file, mut digest) = Arc::into_inner(state).unwrap().into_inner().unwrap();
+    io::copy(&mut file, &mut digest)?;
+    Ok((format!("{:x}", digest.finalize()), audio))
+}
+
+fn audio_hash(hint: &Hint, source: Box<dyn MediaSource>) -> Option<String> {
+    let stream = MediaSourceStream::new(source, Default::default());
+    let mut reader = symphonia::default::get_probe()
+        .format(hint, stream, &Default::default(), &Default::default())
+        .ok()?
+        .format;
+    let [track] = reader.tracks() else {
+        return None;
+    };
+    let id = track.id;
+    let params = &track.codec_params;
+    if params.codec == CODEC_TYPE_NULL {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    digest.update(format!(
+        "v1:{}:{:?}:{:?}:",
+        params.codec, params.sample_rate, params.channels
+    ));
+    let mut bytes = 0u64;
+    loop {
+        match reader.next_packet() {
+            Ok(packet) if packet.track_id() == id => {
+                bytes += packet.data.len() as u64;
+                digest.update(&packet.data);
+            }
+            Err(Error::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            _ => return None,
+        }
+    }
+    (bytes > 0).then(|| format!("{:x}", digest.finalize()))
+}
