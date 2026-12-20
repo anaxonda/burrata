@@ -7303,9 +7303,13 @@ describe("saved recording navigation", () => {
   it("closes the playlist picker on native Escape cancel and restores focus without changing a playlist", async () => {
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     const returnTarget=document.querySelector<HTMLButtonElement>("main > header .header-actions > button")!;
+    // Keyboard user: focus return only applies after keyboard input (pointer input leaves nothing focused, see restore-focus.ts).
+    document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab"}));
     returnTarget.focus();await chooseTrackAction("Add to playlist…");
     const dialog=document.querySelector<HTMLDialogElement>(".playlist-picker-dialog")!;
     const before=mocks.call.mock.calls.filter(([command])=>command==="add_to_collection").length;
+    // A native Escape cancel is preceded by the Escape keydown, which marks keyboard input so focus returns to the opener.
+    dialog.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
     const cancel=new Event("cancel",{cancelable:true});dialog.dispatchEvent(cancel);await settle();
     expect(cancel.defaultPrevented).toBe(true);expect(document.querySelector(".playlist-picker-dialog")).toBeNull();
     expect(document.activeElement).toBe(returnTarget);
