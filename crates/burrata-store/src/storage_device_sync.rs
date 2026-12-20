@@ -1602,6 +1602,7 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             let now = chrono::Utc::now().timestamp_millis();
             let verifier = self.sync_verifier.lock().map_err(err)?.clone();
+            let mut precollected = HashSet::new();
             for op in chunk {
                 let library_choice = op.kind == KIND_SETTING
                     && op.key == FAVORITES_KEY
@@ -1641,7 +1642,9 @@ impl Store {
                     // Local edits to this playlist that no collection has recorded yet
                     // must become records before incoming entries are merged: rebuilding
                     // the playlist from records would otherwise replace them.
-                    if meta_get(&tx, &format!("unmat:entries|{pid}"))?.is_none() {
+                    if precollected.insert(pid.clone())
+                        && meta_get(&tx, &format!("unmat:entries|{pid}"))?.is_none()
+                    {
                         self.collect_playlist_entries_in(&tx, &device, pid, None)?;
                     }
                 }
@@ -1992,6 +1995,9 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+thread_local! {static PRECOLLECTIONS:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
 
 /// (entry id, track id, occurrence id) of a playlist's local rows in order.
 fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String, String)>> {
@@ -3271,6 +3277,8 @@ impl Store {
         pid: &str,
         base: Option<&HashSet<String>>,
     ) -> Result<usize> {
+        #[cfg(test)]
+        PRECOLLECTIONS.with(|n| n.set(n.get() + 1));
         let readable: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections o
@@ -4771,6 +4779,19 @@ mod tests {
         ).unwrap();
         assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
         assert_eq!(entry_titles(&a, &pid).len(), 4);
+    }
+
+    #[test]
+    fn recovery_stale_batch_precollects_once_per_transaction() {
+        let (_da, a, _db, _b, _pid) = synced_playlist_pair();
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        let entry = ops.into_iter().find(|o| o.kind == KIND_ENTRY).unwrap();
+        PRECOLLECTIONS.with(|n| n.set(0));
+        let stale = a
+            .sync_apply_with(&vec![entry; APPLY_CHUNK + 1], &all(), false)
+            .unwrap();
+        assert_eq!(stale.stale, APPLY_CHUNK + 1);
+        PRECOLLECTIONS.with(|n| assert_eq!(n.get(), 2));
     }
 
     fn synced_playlist_pair() -> (tempfile::TempDir, Store, tempfile::TempDir, Store, String) {
