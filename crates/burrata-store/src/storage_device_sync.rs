@@ -1348,9 +1348,10 @@ impl Store {
                 if !rebuilt.insert(pid.to_owned()) {
                     continue;
                 }
-                if self.rebuild_playlist_entries(pid).is_err() {
-                    self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
-                } else {
+                // On failure the transaction retains the original markers.
+                // Promoting an individual marker to a batch without a baseline
+                // would lose evidence of removals on the next attempt.
+                if self.rebuild_playlist_entries(pid).is_ok() {
                     match self.materialize_playlist_section_assignments(Some(pid)) {
                         Ok(changed) => organization_changed |= changed,
                         Err(_) => {
@@ -4516,12 +4517,28 @@ impl Store {
         if alive.is_none() {
             return Err("the playlist has not arrived yet".into());
         }
+        // A previous successful rebuild can leave only individual markers.
+        // Collect while those markers still distinguish unreadable records
+        // from local removals, before reading the records for this rebuild.
+        let marker_start = format!("unmat:{KIND_ENTRY}|{prefix}");
+        let marker_end = format!("unmat:{KIND_ENTRY}|{end}");
+        if alive == Some(true)
+            && meta_get(&tx, &format!("unmat:entries|{pid}"))?.is_none()
+            && meta_get(&tx, &base_key)?.is_none()
+            && tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_meta WHERE key>=?1 AND key<?2)",
+                    params![marker_start, marker_end],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(err)?
+        {
+            let device = sync_device_id_in(&tx)?;
+            self.collect_playlist_entries_in(&tx, &device, pid, None)?;
+        }
         tx.execute(
             "DELETE FROM sync_meta WHERE key>=?1 AND key<?2",
-            params![
-                format!("unmat:{KIND_ENTRY}|{prefix}"),
-                format!("unmat:{KIND_ENTRY}|{end}")
-            ],
+            params![marker_start, marker_end],
         )
         .map_err(err)?;
         if alive == Some(false) {
@@ -4929,6 +4946,48 @@ mod tests {
             .sync_meta(&format!("unmat:entries|{pid}"))
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn recovery_pending_individual_entry_preserves_local_edits() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        merge_fourth(&a, &b, &pid);
+        let conn = a.lock_connection().unwrap();
+        assert_eq!(
+            conn.execute(
+                "UPDATE sync_records SET payload=json_set(payload,'$.track',null)
+            WHERE kind=?1 AND json_extract(payload,'$.track.id')='fixture:4'",
+                [KIND_ENTRY]
+            )
+            .unwrap(),
+            1
+        );
+        drop(conn);
+        assert_eq!(a.sync_retry_unmaterialized().unwrap(), 1);
+        assert!(a.sync_unmaterialized().unwrap()[0].starts_with("unmat:playlist_entry|"));
+        a.save_track(&track("5")).unwrap();
+        a.replace_playlist_entries(&pid, &["3", "5", "1"].map(track))
+            .unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER interrupt BEFORE DELETE ON sync_meta
+             WHEN old.key LIKE 'unmat:playlist_entry|%'
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+            )
+            .unwrap();
+        assert_eq!(a.sync_retry_unmaterialized().unwrap(), 1);
+        a.lock_connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER interrupt")
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(a.sync_retry_unmaterialized().unwrap(), 1);
+            assert_eq!(
+                entry_titles(&a, &pid),
+                ["fixture:3", "fixture:5", "fixture:1"]
+            );
+        }
     }
 
     #[test]
