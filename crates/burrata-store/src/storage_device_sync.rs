@@ -1229,7 +1229,6 @@ impl Store {
             let touched = if kind == "entries" || kind == KIND_ENTRY {
                 // Entries are written by rebuilding their playlist.
                 let pid = key.split_once('/').map(|(p, _)| p).unwrap_or(key);
-                self.sync_delete_meta(&marker)?;
                 if self.rebuild_playlist_entries(pid).is_err() {
                     self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
                 } else {
@@ -3561,7 +3560,9 @@ impl Store {
             }
         }
         for pid in &playlists {
-            note("entries", pid, self.rebuild_playlist_entries(pid).is_ok());
+            if self.rebuild_playlist_entries(pid).is_err() {
+                self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
+            }
         }
         for (_, key, dead, payload) in of(KIND_PLAYLIST_ORGANIZATION) {
             let applied = self.apply_playlist_organization(*dead, payload);
@@ -4327,30 +4328,43 @@ impl Store {
         // '0' immediately follows '/' in the binary collation of the
         // (kind,key) primary key. The range is the exact literal prefix.
         let end = format!("{pid}0");
+        // Read records and retire their pending markers under the same writer.
+        let mut conn = self.lock_connection()?;
+        let tx = conn.transaction().map_err(err)?;
+        let base_key = format!("entries-base|{pid}");
+        let finish = |tx: Transaction<'_>| -> Result<bool> {
+            tx.execute(
+                "DELETE FROM sync_meta WHERE key IN (?1,?2)",
+                params![base_key, format!("unmat:entries|{pid}")],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+            Ok(false)
+        };
+        let alive: Option<bool> = tx
+            .query_row(
+                "SELECT deleted_at IS NULL FROM collections WHERE id=?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if alive.is_none() {
+            return Err("the playlist has not arrived yet".into());
+        }
+        tx.execute(
+            "DELETE FROM sync_meta WHERE key>=?1 AND key<?2",
+            params![
+                format!("unmat:{KIND_ENTRY}|{prefix}"),
+                format!("unmat:{KIND_ENTRY}|{end}")
+            ],
+        )
+        .map_err(err)?;
+        if alive == Some(false) {
+            return finish(tx);
+        }
         {
-            let conn = self.lock_connection()?;
-            let (known, alive): (bool, bool) = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1),
-                            EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
-                    [pid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(err)?;
-            if !known {
-                // The entries arrived before their playlist (a later batch carries it): keep
-                // them marked unwritten so they are built as soon as the playlist is here.
-                return Err("the playlist has not arrived yet".into());
-            }
-            if !alive {
-                conn.execute(
-                    "DELETE FROM sync_meta WHERE key=?1",
-                    [format!("entries-base|{pid}")],
-                )
-                .map_err(err)?;
-                return Ok(false);
-            }
-            let mut stmt = conn
+            let mut stmt = tx
                 .prepare_cached(LIVE_PLAYLIST_ENTRY_RECORDS_SQL)
                 .map_err(err)?;
             let rows = stmt
@@ -4378,29 +4392,10 @@ impl Store {
             }
         }
         for key in &held {
-            self.sync_set_meta(&format!("unmat:{KIND_ENTRY}|{key}"), "1")?;
+            meta_set(&tx, &format!("unmat:{KIND_ENTRY}|{key}"), "1")?;
         }
         entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        let mut conn = self.lock_connection()?;
-        let tx = conn.transaction().map_err(err)?;
-        let alive: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM collections WHERE id=?1 AND deleted_at IS NULL)",
-                [pid],
-                |row| row.get(0),
-            )
-            .map_err(err)?;
-        if !alive {
-            tx.execute(
-                "DELETE FROM sync_meta WHERE key=?1",
-                [format!("entries-base|{pid}")],
-            )
-            .map_err(err)?;
-            tx.commit().map_err(err)?;
-            return Ok(false);
-        }
         let local = local_entry_list(&tx, pid)?;
-        let base_key = format!("entries-base|{pid}");
         if let Some(base) = meta_get(&tx, &base_key)? {
             let base: Vec<(String, String, String)> =
                 serde_json::from_str(&base).unwrap_or_default();
@@ -4425,10 +4420,7 @@ impl Store {
             .map(|(id, track, _)| (id, track))
             .eq(entries.iter().map(|(_, id, track)| (id, &track.id)))
         {
-            tx.execute("DELETE FROM sync_meta WHERE key=?1", [&base_key])
-                .map_err(err)?;
-            tx.commit().map_err(err)?;
-            return Ok(false);
+            return finish(tx);
         }
         // These IDs identify occurrences, even when two positions use the same
         // recording. Reusing IDs by listing would swap their local annotations.
@@ -4465,10 +4457,7 @@ impl Store {
             )
             .map_err(err)?;
         }
-        tx.execute("DELETE FROM sync_meta WHERE key=?1", [&base_key])
-            .map_err(err)?;
-        tx.commit().map_err(err)?;
-        Ok(false)
+        finish(tx)
     }
 
     fn apply_note(&self, dead: bool, p: &Value, record_key: &str) -> Result<()> {
@@ -4755,6 +4744,33 @@ mod tests {
         assert_eq!(left, 0, "{:?}", b.sync_unmaterialized().unwrap());
         assert_eq!(entry_titles(&b, &pid).len(), 3);
         assert!(b.sync_unmaterialized().unwrap().is_empty());
+    }
+
+    fn merge_fourth(a: &Store, b: &Store, pid: &str) {
+        b.save_track(&track("4")).unwrap();
+        b.replace_playlist_entries(pid, &["1", "2", "3", "4"].map(track))
+            .unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 1000).unwrap();
+        a.sync_apply_records(&ops, &all(), false).unwrap();
+        assert!(a
+            .sync_meta(&format!("unmat:entries|{pid}"))
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn recovery_marker_is_cleared_only_after_live_rows_change() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        merge_fourth(&a, &b, &pid);
+        a.lock_connection().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER guard BEFORE DELETE ON sync_meta
+             WHEN old.key LIKE 'unmat:entries|%' AND
+             (SELECT count(*) FROM playlist_ordered_entries WHERE collection_id=substr(old.key,15))<>4
+             BEGIN SELECT RAISE(ABORT,'premature clear'); END;"
+        ).unwrap();
+        assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
+        assert_eq!(entry_titles(&a, &pid).len(), 4);
     }
 
     fn synced_playlist_pair() -> (tempfile::TempDir, Store, tempfile::TempDir, Store, String) {
