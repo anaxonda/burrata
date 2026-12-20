@@ -10,7 +10,7 @@ use std::{
     io::{self, BufReader, Read, Seek, SeekFrom},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, OnceLock, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -19,6 +19,7 @@ use std::{
 /// A visible waveform/beat view holds a lease that expires unless renewed, so
 /// a vanished client (closed tab, dropped connection) cannot keep analysis on.
 pub const DEMAND_LEASE: Duration = Duration::from_secs(45);
+const MAX_LEASES: usize = 128;
 const DEMAND_IDLE_POLL: Duration = Duration::from_millis(100);
 const PERMIT_REFRESH: Duration = Duration::from_millis(250);
 
@@ -27,6 +28,7 @@ const PERMIT_REFRESH: Duration = Duration::from_millis(250);
 #[derive(Default)]
 pub struct Demand {
     leases: Mutex<HashMap<String, Instant>>,
+    changed: Condvar,
     always: bool,
 }
 impl Demand {
@@ -41,9 +43,28 @@ impl Demand {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         leases.retain(|_, expiry| *expiry > now);
         if active {
+            if leases.len()>=MAX_LEASES && !leases.contains_key(client) {
+                if let Some(oldest)=leases.iter().min_by_key(|(_,expiry)| **expiry).map(|(id,_)|id.clone()) {
+                    leases.remove(&oldest);
+                }
+            }
             leases.insert(client.to_owned(), now + DEMAND_LEASE);
         } else {
             leases.remove(client);
+        }
+        self.changed.notify_all();
+    }
+
+    // A single deadline waiter for the process, including when playback is stopped.
+    fn reap(&self) {
+        let mut leases=self.leases.lock().unwrap_or_else(|e|e.into_inner());
+        loop {
+            let now=Instant::now();
+            leases.retain(|_,expiry|*expiry>now);
+            leases=match leases.values().min().copied() {
+                Some(next)=>self.changed.wait_timeout(leases,next-now).unwrap_or_else(|e|e.into_inner()).0,
+                None=>self.changed.wait(leases).unwrap_or_else(|e|e.into_inner()),
+            };
         }
     }
     pub fn active(&self, now: Instant) -> bool {
@@ -59,7 +80,12 @@ impl Demand {
 
 pub fn demand() -> &'static Arc<Demand> {
     static DEMAND: OnceLock<Arc<Demand>> = OnceLock::new();
-    DEMAND.get_or_init(Default::default)
+    DEMAND.get_or_init(|| {
+        let registry=Arc::new(Demand::default());
+        let timer=registry.clone();
+        let _=thread::Builder::new().name("waveform-leases".into()).spawn(move||timer.reap());
+        registry
+    })
 }
 
 /// Record that `client` does (or no longer does) show a waveform or beat view.
@@ -764,6 +790,20 @@ mod tests {
             reserve: Arc::new(|| (500, 0, 0)),
             gate: Default::default(),
             demand,
+        }
+    }
+
+    #[test]
+    fn bounded_leases_expire_without_client_updates() {
+        let registry=Demand::default();
+        for id in 0..MAX_LEASES+10 {registry.set(&id.to_string(),true,Instant::now());}
+        assert_eq!(registry.leases.lock().unwrap().len(),MAX_LEASES);
+        let registry=demand();
+        registry.set("short-test",true,Instant::now()-DEMAND_LEASE+Duration::from_millis(50));
+        let deadline=Instant::now()+Duration::from_secs(2);
+        while registry.leases.lock().unwrap().contains_key("short-test") {
+            assert!(Instant::now()<deadline);
+            thread::sleep(POLL);
         }
     }
 
