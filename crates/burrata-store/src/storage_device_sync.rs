@@ -2607,11 +2607,16 @@ fn write_record(
 ) -> Result<()> {
     // History has no Trash restore. Strip even legacy peers' playback
     // details before the deletion enters the replica or relay outbox.
-    let body = if deleted && kind == KIND_HISTORY {
+    let mut body = if deleted && kind == KIND_HISTORY {
         "null".to_owned()
     } else {
         payload.to_string()
     };
+    // A legacy live record may predate the payload limit. Its deletion
+    // must still travel even when we cannot offer a Trash restore.
+    if deleted && body.len() > MAX_PAYLOAD_BYTES {
+        body = "null".into();
+    }
     if key.is_empty() || key.len() > MAX_KEY_BYTES || body.len() > MAX_PAYLOAD_BYTES {
         return Err(format!(
             "Cannot sync {kind}. The record exceeds the 256 KiB payload or 512-byte key limit."
@@ -8508,6 +8513,33 @@ mod tests {
         assert_eq!(b.get_note("artist", "name:x").unwrap().unwrap().body, "new");
         assert_eq!(b.get_track_bookmark(&bm.id).unwrap().unwrap().note, "new");
         assert_eq!(b.sync_conflict_log(10).unwrap().0, 0);
+    }
+
+    #[test]
+    fn rr4_oversized_legacy_deletion_keeps_delivery_moving() {
+        let (_d, a) = open();
+        a.set_note("artist", "name:x", "X", "old", None).unwrap();
+        a.sync_collect().unwrap();
+        a.lock_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_records SET payload=? WHERE kind=?",
+                params![
+                    json!({"body":"x".repeat(MAX_PAYLOAD_BYTES)}).to_string(),
+                    KIND_NOTE
+                ],
+            )
+            .unwrap();
+        a.delete_note("artist", "name:x").unwrap();
+        a.set_note("artist", "name:y", "Y", "new", None).unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert!(ops
+            .iter()
+            .any(|o| o.kind == KIND_NOTE && o.deleted && o.payload.is_null()));
+        assert!(ops
+            .iter()
+            .any(|o| o.kind == KIND_NOTE && !o.deleted && o.payload["body"] == "new"));
     }
 
     #[test]
