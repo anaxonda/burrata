@@ -88,8 +88,18 @@ pub struct ArtistLinkPreview {
     pub unavailable_providers: Vec<String>,
 }
 
+/// Providers that can be read and decided on but never persisted as a saved link.
+const READ_ONLY_TARGETS: &[&str] = &["deezer"];
+
+fn target_provider(provider: &str) -> bool {
+    PROVIDERS.contains(&provider) || READ_ONLY_TARGETS.contains(&provider)
+}
+
 fn provider_identity(provider: &str, id: &str) -> bool {
-    PROVIDERS.contains(&provider) && !id.is_empty() && id.len() <= 512
+    (PROVIDERS.contains(&provider)
+        || (READ_ONLY_TARGETS.contains(&provider) && id.bytes().all(|b| b.is_ascii_digit())))
+        && !id.is_empty()
+        && id.len() <= 512
 }
 
 fn search_row(
@@ -141,10 +151,19 @@ async fn candidates(
     provider: &str,
     query: &str,
 ) -> Result<(Vec<ArtistSearchResult>, bool), String> {
-    if !PROVIDERS.contains(&provider) || query.trim().is_empty() || query.chars().count() > 120 {
+    if !target_provider(provider) || query.trim().is_empty() || query.chars().count() > 120 {
         return Err("Invalid artist navigation search".into());
     }
     match provider {
+        "deezer" => {
+            let rows = bounded(
+                "Deezer artist search",
+                state.artists.deezer_artist_navigation_search(query),
+            )
+            .await?;
+            let complete = rows.len() < 5;
+            Ok((rows.into_iter().take(5).collect(), complete))
+        }
         "spotify" => {
             let rows = bounded(
                 "Spotify artist search",
@@ -399,6 +418,13 @@ async fn evidence(
             .await?;
             catalog.releases = releases(page, provider);
         }
+        "deezer" => {
+            catalog.releases = bounded(
+                "Deezer releases",
+                state.artists.deezer_artist_release_evidence(&artist.id),
+            )
+            .await?;
+        }
         "monochrome" => {
             let page = bounded(
                 "Monochrome releases",
@@ -541,14 +567,34 @@ async fn gather_provider_candidates(
             Err(_) => complete = false,
         }
     }
-    let missing: Vec<_> = referenced_artists(provider, seed)
-        .into_iter()
-        .filter(|target| !rows.iter().any(|row| row.artist == *target))
+    let referenced = referenced_artists(provider, seed);
+    let missing: Vec<_> = referenced
+        .iter()
+        .filter(|target| !rows.iter().any(|row| row.artist == **target))
+        .cloned()
         .collect();
-    if write_cache && missing.len() > 1 {
-        return Err("Multiple referenced artists need confirmation".into());
+    // Several artists referenced by the anchor (MusicBrainz often lists duplicate or alias
+    // pages): reading each profile is unbounded work and the reference is ambiguous anyway.
+    // They enter as unread candidates, so each qualifies by its reference and the decision is
+    // "possible", never an error and never a saved link.
+    let mut ambiguous_references = Vec::new();
+    let missing = if missing.len() > 1 {
+        ambiguous_references = missing;
+        Vec::new()
+    } else {
+        missing
+    };
+    let evidence_budget = usize::from(missing.is_empty() && ambiguous_references.is_empty());
+    for direct in ambiguous_references {
+        rows.push(search_row(
+            provider,
+            direct.id.clone(),
+            seed.name.clone(),
+            String::new(),
+            None,
+            false,
+        ));
     }
-    let evidence_budget = usize::from(missing.is_empty());
     for direct in missing {
         let credentials =
             crate::artist_support::artist_credentials(state.connections.clone()).await?;
@@ -580,6 +626,7 @@ async fn gather_provider_candidates(
         if write_cache
             && !corroboration::name_matches(&seed.name, &[], &row.name)
             && !vetted_alias_match(seed, &row, &aliases)
+            && !referenced.contains(&row.artist)
         {
             independent.push(row);
             continue;
@@ -915,7 +962,8 @@ async fn resolve_with_policy(
     let sources = NavigationSources::from(state);
     let state = &sources;
     if !provider_identity(&seed.artist.provider, &seed.artist.id)
-        || !PROVIDERS.contains(&provider.as_str())
+        || !target_provider(&provider)
+        || (persist && !PROVIDERS.contains(&provider.as_str()))
         || seed.artist.provider == provider
         || seed.name.trim().is_empty()
         || seed.name.chars().count() > 120
@@ -1962,7 +2010,7 @@ pub async fn corroborate(
     artist: ArtistRef,
     provider: String,
 ) -> Result<Resolution, String> {
-    if !PROVIDERS.contains(&provider.as_str()) || artist.provider == provider {
+    if !target_provider(&provider) || artist.provider == provider {
         return Err("Invalid target provider".into());
     }
     // Host-independent callers do not send a trusted profile. Use the two

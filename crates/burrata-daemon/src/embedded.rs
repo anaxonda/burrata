@@ -896,6 +896,7 @@ impl Inner {
 
     async fn stop_locked(&self, plain: &mut Plain) {
         self.web.set_plain_url(None);
+        self.web.set_ordinary_lan_url(None);
         plain.addr = None;
         if let Some(stop) = plain.stop.take() {
             let _ = stop.send(true);
@@ -953,23 +954,27 @@ impl Inner {
         };
         let addr = listener.local_addr().map_err(|error| error.to_string())?;
         let (stop_tx, stop_rx) = watch::channel(false);
-        // Its own RemoteState view of the same devices; the session cookie
-        // is a different one (see [`plain_http::scope`]).
+        // Its own RemoteState view of the same devices; the session cookie is a different one
+        // (see [`plain_http::scope`]). The listener serves the ordinary guest entry and Party
+        // links over plain HTTP, exactly like the server's guest listener: still guest-only, and
+        // the guest entry itself stays closed until the owner opens admission.
+        let remote = self.remote.clone().for_lan_guests();
         let app = remote_http::router_with_shutdown(
             self.bus.clone(),
-            self.remote.clone(),
+            remote.clone(),
             Some(stop_rx.clone()),
         )
-        .merge(web::party_router(self.web.clone(), self.remote.clone()))
+        .merge(web::lan_guest_router(self.web.clone(), remote.clone()))
         .layer(axum::middleware::from_fn(crate::version::negotiate));
-        let app = plain_http::scope(app, self.remote.clone());
+        let app = plain_http::lan_guest_scope(app, remote);
         let app = web::guard_host(app, addr, None);
         let task = tokio::spawn(plain_http::serve(listener, app, stop_rx, self.lan_only));
         plain.addr = Some(addr);
         plain.stop = Some(stop_tx);
         plain.task = Some(task);
-        self.web
-            .set_plain_url(host.map(|ip| Self::plain_url(ip, addr)));
+        let url = host.map(|ip| Self::plain_url(ip, addr));
+        self.web.set_ordinary_lan_url(url.clone());
+        self.web.set_plain_url(url);
         self.set_plain_status(PlainStatus {
             port: Some(addr.port()),
             error: None,

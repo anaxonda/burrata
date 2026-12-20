@@ -80,11 +80,30 @@ pub(super) fn call<'a>(
                 json!(result)
             }
             "preview_artist_links" => {
-                let host = ctx
-                    .artist_links
-                    .as_ref()
-                    .ok_or_else(|| CommandError::failed("Artist link preview is unavailable"))?;
-                host.preview_artist_links(&a).await?
+                match ctx.artist_links.as_ref() {
+                    Some(host) => host.preview_artist_links(&a).await?,
+                    // The headless daemon has no app host: the shared service runs the same
+                    // preview from its own stores and provider services.
+                    None => {
+                        let artist: burrata_providers::artists::ArtistRef =
+                            serde_json::from_value(a["artist"].clone())
+                                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+                        let settings = a
+                            .get("settings")
+                            .filter(|value| !value.is_null())
+                            .cloned()
+                            .map(serde_json::from_value)
+                            .transpose()
+                            .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+                        let preview = crate::catalog_artist_navigation::preview_artist_links(
+                            ctx, artist, settings,
+                        )
+                        .await
+                        .map_err(CommandError::failed)?;
+                        serde_json::to_value(preview)
+                            .map_err(|e| CommandError::failed(e.to_string()))?
+                    }
+                }
             }
             "export_mixxx_playlist" => {
                 let collection_id = str_arg(&a, "playlistId", 300)?;

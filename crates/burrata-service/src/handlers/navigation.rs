@@ -43,6 +43,22 @@ fn decode<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, CommandError> 
 fn unavailable(_: impl std::fmt::Display) -> CommandError {
     CommandError::failed("Catalog lookup unavailable")
 }
+/// Same failure for the artist-linking tools, with the provider's own reason attached so a
+/// timeout, a rate limit or a missing sign-in can be told apart (bounded, one line, no URLs).
+fn unavailable_because(reason: impl std::fmt::Display) -> CommandError {
+    let reason = reason.to_string();
+    let reason = reason
+        .split_whitespace()
+        .filter(|word| !word.contains("://"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let reason: String = reason.chars().take(200).collect();
+    if reason.is_empty() {
+        unavailable("")
+    } else {
+        CommandError::failed(format!("Catalog lookup unavailable: {reason}"))
+    }
+}
 /// The listing a navigation tool works on: the saved or cached listing named by
 /// `trackId`, else (a radio song or other row the server has never stored) a
 /// transient listing built from the visible names only. It carries no ids,
@@ -369,7 +385,7 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
             json!(
                 artist::suggestions(ctx, &text("provider")?, &text("query")?)
                     .await
-                    .map_err(unavailable)?
+                    .map_err(unavailable_because)?
             )
         }
         "catalog_artist_crosswalk" | "catalog_artist_corroborate" => {
@@ -388,11 +404,31 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
                     optional_str_arg(&a, "name", 512)?.unwrap_or_default()
                 )
                 .await
-                .map_err(unavailable)?)
+                .map_err(unavailable_because)?)
             } else {
-                json!(artist::corroborate(ctx, r, text("provider")?)
+                let provider = text("provider")?;
+                if provider == "spotify" {
+                    // Without a Spotify sign-in there is nothing to compare against: say so
+                    // instead of failing the lookup.
+                    let connected = match ctx.remote_playlists.as_deref() {
+                        Some(service) => service
+                            .connection_status("spotify")
+                            .await
+                            .map(|status| status.connected)
+                            .unwrap_or(false),
+                        None => false,
+                    };
+                    if !connected {
+                        return Ok(json!({
+                            "status": "notConnected",
+                            "provider": "spotify",
+                            "reason": "Spotify is not connected",
+                        }));
+                    }
+                }
+                json!(artist::corroborate(ctx, r, provider)
                     .await
-                    .map_err(unavailable)?)
+                    .map_err(unavailable_because)?)
             }
         }
         "catalog_search_identity_links" => {
@@ -456,6 +492,22 @@ async fn lookup(ctx: &ServiceCtx, name: &str, a: Value) -> Result<Value, Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artist_lookup_failures_keep_a_bounded_reason_without_urls() {
+        let error = unavailable_because(
+            "Linked artist profile timed out after 10s https://api.discogs.com/artists/1?token=secret",
+        );
+        assert_eq!(
+            error.message,
+            "Catalog lookup unavailable: Linked artist profile timed out after 10s"
+        );
+        assert_eq!(
+            unavailable_because("").message,
+            "Catalog lookup unavailable"
+        );
+        assert!(unavailable_because("x".repeat(500)).message.len() < 260);
+    }
     #[test]
     fn navigation_rejects_untrusted_identities_and_private_artwork() {
         assert!(!spotify_id("spotify:listing"));

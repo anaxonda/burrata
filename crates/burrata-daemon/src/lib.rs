@@ -1162,7 +1162,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
                     let app = web::guard_host(app, address, None);
                     let url = format!("http://{address}");
                     if config.allow_ordinary_lan_guests {
-                        web.set_ordinary_lan_url(url.clone());
+                        web.set_ordinary_lan_url(Some(url.clone()));
                     }
                     web.set_plain_url(Some(url));
                     guest_server_pending =

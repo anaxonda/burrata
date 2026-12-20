@@ -115,8 +115,42 @@ fn title_key(raw: &str) -> Option<String> {
     if variant_bracket(raw) {
         return None;
     }
-    let folded = fold_title_for_comparison(raw);
+    let folded = strip_ordinal_prefix(&fold_title_for_comparison(raw));
     (!generic(&folded)).then_some(folded)
+}
+
+/// Drop a leading album number ("17집 Ambition", "19th Hello", "Vol. 3 Title"): catalogs that
+/// number a discography prefix the title with it while others list the bare title. The bare
+/// title must stay non-empty, so a title that is only a number is left alone.
+fn strip_ordinal_prefix(folded: &str) -> String {
+    let text = folded.trim();
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    let mut rest = text;
+    if digits > 0 && digits <= 3 {
+        let after = &text[digits..];
+        let after_trim = after.trim_start();
+        for suffix in ["집", "번째", "st ", "nd ", "rd ", "th "] {
+            if let Some(tail) = after_trim.strip_prefix(suffix) {
+                rest = tail;
+                break;
+            }
+        }
+    } else if let Some(tail) = ["vol.", "vol", "volume", "no.", "no"]
+        .iter()
+        .find_map(|word| text.strip_prefix(word))
+    {
+        let tail = tail.trim_start();
+        let n = tail.chars().take_while(char::is_ascii_digit).count();
+        if (1..=3).contains(&n) && tail[n..].starts_with(char::is_whitespace) {
+            rest = &tail[n..];
+        }
+    }
+    let rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if rest.chars().any(char::is_alphabetic) && rest.len() < text.len() {
+        rest.trim().to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 fn distinct_title(folded: &str) -> bool {
@@ -393,3 +427,24 @@ pub fn decide(seed: &CatalogEvidence, candidates: &[&CatalogEvidence], rule: Rul
 
 #[cfg(test)]
 mod eval;
+
+#[cfg(test)]
+mod ordinal_tests {
+    use super::*;
+
+    #[test]
+    fn album_numbers_are_dropped_only_as_prefixes() {
+        assert_eq!(strip_ordinal_prefix("17집 ambition"), "ambition");
+        assert_eq!(strip_ordinal_prefix("19th hello"), "hello");
+        assert_eq!(strip_ordinal_prefix("13집 'the dreams"), "the dreams");
+        assert_eq!(strip_ordinal_prefix("vol. 3 night songs"), "night songs");
+        assert_eq!(strip_ordinal_prefix("no. 5 night songs"), "night songs");
+        // Not prefixes, bare numbers, years and ordinary words stay as they are.
+        assert_eq!(strip_ordinal_prefix("1999"), "1999");
+        assert_eq!(strip_ordinal_prefix("20"), "20");
+        assert_eq!(strip_ordinal_prefix("1999 live"), "1999 live");
+        assert_eq!(strip_ordinal_prefix("nobody knows"), "nobody knows");
+        assert_eq!(strip_ordinal_prefix("volume"), "volume");
+        assert_eq!(strip_ordinal_prefix("ambition 17집"), "ambition 17집");
+    }
+}

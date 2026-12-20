@@ -40,6 +40,66 @@ const MUSICBRAINZ_RELEASE_GROUP_SEARCH_CACHE: &str = "albums.search.musicbrainz.
 
 /// An explicit MusicBrainz alias match folds casing and canonical Unicode
 /// composition only. It never transliterates or removes punctuation/accents.
+/// Plain text is also searched as an exact alias phrase, so a Latin spelling finds an artist
+/// whose primary name is in another script ("Fairuz" -> فيروز). Queries that already use
+/// Lucene syntax are sent unchanged.
+pub(crate) fn musicbrainz_artist_query_with_aliases(query: &str) -> String {
+    let plain = !query.is_empty()
+        && !query.chars().any(|c| {
+            matches!(
+                c,
+                '"' | '\\'
+                    | ':'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '^'
+                    | '~'
+                    | '*'
+                    | '?'
+                    | '!'
+                    | '/'
+                    | '+'
+                    | '|'
+                    | '&'
+            )
+        })
+        && !query
+            .split_whitespace()
+            .any(|word| matches!(word, "AND" | "OR" | "NOT") || word.starts_with('-'));
+    if plain {
+        format!("({query}) OR alias:\"{query}\"")
+    } else {
+        query.to_owned()
+    }
+}
+
+pub(crate) fn parse_deezer_release_evidence(
+    data: &Value,
+) -> Vec<crate::catalog_artist_corroboration::ReleaseEvidence> {
+    data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let title = row["title"].as_str()?.trim();
+            (!title.is_empty()).then(|| crate::catalog_artist_corroboration::ReleaseEvidence {
+                title: title.to_owned(),
+                year: row["release_date"]
+                    .as_str()
+                    .and_then(|date| date.get(..4))
+                    .and_then(|year| year.parse().ok()),
+                track_count: row["nb_tracks"].as_u64().and_then(|n| n.try_into().ok()),
+                single: row["record_type"].as_str() == Some("single"),
+            })
+        })
+        .take(100)
+        .collect()
+}
+
 pub fn exact_musicbrainz_alias(name: &str, alias: &str) -> bool {
     let normalizer = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
     !name.trim().is_empty()
@@ -1183,7 +1243,7 @@ impl ArtistService {
         let (mut results, total, has_more) = match provider {
             "musicbrainz" => {
                 let params = vec![
-                    ("query", query.to_owned()),
+                    ("query", musicbrainz_artist_query_with_aliases(query)),
                     ("limit", page_size.to_string()),
                     ("offset", offset.to_string()),
                 ];
@@ -2038,6 +2098,52 @@ impl ArtistService {
                 })
             })
             .collect())
+    }
+
+    /// Public Deezer artist search as navigation rows (no sign-in).
+    pub async fn deezer_artist_navigation_search(
+        &self,
+        name: &str,
+    ) -> Result<Vec<ArtistSearchResult>, String> {
+        Ok(self
+            .deezer_artist_search(name)
+            .await?
+            .into_iter()
+            .map(|row| {
+                let url = format!("https://www.deezer.com/artist/{}", row.artist.id);
+                ArtistSearchResult {
+                    artist: row.artist,
+                    name: row.name,
+                    source_url: url,
+                    image_url: row.image_url,
+                    artist_type: None,
+                    sort_name: None,
+                    name_aliases: Vec::new(),
+                    disambiguation: None,
+                    country: None,
+                    begin_date: None,
+                    end_date: None,
+                    score: None,
+                }
+            })
+            .collect())
+    }
+
+    /// Public Deezer album list of one artist (titles, years, single flag), no sign-in.
+    pub async fn deezer_artist_release_evidence(
+        &self,
+        id: &str,
+    ) -> Result<Vec<crate::catalog_artist_corroboration::ReleaseEvidence>, String> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Invalid Deezer artist id".into());
+        }
+        let mut url = Url::parse(&format!("https://api.deezer.com/artist/{id}/albums"))
+            .map_err(|e| e.to_string())?;
+        url.query_pairs_mut().append_pair("limit", "100");
+        let data = self
+            .get_json("artists.releases.deezer.v1", id, url, LIST_TTL, None)
+            .await?;
+        Ok(parse_deezer_release_evidence(&data))
     }
 
     async fn musicbrainz_artist_relations(&self, id: &str) -> Result<Value, String> {
@@ -8723,6 +8829,48 @@ impl crate::artist_artwork_chain::ArtworkSteps for ServiceArtworkSteps<'_> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn plain_musicbrainz_artist_queries_also_search_exact_aliases() {
+        assert_eq!(
+            musicbrainz_artist_query_with_aliases("Fairuz"),
+            r#"(Fairuz) OR alias:"Fairuz""#
+        );
+        assert_eq!(
+            musicbrainz_artist_query_with_aliases("Cho Yong-pil"),
+            r#"(Cho Yong-pil) OR alias:"Cho Yong-pil""#
+        );
+        for raw in [
+            "artist:\"Fairuz\"",
+            "Fairuz AND Zaki",
+            "-Fairuz",
+            "AC/DC",
+            "a*",
+            "",
+        ] {
+            assert_eq!(musicbrainz_artist_query_with_aliases(raw), raw);
+        }
+    }
+
+    #[test]
+    fn deezer_album_list_becomes_release_evidence() {
+        let data = serde_json::json!({"data": [
+            {"title": " Hello ", "release_date": "2013-03-01", "record_type": "album"},
+            {"title": "Bounce", "release_date": "2013", "record_type": "single", "nb_tracks": 2},
+            {"title": "", "release_date": "2000-01-01"},
+            {"release_date": "2000-01-01"}
+        ]});
+        let rows = parse_deezer_release_evidence(&data);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0].title.as_str(), rows[0].year, rows[0].single),
+            ("Hello", Some(2013), false)
+        );
+        assert_eq!(
+            (rows[1].year, rows[1].track_count, rows[1].single),
+            (Some(2013), Some(2), true)
+        );
+    }
 
     #[test]
     fn reverse_artist_relationship_requires_exact_native_url_and_musicbrainz_identity() {
