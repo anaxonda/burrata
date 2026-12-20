@@ -140,6 +140,7 @@ pub async fn analyze_registered_asset(
             })
             .or_else(|| cached.as_ref().and_then(|record| record.key.clone())),
         waveform: None,
+        beat_grid: None,
     };
     record.validate()?;
     let payload = json!({
@@ -665,6 +666,9 @@ impl WholeTrackCapture {
         } else {
             self.expected_duration
         };
+        // The 22.05 kHz mono key stream is burrata-tempo's native input: derive the beat grid of this audio content from it.
+        let beat_grid = burrata_providers::media::beat_grid_from_pcm(&key_pcm.output)
+            .filter(|grid| grid.validate(analysis_duration).is_ok());
         let (bpm, key) = burrata_providers::media::analyze_resampled_mono_pcm(
             crate::key_analyzer::native().as_ref(),
             &bpm_pcm,
@@ -712,6 +716,7 @@ impl WholeTrackCapture {
                 window_keys: value.window_keys,
             }),
             waveform,
+            beat_grid,
         };
         record.validate()?;
         Ok(record)
@@ -975,6 +980,7 @@ mod tests {
                 agreement_count: 4,
             }),
             waveform: None,
+            beat_grid: None,
         }
     }
 

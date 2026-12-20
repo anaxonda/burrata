@@ -263,6 +263,55 @@ pub struct WholeTrackAnalysis {
     pub key: Option<KeyMeasurement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waveform: Option<StreamWaveform>,
+    /// Beat grid of this audio content (same compact shape as a library track's `bpmAnalysis.beatGrid`). Absent in records written before
+    /// the grid existed and for audio without a confident beat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beat_grid: Option<BeatGridMeasurement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatGridSection {
+    pub start_ms: f64,
+    pub bpm: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatGridMeasurement {
+    pub version: u32,
+    pub first_beat_ms: f64,
+    pub beats_per_bar: u8,
+    pub downbeat_offset_ms: Option<f64>,
+    pub downbeat_confidence: f64,
+    pub beat_count: usize,
+    pub sections: Vec<BeatGridSection>,
+    /// Per-beat storage: whole-millisecond gaps between consecutive (cleaned) beats, starting at `first_beat_ms`. Empty in records written
+    /// before per-beat storage; readers then fall back to `sections`. Follows tempo drift that constant or sectioned grids cannot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beat_deltas_ms: Vec<u16>,
+}
+
+impl BeatGridMeasurement {
+    pub fn validate(&self, duration_seconds: f64) -> Result<(), AnalysisError> {
+        let ms_ok = |v: f64| v.is_finite() && v >= 0.0 && v <= duration_seconds * 1000.0 + 1000.0;
+        if self.version != 1
+            || !ms_ok(self.first_beat_ms)
+            || !(2..=12).contains(&self.beats_per_bar)
+            || self.downbeat_offset_ms.is_some_and(|v| !ms_ok(v))
+            || !self.downbeat_confidence.is_finite()
+            || !(0.0..=1.0).contains(&self.downbeat_confidence)
+            || self.beat_count == 0
+            || (!self.beat_deltas_ms.is_empty()
+                && (self.beat_deltas_ms.len() + 1 != self.beat_count
+                    || self.beat_deltas_ms.iter().any(|d| !(150..=3000).contains(d))))
+            || self.sections.is_empty()
+            || self.sections.iter().any(|s| !ms_ok(s.start_ms) || !s.bpm.is_finite() || !(30.0..=300.0).contains(&s.bpm))
+        {
+            return Err(AnalysisError::InvalidMeasurement);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -334,6 +383,9 @@ impl WholeTrackAnalysis {
         }
         if let Some(waveform) = &self.waveform {
             waveform.validate(self.duration_seconds)?;
+        }
+        if let Some(grid) = &self.beat_grid {
+            grid.validate(self.duration_seconds)?;
         }
         Ok(())
     }

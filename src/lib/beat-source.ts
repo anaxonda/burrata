@@ -18,6 +18,8 @@ export interface BeatGrid {
   downbeatConfidence: number;
   beatCount: number;
   sections: { startMs: number; bpm: number }[];
+  /** Absolute beat times (ms, ascending) when the analysis stored per-beat positions; follows tempo drift. Absent for older analyses. */
+  beatsMs?: number[];
 }
 
 export interface LiveBeat {
@@ -62,7 +64,13 @@ export function parseBeatGrid(provenance: unknown): BeatGrid | null {
     .map(s => ({ startMs: s.startMs, bpm: s.bpm }))
     .sort((a, b) => a.startMs - b.startMs);
   if (!sections.length) sections.push({ startMs: raw.firstBeatMs, bpm: analysis.bpm });
+  let beatsMs: number[] | undefined;
+  if (Array.isArray(raw.beatDeltasMs) && raw.beatDeltasMs.length >= 2 && raw.beatDeltasMs.every(d => finite(d) && d > 0)) {
+    beatsMs = [raw.firstBeatMs];
+    for (const d of raw.beatDeltasMs as number[]) beatsMs.push(beatsMs[beatsMs.length - 1]! + d);
+  }
   return {
+    ...(beatsMs ? { beatsMs } : {}),
     bpm: analysis.bpm,
     confidence: finite(analysis.confidence) ? Math.max(0, Math.min(1, analysis.confidence)) : 0.6,
     firstBeatMs: raw.firstBeatMs,
@@ -91,12 +99,29 @@ function sectionAt(grid: BeatGrid, tMs: number): number {
 
 /** Continuous beat position at time tMs (integer = on a beat). Extrapolates before the first section. */
 export function gridBeatPosition(grid: BeatGrid, tMs: number, cum: number[] = cumulative(grid)): number {
+  const b = grid.beatsMs;
+  if (b) {
+    const last = b.length - 1;
+    if (tMs <= b[0]!) return (tMs - b[0]!) / (b[1]! - b[0]!);
+    if (tMs >= b[last]!) return last + (tMs - b[last]!) / (b[last]! - b[last - 1]!);
+    let lo = 0, hi = last;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (b[mid]! <= tMs) lo = mid; else hi = mid; }
+    return lo + (tMs - b[lo]!) / (b[lo + 1]! - b[lo]!);
+  }
   const i = sectionAt(grid, tMs);
   return cum[i]! + (tMs - grid.sections[i]!.startMs) * grid.sections[i]!.bpm / 60000;
 }
 
 /** Time of beat number n (inverse of gridBeatPosition). */
 export function gridBeatTimeMs(grid: BeatGrid, n: number, cum: number[] = cumulative(grid)): number {
+  const b = grid.beatsMs;
+  if (b) {
+    const last = b.length - 1;
+    if (n <= 0) return b[0]! + n * (b[1]! - b[0]!);
+    if (n >= last) return b[last]! + (n - last) * (b[last]! - b[last - 1]!);
+    const i = Math.floor(n);
+    return b[i]! + (n - i) * (b[i + 1]! - b[i]!);
+  }
   let i = 0;
   while (i + 1 < grid.sections.length && cum[i + 1]! <= n) i++;
   return grid.sections[i]!.startMs + (n - cum[i]!) * 60000 / grid.sections[i]!.bpm;
@@ -144,7 +169,7 @@ export function beatSource(model: BeatModel, clock: { positionSec: number; nowMs
     const b = gridBeatPosition(g, t, model.cum);
     const beat = Math.floor(b + 1e-9);
     const phase = Math.max(0, Math.min(0.999999, b - beat));
-    const local = g.sections[sectionAt(g, t)]!.bpm;
+    const local = g.beatsMs ? 60000 / (g.beatsMs[Math.max(0, Math.min(g.beatsMs.length - 2, Math.floor(b)))! + 1]! - g.beatsMs[Math.max(0, Math.min(g.beatsMs.length - 2, Math.floor(b)))]!) : g.sections[sectionAt(g, t)]!.bpm;
     const fromDown = beat - gridDownbeatBeat(g, model.cum);
     const beatInBar = mod(fromDown, g.beatsPerBar);
     const period = 60000 / local;

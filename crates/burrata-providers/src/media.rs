@@ -192,6 +192,24 @@ pub async fn detect_tempo(
         .map_err(|e| format!("BPM analysis worker failed: {e}"))
 }
 
+/// Compact beat grid (first beat, tempo sections, downbeat) from 22.05 kHz mono PCM; None below the tempo confidence floor.
+pub fn beat_grid_from_pcm(samples: &[f32]) -> Option<burrata_core::analysis_model::BeatGridMeasurement> {
+    use burrata_core::analysis_model::{BeatGridMeasurement, BeatGridSection};
+    let t = tempo_from_pcm(samples)?;
+    let ms = |s: f64| (s * 1000.0).round();
+    let beats = t.beat_deltas_ms();
+    Some(BeatGridMeasurement {
+        version: 1,
+        beat_count: beats.as_ref().map_or(t.beats.len(), |(_, d)| d.len() + 1),
+        beat_deltas_ms: beats.as_ref().map(|(_, d)| d.clone()).unwrap_or_default(),
+        first_beat_ms: beats.as_ref().map_or_else(|| ms(t.first_beat_seconds().unwrap_or(0.0)), |(f, _)| f64::from(*f)),
+        beats_per_bar: t.beats_per_bar,
+        downbeat_offset_ms: t.first_downbeat_seconds().map(ms),
+        downbeat_confidence: (t.downbeat_confidence * 100.0).round() / 100.0,
+        sections: t.sections.iter().map(|s| BeatGridSection { start_ms: ms(s.start_seconds), bpm: (s.bpm * 100.0).round() / 100.0 }).collect(),
+    })
+}
+
 fn tempo_from_pcm(samples: &[f32]) -> Option<burrata_tempo::TempoAnalysis> {
     burrata_tempo::analyze_tempo(samples).filter(|t| t.confidence >= TEMPO_MIN_CONFIDENCE)
 }
@@ -990,7 +1008,8 @@ pub fn add_tempo_analysis(
         let round2 = |v: f64| (v * 100.0).round() / 100.0;
         let ms = |s: f64| (s * 1000.0).round();
         track.bpm = Some(round2(t.bpm));
-        let first = t.first_beat_seconds().unwrap_or(0.0);
+        let beats = t.beat_deltas_ms();
+        let first = beats.as_ref().map_or_else(|| t.first_beat_seconds().unwrap_or(0.0), |(f, _)| f64::from(*f) / 1000.0);
         track.provenance["bpmAnalysis"] = serde_json::json!({
             "source": "decoded audio",
             "method": method,
@@ -1007,10 +1026,11 @@ pub fn add_tempo_analysis(
                 "beatsPerBar": t.beats_per_bar,
                 "downbeatOffsetMs": t.first_downbeat_seconds().map(ms),
                 "downbeatConfidence": round2(t.downbeat_confidence),
-                "beatCount": t.beats.len(),
+                "beatCount": beats.as_ref().map_or(t.beats.len(), |(_, d)| d.len() + 1),
                 "sections": t.sections.iter().map(|s| serde_json::json!({
                     "startMs": ms(s.start_seconds), "bpm": round2(s.bpm)
                 })).collect::<Vec<_>>(),
+                "beatDeltasMs": beats.as_ref().map(|(_, d)| d.clone()).unwrap_or_default(),
             },
         });
     } else if let Some(error) = error {
@@ -8976,5 +8996,52 @@ mod tests {
         let placed_str = placed.to_string_lossy();
         assert!(placed_str.contains("Embedded Artist"));
         assert!(placed_str.contains("Embedded Album"));
+    }
+}
+
+#[cfg(test)]
+mod beat_grid_from_pcm_tests {
+    use super::*;
+
+    /// 40 s of 22.05 kHz mono: a kick on every beat (accent on the bar's first), first beat at 0.5 s.
+    fn click_track(bpm: f64) -> Vec<f32> {
+        let rate = 22_050usize;
+        let mut pcm = vec![0.0f32; rate * 40];
+        let period = 60.0 / bpm;
+        let mut beat = 0usize;
+        loop {
+            let at = ((0.5 + beat as f64 * period) * rate as f64) as usize;
+            if at + 2000 >= pcm.len() {
+                break;
+            }
+            let gain = if beat % 4 == 0 { 1.0 } else { 0.6 };
+            for k in 0..2000 {
+                let t = k as f64 / rate as f64;
+                pcm[at + k] += (gain * (std::f64::consts::TAU * 90.0 * t).sin() * (-t * 40.0).exp()) as f32;
+            }
+            beat += 1;
+        }
+        pcm
+    }
+
+    #[test]
+    fn stream_pcm_yields_a_beat_grid_with_first_beat_and_downbeat() {
+        let grid = beat_grid_from_pcm(&click_track(120.0)).expect("grid for a clear click track");
+        assert_eq!(grid.version, 1);
+        assert!((grid.sections[0].bpm - 120.0).abs() < 1.5, "{:?}", grid.sections);
+        assert!((grid.first_beat_ms - 500.0).abs() < 60.0 || (grid.first_beat_ms % 500.0).abs() < 60.0, "{}", grid.first_beat_ms);
+        assert_eq!(grid.beats_per_bar, 4);
+        assert!(grid.downbeat_offset_ms.is_some());
+        assert!(grid.validate(40.0).is_ok());
+        // Per-beat storage: first beat plus ~500 ms gaps, one per beat after the first.
+        assert_eq!(grid.beat_deltas_ms.len() + 1, grid.beat_count);
+        assert!(grid.beat_count > 60 && grid.beat_deltas_ms.iter().all(|d| (480..=520).contains(d)), "{:?}", &grid.beat_deltas_ms[..8]);
+        let json = serde_json::to_value(&grid).unwrap();
+        assert!(json["beatDeltasMs"].is_array());
+    }
+
+    #[test]
+    fn silence_has_no_grid() {
+        assert!(beat_grid_from_pcm(&vec![0.0f32; 22_050 * 20]).is_none());
     }
 }

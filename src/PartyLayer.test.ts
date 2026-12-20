@@ -102,32 +102,76 @@ describe("PartyLayer", () => {
     expect(q(target, "kiosk-fullscreen")).toBeNull();
   });
 
-  it.each([[412, 915], [915, 412]] as [number, number][])("shows a bounded queue and independent QR toggle at %i by %i", async (width, height) => {
+  it.each([[412, 915], [915, 412]] as [number, number][])("narrow: all controls stay reachable (in a ... menu), QR toggles independently, Up next is a scrollable list at %i by %i", async (width, height) => {
     const playing = full();
     const { target } = await open({ ...playing, queue: Array.from({ length: 6 }, (_, index) => ({
       entryId: `next-${index}`, track: { id: `track-${index}`, title: `Queued track ${index}` },
     })) }, [width, height]);
     expect(q(target, "party-layer")?.getAttribute("data-phone-landscape")).toBe(String(width > height));
-    expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(2);
-    const toggle = q(target, "kiosk-qr-toggle") as HTMLButtonElement;
-    const calls = h.calls.length;
+    // Up next: a collapsible sheet in portrait ("Up next · 6"), a side list in landscape; either way every entry is reachable.
+    if (width < height) {
+      expect(q(target, "kiosk-next-toggle")!.textContent).toContain("Up next · 6");
+      expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(0);
+      (q(target, "kiosk-next-toggle") as HTMLButtonElement).click(); await settle();
+    }
+    expect(q(target, "kiosk-next")?.querySelectorAll("li")).toHaveLength(6);
+    // Display / Full screen / Hide QR sit behind the overflow menu on narrow screens.
+    (q(target, "party-more") as HTMLButtonElement).click(); await settle();
+    const hide = q(target, "kiosk-qr-toggle-menu") as HTMLButtonElement;
+    expect(hide.textContent).toBe("Hide QR");
+    expect(q(target, "kiosk-fullscreen-menu")).not.toBeNull();
+    expect(target.querySelector("#kq")).toBeNull(); // the QR card is a corner chip until tapped
+    (q(target, "kiosk-join-toggle") as HTMLButtonElement).click(); await settle();
     expect(target.querySelector("#kq")).not.toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    toggle.click();
-    await settle();
+    expect(q(target, "kiosk-guests")!.textContent).toBe("4 guests");
+    hide.click(); await settle();
     expect(target.querySelector("#kq")).toBeNull();
-    expect(toggle.textContent).toBe("Show QR");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(q(target, "kiosk-next")).not.toBeNull();
-    toggle.click();
-    await settle();
-    expect(target.querySelector("#kq")).not.toBeNull();
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(h.calls).toHaveLength(calls);
+  });
+
+  it("hides the control row until activity, reveals it on pointer/focus, and fades it out again", async () => {
+    vi.useFakeTimers();
+    try {
+      const { target } = await open(full(), [1280, 800]);
+      const controls = q(target, "party-controls")!;
+      expect(controls.getAttribute("data-shown")).toBe("false");
+      window.dispatchEvent(new Event("pointermove")); await settle();
+      expect(controls.getAttribute("data-shown")).toBe("true");
+      vi.advanceTimersByTime(3200); await settle();
+      expect(controls.getAttribute("data-shown")).toBe("false");
+      window.dispatchEvent(new Event("focusin")); await settle();
+      expect(controls.getAttribute("data-shown")).toBe("true");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("host: clicking an Up next entry jumps playback to it", async () => {
+    const onJump = vi.fn();
+    h.state = { ...full(), queue: [1, 2, 3].map(i => ({ entryId: `e${i}`, track: { id: `q${i}`, title: `Song ${i}` }, addedBy: "Ana" })) };
+    Object.assign(window, { innerWidth: 1280, innerHeight: 800 });
+    const target = document.createElement("div"); document.body.append(target);
+    const instance = mount(PartyLayer, { target, props: { onclose: vi.fn(), intervalMs: 60_000, onJump } }); destroy = () => unmount(instance); await settle();
+    const rows = [...target.querySelectorAll<HTMLButtonElement>("[data-testid=kiosk-next-item]")];
+    expect(rows).toHaveLength(3);
+    rows[1]!.click();
+    expect(onJump).toHaveBeenCalledWith("e2");
+  });
+
+  it("without a jump handler (guest) the Up next rows are plain text", async () => {
+    const { target } = await open({ ...full(), queue: [{ entryId: "e1", track: { id: "q", title: "Song" }, addedBy: null }] }, [1280, 800]);
+    expect(q(target, "kiosk-next-item")).toBeNull();
+    expect(q(target, "kiosk-next")!.textContent).toContain("Song");
+  });
+
+  it.each([[1920, 1080], [570, 900]] as [number, number][])("unmounting leaves nothing of the party layer in the document at %i by %i", async (width, height) => {
+    const { target } = await open(full(), [width, height]);
+    expect(document.querySelector("[data-testid=party-layer]")).not.toBeNull();
+    destroy?.(); destroy = undefined;
+    // Every fixed child (title, controls, QR card, Up next) lives inside the one root, so removing it removes them all.
+    for (const id of ["party-layer", "kiosk-name", "party-controls", "kiosk-join", "kiosk-next", "kiosk-guests"]) expect(document.querySelector(`[data-testid=${id}]`)).toBeNull();
+    expect(target.querySelector("#kq")).toBeNull();
   });
 
   it("keeps the empty kiosk usable when the QR is hidden", async () => {
-    const { target } = await open({ ...full(), nowPlaying: null, queue: [] });
+    const { target } = await open({ ...full(), nowPlaying: null, queue: [] }, [1280, 800]);
     (q(target, "kiosk-qr-toggle") as HTMLButtonElement).click();
     await settle();
     expect(target.querySelector("#kq")).toBeNull();
@@ -253,7 +297,7 @@ describe("PartyLayer", () => {
     expect(target.textContent).toContain("Scan to add songs");
     expect(q(target, "kiosk-link")!.textContent).toBe("h/#party=A");
     expect(target.querySelector("#kq")).not.toBeNull();
-    expect(q(target, "kiosk-guests")!.textContent).toBe("4 here");
+    expect(q(target, "kiosk-guests")!.textContent).toBe("4 guests");
     expect(target.querySelector(".pl")!.getAttribute("data-layout")).toBe("wide");
     // The song, cover and lyrics are Now Playing's own: the layer draws none of them.
     expect(q(target, "kiosk-title")).toBeNull();
