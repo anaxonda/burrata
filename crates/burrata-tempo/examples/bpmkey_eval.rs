@@ -273,7 +273,7 @@ fn main() {
         if let (Some(k), Some(m)) = (t["key"].as_array(), Some(())) {
             let _ = m;
             let truth: Key = (k[0].as_u64().unwrap() as u8, k[1].as_u64().unwrap() == 1);
-            let (raw, shipped) = legacy_key(&x);
+            let (raw, shipped) = if args.iter().any(|a| a == "--nokf") { (None, None) } else { legacy_key(&x) };
             let t2 = Instant::now();
             let est = estimate_key_with(&x, &kp);
             key_ms += t2.elapsed().as_secs_f64() * 1000.0;
@@ -281,6 +281,14 @@ fn main() {
                 sharp.push((e.sharpness, e.fit, truth_ok(truth, (e.tonic, e.minor))));
             }
             let ours = est.as_ref().map(|e| (e.tonic, e.minor));
+            if args.iter().any(|a| a == "--keyrows") {
+                println!(
+                    "KEYROW {id} {genre} truth={} est={} mirex={:.1}",
+                    burrata_tempo::key::key_name(truth.0, truth.1),
+                    ours.map_or("-".into(), |k| burrata_tempo::key::key_name(k.0, k.1)),
+                    ours.map_or(0.0, |k| mirex(truth, k))
+                );
+            }
             // Production acceptance rule with the new analyzer: whole-clip key accepted
             // unless fewer than 2 of 5 distributed windows agree with it.
             let rule = est.as_ref().and_then(|e| {
