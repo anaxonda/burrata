@@ -868,6 +868,9 @@ impl Store {
                     )
                     .optional()
                     .map_err(err)?;
+                if k.0 == KIND_HISTORY && current.as_ref().is_some_and(|(_, dead, _)| *dead) {
+                    continue;
+                }
                 if k.0 == KIND_SETTING && k.1 == FAVORITES_KEY && current.is_some() {
                     continue;
                 }
@@ -1503,9 +1506,8 @@ impl Store {
         meta_set(&conn, key, value)
     }
 
-    /// Drop tombstones every active peer has acknowledged (its version vector
-    /// covers them). With no active peer nothing is dropped. Live records are
-    /// never touched, so convergence is unaffected.
+    /// Retire acknowledged Trash payloads. Keep the deletion at its original
+    /// clock forever, both to reject stale uploads and to inform new links.
     pub fn sync_compact(&self) -> Result<usize> {
         self.sync_compact_at(chrono::Utc::now().timestamp_millis())
     }
@@ -1535,7 +1537,9 @@ impl Store {
              ON sync_records(hlc) WHERE deleted=1;",
         );
         let mut stmt = conn
-            .prepare("SELECT kind,key,hlc,origin FROM sync_records WHERE deleted=1")
+            .prepare(
+                "SELECT kind,key,hlc,origin FROM sync_records WHERE deleted=1 AND fp<>'compacted'",
+            )
             .map_err(err)?;
         let dead = stmt
             .query_map([], |r| {
@@ -1584,10 +1588,11 @@ impl Store {
                     };
                     p.vv.get(cursor).is_some_and(|seen| *seen >= hlc)
                 });
-            if acked {
+            if acked && !materialization_pending(&conn, &kind, &key)? {
                 removed += conn
                     .execute(
-                        "DELETE FROM sync_records WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3",
+                        "UPDATE sync_records SET payload='null',fp='compacted'
+                         WHERE kind=?1 AND key=?2 AND deleted=1 AND hlc=?3 AND fp<>'compacted'",
                         params![kind, key, hlc],
                     )
                     .map_err(err)?;
@@ -1835,7 +1840,14 @@ impl Store {
                     let sequential = op.base.as_deref() == Some(hlc.as_str());
                     let cross =
                         *cur_origin == device && op.origin != device && differs && !sequential;
-                    if *hlc >= op.hlc {
+                    // History session IDs are immutable. A device collecting an
+                    // old session for the first time may stamp it after its deletion.
+                    let stale = if op.kind == KIND_HISTORY && *cur_dead != op.deleted {
+                        *cur_dead
+                    } else {
+                        *hlc >= op.hlc
+                    };
+                    if stale {
                         outcome.stale += 1;
                         if cross && *hlc != op.hlc {
                             outcome.conflicts += 1;
@@ -7624,7 +7636,7 @@ mod tests {
         let conn = reopened.lock_connection().unwrap();
         for (key, expected) in [
             ("fixture-live", Some(false)),
-            ("fixture-old", None),
+            ("fixture-old", Some(true)),
             ("fixture-recent", Some(true)),
         ] {
             let deleted: Option<bool> = conn
@@ -7640,7 +7652,7 @@ mod tests {
     }
 
     #[test]
-    fn compaction_drops_acknowledged_tombstones_and_keeps_convergence() {
+    fn compaction_retires_acknowledged_payloads_and_keeps_convergence() {
         let (_dd, desktop) = open();
         let (_dp, phone) = open();
         let (_dh, hub) = open();
@@ -7904,6 +7916,61 @@ mod tests {
         settle(&a, &b);
         assert!(!has(&b, "s1"));
         assert!(has(&b, "s2"));
+    }
+
+    fn history(store: &Store) -> Arc<Words> {
+        let domain = Arc::new(Words(Default::default()));
+        store.register_sync_domain(domain.clone()).unwrap();
+        domain
+    }
+
+    #[test]
+    fn category_v2_compacted_history_rejects_newly_linked_old_copy() {
+        let (dir, a) = open();
+        let (_db, b) = open();
+        let (_dc, c) = open();
+        let h = history(&a);
+        history(&b);
+        let old = history(&c);
+        h.0.lock()
+            .unwrap()
+            .insert("session".into(), json!({"track":"private"}));
+        a.sync_peer_activate("b", "B", &all(), "initiator").unwrap();
+        // Model an unchanged link after the old one-time page was confirmed.
+        a.sync_delete_meta("category-replay:b").unwrap();
+        push(&a, &b);
+        push(&a, &c);
+        h.0.lock().unwrap().clear();
+        push(&a, &b);
+        a.sync_peer_progress("b", Some(&b.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert_eq!(a.sync_compact_at(i64::MAX).unwrap(), 1);
+        drop(a);
+        let a = Store::open(
+            &dir.path().join("l.sqlite"),
+            Arc::new(crate::hooks::NoopStoreHooks),
+        )
+        .unwrap();
+        let h = history(&a);
+        a.sync_peer_activate("c", "C", &all(), "responder").unwrap();
+        let (stale, _) = c.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert!(stale.iter().any(|op| op.key == "session" && !op.deleted));
+        a.sync_apply(&stale, &all()).unwrap();
+        assert!(h.0.lock().unwrap().is_empty());
+        let mut restamped = stale.into_iter().find(|op| op.key == "session").unwrap();
+        restamped.hlc = format_hlc(
+            chrono::Utc::now().timestamp_millis() + 1000,
+            0,
+            &restamped.origin,
+        );
+        assert_eq!(a.sync_apply(&[restamped], &all()).unwrap().stale, 1);
+        assert!(h.0.lock().unwrap().is_empty());
+        let (out, _) = a.sync_ops_for(&c.sync_vv().unwrap(), &all(), 100).unwrap();
+        assert!(out
+            .iter()
+            .any(|op| op.key == "session" && op.deleted && op.payload.is_null()));
+        c.sync_apply(&out, &all()).unwrap();
+        assert!(old.0.lock().unwrap().is_empty());
     }
 
     struct Words(std::sync::Mutex<BTreeMap<String, Value>>);
