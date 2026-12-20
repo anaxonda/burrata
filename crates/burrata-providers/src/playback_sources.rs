@@ -12796,7 +12796,7 @@ fn remember_verified_source(
     );
 }
 
-fn is_definitive_source_failure(error: &str) -> bool {
+pub(crate) fn is_definitive_source_failure(error: &str) -> bool {
     use crate::playback_failure::{classify, FailureCategory, FailureStage};
 
     let failure = classify(error);
