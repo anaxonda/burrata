@@ -13425,11 +13425,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/snippet}
     {#snippet miniArt()}
       <div class="mini-art">
-        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
+        {#if segmentDisplayArtwork && playbackDisplay.artwork !== "set"}<img src={segmentDisplayArtwork} alt="Detected track artwork" />{:else if radioStationCover}<img class="station-art" src={radioStationCover} alt="" />{:else if playingTrack?.artworkUrl && (artworkDisplayUrls[playingTrack.artworkUrl] || !failedArtwork[playingTrack.artworkUrl])}{@const artworkSource = playingTrack.artworkUrl}{#key artworkSource}<img
           src={artworkDisplayUrls[artworkSource] ?? artworkSource}
           onerror={(event) => { if (event.currentTarget instanceof HTMLImageElement && event.currentTarget.isConnected && playingTrack && !event.currentTarget.src.startsWith("data:")) void recoverDisplayArtwork(playingTrack, artworkSource); }}
           alt=""
-        />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else}♫{/if}
+        />{/key}{:else if playingFallbackCover}<img src={playingFallbackCover} alt="" />{:else if playingRadioStation}<StationLogo stationId={playingRadioStation.id} favicon={playingRadioStation.faviconUrl ?? ""} name={playingRadioStation.name} />{:else}♫{/if}
       </div>
     {/snippet}
     {#snippet playButton()}
