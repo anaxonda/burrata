@@ -438,3 +438,4 @@ Set the download daemon's music directory to the existing music library before e
 - [cli] `burrata-cli tools --format json` prints nothing (use `--raw`) and `burrata-cli ... | head` panics with a broken pipe on stdout → print JSON for `--format json` and ignore EPIPE.
 - [library] A first `add_directory_root` with `scan:false` still indexed the files before any `start_directory_scan`, and the scan job key is `index.rootId`/`root.id`, not `id` → make `scan:false` index nothing and return `id` for the job.
 - [artist search] Searching a Latin spelling did not find an artist whose MusicBrainz primary name is in another script ("Fairuz" → فيروز) → done: plain artist queries also search the exact alias phrase.
+- `set_guest_access` with `{"admission":"stop"}` fails with "permissions is required (null clears the policy)"; stopping admission should not require re-sending the policy (found 2026-12-20 live test).
