@@ -1553,7 +1553,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   /** Library and verified whole-track grids take precedence over a provisional grid and live tempo. */
   type AheadPreview = Pick<WholeTrackAnalysisDto, "beatGrid"> & { bins: WaveformSnapshot["bins"]; complete: boolean };
   let aheadPreview = $state.raw<{ owner: string; data: AheadPreview } | null>(null);
-  const currentAhead = $derived(aheadPreview?.owner === cachedStreamAnalysisCurrentOwnerKey ? aheadPreview.data : null);
+  const currentAhead = $derived.by(() => aheadPreview?.owner === cachedStreamAnalysisCurrentOwnerKey ? aheadPreview.data : null);
   const npBeatGrid = $derived.by(() => {
     if (!playingTrack) return { track: null as Track | null, origin: null as "library" | "stream" | null };
     const analysis = cachedStreamAnalysis && cachedStreamAnalysisOwnerKey === cachedStreamAnalysisCurrentOwnerKey ? cachedStreamAnalysis : null;
