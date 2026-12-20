@@ -133,4 +133,18 @@ describe("BeatGridSeek", () => {
     const s2 = gridWithSurface(w); s2.grid.dispatchEvent(new MouseEvent("contextmenu", { clientX: 150, clientY: 20, bubbles: true, cancelable: true }));
     expect(onBookmarkRequest.mock.calls[0]![0].positionSeconds).toBeCloseTo(60, 5);
   });
+  it("docks to the bottom with no duplicate title while the Now Playing page is scrolled, and publishes its height for the page padding", async () => {
+    const shell = document.createElement("div"); shell.className = "app-shell"; document.body.append(shell);
+    const view = document.createElement("div"); view.className = "now-playing-view"; shell.append(view);
+    raf = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(() => 1 as never);
+    const mountAt = document.createElement("div"); shell.append(mountAt);
+    const instance = mount(BeatGridSeek, { target: mountAt, props: { track, duration: 240, positionSec: 63, showTitle: true } as never });
+    destroy = () => unmount(instance); await tick(); await tick();
+    const root = mountAt.querySelector(".bgs")!;
+    expect(root.classList.contains("docked")).toBe(false); expect(mountAt.querySelector(".g-title")).not.toBeNull();
+    view.scrollTop = 300; view.dispatchEvent(new Event("scroll")); await tick();
+    expect(root.classList.contains("docked")).toBe(true); expect(mountAt.querySelector(".g-title")).toBeNull();
+    view.scrollTop = 0; view.dispatchEvent(new Event("scroll")); await tick();
+    expect(root.classList.contains("docked")).toBe(false); expect(mountAt.querySelector(".g-title")).not.toBeNull();
+  });
 });

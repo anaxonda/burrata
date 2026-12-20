@@ -37,6 +37,8 @@
 .app-shell.np-gridbar .now-playing-view { --stage-height: var(--npg-stage-h); --cover-height: var(--npg-cover); }
 /* The scrolling cards start below the first screen, never under the chrome. */
 .app-shell.np-gridbar .now-playing-view .content { margin-top: calc(100dvh - var(--npg-y0) - var(--npg-stage-h)); }
+/* The beat-grid bar docks to the bottom when the page is scrolled: the last card stays reachable above it. */
+.app-shell.np-gridbar .now-playing-view .content { padding-bottom: calc(var(--npg-dock-h, 0px) + 16px); }
 .app-shell.np-gridbar .now-playing-view .artwork-stage { box-sizing: border-box; height: var(--npg-stage-h); margin-top: var(--npg-y0); padding: var(--npg-g); transition: margin-top .25s ease; }
 .app-shell.np-gridbar.phone .now-playing-view .artwork-stage { padding: var(--npg-g); }
 

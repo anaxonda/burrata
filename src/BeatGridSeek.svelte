@@ -56,6 +56,8 @@
   let width = $state(0), height = $state(0);
   let remaining = $state(false), curSec = $state(0);
   let touched = $state(false);
+  /** The Now Playing page is scrolled down over its cards: the bar docks to the bottom on an opaque backdrop (no overlap, no duplicate title). */
+  let docked = $state(false);
   let barText = $state(""), curText = $state("0:00"), tipText = $state("");
   /** The one seek gesture (shared with the playback bar): owner/identity/release rules and snap-to-beat live in seekInteraction. */
   const gesture = seekInteraction(() => track.id, () => !seekable, () => duration, t => { pending = { t, until: performance.now() + 900 }; onSeek?.(t); }, undefined, t => snapFn ? snapFn(t) : t);
@@ -98,7 +100,12 @@
     mo?.observe(shell!, { attributes: true, attributeFilter: ["class"] });
     const ro = new ResizeObserver(() => requestAnimationFrame(() => { if (win) { width = win.clientWidth; height = win.clientHeight; } }));
     if (win) { ro.observe(win); width = win.clientWidth; height = win.clientHeight; }
-    return () => { mo?.disconnect(); ro.disconnect(); cancelAnimationFrame(raf); clearTiles(); };
+    const onScroll = (e: Event) => { const el = e.target; if (el instanceof HTMLElement && el.classList.contains("now-playing-view")) docked = el.scrollTop > 8; };
+    document.addEventListener("scroll", onScroll, true);
+    // The page reserves room for the docked bar: its height is published for the cards' bottom padding.
+    const dockRo = root && shell instanceof HTMLElement ? new ResizeObserver(() => { if (root) (shell as HTMLElement).style.setProperty("--npg-dock-h", `${root.offsetHeight}px`); }) : null;
+    if (root) dockRo?.observe(root);
+    return () => { mo?.disconnect(); ro.disconnect(); dockRo?.disconnect(); (shell as HTMLElement | null)?.style.removeProperty("--npg-dock-h"); document.removeEventListener("scroll", onScroll, true); cancelAnimationFrame(raf); clearTiles(); };
   });
 
   // --- drawing: tiles (window mode) or the whole-track canvases; both only when their inputs change ---
@@ -258,8 +265,8 @@
   const style = $derived(`--bg-accent:${light ? palette.accentLight : palette.accent};--bg-tint:${light ? palette.tintLight : palette.tint};--bg-deep:${palette.deep};--bg-blur:${palette.blurUrl ? `url(${palette.blurUrl})` : "none"}`);
 </script>
 
-<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
-  {#if showTitle}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
+<div class="bgs" class:across class:full class:over class:darkink={darkInk} class:bar={placement === "bar"} class:vtop={full && gridVertical === "top"} class:vcentre={full && gridVertical === "centre"} class:touched class:docked class:revealed class:light class:live={isLive} bind:this={root} {style} role="group" aria-label="Beat grid seek" aria-hidden={revealed ? "true" : undefined} inert={revealed}>
+  {#if showTitle && !docked}<div class="g-title"><strong>{track.title}</strong>{#if track.artist || album}<span class="g-sub">{#if track.artist}<button type="button" onclick={() => onArtist?.()}>{track.artist}</button>{/if}{#if track.artist && album}<span class="g-sep" aria-hidden="true">·</span>{/if}{#if album}<button type="button" onclick={() => onAlbum?.()}>{album}</button>{/if}</span>{/if}</div>{/if}
   <div class="bgs-grid" class:whole bind:this={win} role="slider" tabindex="0" aria-label={isLive ? "Live beat grid" : "Beat grid, drag to seek"} aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(positionSec)} aria-valuetext={`${formatSeekTime(positionSec)} of ${formatSeekTime(duration)}`}
     aria-disabled={!seekable} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onwheel={wheel} onkeydown={key} oncontextmenu={contextMenu}>
     {#if whole}
@@ -292,6 +299,12 @@
   :global(.app-shell.np-side) .bgs .g-title { display: none; }
   :global(.app-shell.np-side) .bgs.over .bgs-grid { left: 16px; right: calc(50% + 16px); }
   .bgs.light { color: #1c1a22; --bg-ink: #1c1a22; --bg-soft: rgba(28,26,34,.62); }
+  /* Docked (page scrolled): bottom of the screen, opaque, grid in the flow, like the normal playback bar. Placed last in the cascade on purpose. */
+  .bgs.docked { top: auto !important; bottom: 0; box-sizing: border-box; padding: 10px 12px calc(8px + env(safe-area-inset-bottom, 0px)); border-radius: 14px 14px 0 0;
+    background: color-mix(in srgb, var(--bg-deep) 94%, #000); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 -10px 28px -8px rgba(0,0,0,.45); }
+  .bgs.docked.light { background: color-mix(in srgb, var(--bg-accent) 8%, rgb(250 248 246 / .97)); box-shadow: 0 -10px 28px -8px rgba(40,30,60,.25); }
+  .bgs.docked .bgs-grid { position: relative !important; left: auto !important; right: auto !important; top: auto !important; translate: none !important; overflow: hidden; border-radius: 12px; }
+  .bgs.docked.full .g-slimwrap, .bgs.docked.full .g-times { margin-left: 4px; margin-right: 4px; }
   .bgs.revealed { opacity: 0; pointer-events: none; }
   @media (max-width: PHONE_MAX_WIDTH) { .bgs { width: calc(100% - 32px); } }
   /* Phone landscape with the grid in a bar: the cover fills the left column, so the chrome takes the right column, centred vertically. */
