@@ -19,3 +19,11 @@ describe("record spin multiplier", () => {
     expect(60 / spinSecondsWith(spinRpm("beat", { bpm: 120 }), 0.5)).toBeCloseTo(60);
   });
 });
+import { parseSpinSpeed } from "./np-appearance";
+describe("still record", () => {
+  it("parses, keeps old values and never turns", () => {
+    expect(parseSpinSpeed("still")).toBe("still"); expect(parseSpinSpeed("bar")).toBe("bar"); expect(parseSpinSpeed("record")).toBe("record"); expect(parseSpinSpeed("junk")).toBe("record");
+    expect(spinRpm("still", { bpm: 120 })).toBe(0);
+    expect(spinSecondsWith(spinRpm("still", null), 2)).toBe(Infinity);
+  });
+});

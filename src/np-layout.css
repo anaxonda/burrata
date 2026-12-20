@@ -56,3 +56,17 @@
   .app-shell.np-gridbar.phone.np-gbar { --npg-cover: var(--np-art); }
   .app-shell.np-gridbar.phone.np-reveal .now-playing-view .artwork-stage { margin-top: 0; height: 100%; padding: 8px 12px 8px calc(12px + env(safe-area-inset-left, 0px)); }
 }
+
+/* Cover-tinted player chrome (CoverTintHost sets --cover-* on .app-shell; the chrome below re-points the theme accent and glass at them). */
+@property --cover-accent { syntax: "<color>"; inherits: true; initial-value: #b8ec8c; }
+@property --cover-accent-ink { syntax: "<color>"; inherits: true; initial-value: #10140f; }
+@property --cover-glass { syntax: "<color>"; inherits: true; initial-value: rgb(18 18 24 / .66); }
+@property --cover-raised { syntax: "<color>"; inherits: true; initial-value: rgb(255 255 255 / .08); }
+.app-shell.cover-tint { transition: --cover-accent var(--cover-fade, 1s) ease, --cover-accent-ink var(--cover-fade, 1s) ease, --cover-glass var(--cover-fade, 1s) ease, --cover-raised var(--cover-fade, 1s) ease; }
+.app-shell.cover-tint :is(footer.player, .player-panel-host, .now-playing-view, .lyrics-panel) { --accent: var(--cover-accent); --accent-ink: var(--cover-accent-ink); accent-color: var(--cover-accent); }
+.app-shell.cover-tint .player-panel-host { --surface: transparent; --raised: var(--cover-raised); background: var(--cover-glass); -webkit-backdrop-filter: blur(18px) saturate(1.15); backdrop-filter: blur(18px) saturate(1.15); }
+.app-shell.cover-tint .player-panel-host :is(.playing-info, .playing-info-backdrop, .playback-queue-panel) { background: transparent; }
+.app-shell.cover-tint:not(.np-open) footer.player { background: color-mix(in srgb, var(--cover-glass) 70%, var(--base)); }
+/* Destructive actions stay neutral danger, never the cover accent. */
+.app-shell.cover-tint :is(.danger, .clear-queue.danger) { --accent: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .app-shell.cover-tint { transition: none; } }
