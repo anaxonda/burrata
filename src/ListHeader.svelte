@@ -73,11 +73,30 @@
   $effect.pre(() => { try { shownCount = resultCount; } catch { /* The page is being torn down: keep the last count. */ } shownName = listName; shownAria = ariaLabel; shownActive = badge; });
   const label = $derived(`Search in ${shownName}`);
   const dockId = Symbol("list-header");
+  // The bar lives in the page, directly below the banner/heading. Only once its natural position has scrolled out of
+  // view does it move into the app header row (wide layouts); scrolling back returns it. A zero-height sentinel at the
+  // natural position is observed (no scroll handlers); a spacer keeps the page height unchanged while docked.
+  let sentinel = $state<HTMLElement>();
+  let barEl = $state<HTMLElement>();
+  let scrolledAway = $state(false);
+  let barHeight = $state(0);
   $effect(() => {
-    if (!dock || phone) return;
+    if (!dock || phone || !sentinel || typeof IntersectionObserver === "undefined") { scrolledAway = false; return; }
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      if (!entry.isIntersecting && barEl && !docked) barHeight = barEl.offsetHeight;
+      // Out of view above the viewport only; below it (not yet reached) the bar stays in the page.
+      scrolledAway = !entry.isIntersecting && entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0) + 1;
+    });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
+  $effect(() => {
+    if (!dock || phone || !scrolledAway) return;
     return claimHeaderDock(dockId, bar) ?? undefined;
   });
-  const docked = $derived(dock && !phone && headerDock.owner === dockId);
+  const docked = $derived(dock && !phone && scrolledAway && headerDock.owner === dockId);
   const countDescriptionId = $props.id();
 </script>
 
@@ -94,7 +113,7 @@
 {/snippet}
 
 {#snippet bar()}
-<div class="list-header" class:docked role="search" data-testid="list-header">
+<div class="list-header" class:docked role="search" data-testid="list-header" bind:this={barEl}>
   <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
     onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
   {#if hasOptions}
@@ -118,11 +137,13 @@
   {@render trailing?.()}
 </div>
 {/snippet}
-{#if !docked}{@render bar()}{/if}
+{#if dock && !phone}<span class="list-header-sentinel" bind:this={sentinel} aria-hidden="true"></span>{/if}
+{#if !docked}{@render bar()}{:else}<div class="list-header-spacer" style:height="{barHeight}px" aria-hidden="true"></div>{/if}
 {#if open && phone && hasOptions}<PhoneSheet label="Sort and filter" title="Sort & filter" onClose={close} closeLabel="Done" closeX footer={!spec} expandable={Boolean(spec)} onClear={spec ? undefined : onClear}>{@render filterControls()}</PhoneSheet>{/if}
 
 <style>
   .list-header { position: sticky; top: 0; z-index: 4; background: var(--panel, var(--surface)); display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; box-sizing: border-box; }
+  .list-header-sentinel { display: block; height: 1px; margin-bottom: -1px; pointer-events: none; }
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
   /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
   .list-header > :global(.mobile-list-back) { order: -1; }

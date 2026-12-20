@@ -6,13 +6,37 @@ import Harness from "./ListHeaderDockHarness.svelte";
 import * as phoneLayout from "./lib/phone.svelte";
 import { headerDock } from "./lib/header-dock.svelte";
 
-afterEach(() => { document.body.innerHTML = ""; vi.restoreAllMocks(); });
+let fire: ((visible: boolean) => void) | null = null;
+class FakeObserver {
+  constructor(private cb: (entries: unknown[]) => void) { fire = visible => this.cb([{ isIntersecting: visible, boundingClientRect: { top: visible ? 100 : -50 }, rootBounds: { top: 0 } }]); }
+  observe() {} disconnect() {} unobserve() {}
+}
+afterEach(() => { document.body.innerHTML = ""; vi.restoreAllMocks(); vi.unstubAllGlobals(); fire = null; });
 
 describe("ListHeader docking", () => {
-  it("shows the search field in the app header slot on wide layouts, not in the page", async () => {
+  it("keeps the search field in the page until its natural position scrolls out of view, then docks it; scrolling back returns it", async () => {
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
     vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
     const instance = mount(Harness, { target: document.body, props: {} });
     await tick(); await tick();
+    expect(document.querySelector('[data-testid="page"] input[type="search"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="slot"] input')).toBeNull();
+    fire?.(false); await tick(); await tick();
+    expect(document.querySelector('[data-testid="slot"] input[type="search"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="page"] input[type="search"]')).toBeNull();
+    fire?.(true); await tick(); await tick();
+    expect(document.querySelector('[data-testid="page"] input[type="search"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="slot"] input')).toBeNull();
+    unmount(instance);
+    await tick();
+    expect(headerDock.content).toBeNull();
+  });
+  it("docks into the header slot when scrolled away (unmount releases)", async () => {
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+    const instance = mount(Harness, { target: document.body, props: {} });
+    await tick(); await tick();
+    fire?.(false); await tick(); await tick();
     expect(document.querySelector('[data-testid="slot"] input[type="search"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="page"] input[type="search"]')).toBeNull();
     unmount(instance);
