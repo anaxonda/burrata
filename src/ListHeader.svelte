@@ -2,13 +2,15 @@
   // The one top bar for every track list: a full-width "Search in <list>" field (filters as you type) and one icon
   // button that opens sort & filter options: a bottom sheet at phone width, a popover on wide screens. The sheet never
   // holds the text query. Layout follows width only.
-  import type { Snippet } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { isPhone } from "./lib/phone.svelte";
   import PhoneSheet from "./PhoneSheet.svelte";
   import { claimHeaderDock, headerDock } from "./lib/header-dock.svelte";
   import FilterPanel from "./FilterPanel.svelte";
   import { activeCount as specActiveCount, saveState, type ListFilterSpec, type ListFilterState } from "./lib/list-filters";
-  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false }: {
+  let { spec, filter = $bindable(), resultCount, noun = "track", onFilterChange, value = $bindable(""), listName, options, sourceControls, trailing, activeCount = 0, ariaLabel, oninput, onOptionsOpen, onClear, dock = false, totalCount }: {
+    /** Rows before filtering; with `resultCount` it reads "12 of 312" while a filter is active. */
+    totalCount?: number;
     /** Wide layouts: show this bar in the app header's search slot (one top row) instead of in the page. */
     dock?: boolean;
     /** The unified Sort & filter schema for this list. When set, the shared FilterPanel is drawn (and `options` is ignored). */
@@ -71,7 +73,16 @@
   let shownCount = $state<number | undefined>(undefined);
   let shownName = $state(""), shownAria = $state<string | undefined>(undefined), shownActive = $state(0);
   $effect.pre(() => { try { shownCount = resultCount; } catch { /* The page is being torn down: keep the last count. */ } shownName = listName; shownAria = ariaLabel; shownActive = badge; });
-  const label = $derived(`Search in ${shownName}`);
+  const label = $derived(`Filter ${shownName}`);
+  // The placeholder names the list and its size ("Filter 312 tracks…") so it never reads as the main search.
+  const placeholder = $derived(typeof shownCount === "number" && shownCount > 0 ? `Filter ${shownCount} ${shownCount === 1 ? noun : noun + "s"}…` : `Filter ${shownName}…`);
+  let focused = $state(false);
+  let reveal = $state(false);
+  let inputEl = $state<HTMLInputElement>();
+  // On a phone the field is only a funnel until tapped; it folds back when empty and blurred.
+  const collapsed = $derived(phone && !value && !focused && !reveal);
+  const active = $derived(Boolean(value));
+  const countLabel = $derived(typeof shownCount === "number" ? (typeof totalCount === "number" ? `${shownCount} of ${totalCount}` : `${shownCount} found`) : "");
   const dockId = Symbol("list-header");
   // The bar lives in the page, directly below the banner/heading. It is sticky there, and only once it is pinned at the
   // top of its scroller (its natural position has scrolled out of view) does it move into the app header row (wide
@@ -126,8 +137,16 @@
 
 {#snippet bar()}
 <div class="list-header" class:docked role="search" data-testid="list-header" bind:this={barEl}>
-  <input class="list-header-search" type="search" bind:value placeholder={label} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
-    onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
+<div class="list-header-filter" class:active class:collapsed class:focused data-testid="list-filter">
+    <button type="button" class="filter-funnel" tabindex={collapsed ? 0 : -1} aria-label={collapsed ? label : undefined} aria-hidden={collapsed ? undefined : "true"}
+      onclick={() => { reveal = true; void tick().then(() => inputEl?.focus()); }}>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M3 5h18l-7 8v6l-4-2v-4z" /></svg>
+    </button>
+    <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={placeholder} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
+      onfocus={() => { focused = true; }} onblur={() => { focused = false; reveal = false; }}
+      onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
+    {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel} · {/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
+  </div>
   {#if hasOptions}
     <span class="list-header-tools">
       <button type="button" class="icon-button list-header-options" class:active={shownActive > 0} aria-label="Sort and filter" aria-describedby={shownActive > 0 ? countDescriptionId : undefined} aria-haspopup="dialog" aria-expanded={open} bind:this={trigger} onclick={() => { open = !open; if (open) onOptionsOpen?.(); }}>
@@ -158,7 +177,20 @@
   .list-header.docked { position: static; z-index: auto; flex: 1 1 auto; background: none; }
   /* The Back button comes first on every list page, wherever the page's trailing actions put it. */
   .list-header > :global(.mobile-list-back) { order: -1; }
-  .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 40px; box-sizing: border-box; }
+  /* The in-list filter is a quiet single line (funnel, no box, underline on focus), unlike the main search field. */
+  .list-header-filter { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 40px; box-sizing: border-box; padding-inline: 4px; border-bottom: 1px solid color-mix(in srgb, var(--muted) 35%, transparent); color: var(--muted); }
+  .list-header-filter.focused { border-bottom-color: var(--accent); }
+  .list-header-filter.active { border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text); }
+  .filter-funnel { flex: none; display: grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; pointer-events: none; }
+  .list-header-filter.collapsed .filter-funnel { pointer-events: auto; width: 44px; height: 40px; }
+  .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 36px; box-sizing: border-box; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0; font-size: .85rem; color: var(--text); -webkit-appearance: none; appearance: none; }
+  .list-header-search::placeholder { color: var(--muted); opacity: .85; }
+  .list-header-search::-webkit-search-cancel-button { display: none; }
+  .list-header:has(.list-header-filter.collapsed) { background: transparent; width: auto; flex: none; }
+  .list-header-filter.collapsed { flex: 0 0 auto; border-bottom-color: transparent; padding-inline: 0; }
+  .list-header-filter.collapsed .list-header-search, .list-header-filter.collapsed .filter-count { display: none; }
+  .filter-count { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: .75rem; color: var(--accent); white-space: nowrap; }
+  .filter-clear { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
   .list-header-tools { position: relative; flex: none; }
   .list-header-options { --btn-height: 44px; position: relative; height: 44px; }
   .list-header-options[aria-expanded="true"] { background: var(--button-down); }

@@ -3487,7 +3487,7 @@ describe("saved recording navigation", () => {
     const sections = document.querySelector('[aria-label="Playlist sections"]')!;
     expect(sections.textContent).toContain("Mood");
     expect(sections.textContent).toContain("Empty Collection");
-    sections.querySelector<HTMLButtonElement>('[aria-label="Create playlist in Mood"]')!.click();
+    sections.querySelector<HTMLButtonElement>('[aria-label="Section actions for Mood"]')!.click();await settle();document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="Create playlist in Mood"]')!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("create_collection", { name: "New playlist" });
     expect(mocks.call).toHaveBeenCalledWith("save_sidebar_layout", {
@@ -3916,7 +3916,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector("header.playlist-header .playlist-hero-name")?.textContent).toContain("Saved Collection");
     // The search field sits in the page below the banner; it docks into the top bar only once scrolled out of view.
     const search = document.querySelector<HTMLInputElement>('input[aria-label="Filter tracks"]');
-    expect(search?.placeholder).toBe("Search in Saved Collection");
+    expect(search?.placeholder).toBe("Filter 1 track…");
     expect(document.querySelector('main > header .header-search-slot input[aria-label="Filter tracks"]')).toBeNull();
     expect(document.querySelectorAll('input[aria-label="Filter tracks"]')).toHaveLength(1);
     expect(document.querySelector(".track-scroll .playlist-scroll-intro")).not.toBeNull();
@@ -8875,7 +8875,7 @@ describe("saved recording navigation", () => {
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("match_artist_playback_sources", { artistNames: ["Visible Artist"], sourceTracks: [savedTrack] });
     expect(mocks.call.mock.calls.some(([command]) => command === "list_assets")).toBe(false);
-    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("list_artist_local_assets_page", {
       names: ["Visible Artist"], limit: 200, offset: 0, query: "", sortField: "sourceOrder", direction: "asc", availability: "all", scope: "library", provider: "all",
@@ -8915,7 +8915,7 @@ describe("saved recording navigation", () => {
     expect(mocks.call).toHaveBeenCalledWith("playback_command", {command:expect.objectContaining({action:"play",tracks:expect.arrayContaining([expect.objectContaining({
       id: savedTrack.id, provider: savedTrack.provider, providerId: savedTrack.providerId, localPath: "/music/saved.flac", assetId: "asset-saved",
     })])})});
-    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     const sort = document.querySelector<HTMLSelectElement>('[aria-label="Sort local artist tracks"]')!;
     sort.value = "title"; sort.dispatchEvent(new Event("change", { bubbles: true })); await settle();
@@ -8958,7 +8958,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>(".artist-result")!.click();
     await settle();
-    document.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     expect(finishStaleInventory).toBeDefined();
 
@@ -14236,7 +14236,7 @@ describe("narrow phone navigation", () => {
     await settle(); await settle();
     expect(document.querySelector("select")).toBeNull();
     const rows = [...document.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
-    expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
+    expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Troubleshooting"]);
     expect(document.querySelector(".settings-content")).toBeNull();
     rows.find(row => row.textContent?.includes("Playback"))!.click();
     await settle(); await settle();
@@ -14244,7 +14244,7 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".settings-home-row")).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
     await settle(); await settle();
-    expect(document.querySelectorAll(".settings-home-row")).toHaveLength(7);
+    expect(document.querySelectorAll(".settings-home-row")).toHaveLength(6);
   });
   it("opens the Party screen even when the narrow Library home owns the header", async () => {
     await mountPhone();
@@ -14619,7 +14619,7 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".library-sidebar.compact.drawer-open")).toBeNull();
     const header = document.querySelector('main .phone-list-filter-with-actions [data-testid="list-header"]')!;
     expect(header).not.toBeNull();
-    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Search in Tracks");
+    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter Tracks…");
     header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
     await tick();
     const sheet = document.querySelector("dialog.phone-sheet")!;

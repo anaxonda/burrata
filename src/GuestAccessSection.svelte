@@ -28,6 +28,21 @@
     spotify: "off", youtube: "off", duration: "today", requireCode: false, canStartParty: false,
   });
 
+  /** What a new guest gets before the host saves a policy (the server applies the same default). */
+  const newGuestDefault = (): Perms => ({
+    ...minimal(), searchOnline: true, browserPlaylists: true,
+    // A host older than the source controls has no media-server switches to default on.
+    ...(sourceControls ? { libraryAccess: { savedLibrary: false, jellyfin: true, subsonic: true, playlists: { mode: "none" as const, playlists: [] } } } : {}),
+  });
+  /** Quick starting points for the defaults; the link's duration and code stay as set. */
+  const presets = {
+    listenOnly: (): Perms => ({ ...minimal(), libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } } }),
+    trustedFriend: (): Perms => ({
+      ...minimal(), searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true,
+      libraryAccess: { savedLibrary: true, jellyfin: true, subsonic: true, playlists: { mode: "all", playlists: [] } },
+    }),
+  };
+
   let sourceControls = $state(false);
   let policy = $state<Perms | null>(null);
   let guests = $state<Guest[]>([]);
@@ -46,7 +61,7 @@
   let resumeAfterRestartDraft = $state<boolean | undefined>(undefined);
   let copied = $state(false);
   let permissionsOpen = $state(false);
-  const saved = $derived(policy ?? minimal());
+  const saved = $derived(policy ?? newGuestDefault());
   // Project old scopes for display only. Editing a source or playlist scope
   // opts this policy into the new representation. No legacy grant implies a server grant.
   function accessFor(p: Perms): LibraryAccess {
@@ -107,7 +122,7 @@
       policy = reply.policy ? { ...minimal(), ...reply.policy } : null;
       resumeAfterRestart = typeof reply.resumeAfterRestart === "boolean" ? reply.resumeAfterRestart : undefined;
       if (!defaultsChanged) {
-        defaultsDraft = policy ? { ...minimal(), ...policy } : minimal();
+        defaultsDraft = policy ? { ...minimal(), ...policy } : newGuestDefault();
         resumeAfterRestartDraft = resumeAfterRestart;
       }
       guests = reply.guests ?? [];
@@ -337,6 +352,10 @@
   <div class="guest-access" data-testid="guest-access">
     <p class="settings-group-hint">Guest access {admission ? "on" : "off"} · Defaults apply to new guests.</p>
     <div data-testid="guest-defaults">
+      <div class="guest-presets" role="group" aria-label="Quick presets">
+        <button type="button" class="secondary" data-testid="guest-preset-listen" disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.listenOnly(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Listen only</button>
+        <button type="button" class="secondary" data-testid="guest-preset-friend" disabled={saving || busy} onclick={() => { defaultsDraft = { ...presets.trustedFriend(), duration: defaultsDraft.duration, requireCode: defaultsDraft.requireCode }; defaultsChanged = true; }}>Trusted friend</button>
+      </div>
       <fieldset disabled={saving || busy}>
         <details class="permission-group">
           <summary><span>Guest link<small>{duration(defaultsDraft)} · {defaultsDraft.requireCode ? "Code required" : "No code"}</small></span></summary>

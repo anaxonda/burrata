@@ -157,6 +157,26 @@ impl<'de> Deserialize<'de> for GuestPermissions {
 }
 
 impl GuestPermissions {
+    /// What a NEW guest gets when the host has not saved a guest policy: search online, the host's
+    /// media-server libraries (they only matter when connected), and playlists kept in the guest's own
+    /// browser; everything else off, for "Today", without a code. `Default` stays the minimal guest:
+    /// it is what fields missing from an already stored policy fall back to.
+    pub fn new_guest_default() -> Self {
+        Self {
+            search_online: true,
+            browser_playlists: true,
+            library_access: Some(GuestLibraryAccess {
+                saved_library: false,
+                jellyfin: true,
+                subsonic: true,
+                playlists: PlaylistAccess::default(),
+            }),
+            duration: GuestDuration::Today,
+            require_code: false,
+            ..Self::default()
+        }
+    }
+
     fn legacy_library_projection(&self) -> PlaylistAccess {
         if self.library_access.is_some() {
             PlaylistAccess::default()
@@ -848,6 +868,23 @@ pub fn may_stream(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn new_guest_default_is_search_media_servers_and_browser_playlists_only() {
+        let p = GuestPermissions::new_guest_default();
+        assert!(p.search_online && p.browser_playlists);
+        assert!(p.shares_media_server("jellyfin") && p.shares_media_server("subsonic"));
+        assert!(!p.shares_saved_library());
+        assert_eq!(p.duration, GuestDuration::Today);
+        assert!(!p.require_code && !p.can_start_party && !p.save_playlists_on_server);
+        assert!(!p.export_playlists && !p.save_to_device && !p.download_on_server);
+        assert_eq!(p.playback, PlaybackAccess::None);
+        assert_eq!(p.spotify, SpotifyAccess::Off);
+        assert_eq!(p.youtube, YoutubeAccess::Off);
+        // Fields missing from an already stored policy still fall back to the minimal guest.
+        let stored: GuestPermissions = serde_json::from_value(serde_json::json!({"requireCode": true})).unwrap();
+        assert!(!stored.search_online && !stored.browser_playlists && stored.library_access.is_none());
+    }
+
     use super::*;
     use serde_json::json;
 

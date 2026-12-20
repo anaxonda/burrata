@@ -3062,7 +3062,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
       downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
-      integrations: automationPermissions.control || automationPermissions.manage || automationPermissions.uiControl ? "Assistant access on" : "Assistant access off",
       advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
     };
   });
@@ -10273,7 +10272,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const browserTimer = setInterval(() => {
       if (!desktop() || !supports("get_browser_status")) return;
       if (showImport) void refreshBrowser().catch((e) => (browserMessage = String(e)));
-      else if (showReleaseSetup || (view === "settings" && settingsCategory === "integrations"))
+      else if (showReleaseSetup || (view === "settings" && settingsCategory === "connections"))
         void call<BrowserStatus>("get_browser_status").then(status => { if (!disposed) browserStatus = status; }).catch(() => {});
     }, 5000);
     if (desktop()) {
@@ -10552,7 +10551,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
             if (target.kind === "view") {
               if (target.settingsCategory !== undefined) {
-                if (target.view !== "settings" || !["general","playback","library","downloads","connections","integrations","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
+                if (target.view !== "settings" || !["general","playback","library","downloads","connections","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
                 settingsCategory = target.settingsCategory; settingsHome = false;
               }
               if (target.settingsTarget !== undefined) {
@@ -12196,12 +12195,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="audio-quality-settings-title" title="Audio quality">
           <p class="settings-group-hint">What to play when a source offers several qualities. The playing track’s info says when it had to be lower.</p>
-          <SettingRow label="Streaming quality" hint="Best may use hi-res lossless where a source has it." infoLabel="About streaming quality" info="Best: highest available, including hi-res lossless. Lossless max: lossless at CD quality. High: high-bitrate lossy streams. Data saver: the smallest acceptable streams (about 96 kbps)."><SettingChoice id="streaming-quality-setting" label="Streaming quality" value={settings.streamingQuality ?? "best"} options={[{value:"best",label:"Best"},{value:"losslessMax",label:"Lossless max"},{value:"high",label:"High"},{value:"dataSaver",label:"Data saver"}]} onchange={(value) => { settings.streamingQuality = value as Settings["streamingQuality"]; void saveSettingsFields(["streamingQuality"], "Audio quality saved."); }} /></SettingRow>
+          <SettingRow label="Streaming quality" hint="Hi-res uses 24-bit lossless where a source has it." infoLabel="About streaming quality" info="Hi-res: best available, including 24-bit lossless. Lossless (CD quality): lossless capped at 16-bit. High: high-bitrate lossy streams. Data saver: the smallest acceptable streams (about 96 kbps)."><SettingChoice id="streaming-quality-setting" label="Streaming quality" value={settings.streamingQuality ?? "best"} options={[{value:"best",label:"Hi-res",hint:"Best available, up to 24-bit"},{value:"losslessMax",label:"Lossless (CD quality)",hint:"16-bit, no lossy streams"},{value:"high",label:"High",hint:"High-bitrate lossy"},{value:"dataSaver",label:"Data saver",hint:"Smallest streams, about 96 kbps"}]} onchange={(value) => { settings.streamingQuality = value as Settings["streamingQuality"]; const fields: (keyof Settings)[] = ["streamingQuality"]; if (value === "best" && (settings.hiResCap ?? "none") !== "none") { settings.hiResCap = "none"; fields.push("hiResCap"); } void saveSettingsFields(fields as never, "Audio quality saved."); }} /></SettingRow>
           {#if inAndroidApp()}
-            <SettingRow label="On mobile data" hint="Used instead of the choice above when not on Wi-Fi."><SettingChoice id="streaming-quality-mobile-setting" label="Streaming quality on mobile data" value={settings.streamingQualityMobile ?? "same"} options={[{value:"same",label:"Same as above"},{value:"best",label:"Best"},{value:"losslessMax",label:"Lossless max"},{value:"high",label:"High"},{value:"dataSaver",label:"Data saver"}]} onchange={(value) => { settings.streamingQualityMobile = value === "same" ? null : value as Settings["streamingQualityMobile"]; void saveSettingsFields(["streamingQualityMobile"], "Audio quality saved."); }} /></SettingRow>
+            <SettingRow label="On mobile data" hint="Used instead of the choice above when not on Wi-Fi."><SettingChoice id="streaming-quality-mobile-setting" label="Streaming quality on mobile data" value={settings.streamingQualityMobile ?? "same"} options={[{value:"same",label:"Same as above"},{value:"best",label:"Hi-res",hint:"Best available, up to 24-bit"},{value:"losslessMax",label:"Lossless (CD quality)",hint:"16-bit, no lossy streams"},{value:"high",label:"High",hint:"High-bitrate lossy"},{value:"dataSaver",label:"Data saver",hint:"Smallest streams, about 96 kbps"}]} onchange={(value) => { settings.streamingQualityMobile = value === "same" ? null : value as Settings["streamingQualityMobile"]; void saveSettingsFields(["streamingQualityMobile"], "Audio quality saved."); }} /></SettingRow>
           {/if}
           <SettingRow label="If the quality is not available" hint="Applies to lossless choices." infoLabel="About quality fallback" info="Play lower quality plays the best the sources have and says so in the track info. Skip lower quality does not play a source that cannot deliver lossless; playback fails with an explanation if none can."><SettingChoice id="streaming-quality-fallback-setting" label="If the quality is not available" value={settings.streamingQualityFallback ?? "allowLower"} options={[{value:"allowLower",label:"Play lower quality"},{value:"skip",label:"Skip lower quality"}]} onchange={(value) => { settings.streamingQualityFallback = value as Settings["streamingQualityFallback"]; void saveSettingsFields(["streamingQualityFallback"], "Audio quality saved."); }} /></SettingRow>
-          <SettingRow label="Hi-res limit" hint="The largest hi-res format to request."><SettingChoice id="hi-res-cap-setting" label="Hi-res limit" value={settings.hiResCap ?? "none"} options={[{value:"none",label:"No limit"},{value:"hires96",label:"24-bit / 96 kHz"},{value:"cd",label:"CD quality (16-bit)"}]} onchange={(value) => { settings.hiResCap = value as Settings["hiResCap"]; void saveSettingsFields(["hiResCap"], "Audio quality saved."); }} /></SettingRow>
           <SettingsDisclosure headingId="download-order-settings-title" title="Downloads" level={3}>
             <p class="settings-group-hint">Tried in this order unless you pick a source yourself.</p>
           <FallbackSettings id="preferred-download-source" label="Downloads"
@@ -12531,14 +12529,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <AutotagSetup part="advanced" {...autotagSettings} onConfigureAcoustId={()=>void configureAcoustId()} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
           </SettingsDisclosure>
         </SettingsAdvanced>
-        {:else if settingsCategory === "integrations"}
-        <ReleaseSetup category="integrations" {browserStatus}>
-          <div id="assistant-permissions-settings">
-            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-          </div>
-        </ReleaseSetup>
         {:else if settingsCategory === "advanced"}
         <ReleaseSetup category="advanced" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}/>
         <div id="playback-diagnostics-settings"><LazyView loader={loadPlaybackDiagnosticsSettings} label="playback diagnostics settings" componentProps={{ call, enabled: settings.playbackDiagnosticsEnabled === true, onEnabledChange: savePlaybackDiagnosticsEnabled }} /></div>
@@ -12559,6 +12549,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               <div id="jellyfin-settings"><SubsonicSettings provider="jellyfin" {call} status={jellyfinStatus} onStatus={status => void acceptMediaServerStatus("jellyfin", status)} /></div>
             </div>
           </BrowserConnections>
+          <div class="settings-apps-assistants" data-group="apps-assistants">
+        <ReleaseSetup category="connections" {browserStatus}>
+          <div id="assistant-permissions-settings">
+            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+          </div>
+        </ReleaseSetup>
+          </div>
         </div>{/if}
         </div>{/if}
         </div>
@@ -13453,7 +13452,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), threshold: 56 }} use:swipeUp={{ enabled: phone && !showFullNowPlaying && Boolean(playingTrack), onSwipeUp: openPhonePlayer }} id="burrata-playback-controls" class:immersive-hidden={immersedNowPlaying && !playerRevealed && !showQueue && !showPlayingInfo} aria-label="Playback controls" class="player" class:has-offer={!phone && Boolean(webDevice.other)} class:has-share-indicator={!phone && (capabilities().tauri || (capabilities().web && !capabilities().guest))} class:share-party={sharing === "party"} class:compact={settings.compactPlaybackBar !== false} class:radio-live={liveRadioPlayback} data-tier={playbarLayout} bind:offsetHeight={playerHeight} bind:clientWidth={playerWidth}>
     {#if !phone}<WebOfferBanner />{/if}
     {#snippet playbackShareIndicator()}
-      {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections" && sharingSettingsOpen && !showFullNowPlaying} onMode={mode => sharing = mode} onOpen={openShareSettings} />{/if}
+      {#if capabilities().tauri || inAndroidApp() || (capabilities().web && !capabilities().guest)}<ShareIndicator here={view === "settings" && settingsCategory === "connections" && sharingSettingsOpen && !showFullNowPlaying} onMode={mode => sharing = mode} onOpen={() => { if (sharing === "party") window.dispatchEvent(new CustomEvent("burrata:open-kiosk")); else openShareSettings(); }} />{/if}
     {/snippet}
     {#if !phone}{@render playbackShareIndicator()}{/if}
       {#snippet playingHeart()}

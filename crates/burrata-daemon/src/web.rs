@@ -1151,7 +1151,7 @@ impl Web {
                     .then(|| self.devices.guest_policy())
                     .flatten();
                 let policy = if guest_entry {
-                    Some(policy.unwrap_or_default())
+                    Some(policy.unwrap_or_else(crate::guest_access::GuestPermissions::new_guest_default))
                 } else {
                     policy
                 };

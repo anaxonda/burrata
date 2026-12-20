@@ -2335,9 +2335,14 @@ import { compareTrackText } from "./lib/track-sort";
     {#if showSearchResultsButton}<button class="back" onclick={backToResults}>← Search results</button>{/if}
     {@const display = artistDisplayName(selectedArtist, profile?.aliases, navigator.language)}
     <ArtistBanner class="artist-heading" originalName={display.original} name={display.name || (busy ? "Loading artist…" : "Artist")} label={bandcampLabel ? "Bandcamp label" : undefined} artworkUrl={shownProfile?.imageUrl}>
+      {#snippet portraitTools()}
+        {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}
+          <label class="photo-source">⋯ <span class="sr-only">Photo source</span><select class="quiet-source-select" aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>
+        {/if}
+      {/snippet}
       {#snippet details()}
         {#if artistSummary}<p class="artist-summary">{artistSummary}</p>{/if}
-        {#if profile?.aliases.length}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
+        {#if profile?.aliases.length && !shownProfile?.biography}<p class="artist-aka">Also known as {profile.aliases.slice(0, 4).join(" · ")}</p>{/if}
         {#if providerMenuRows.length}
           <div class="linked-provider-icons" role="group" aria-label="Linked providers" data-testid="linked-provider-icons">
             {#each providerMenuRows as { ref, inApp, url } (artistCatalogKey(ref))}
@@ -2367,9 +2372,7 @@ import { compareTrackText } from "./lib/track-sort";
             {/if}
             {#if mobileBack}<button type="button" data-testid="artist-page-options" onclick={requestPageOptions}>Page options…</button>{/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-note-action" onclick={editArtistNote}>{artistHasNote ? "Edit artist note" : "Add artist note"}</button>{/if}
-            {#if !bandcampLabel && imageChoices.options.length > 1 && imageChoices.selected}<label class="data-source-picker">Photo from <select aria-label="Photo source" value={imageChoices.selected.source} onchange={(event) => chooseSource("image", event.currentTarget.value)}>{#each imageChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select></label>{/if}
             {#if !bandcampLabel}<button type="button" data-testid="artist-history-action" onclick={() => void loadSection("history")}>Listening history</button>{/if}
-            {#if !bandcampLabel && onLoadLocalAssetsPage}<button type="button" data-testid="artist-library-action" onclick={() => void loadSection("local")}>In your library</button>{/if}
             {#if !bandcampLabel && artistProviderOnly && onShowMergedArtist}<button onclick={() => { releaseProvider = "All sources"; void onShowMergedArtist?.(); }}>Show merged artist</button>{/if}
             {#if !bandcampLabel && artistProviderOnly}
               {#if providerMenuRows.length}<hr class="provider-menu-divider" />{/if}
@@ -2406,9 +2409,9 @@ import { compareTrackText } from "./lib/track-sort";
     </ArtistBanner>
     {#snippet findThisArtist()}<button type="button" class="find-artist-action entity-link" onclick={() => { query = artistName?.trim() || query; backToResults(); }}>Find this artist</button>{/snippet}
     <nav class="tabs section-switcher" aria-label="Artist sections">
-      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(section === "local" ? [["local", "In library"]] : section === "history" ? [["history", "History"]] : [])] as item}
+      {#each [["overview", "Overview"], ["releases", "Discography"], ["tracks", "Tracks"], ...(onLoadLocalAssetsPage && !bandcampLabel ? [["local", "In library"]] : []), ...(section === "history" ? [["history", "History"]] : [])] as item}
         {#if !bandcampLabel || item[0] === "releases"}
-          <button class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
+          <button data-testid={`artist-tab-${item[0]}`} class:active={section === item[0]} aria-pressed={section === item[0]} onclick={() => void loadSection(item[0] as typeof section)}>{item[1]}</button>
         {/if}
       {/each}
     </nav>
@@ -2425,7 +2428,7 @@ import { compareTrackText } from "./lib/track-sort";
         </button>
       {/snippet}
       {#snippet bioSection()}
-        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
+        {#if shownProfile?.biography}<section class="artist-biography" aria-label="Artist biography"><h3>Biography {#if shownProfile.biographySource}<small>· {shownProfile.biographySource}</small>{/if}{#if profile?.aliases.length}<details class="alias-disclosure"><summary>Also known as · {profile.aliases.length} ▾</summary><ul>{#each profile.aliases as alias (alias)}<li>{alias}</li>{/each}</ul></details>{/if}{#if biographyChoices.options.length > 1 && biographyChoices.selected}<select class="quiet-source-select" aria-label="Biography source" value={biographyChoices.selected.source} onchange={(event) => chooseSource("biography", event.currentTarget.value)}>{#each biographyChoices.options as option (option.source)}<option value={option.source}>{artistSourceLabel(option.source)}</option>{/each}</select>{/if}{#if wikipediaPage}<a class="wikipedia-link" href={wikipediaPage} target="_blank" rel="noopener noreferrer">Wikipedia ↗</a>{/if}</h3>
           <p class="bio" bind:this={bioElement} class:preview={!bioExpanded}
             style:overflow={bioExpanded ? "visible" : "clip"}
             style:max-height="none">{#each biographySegments(shownProfile.biography, shownProfile.biographySource, mergeBiographyEntities(shownProfile.biographyEntities, resolvedBiography && resolvedBiography.id === biographyResolution ? resolvedBiography.names : null)) as segment}{#if segment.url}<a href={segment.url} class:unresolved={segment.unnamed}
@@ -2826,6 +2829,11 @@ import { compareTrackText } from "./lib/track-sort";
   .rel-chip { display: inline-flex; align-items: center; gap: .4rem; padding: 0; background: transparent; border: 0; color: inherit; min-height: 0; text-align: start; }
   button.rel-chip:hover .rel-name { text-decoration: underline; }
   .rel-avatar { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); font-size: .72rem; flex: none; }
+  .alias-disclosure { display:inline-block; position:relative; font-size:.8em; font-weight:400; color:var(--muted,inherit); margin-inline:.4em; }
+  .alias-disclosure > summary { cursor:pointer; list-style:none; }
+  .alias-disclosure > summary::-webkit-details-marker { display:none; }
+  .alias-disclosure ul { position:absolute; z-index:5; margin:.3em 0 0; padding:.4em .7em; list-style:none; min-width:12em; background:var(--panel,var(--surface)); border:1px solid var(--border,#383d43); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.35); color:var(--text); }
+  .photo-source { display:inline-flex; align-items:center; background:color-mix(in srgb,var(--base) 70%,transparent); border-radius:6px; padding:0 .3em; font-size:.8rem; }
   .quiet-source-select { font:inherit; font-weight:400; font-size:.8em; color:var(--muted,inherit); background:transparent; border:0; padding:0 .2em; min-height:0; cursor:pointer; }
   .linked-provider-icons { display:flex; flex-wrap:wrap; gap:.35rem; margin-top:.35rem; }
   .linked-provider-icons a, .linked-provider-icons button { display:grid; place-items:center; width:1.65rem; height:1.65rem; min-height:0; padding:0; border:0; border-radius:50%; background:var(--surface); color:inherit; text-decoration:none; cursor:pointer; }

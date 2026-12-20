@@ -40,7 +40,12 @@ const RECENT_ADDS: usize = 30;
 const QUEUE_PAGE: usize = 30;
 
 /// The party tools only a party guest may call.
-pub const GUEST_TOOLS: &[&str] = &["party_add_to_queue", "party_vote_skip", "party_set_paused"];
+pub const GUEST_TOOLS: &[&str] = &[
+    "party_add_to_queue",
+    "party_vote_skip",
+    "party_set_paused",
+    "party_rename_self",
+];
 /// Every party tool the daemon handles.
 pub const TOOLS: &[&str] = &[
     "party_start",
@@ -52,6 +57,7 @@ pub const TOOLS: &[&str] = &[
     "party_add_to_queue",
     "party_vote_skip",
     "party_set_paused",
+    "party_rename_self",
     "get_party_state",
 ];
 
@@ -95,6 +101,7 @@ pub const PARTY_GUEST_TOOLS: &[&str] = &[
     "get_remote_artist",
     "get_remote_track",
     "party_add_to_queue",
+    "party_rename_self",
     "party_set_paused",
     "party_vote_skip",
     "playback_state",
@@ -1192,6 +1199,7 @@ impl Party {
                 self.vote_skip(ctx).await
             }
             "party_set_paused" => self.set_paused(ctx, arguments).await,
+            "party_rename_self" => self.rename_self(arguments).await,
             other => Err(err(
                 ErrorCode::UnknownTool,
                 format!("Unknown tool: {other}"),
@@ -1649,6 +1657,47 @@ impl Party {
 
     /// A guest pauses or resumes playback when the host allows everyone to.
     /// Rate-limited per guest and logged; the host can always pause.
+    /// A guest changes its own display name. Queue entries and the remembered log it added follow the new name;
+    /// the host's guest list reads the same record.
+    async fn rename_self(&self, arguments: &Value) -> Result<Value, CommandError> {
+        let device = self.caller_guest()?;
+        let map = object(arguments, &["name"])?;
+        let raw = map
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CommandError::invalid_argument("name must be a string"))?;
+        let name = sanitize_name(raw)
+            .ok_or_else(|| CommandError::invalid_argument("name must not be empty"))?;
+        let _gate = self.gate.lock().await;
+        let mut state = self.lock();
+        let active = state
+            .as_mut()
+            .ok_or_else(|| err(ErrorCode::NotFound, "The party has ended"))?;
+        self.prune(active);
+        let guest = active
+            .guests
+            .get_mut(&device.id)
+            .ok_or_else(|| err(ErrorCode::PermissionDenied, "Join the party first"))?;
+        guest.name = name.clone();
+        let mine: Vec<String> = active
+            .items
+            .iter_mut()
+            .filter(|(_, item)| item.device_id == device.id)
+            .map(|(entry, item)| {
+                item.name = name.clone();
+                entry.clone()
+            })
+            .collect();
+        if let Ok(mut log) = active.log.lock() {
+            for entry in mine {
+                if let Some(&at) = log.index.get(&entry) {
+                    log.log[at].added_by = Some(name.clone());
+                }
+            }
+        }
+        Ok(json!({"name": name}))
+    }
+
     async fn set_paused(&self, ctx: &ServiceCtx, arguments: &Value) -> Result<Value, CommandError> {
         let device = self.caller_guest()?;
         let map = object(arguments, &["paused"])?;

@@ -12,11 +12,11 @@ const options = createRawSnippet(() => ({ render: () => `<label>Sort<select aria
 
 describe("ListHeader", () => {
   for (const [name, phone] of [["412 px phone", true], ["1280 px wide", false]] as const) {
-    it(`renders Search in <list> and one options button, sheet/popover without the query (${name})`, async () => {
+    it(`renders the quiet filter line and one options button, sheet/popover without the query (${name})`, async () => {
       vi.spyOn(phoneLayout, "isPhone").mockReturnValue(phone);
       const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", options, activeCount: 2 } });
       const input = document.querySelector<HTMLInputElement>('input[type="search"]')!;
-      expect(input.placeholder).toBe("Search in Tracks");
+      expect(input.placeholder).toBe("Filter Tracks…");
       const button = document.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!;
       expect(button.classList.contains("icon-button")).toBe(true);
       expect(button.classList.contains("active")).toBe(true);
@@ -133,5 +133,41 @@ describe("playlist search scroll origin", () => {
       if (phone) expect(document.querySelectorAll(".sheet-close")).toHaveLength(1);
       void unmount(instance); document.body.innerHTML = ""; vi.restoreAllMocks();
     }
+  });
+
+  it("is a quiet funnel line: names the list and its size, shows the count while filtering, clears with ✕", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(false);
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "Liked Songs", resultCount: 312, noun: "track", totalCount: 312, value: "" } });
+    const line = document.querySelector<HTMLElement>('[data-testid="list-filter"]')!;
+    expect(line.querySelector("svg")).not.toBeNull();
+    expect(line.querySelector("input")!.placeholder).toBe("Filter 312 tracks…");
+    expect(line.querySelector(".filter-count")).toBeNull();
+    const input = line.querySelector<HTMLInputElement>("input")!;
+    input.value = "night"; input.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(line.classList.contains("active")).toBe(true);
+    expect(line.querySelector(".filter-count")?.textContent).toContain("312 of 312");
+    line.querySelector<HTMLButtonElement>(".filter-clear")!.click();
+    await tick();
+    expect(input.value).toBe("");
+    expect(line.querySelector(".filter-count")).toBeNull();
+    void unmount(instance);
+    document.body.innerHTML = "";
+  });
+
+  it("on a phone shows only the funnel until tapped and folds back when empty and blurred", async () => {
+    vi.spyOn(phoneLayout, "isPhone").mockReturnValue(true);
+    const instance = mount(ListHeader, { target: document.body, props: { listName: "Tracks", value: "" } });
+    const line = document.querySelector<HTMLElement>('[data-testid="list-filter"]')!;
+    expect(line.classList.contains("collapsed")).toBe(true);
+    line.querySelector<HTMLButtonElement>(".filter-funnel")!.click();
+    await tick(); await tick();
+    expect(line.classList.contains("collapsed")).toBe(false);
+    const input = line.querySelector<HTMLInputElement>("input")!;
+    input.dispatchEvent(new FocusEvent("blur"));
+    await tick();
+    expect(line.classList.contains("collapsed")).toBe(true);
+    void unmount(instance);
+    document.body.innerHTML = "";
   });
 });

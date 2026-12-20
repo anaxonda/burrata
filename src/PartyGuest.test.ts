@@ -93,6 +93,24 @@ describe("PartyGuest", () => {
     expect(target.textContent).not.toContain("Settings");
   });
 
+  it("lets a guest rename themselves from the name at the top and remembers it", async () => {
+    handlers = { get_party_state: () => base, party_rename_self: (args) => ({ name: String(args?.name).slice(0, 24) }) };
+    const target = render({ name: "Ann" });
+    await settle();
+    const who = target.querySelector<HTMLButtonElement>('[data-testid="party-who"]')!;
+    expect(who.textContent).toBe("Ann");
+    who.click();
+    await settle();
+    const input = target.querySelector<HTMLInputElement>('[data-testid="party-who-form"] input')!;
+    input.value = "Annie";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    target.querySelector("form.who-edit")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(calls.find((c) => c.command === "party_rename_self")?.args).toEqual({ name: "Annie" });
+    expect(localStorage.getItem("burrata.party.name") ?? sessionStorage.getItem("burrata.party.name")).toBe("Annie");
+    expect(target.querySelector('[data-testid="party-who-form"]')).toBeNull();
+  });
+
   it("counts only the upcoming tracks in Up next", async () => {
     handlers = { get_party_state: () => ({ ...base, queue: base.queue, queueTotal: 1 }) };
     const target = render();

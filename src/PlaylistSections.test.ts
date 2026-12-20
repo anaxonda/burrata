@@ -36,6 +36,12 @@ function transferFor(id: string, type = PLAYLIST_SECTION_DRAG_TYPE): DataTransfe
   return { types: [type], effectAllowed: "", dropEffect: "", setData: vi.fn(), getData: vi.fn((requested: string) => requested === type ? id : "") } as unknown as DataTransfer;
 }
 
+async function menuItem(target: HTMLElement, section: string, label: string) {
+  target.querySelector<HTMLButtonElement>(`[aria-label="Section actions for ${section}"]`)!.click();
+  await settle();
+  return document.querySelector<HTMLButtonElement>(`[role="menuitem"][aria-label="${label}"]`)!;
+}
+
 describe("PlaylistSections", () => {
   it("renders unassigned and assigned playlists once with playlist creation in each section", async () => {
     const { target, onCreatePlaylist } = render();
@@ -44,10 +50,12 @@ describe("PlaylistSections", () => {
     expect(target.querySelector('[aria-label="Playlist sections"]')?.textContent).toContain("House Set");
     expect(target.querySelector('[aria-label="Playlist sections"]')?.textContent).toContain("Jazz Mix");
     expect(target.querySelectorAll('[aria-label="Move House Set"]')).toHaveLength(1);
-    target.querySelector<HTMLButtonElement>('[aria-label="Create playlist in Workout"]')!.click();
+    (await menuItem(target, "Workout", "Create playlist in Workout")).click();
     expect(onCreatePlaylist).toHaveBeenCalledWith("workout");
-    target.querySelector<HTMLButtonElement>('[aria-label="Create playlist in Unsorted"]')!.click();
+    (await menuItem(target, "Unsorted", "Create playlist in Unsorted")).click();
     expect(onCreatePlaylist).toHaveBeenLastCalledWith(undefined);
+    // The actions are not visible rows on every section: they live in the ⋯ menu.
+    expect(target.querySelector(".section-actions")).toBeNull();
   });
 
   it("creates, renames, and deletes a section through explicit controls", async () => {
@@ -60,14 +68,14 @@ describe("PlaylistSections", () => {
     await settle();
     target.querySelector<HTMLButtonElement>('.section-form button[type="submit"]')!.click();
     expect(onCreateSection).toHaveBeenCalledWith("Driving");
-    target.querySelector<HTMLButtonElement>('[aria-label="Rename section Workout"]')!.click();
+    (await menuItem(target, "Workout", "Rename section Workout")).click();
     await settle();
     const renameInput = target.querySelector<HTMLInputElement>('[aria-label="New name for Workout"]')!;
     renameInput.value = "Warmup"; renameInput.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
     target.querySelector<HTMLButtonElement>('.rename-form button[type="submit"]')!.click();
     expect(onRenameSection).toHaveBeenCalledWith("workout", "Warmup");
-    target.querySelector<HTMLButtonElement>('[aria-label="Delete section Late Night"]')!.click();
+    (await menuItem(target, "Late Night", "Delete section Late Night")).click();
     expect(onDeleteSection).toHaveBeenCalledWith("late");
   });
 

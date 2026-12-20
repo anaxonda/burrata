@@ -75,7 +75,7 @@ describe("phone album action sheet", () => {
   });
   it("shows the shared search field and a Sort & filter sheet", async () => {
     render(); await tick();
-    expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Search in Love & Hate");
+    expect(document.querySelector('input[aria-label="Filter tracks"]')?.getAttribute("placeholder")).toBe("Filter 2 tracks…");
     document.querySelector<HTMLButtonElement>('[aria-label="Sort and filter"]')!.click(); await tick();
     expect(sheet()!.querySelector("h2")?.textContent).toBe("Sort & filter");
     expect(sheet()!.querySelector('[aria-label="Sort by"]')).not.toBeNull();

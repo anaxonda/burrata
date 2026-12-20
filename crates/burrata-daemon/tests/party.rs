@@ -655,6 +655,30 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
     let (status, body, _) = net.join(&code, "Ann again", "client-ann-00001").await;
     assert_eq!(status, 403, "{body}");
     assert_eq!(body["error"]["code"], "PERMISSION_DENIED");
+    // A blocked guest cannot rename itself.
+    let (status, _) = net
+        .cookie_call(&ann, "party_rename_self", json!({"name": "Sneaky"}))
+        .await;
+    assert_eq!(status, 401);
+    // Bob renames himself: the name is sanitized to 24 characters and the host's guest list follows.
+    let (_, empty) = net
+        .cookie_call(&bob, "party_rename_self", json!({"name": " \u{7} "}))
+        .await;
+    assert_eq!(error_code(&empty), "INVALID_ARGUMENT", "{empty}");
+    let (_, renamed) = net
+        .cookie_call(
+            &bob,
+            "party_rename_self",
+            json!({"name": "  Robert   the\u{7} Extremely Long Named Guest  "}),
+        )
+        .await;
+    assert_eq!(result(&renamed)["name"], "Robert the Extremely Lon", "{renamed}");
+    let host_view = net.owner(&owner, "get_party", json!({})).await;
+    assert!(result(&host_view)["guests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["name"] == "Robert the Extremely Lon"));
     // Bob is unaffected; Ann's pending items left the queue.
     let (status, state) = net.cookie_call(&bob, "get_party_state", json!({})).await;
     assert_eq!(status, 200);

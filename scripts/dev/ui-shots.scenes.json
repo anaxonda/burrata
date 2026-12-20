@@ -192,5 +192,29 @@
     "wait": 900
    }
   ]
+ },
+ {
+  "name": "phone-playlists",
+  "steps": [
+   {
+    "wait": 800
+   },
+   {
+    "eval": "(() => { const b=[...document.querySelectorAll('.phone-library-home button, .phone-library-home a, [role=button]')].find(e=>/^Playlists/.test((e.textContent||'').trim())); b&&b.click(); return !!b; })()",
+    "wait": 1500
+   }
+  ]
+ },
+ {
+  "name": "settings-home",
+  "steps": [
+   {
+    "wait": 800
+   },
+   {
+    "click": ".header-settings, .phone-tab[aria-label='Settings']",
+    "wait": 1500
+   }
+  ]
  }
 ]

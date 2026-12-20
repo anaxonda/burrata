@@ -1228,7 +1228,7 @@ describe("ArtistPage", () => {
     });
     await settle();
 
-    target.querySelector<HTMLButtonElement>('[data-testid="artist-library-action"]')!.click();
+    target.querySelector<HTMLButtonElement>('[data-testid="artist-tab-local"]')!.click();
     await settle();
     expect(loadPage).toHaveBeenCalledTimes(1);
     expect(pending[0].request).toEqual(expect.objectContaining({ names: ["Exact Local Artist"], offset: 0 }));
@@ -2726,6 +2726,20 @@ describe("artist discography ordering", () => {
    expect(target.querySelector('.artist-biography a.wikipedia-link')).not.toBeNull();
    expect(localStorage.getItem("burrata.artist.source-choices.v1")).toContain("lastfm");
    expect(target.querySelector('select[aria-label="Photo source"]')).not.toBeNull();
+   // Photo source sits on the portrait, not in the ⋯ menu; aliases and the bio source sit by the bio, not in the menu.
+   expect(target.querySelector('.portrait-tools select[aria-label="Photo source"]')).not.toBeNull();
+   expect(target.querySelector('.artist-provider-menu select')).toBeNull();
+ });
+
+ it("lists aliases in a quiet disclosure by the biography heading", async () => {
+   stubStorage();
+   const ref=artist("mb-alias","Alias Artist");
+   const target=render({initialArtistRef:ref.artist,getArtistProfile:async()=>({...profile(ref),aliases:["A. Artist","The Aliases"],biography:"Some bio",biographySource:"Discogs",biographies:[{source:"discogs",text:"Some bio"}]})});
+   await settle();
+   const disclosure=target.querySelector<HTMLDetailsElement>('.artist-biography h3 details.alias-disclosure')!;
+   expect(disclosure.querySelector("summary")?.textContent).toContain("Also known as · 2");
+   expect([...disclosure.querySelectorAll("li")].map(item=>item.textContent)).toEqual(["A. Artist","The Aliases"]);
+   expect(target.querySelector(".artist-aka")).toBeNull();
  });
 
  it("hides the source switcher and Wikipedia link when there is one source and no Wikipedia URL", async () => {

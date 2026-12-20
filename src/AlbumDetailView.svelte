@@ -370,7 +370,7 @@
     </ActionSheet>
   {/if}
   <StickyBar class="album-filter-bar">
-    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} trailing={mobileListActions} />
+    <ListHeader dock bind:value={() => filterValue, value => onFilterChange?.(value)} ariaLabel="Filter tracks" listName={metadata.title || "this album"} spec={albumSpec} bind:filter={() => albumFilter, setAlbumFilter} resultCount={visibleCount} totalCount={albumTracks.length} trailing={mobileListActions} />
   </StickyBar>
   <ListStatusLine spec={albumSpec} filter={albumFilter} shown={visibleCount} onReset={setAlbumFilter} />
   <ListCount shown={visibleCount} spec={albumSpec} filter={albumFilter} />

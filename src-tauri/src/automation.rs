@@ -117,7 +117,6 @@ const UI_SETTINGS_CATEGORIES: &[&str] = &[
     "library",
     "downloads",
     "connections",
-    "integrations",
     "advanced",
 ];
 
@@ -131,7 +130,6 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("preferred-streaming-source", "playback"),
     ("audio-quality-settings-title", "playback"),
     ("streaming-quality-setting", "playback"),
-    ("hi-res-cap-setting", "playback"),
     ("recording-matching", "playback"),
     ("crossfade-settings", "playback"),
     ("soft-next-setting", "playback"),
@@ -181,9 +179,9 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("acoustid-connection", "connections"),
     ("credential-session-setting", "connections"),
     ("connections-advanced", "connections"),
-    ("browser-companion-title", "integrations"),
-    ("assistant-settings-title", "integrations"),
-    ("assistant-permissions-settings", "integrations"),
+    ("browser-companion-title", "connections"),
+    ("assistant-settings-title", "connections"),
+    ("assistant-permissions-settings", "connections"),
     ("release-setup-title", "advanced"),
     ("playback-diagnostics-settings", "advanced"),
     ("tool-setup-title", "advanced"),

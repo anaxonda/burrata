@@ -5,6 +5,6 @@
   let { id, summary = "", children }: { id: string; summary?: string; children: Snippet } = $props();
 </script>
 
-<SettingsDisclosure {id} headingId={`${id}-title`} title="Advanced" {summary}>
+<SettingsDisclosure open={false} {id} headingId={`${id}-title`} title="Advanced" {summary}>
   {@render children()}
 </SettingsDisclosure>

@@ -1152,6 +1152,10 @@
       "reason": "",
       "status": "supported"
     },
+    "party_rename_self": {
+      "reason": "not probed here (network or host state); same shared handler as the daemon",
+      "status": "supported"
+    },
     "party_set_paused": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
