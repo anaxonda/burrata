@@ -191,7 +191,7 @@
     <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={placeholder} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
       onfocus={() => { focused = true; }} onblur={() => { focused = false; reveal = false; }}
       onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); oninput?.(); } }} />
-    {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel} · {/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
+    {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel}<span class="filter-count-sep" aria-hidden="true">·</span>{/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
   </div>
   {#if hasOptions}
     <span class="list-header-tools">
@@ -235,7 +235,7 @@
   .list-header:has(.list-header-filter.collapsed) { background: transparent; width: auto; flex: none; }
   .list-header-filter.collapsed { flex: 0 0 auto; border-bottom-color: transparent; padding-inline: 0; }
   .list-header-filter.collapsed .list-header-search, .list-header-filter.collapsed .filter-count { display: none; }
-  .filter-count { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: .75rem; color: var(--accent); white-space: nowrap; }
+  .filter-count { flex: none; display: inline-flex; align-items: center; gap: 6px; padding-inline-end: 4px; overflow: visible; font-size: .75rem; color: var(--accent); white-space: nowrap; }
   .filter-clear { min-width: 24px; min-height: 24px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
   .list-header-tools { position: relative; flex: none; }
   .list-header-options { --btn-height: 44px; position: relative; height: 44px; }

@@ -763,7 +763,7 @@ it("keeps the station history card inside a 390 px phone page (CSS contract: wra
   expect(css).toMatch(/\.radio-page \.radio-playlist-capture label \{[^}]*min-width:0/);
   expect(css).toMatch(/\.radio-page \.radio-playlist-capture label > span \{[^}]*overflow-wrap:anywhere/);
   expect(css).toMatch(/\.radio-page \.radio-playlist-capture select \{[^}]*min-width:0[^}]*max-width:100%/);
-  expect(css).toMatch(/\.station-history-toolbar \{ margin-inline: 0; padding-inline: 0; \}/);
+  expect(css).toMatch(/\.station-history-toolbar \{ margin-inline: 0; padding-inline: 0; --sticky-bleed: var\(--radio-inset\); \}/);
   // One compact row for the option; the hint is a single short line.
   expect(source).toContain("<span>Add identified songs to a playlist</span>");
   expect(source).not.toContain("Automatically add identified songs I hear");
