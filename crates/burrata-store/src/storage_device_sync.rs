@@ -1205,7 +1205,9 @@ impl Store {
         let mut markers = self.sync_unmaterialized()?;
         let stage = |marker: &str| {
             let kind = marker.trim_start_matches("unmat:");
-            if kind.starts_with("section-assignments") {
+            if kind.starts_with(&format!("{KIND_NOTE}|")) {
+                3
+            } else if kind.starts_with("section-assignments") {
                 2
             } else if kind.starts_with("entries|") || kind.starts_with(&format!("{KIND_ENTRY}|")) {
                 1
@@ -1214,7 +1216,12 @@ impl Store {
             }
         };
         markers.sort_by_key(|marker| stage(marker));
+        let mut rebuilt = HashSet::new();
         for marker in markers {
+            // Earlier work in this pass may already have resolved it.
+            if self.sync_meta(&marker)?.is_none() {
+                continue;
+            }
             let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') else {
                 continue;
             };
@@ -1229,6 +1236,9 @@ impl Store {
             let touched = if kind == "entries" || kind == KIND_ENTRY {
                 // Entries are written by rebuilding their playlist.
                 let pid = key.split_once('/').map(|(p, _)| p).unwrap_or(key);
+                if !rebuilt.insert(pid.to_owned()) {
+                    continue;
+                }
                 if self.rebuild_playlist_entries(pid).is_err() {
                     self.sync_set_meta(&format!("unmat:entries|{pid}"), "1")?;
                 } else {
@@ -3404,40 +3414,29 @@ impl Store {
         Ok(changed)
     }
 
-    /// Re-apply the synced notes of a playlist's entries (after its occurrences
-    /// were rebuilt), setting or clearing each note's pending marker.
+    /// Surviving occurrences retain their IDs and their current local notes.
+    /// Only unresolved notes and newly mapped occurrences need replay.
     fn replay_entry_notes(&self, pid: &str) -> Result<()> {
-        let prefix = format!("playlist_entry|{pid}/");
-        let end = format!("playlist_entry|{pid}0");
-        let rows: Vec<(String, i64, String)> = {
+        let keys = {
             let conn = self.lock_connection()?;
-            let mut stmt = conn
-                .prepare(
-                    "SELECT key,deleted,payload FROM sync_records
-                     WHERE kind=?1 AND key>=?2 AND key<?3",
-                )
-                .map_err(err)?;
+            let mut stmt=conn.prepare("SELECT key FROM sync_records
+                WHERE kind=?1 AND key>=?2 AND key<?3
+                AND EXISTS(SELECT 1 FROM sync_meta m WHERE m.key='unmat:'||?1||'|'||sync_records.key)").map_err(err)?;
             let rows = stmt
-                .query_map(params![KIND_NOTE, prefix, end], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                })
-                .map_err(err)?;
-            rows.collect::<std::result::Result<_, _>>().map_err(err)?
-        };
-        for (key, dead, payload) in rows {
-            let ok = self
-                .apply_note(
-                    dead != 0,
-                    &serde_json::from_str(&payload).unwrap_or(Value::Null),
-                    &key,
+                .query_map(
+                    params![
+                        KIND_NOTE,
+                        format!("playlist_entry|{pid}/"),
+                        format!("playlist_entry|{pid}0")
+                    ],
+                    |r| Ok((KIND_NOTE.to_owned(), r.get::<_, String>(0)?)),
                 )
-                .is_ok();
-            let marker = format!("unmat:{KIND_NOTE}|{key}");
-            if ok {
-                self.sync_delete_meta(&marker)?;
-            } else {
-                self.sync_set_meta(&marker, "1")?;
-            }
+                .map_err(err)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(err)?
+        };
+        if !keys.is_empty() {
+            self.sync_materialize(&keys)?;
         }
         Ok(())
     }
@@ -3623,48 +3622,11 @@ impl Store {
                 self.sync_reconcile_favorites().is_ok(),
             );
         }
-        let mut note_keys: BTreeSet<String> = of(KIND_NOTE).iter().map(|r| r.1.clone()).collect();
-        // A rewritten playlist gets new occurrence ids: re-apply its entry notes.
-        if !playlists.is_empty() {
-            let conn = self.lock_connection()?;
-            let mut stmt = conn
-                .prepare("SELECT key FROM sync_records WHERE kind=?1 AND key LIKE 'playlist_entry|%' AND deleted=0")
-                .map_err(err)?;
-            let keys = stmt
-                .query_map([KIND_NOTE], |r| r.get::<_, String>(0))
-                .map_err(err)?;
-            for key in keys {
-                let key = key.map_err(err)?;
-                let target = key.trim_start_matches("playlist_entry|");
-                if target
-                    .split_once('/')
-                    .is_some_and(|(pid, _)| playlists.contains(pid))
-                {
-                    note_keys.insert(key);
-                }
-            }
+        for (_, key, dead, payload) in of(KIND_NOTE) {
+            note(KIND_NOTE, key, self.apply_note(*dead, payload, key).is_ok());
         }
-        for key in note_keys {
-            let row = {
-                let conn = self.lock_connection()?;
-                conn.query_row(
-                    "SELECT deleted,payload FROM sync_records WHERE kind=?1 AND key=?2",
-                    params![KIND_NOTE, key],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()
-                .map_err(err)?
-            };
-            if let Some((dead, payload)) = row {
-                let ok = self
-                    .apply_note(
-                        dead != 0,
-                        &serde_json::from_str(&payload).unwrap_or(Value::Null),
-                        &key,
-                    )
-                    .is_ok();
-                note(KIND_NOTE, &key, ok);
-            }
+        for pid in &playlists {
+            self.replay_entry_notes(pid)?;
         }
         Ok(organization_changed)
     }
@@ -4457,6 +4419,7 @@ impl Store {
             ensure_track(&tx, track)?;
             promote_track(&tx, &track.id)?;
         }
+        let old_entries: HashSet<_> = by_entry.keys().cloned().collect();
         let occurrence_ids: Vec<_> = entries
             .iter()
             .map(|(_, entry, _)| {
@@ -4476,6 +4439,18 @@ impl Store {
         tx.execute("DELETE FROM sync_entry_ids WHERE playlist_id=?1", [pid])
             .map_err(err)?;
         for ((_, entry, _), occurrence) in entries.iter().zip(&occurrence_ids) {
+            // A record restored to a new occurrence needs its live annotation.
+            // Never replay old tombstones against a recreated local note.
+            if !old_entries.contains(entry) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO sync_meta(key,value)
+                    SELECT 'unmat:'||kind||'|'||key,'1' FROM sync_records
+                    WHERE kind=?1 AND key=?2 AND deleted=0",
+                    params![KIND_NOTE, format!("playlist_entry|{pid}/{entry}")],
+                )
+                .map_err(err)?;
+            }
+
             tx.execute(
                 "INSERT INTO sync_entry_ids(playlist_id,occurrence_id,entry_id) VALUES(?1,?2,?3)",
                 params![pid, occurrence, entry],
@@ -4854,6 +4829,30 @@ mod tests {
         merge_fourth(&a, &b, &pid);
         a.sync_retry_unmaterialized().unwrap();
         assert_eq!(entry_titles(&a, &pid).len(), 4);
+    }
+
+    #[test]
+    fn recovery_leaves_edited_and_recreated_annotations_alone() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        let rows = a.list_playlist_occurrences(&pid).unwrap();
+        let keys = [0, 1].map(|i| notes::entry_note_key(&pid, &rows[i].occurrence_id));
+        for key in &keys {
+            a.set_note("playlist_entry", key, "X", "old", None).unwrap();
+        }
+        a.sync_collect().unwrap();
+        a.delete_note("playlist_entry", &keys[1]).unwrap();
+        a.sync_collect().unwrap();
+        merge_fourth(&a, &b, &pid);
+        for key in &keys {
+            a.set_note("playlist_entry", key, "X", "new", None).unwrap();
+        }
+        a.sync_retry_unmaterialized().unwrap();
+        for key in &keys {
+            assert_eq!(
+                a.get_note("playlist_entry", key).unwrap().unwrap().body,
+                "new"
+            );
+        }
     }
 
     fn synced_playlist_pair() -> (tempfile::TempDir, Store, tempfile::TempDir, Store, String) {
