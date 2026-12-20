@@ -245,6 +245,9 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
          CREATE INDEX IF NOT EXISTS sync_outbox_stream ON sync_outbox(stream,origin,seq);
          CREATE TABLE IF NOT EXISTS sync_streams(
             stream TEXT NOT NULL,origin TEXT NOT NULL,latest INTEGER NOT NULL,PRIMARY KEY(stream,origin));
+         CREATE TABLE IF NOT EXISTS sync_rejections(
+            sender TEXT NOT NULL,stream TEXT NOT NULL,origin TEXT NOT NULL,seq INTEGER NOT NULL,
+            PRIMARY KEY(sender,stream,origin));
          CREATE TABLE IF NOT EXISTS sync_receipts(
             sender TEXT NOT NULL,stream TEXT NOT NULL,origin TEXT NOT NULL,seq INTEGER NOT NULL,
             PRIMARY KEY(sender,stream,origin));
@@ -566,7 +569,7 @@ pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
             return Err("invalid playlist section assignment".into());
         }
     }
-    if !op.deleted && op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
+    if op.payload.to_string().len() > MAX_PAYLOAD_BYTES {
         return Err("payload too large".into());
     }
     // A device is removed by a signed certificate, never by a bare tombstone.
@@ -787,7 +790,11 @@ impl Store {
     /// for every create, change and removal. Returns the number of ops.
     pub fn sync_collect(&self) -> Result<usize> {
         self.sync_retry_unmaterialized()?;
-        self.collect_after_retry()
+        let changed = self.collect_after_retry()?;
+        if let Some(message) = self.sync_meta("local-limit")? {
+            return Err(message);
+        }
+        Ok(changed)
     }
 
     fn collect_after_retry(&self) -> Result<usize> {
@@ -841,6 +848,7 @@ impl Store {
             }
         }
         let mut upserts: Vec<(&(String, String), &Value, String)> = Vec::new();
+        let mut oversized = Vec::new();
         for (k, payload) in &snapshot.records {
             let fp = fingerprint(&k.0, payload);
             if k.0 == KIND_SETTING
@@ -866,6 +874,14 @@ impl Store {
             {
                 continue;
             }
+            if k.1.is_empty()
+                || k.1.len() > MAX_KEY_BYTES
+                || payload.to_string().len() > MAX_PAYLOAD_BYTES
+            {
+                // Keep the live row in the snapshot so it cannot look deleted.
+                oversized.push(k);
+                continue;
+            }
             upserts.push((k, payload, fp));
         }
         let removals: Vec<&(String, String)> = existing
@@ -878,6 +894,32 @@ impl Store {
             })
             .map(|(k, _)| k)
             .collect();
+        if !oversized.is_empty() || self.sync_meta("local-limit")?.is_some() {
+            let mut conn = self.lock_connection()?;
+            let tx = conn.transaction().map_err(err)?;
+            if let Some(first) = oversized.first() {
+                meta_set(
+                    &tx,
+                    "local-limit",
+                    &format!(
+                        "Cannot sync {}. Reduce the record to 256 KiB and its key to 512 bytes.",
+                        first.0
+                    ),
+                )?;
+                meta_set(
+                    &tx,
+                    "local-limit-keys",
+                    &serde_json::to_string(&oversized).map_err(err)?,
+                )?;
+            } else {
+                tx.execute(
+                    "DELETE FROM sync_meta WHERE key IN ('local-limit','local-limit-keys')",
+                    [],
+                )
+                .map_err(err)?;
+            }
+            tx.commit().map_err(err)?;
+        }
         let mut changed = seeded_assignments;
         for chunk in upserts.chunks(COLLECT_CHUNK) {
             let mut conn = self.lock_connection()?;
@@ -969,10 +1011,15 @@ impl Store {
         let _ = self.sync_reconcile_favorites();
         // Publish only a revision that remained stable throughout the comparison.
         // Our own writes deliberately require one final full comparison next time.
-        if !skip_saved_tracks && self.sync_saved_track_stamp()? == saved_track_stamp {
+        if oversized.is_empty()
+            && !skip_saved_tracks
+            && self.sync_saved_track_stamp()? == saved_track_stamp
+        {
             *self.sync_saved_tracks_clean.lock().map_err(err)? = Some(saved_track_stamp);
         }
-        if let Some(stamp) = playlist_entry_stamp.filter(|_| !skip_playlist_entries) {
+        if let Some(stamp) =
+            playlist_entry_stamp.filter(|_| oversized.is_empty() && !skip_playlist_entries)
+        {
             if self.sync_playlist_entry_stamp().ok() == Some(stamp) {
                 if let Ok(mut state) = self.sync_playlist_entries_clean.lock() {
                     if state.restore_generation == stamp.restore_generation {
@@ -1008,49 +1055,159 @@ impl Store {
         categories: &[String],
         limit: usize,
     ) -> Result<(Vec<SyncOp>, bool)> {
+        self.sync_ops_for_peer("", peer_vv, categories, limit)
+    }
+
+    /// Rotate the first stream independently for each link, even when a
+    /// single record fills the page and the peer makes no receipt progress.
+    pub fn sync_ops_for_peer(
+        &self,
+        peer: &str,
+        peer_vv: &BTreeMap<String, String>,
+        categories: &[String],
+        limit: usize,
+    ) -> Result<(Vec<SyncOp>, bool)> {
         #[cfg(all(target_os = "android", debug_assertions))]
         let _sync_io = crate::android_sync_io::sample_collect_detail("initiator_select_ops");
         let sender = self.sync_device_id()?;
-        let conn = self.lock_read_connection()?;
+        // Keep the per-stream seeks and ancestry reads on one WAL snapshot.
+        let reader = self.lock_read_connection()?;
+        let conn = reader.unchecked_transaction().map_err(err)?;
         let mut ops = Vec::new();
         let mut bytes = 0;
-        let more = visit_pending(
-            &conn,
-            &sender,
-            peer_vv,
-            categories,
-            |row, seq, kind, key, origin| {
-                if ops.len() >= limit {
-                    return Ok(false);
+        let rotation = format!("page-after:{peer}");
+        let after: (String, String) = meta_get(&conn, &rotation)?
+            .map(|s| serde_json::from_str(&s).map_err(err))
+            .transpose()?
+            .unwrap_or_default();
+        let mut queue = std::collections::VecDeque::new();
+        let mut available = streams(&conn)?;
+        available.sort_unstable();
+        let split =
+            available.partition_point(|(name, origin, _)| (name, origin) <= (&after.0, &after.1));
+        available.rotate_left(split);
+        for (name, origin, latest) in available {
+            let seen = acknowledged(peer_vv, &sender, &name, &origin, latest);
+            if seen < latest && stream_allowed(&name, categories) {
+                queue.push_back((name, origin, seen, latest));
+            }
+        }
+        let mut leader = None;
+        let mut more = false;
+        let mut oversize = false;
+        let mut next = conn.prepare_cached(PENDING_SQL).map_err(err)?;
+        // Take one head at a time. Never skip over a refused head, even
+        // when the other streams still have room on the page.
+        while let Some((name, origin, seen, latest)) = queue.pop_front() {
+            let mut rows = next.query(params![name, origin, seen]).map_err(err)?;
+            let Some(row) = rows.next().map_err(err)? else {
+                continue;
+            };
+            if ops.len() >= limit {
+                more = true;
+                break;
+            }
+            let seq: i64 = row.get(0).map_err(err)?;
+            let kind: String = row.get(1).map_err(err)?;
+            let key: String = row.get(2).map_err(err)?;
+            let payload: String = row.get(5).map_err(err)?;
+            if payload.len() > MAX_PAYLOAD_BYTES || key.len() > MAX_KEY_BYTES || key.is_empty() {
+                // A pre-upgrade replica may already contain an unsendable record.
+                oversize = true;
+                continue;
+            }
+            let mut clocks = lineage(&conn, &kind, &key)?.into_iter();
+            let size = payload.len()
+                + key.len()
+                + 192
+                + clocks.as_slice().iter().map(|h| h.len() + 3).sum::<usize>();
+            if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
+                more = true;
+                break;
+            }
+            bytes += size;
+            leader.get_or_insert_with(|| (name.clone(), origin.clone()));
+            let deleted: bool = row.get(4).map_err(err)?;
+            let base = clocks.next();
+            let ancestors: Vec<_> = clocks.collect();
+            ops.push(SyncOp {
+                delivery: Some((sender.clone(), seq)),
+                kind,
+                key,
+                origin: origin.clone(),
+                hlc: row.get(3).map_err(err)?,
+                deleted,
+                base,
+                ancestors,
+                payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+            });
+            if seq < latest {
+                queue.push_back((name, origin, seq, latest));
+            }
+        }
+        drop(next);
+        drop(conn);
+        drop(reader);
+        // Protocol 2 requires strictly increasing sender sequences on the wire.
+        ops.sort_unstable_by_key(|op| op.delivery.as_ref().map(|(_, seq)| *seq));
+        if more {
+            if let Some(leader) = leader.filter(|l| l != &after) {
+                self.sync_set_meta(&rotation, &serde_json::to_string(&leader).map_err(err)?)?;
+            }
+        }
+        let warning = format!("unsendable:{peer}");
+        if oversize {
+            self.sync_set_meta(&warning, "1")?;
+        } else if !more && self.sync_meta(&warning)?.is_some() {
+            self.sync_delete_meta(&warning)?;
+        }
+        if !peer.is_empty() && !ops.is_empty() {
+            let mut offered = BTreeMap::new();
+            for op in &ops {
+                let name = stream(&op.kind, &op.key, op.deleted);
+                if let Some((_, seq)) = &op.delivery {
+                    // Pages are sorted. The final sequence covers the entire
+                    // offered prefix, including rejections after its head.
+                    offered.insert(cursor(&sender, name, &op.origin), *seq);
                 }
-                let payload: String = row.get(6).map_err(err)?;
-                let mut clocks = lineage(&conn, kind, key)?.into_iter();
-                let size = payload.len()
-                    + key.len()
-                    + 192
-                    + clocks.as_slice().iter().map(|h| h.len() + 3).sum::<usize>();
-                if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
-                    return Ok(false);
-                }
-                bytes += size;
-                let deleted: bool = row.get(5).map_err(err)?;
-                let base = clocks.next();
-                let ancestors: Vec<_> = clocks.collect();
-                ops.push(SyncOp {
-                    delivery: Some((sender.clone(), seq)),
-                    kind: kind.into(),
-                    key: key.into(),
-                    origin: origin.into(),
-                    hlc: row.get(4).map_err(err)?,
-                    deleted,
-                    base,
-                    ancestors,
-                    payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
-                });
-                Ok(true)
-            },
-        )?;
+            }
+            self.sync_set_meta(
+                &format!("offered:{peer}"),
+                &serde_json::to_string(&offered).map_err(err)?,
+            )?;
+        }
         Ok((ops, more))
+    }
+
+    /// Warnings survive probes and unrelated successful pages without making
+    /// an otherwise active link appear offline.
+    pub fn sync_delivery_warning(&self, peer: &str) -> Result<Option<String>> {
+        let conn = self.lock_read_connection()?;
+        if let Some(message) = meta_get(&conn, "local-limit")? {
+            return Ok(Some(message));
+        }
+        if meta_get(&conn, &format!("unsendable:{peer}"))?.is_some() {
+            return Ok(Some(
+                "A queued record exceeds the sync limits. Reduce its size and retry.".into(),
+            ));
+        }
+        let rejected: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_rejections WHERE sender=?1)",
+                [peer],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if rejected {
+            return Ok(Some("Some incoming changes were rejected and remain unacknowledged. Other changes can still sync.".into()));
+        }
+        if meta_get(&conn, &format!("unacked:{peer}"))?.is_some() {
+            return Ok(Some(
+                "The other device has not acknowledged some changes. They remain queued for retry."
+                    .into(),
+            ));
+        }
+        Ok(None)
     }
 
     pub fn sync_pending_for(&self, peer_id: &str) -> Result<i64> {
@@ -1060,16 +1217,21 @@ impl Store {
         let sender = self.sync_device_id()?;
         let conn = self.lock_read_connection()?;
         let mut pending = 0;
-        visit_pending(
-            &conn,
-            &sender,
-            &peer.vv,
-            &peer.categories,
-            |_, _, _, _, _| {
-                pending += 1;
-                Ok(true)
-            },
-        )?;
+        let mut count = conn
+            .prepare_cached(
+                "SELECT count(*) FROM sync_outbox WHERE stream=?1 AND origin=?2 AND seq>?3",
+            )
+            .map_err(err)?;
+        for (name, origin, latest) in streams(&conn)? {
+            if stream_allowed(&name, &peer.categories) {
+                let seen = acknowledged(&peer.vv, &sender, &name, &origin, latest);
+                if seen < latest {
+                    pending += count
+                        .query_row(params![name, origin, seen], |r| r.get::<_, i64>(0))
+                        .map_err(err)?;
+                }
+            }
+        }
         Ok(pending)
     }
 
@@ -1670,18 +1832,31 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             let now = chrono::Utc::now().timestamp_millis();
             let verifier = self.sync_verifier.lock().map_err(err)?.clone();
+            // Incoming writes must not overwrite an unpublished local edit.
+            let oversized: HashSet<(String, String)> = meta_get(&tx, "local-limit-keys")?
+                .map(|s| serde_json::from_str(&s).map_err(err))
+                .transpose()?
+                .unwrap_or_default();
             let mut precollected = HashSet::new();
             for op in chunk {
                 let name = stream(&op.kind, &op.key, op.deleted);
-                if validate_op(op).is_err() || !stream_allowed(name, categories) {
-                    blocked.insert((name, op.origin.as_str()));
+                if validate_op(op).is_err()
+                    || !stream_allowed(name, categories)
+                    || (!oversized.is_empty()
+                        && oversized.contains(&(op.kind.clone(), op.key.clone())))
+                {
+                    if blocked.insert((name, op.origin.as_str())) {
+                        record_rejection(&tx, op, name)?;
+                    }
                     outcome.rejected += 1;
                     continue;
                 }
                 if !op.deleted && op.kind == KIND_DEVICE {
                     if let Some(check) = &verifier {
                         if !check(&op.kind, &op.key, &op.payload) {
-                            blocked.insert((name, op.origin.as_str()));
+                            if blocked.insert((name, op.origin.as_str())) {
+                                record_rejection(&tx, op, name)?;
+                            }
                             outcome.rejected += 1;
                             continue;
                         }
@@ -1689,7 +1864,9 @@ impl Store {
                 }
                 let (wall, _, origin) = parse_hlc(&op.hlc).expect("validated");
                 if wall - now > MAX_CLOCK_SKEW_MS || origin != op.origin {
-                    blocked.insert((name, op.origin.as_str()));
+                    if blocked.insert((name, op.origin.as_str())) {
+                        record_rejection(&tx, op, name)?;
+                    }
                     outcome.rejected += 1;
                     if wall - now > MAX_CLOCK_SKEW_MS {
                         outcome.skewed += 1;
@@ -1763,7 +1940,9 @@ impl Store {
                             }
                         }
                         if !evicted {
-                            blocked.insert((name, op.origin.as_str()));
+                            if blocked.insert((name, op.origin.as_str())) {
+                                record_rejection(&tx, op, name)?;
+                            }
                             outcome.rejected += 1;
                             continue;
                         }
@@ -1771,6 +1950,7 @@ impl Store {
                 }
                 if let Some((sender, seq)) = &op.delivery {
                     if *seq > 0 && !blocked.contains(&(name, op.origin.as_str())) {
+                        tx.execute("DELETE FROM sync_rejections WHERE sender=?1 AND stream=?2 AND origin=?3 AND seq<=?4",params![sender,name,op.origin,seq]).map_err(err)?;
                         tx.execute("INSERT INTO sync_receipts(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)
                             ON CONFLICT(sender,stream,origin) DO UPDATE SET seq=MAX(seq,excluded.seq)",
                             params![sender,name,op.origin,seq]).map_err(err)?;
@@ -2089,6 +2269,46 @@ impl Store {
                     valid.insert(cursor(&me, &name, &origin), seen.to_string());
                 }
             }
+            // Even a peer without rejection reporting proves non-delivery
+            // when its next vector still lacks an offered stream prefix.
+            let warning = format!("unacked:{peer_id}");
+            let offer = format!("offered:{peer_id}");
+            let mut missed = BTreeMap::new();
+            for key in [&warning, &offer] {
+                if let Some(raw) = meta_get(&conn, key)? {
+                    for (key, seq) in
+                        serde_json::from_str::<BTreeMap<String, i64>>(&raw).map_err(err)?
+                    {
+                        if valid
+                            .get(&key)
+                            .and_then(|v| v.parse::<i64>().ok())
+                            .unwrap_or(0)
+                            < seq
+                            && conn
+                                .query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE seq=?1)",
+                                    [seq],
+                                    |r| r.get::<_, bool>(0),
+                                )
+                                .map_err(err)?
+                        {
+                            missed.insert(key, seq);
+                        }
+                    }
+                }
+            }
+            conn.execute(
+                "DELETE FROM sync_meta WHERE key IN (?1,?2)",
+                params![warning, offer],
+            )
+            .map_err(err)?;
+            if !missed.is_empty() {
+                meta_set(
+                    &conn,
+                    &warning,
+                    &serde_json::to_string(&missed).map_err(err)?,
+                )?;
+            }
             for key in [LIBRARY_ENABLED, "@connections-enabled"] {
                 if let Some(value) = vv.get(key).filter(|v| matches!(v.as_str(), "~0" | "~1")) {
                     valid.insert(key.to_string(), value.clone());
@@ -2221,6 +2441,17 @@ fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String
     }
 }
 
+fn record_rejection(conn: &Connection, op: &SyncOp, name: &str) -> Result<()> {
+    if let Some((sender, seq)) = &op.delivery {
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_rejections(sender,stream,origin,seq) VALUES(?1,?2,?3,?4)",
+            params![sender, name, op.origin, seq],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
 fn receipts(conn: &Connection, sender: Option<&str>) -> Result<BTreeMap<String, String>> {
     let mut stmt = conn
         .prepare("SELECT sender,stream,origin,seq FROM sync_receipts WHERE ?1 IS NULL OR sender=?1")
@@ -2263,66 +2494,9 @@ fn acknowledged(
         .unwrap_or(0)
 }
 
-const PENDING_SQL: &str = "SELECT o.seq,o.kind,o.key,o.origin,r.hlc,r.deleted,r.payload
-    FROM sync_outbox o CROSS JOIN sync_records r ON r.kind=o.kind AND r.key=o.key
-    WHERE o.seq>?1 ORDER BY o.seq";
-
-/// One ordered scan for both paging and status. Streams that have drained
-/// don't lower the seek position. Don't decode payloads until a row qualifies.
-fn visit_pending(
-    conn: &Connection,
-    sender: &str,
-    vv: &BTreeMap<String, String>,
-    categories: &[String],
-    mut visit: impl FnMut(&rusqlite::Row<'_>, i64, &str, &str, &str) -> Result<bool>,
-) -> Result<bool> {
-    let mut pending = BTreeMap::<String, BTreeMap<String, i64>>::new();
-    let mut floor = i64::MAX;
-    let mut next = conn.prepare_cached(
-        "SELECT seq FROM sync_outbox WHERE stream=?1 AND origin=?2 AND seq>?3 ORDER BY seq LIMIT 1"
-    ).map_err(err)?;
-    for (name, origin, latest) in streams(conn)? {
-        if !stream_allowed(&name, categories) {
-            continue;
-        }
-        let seen = acknowledged(vv, sender, &name, &origin, latest);
-        if seen < latest {
-            // A different origin can supersede the last record of a stream.
-            // Seek to its first remaining row so an obsolete high-water mark
-            // cannot force a full replica scan on every page.
-            let Some(first) = next
-                .query_row(params![name, origin, seen], |r| r.get::<_, i64>(0))
-                .optional()
-                .map_err(err)?
-            else {
-                continue;
-            };
-            floor = floor.min(first - 1);
-            pending.entry(name).or_default().insert(origin, seen);
-        }
-    }
-    if pending.is_empty() {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare(PENDING_SQL).map_err(err)?;
-    let mut rows = stmt.query([floor]).map_err(err)?;
-    while let Some(row) = rows.next().map_err(err)? {
-        let seq: i64 = row.get(0).map_err(err)?;
-        let kind: String = row.get(1).map_err(err)?;
-        let key: String = row.get(2).map_err(err)?;
-        let origin: String = row.get(3).map_err(err)?;
-        let name = stream(&kind, &key, row.get(5).map_err(err)?);
-        if pending
-            .get(name)
-            .and_then(|origins| origins.get(&origin))
-            .is_some_and(|seen| seq > *seen)
-            && !visit(row, seq, &kind, &key, &origin)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
+const PENDING_SQL: &str = "SELECT o.seq,o.kind,o.key,r.hlc,r.deleted,r.payload
+             FROM sync_outbox o CROSS JOIN sync_records r ON r.kind=o.kind AND r.key=o.key
+             WHERE o.stream=?1 AND o.origin=?2 AND o.seq>?3 ORDER BY o.seq LIMIT 1";
 
 fn saved_track_payload(payload: &Value) -> Option<Track> {
     serde_json::from_value::<Track>(payload["track"].clone())
@@ -2416,6 +2590,11 @@ fn write_record(
     } else {
         payload.to_string()
     };
+    if key.is_empty() || key.len() > MAX_KEY_BYTES || body.len() > MAX_PAYLOAD_BYTES {
+        return Err(format!(
+            "Cannot sync {kind}. The record exceeds the 256 KiB payload or 512-byte key limit."
+        ));
+    }
     conn.execute(
         "INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp,payload) VALUES(?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(kind,key) DO UPDATE SET hlc=?3,origin=?4,deleted=?5,fp=?6,payload=?7",
@@ -6878,13 +7057,15 @@ mod tests {
             .prepare(&format!("EXPLAIN QUERY PLAN {PENDING_SQL}"))
             .unwrap();
         let plan = stmt
-            .query_map([0], |r| r.get::<_, String>(3))
+            .query_map(params!["note", "origin", 0], |r| r.get::<_, String>(3))
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap()
             .join("\n");
         assert!(
-            plan.contains("SEARCH o USING INTEGER PRIMARY KEY (rowid>?)"),
+            plan.contains(
+                "SEARCH o USING INDEX sync_outbox_stream (stream=? AND origin=? AND seq>?)"
+            ),
             "{plan}"
         );
         assert!(
@@ -7804,7 +7985,16 @@ mod tests {
         };
         let first = page(&b);
         assert!(first.1);
+        // Losing a page cannot advance a receipt. Each stream gets
+        // a turn before the missing head is offered again.
+        let mut offered = BTreeSet::from([first.0[0].kind.clone()]);
+        for _ in 1..4 {
+            let (ops, more) = page(&b);
+            assert!(more);
+            assert!(offered.insert(ops[0].kind.clone()));
+        }
         assert_eq!(first, page(&b));
+        assert_eq!(a.sync_pending_for(&peer).unwrap(), 4);
         b.sync_apply_with(&first.0, &all(), false).unwrap();
         drop(b);
         let b = reopen(&other);
@@ -8333,5 +8523,117 @@ mod tests {
             );
             assert_eq!(s.sync_conflict_log(10).unwrap().0, 0);
         }
+    }
+
+    #[test]
+    fn rr3_rejected_stream_cannot_monopolize_single_op_pages() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let h = history(&a);
+        history(&b);
+        for i in 0..10 {
+            h.0.lock().unwrap().insert(i.to_string(), json!({}));
+        }
+        a.sync_collect().unwrap();
+        let id = a.sync_device_id().unwrap();
+        a.sync_peer_activate("b", "B", &all(), "initiator").unwrap();
+        let mut first = a
+            .sync_ops_for_peer("b", &b.sync_vv().unwrap(), &all(), 1)
+            .unwrap()
+            .0;
+        first[0].hlc = "invalid".into();
+        assert_eq!(b.sync_apply(&first, &all()).unwrap().rejected, 1);
+        a.sync_peer_progress("b", Some(&b.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert!(a.sync_delivery_warning("b").unwrap().is_some());
+        a.set_note("artist", "name:x", "X", "later", None).unwrap();
+        a.sync_collect().unwrap();
+        for _ in 0..6 {
+            let (mut page, _) = a
+                .sync_ops_for_peer("b", &b.sync_vv().unwrap(), &all(), 1)
+                .unwrap();
+            if page[0].kind == KIND_HISTORY {
+                assert_eq!(page[0].key, "0");
+                page[0].hlc = "invalid".into();
+            }
+            b.sync_apply(&page, &all()).unwrap();
+        }
+        assert!(b.sync_delivery_warning(&id).unwrap().is_some());
+        let (retry, _) = a
+            .sync_ops_for_peer("b", &b.sync_vv().unwrap(), &all(), 100)
+            .unwrap();
+        assert_eq!(retry.len(), 10);
+        assert!(retry.windows(2).all(|p| p[0].delivery < p[1].delivery));
+        b.sync_apply(&retry, &all()).unwrap();
+        a.sync_peer_progress("b", Some(&b.sync_vv().unwrap()), 0, None)
+            .unwrap();
+        assert!(a.sync_delivery_warning("b").unwrap().is_none());
+        assert!(b.sync_delivery_warning(&id).unwrap().is_none());
+        assert!(b.get_note("artist", "name:x").unwrap().is_some());
+    }
+
+    #[test]
+    fn rr3_oversize_local_payload_never_published() {
+        let (_d, a) = open();
+        history(&a)
+            .0
+            .lock()
+            .unwrap()
+            .insert("huge".into(), json!("x".repeat(MAX_PAYLOAD_BYTES)));
+        a.set_note("artist", "name:x", "X", "still delivered", None)
+            .unwrap();
+        assert!(a.sync_collect().is_err());
+        assert!(a
+            .sync_delivery_warning("b")
+            .unwrap()
+            .unwrap()
+            .contains("256 KiB"));
+        assert!(a
+            .sync_ops_for(&BTreeMap::new(), &all(), 10)
+            .unwrap()
+            .0
+            .iter()
+            .any(|o| o.kind == KIND_NOTE));
+        assert!(!a
+            .sync_ops_for(&BTreeMap::new(), &all(), 10)
+            .unwrap()
+            .0
+            .iter()
+            .any(|o| o.key == "huge"));
+    }
+
+    #[test]
+    fn rr3_oversize_organization_stays_local_until_reduced() {
+        use burrata_core::playlist_hierarchy::{PlaylistFolder, PlaylistHierarchy};
+        let (_d, a) = open();
+        let mut layout = PlaylistHierarchy {
+            schema_version: 1,
+            folders: (0..500)
+                .map(|position| PlaylistFolder {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: "x".repeat(500),
+                    position,
+                    parent_id: None,
+                })
+                .collect(),
+            playlists: vec![],
+        };
+        a.save_playlist_hierarchy(&layout).unwrap();
+        assert!(a
+            .sync_collect()
+            .unwrap_err()
+            .contains(KIND_PLAYLIST_ORGANIZATION));
+        assert!(a
+            .sync_record(KIND_PLAYLIST_ORGANIZATION, SIDEBAR_KEY)
+            .unwrap()
+            .is_none());
+        layout.folders.truncate(1);
+        a.save_playlist_hierarchy(&layout).unwrap();
+        a.sync_collect().unwrap();
+        assert!(a.sync_delivery_warning("peer").unwrap().is_none());
+        assert!(a
+            .sync_record(KIND_PLAYLIST_ORGANIZATION, SIDEBAR_KEY)
+            .unwrap()
+            .is_some());
     }
 }
