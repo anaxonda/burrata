@@ -374,6 +374,7 @@ export interface Settings {
   playRadioOnClick?: boolean;
   playbackDiagnosticsEnabled?: boolean;
   liveBpmEnabled?: boolean;
+  analyzeStreamsAhead?: boolean;
   matchingLevel?: "exact" | "balanced" | "flexible";
   flexibleMatching?: FlexibleMatching;
   flexibleMatchingNoticePending?: boolean;

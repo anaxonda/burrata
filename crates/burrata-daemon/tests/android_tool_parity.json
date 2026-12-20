@@ -1832,6 +1832,10 @@
       "reason": "",
       "status": "supported"
     },
+    "set_waveform_demand": {
+      "reason": "",
+      "status": "supported"
+    },
     "set_youtube_support_auto_update": {
       "reason": "",
       "status": "supported"

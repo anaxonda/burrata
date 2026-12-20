@@ -555,6 +555,7 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "autoPreview",
     "playRadioOnClick",
     "liveBpmEnabled",
+    "analyzeStreamsAhead",
     "matchingLevel",
     "crossfadeEnabled",
     "crossfadeSeconds",
@@ -5558,6 +5559,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         "autoPreview"
         | "playRadioOnClick"
         | "liveBpmEnabled"
+        | "analyzeStreamsAhead"
         | "showProviderCounts"
         | "searchSuggestionsEnabled"
         | "showLibraryCatalogFilter"

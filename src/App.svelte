@@ -514,6 +514,7 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import PlaybackQueuePanel from "./PlaybackQueuePanel.svelte";
   import CoverTintHost from "./CoverTintHost.svelte";
   import { highResArtworkSources } from "./lib/artwork-url";
+  import { createWaveformDemand } from "./lib/waveform-demand";
   import { coverTintKey, loadCoverTintMode, parseCoverTintMode, type CoverTintMode } from "./lib/cover-tint";
   import DownloadReorganizationPreview, { type OrganizeProgress } from "./DownloadReorganizationPreview.svelte";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
@@ -1009,6 +1010,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     autoPreview: false,
     playRadioOnClick: false,
     liveBpmEnabled: false,
+    analyzeStreamsAhead: true,
     previewDelayMs: 250,
     playbackStartupTimeoutSeconds: 30,
     matchingLevel: "balanced",
@@ -11797,6 +11799,14 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function dismissSwipeHint() { swipeHintSeen = true; try { localStorage.setItem(SWIPE_HINT_KEY, "1"); } catch { /* storage can be unavailable */ } }
   let inlineLyrics = $state(false);
   const phonePanel = $derived(showQueue ? "queue" : showPlayingInfo ? "info" : inlineLyrics ? "lyrics" : null);
+  // Stream look-ahead only runs while something on screen consumes it. The host holds a short lease per client.
+  const waveformDemandWanted = $derived(Boolean(playingTrack) && !liveRadioPlayback && (
+    (waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)) ||
+    (npGridBar && showFullNowPlaying && !phonePanel) ||
+    (showFullNowPlaying && (npBeatPulse !== "off" || npBeatRing !== "off"))));
+  const waveformDemand = createWaveformDemand({ clientId: globalThis.crypto?.randomUUID?.() ?? "page-" + Date.now().toString(36) + Math.random().toString(36).slice(2), send: (active, clientId) => call("set_waveform_demand", { active, clientId }) });
+  $effect(() => { waveformDemand.set(waveformDemandWanted); });
+  onDestroy(() => waveformDemand.dispose());
   const npGridMode = $derived(npGridBar && showFullNowPlaying && Boolean(playingTrack) && !phonePanel);
   function selectPhonePanel(tab: "queue" | "info" | "lyrics" | null) {
     openPlayerPanel(tab === "lyrics" ? null : tab);
@@ -12523,6 +12533,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               <option value="fullscreen">Full screen only (default)</option><option value="everywhere">Everywhere</option><option value="off">Off</option>
             </select>
           </SettingRow>
+          <SettingRow label="Analyze streams ahead of playback" hint="Builds the waveform and beat grid for streamed songs before you reach them. Uses about 40–100 MB of memory (less on Android) while a waveform or beat view is open, and nothing when none is." infoLabel="About analyzing streams ahead" info="Only runs while the waveform seek bar, the beat grid or beat effects are visible. Turn it off to analyze streams only from what has already played. Applies to every device using this library."><input type="checkbox" id="np-analyze-ahead-setting" class="setting-switch" role="switch" aria-label="Analyze streams ahead of playback" checked={settings.analyzeStreamsAhead !== false} onchange={(event) => { settings.analyzeStreamsAhead = event.currentTarget.checked; void saveSettingsFields(["analyzeStreamsAhead"], "Stream look-ahead preference saved."); }} /></SettingRow>
           <SettingRow label="Artwork style" hint="Spinning record shows the cover as a vinyl label that turns while music plays (still when Reduce motion is on).">
             <select aria-label="Artwork style" value={npArtworkStyle} onchange={(event) => { npArtworkStyle = event.currentTarget.value as typeof npArtworkStyle; }}>
               <option value="square">Square (default)</option><option value="record">Spinning record</option>

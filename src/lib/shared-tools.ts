@@ -174,6 +174,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "set_soulseek_share",
   "set_track_detection_enabled",
   "set_volume",
+  "set_waveform_demand",
   "set_youtube_support_auto_update",
   "snapshot_queue",
   "speakers_release",

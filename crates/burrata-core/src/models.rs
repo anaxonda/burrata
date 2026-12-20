@@ -671,6 +671,10 @@ pub struct Settings {
     pub playback_diagnostics_enabled: bool,
     #[serde(default)]
     pub live_bpm_enabled: bool,
+    /// Decode downloaded stream audio ahead of playback to build the waveform and
+    /// beat grid early. Only runs while a waveform or beat view is open.
+    #[serde(default = "default_analyze_streams_ahead")]
+    pub analyze_streams_ahead: bool,
     /// Strict ("balanced") or Flexible. A stored "exact" from older
     /// versions loads as Strict; a profile without the key keeps Strict.
     #[serde(
@@ -851,6 +855,10 @@ fn default_crossfade_seconds() -> u8 {
     5
 }
 /// Existing profiles that never stored a level keep Strict.
+fn default_analyze_streams_ahead() -> bool {
+    true
+}
+
 fn default_matching_level() -> crate::recording_match::MatchLevel {
     crate::recording_match::MatchLevel::Balanced
 }
@@ -1106,6 +1114,7 @@ impl Default for Settings {
             play_radio_on_click: false,
             playback_diagnostics_enabled: false,
             live_bpm_enabled: false,
+            analyze_streams_ahead: true,
             matching_level: new_profile_matching_level(),
             flexible_matching: Default::default(),
             flexible_matching_notice_pending: false,
@@ -1499,6 +1508,17 @@ mod live_bpm_settings_tests {
         assert_eq!(encoded["liveBpmEnabled"], true);
         let round_trip: Settings = serde_json::from_value(encoded).unwrap();
         assert!(round_trip.live_bpm_enabled);
+        // Look-ahead analysis defaults on for profiles that never saved the key.
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("analyzeStreamsAhead");
+        assert!(
+            Settings::from_persisted_value(legacy)
+                .unwrap()
+                .analyze_streams_ahead
+        );
     }
 }
 
