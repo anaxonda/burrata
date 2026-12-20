@@ -187,6 +187,9 @@ pub struct SyncOp {
     /// from older peers, which then count as concurrent, exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Earlier causal predecessors, newest first. Older peers keep only base.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -528,6 +531,14 @@ fn local_playlist_sources(conn: &Connection) -> Result<BTreeMap<String, String>>
 
 /// Validation applied to every incoming op before it touches anything.
 pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
+    if op.ancestors.len() > MAX_ANCESTORS
+        || op
+            .ancestors
+            .iter()
+            .any(|h| h.len() > 128 || parse_hlc(h).is_none() || h >= &op.hlc)
+    {
+        return Err("invalid predecessor clocks".into());
+    }
     if !valid_kind(&op.kind) {
         return Err(format!("unknown record kind {}", op.kind));
     }
@@ -898,18 +909,8 @@ impl Store {
                     continue;
                 }
                 if matches!(k.0.as_str(), KIND_NOTE | KIND_BOOKMARK) {
-                    // This edit replaces the version held here: say which one.
-                    match &current {
-                        Some((_, _, previous)) => {
-                            meta_set(&tx, &base_meta_key(&k.0, &k.1), previous)?
-                        }
-                        None => tx
-                            .execute(
-                                "DELETE FROM sync_meta WHERE key=?1",
-                                [base_meta_key(&k.0, &k.1)],
-                            )
-                            .map(|_| ())
-                            .map_err(err)?,
+                    if let Some((_, _, previous)) = &current {
+                        extend_lineage(&tx, &k.0, &k.1, previous)?;
                     }
                 }
                 let hlc = Self::next_hlc(&tx, &device)?;
@@ -1023,17 +1024,18 @@ impl Store {
                     return Ok(false);
                 }
                 let payload: String = row.get(6).map_err(err)?;
-                let size = payload.len() + key.len() + 192;
+                let mut clocks = lineage(&conn, kind, key)?.into_iter();
+                let size = payload.len()
+                    + key.len()
+                    + 192
+                    + clocks.as_slice().iter().map(|h| h.len() + 3).sum::<usize>();
                 if !ops.is_empty() && bytes + size > MAX_BATCH_BYTES {
                     return Ok(false);
                 }
                 bytes += size;
                 let deleted: bool = row.get(5).map_err(err)?;
-                let base = if matches!(kind, KIND_NOTE | KIND_BOOKMARK) && !deleted {
-                    meta_get(&conn, &base_meta_key(kind, key))?
-                } else {
-                    None
-                };
+                let base = clocks.next();
+                let ancestors: Vec<_> = clocks.collect();
                 ops.push(SyncOp {
                     delivery: Some((sender.clone(), seq)),
                     kind: kind.into(),
@@ -1042,6 +1044,7 @@ impl Store {
                     hlc: row.get(4).map_err(err)?,
                     deleted,
                     base,
+                    ancestors,
                     payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
                 });
                 Ok(true)
@@ -1774,11 +1777,14 @@ impl Store {
                     }
                 }
                 let mut losing_text = None;
+                let mut prior = lineage(&tx, &op.kind, &op.key)?;
+                let mut incoming: Vec<_> = op.base.iter().chain(&op.ancestors).cloned().collect();
                 if let Some((hlc, cur_origin, cur_fp, cur_dead)) = &current {
                     let differs = *cur_fp != fp || *cur_dead != op.deleted;
                     // An edit made with this device's current version in view
                     // replaces it; only an edit made without it is concurrent.
-                    let sequential = op.base.as_deref() == Some(hlc.as_str());
+                    let descendant = incoming.contains(hlc);
+                    let sequential = descendant || prior.contains(&op.hlc);
                     let cross =
                         *cur_origin == device && op.origin != device && differs && !sequential;
                     // History session IDs are immutable. A device collecting an
@@ -1799,6 +1805,10 @@ impl Store {
                                     if Self::keep_both_texts(
                                         &tx, &op.kind, &op.key, &text, &name, &device,
                                     )? {
+                                        let mut merged = lineage(&tx, &op.kind, &op.key)?;
+                                        merged.push(op.hlc.clone());
+                                        merged.extend(incoming);
+                                        save_lineage(&tx, &op.kind, &op.key, merged)?;
                                         touched.push((op.kind.clone(), op.key.clone()));
                                     }
                                 }
@@ -1827,6 +1837,10 @@ impl Store {
                             }
                         }
                     }
+                    if descendant || losing_text.is_some() {
+                        incoming.push(hlc.clone());
+                        incoming.append(&mut prior);
+                    }
                 }
                 write_record(
                     &tx,
@@ -1839,16 +1853,7 @@ impl Store {
                     &op.payload,
                 )?;
                 if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
-                    match &op.base {
-                        Some(base) => meta_set(&tx, &base_meta_key(&op.kind, &op.key), base)?,
-                        None => tx
-                            .execute(
-                                "DELETE FROM sync_meta WHERE key=?1",
-                                [base_meta_key(&op.kind, &op.key)],
-                            )
-                            .map(|_| ())
-                            .map_err(err)?,
-                    }
+                    save_lineage(&tx, &op.kind, &op.key, incoming)?;
                 }
                 // The record is durable now but not yet in the live tables. Mark
                 // it in the same transaction so an interruption before
@@ -1914,7 +1919,7 @@ impl Store {
             &fingerprint(kind, &payload),
             &payload,
         )?;
-        meta_set(conn, &base_meta_key(kind, key), &previous)?;
+        extend_lineage(conn, kind, key, &previous)?;
         if kind == KIND_NOTE {
             Self::schedule_note(conn, key, &payload)?;
         } else {
@@ -2125,13 +2130,54 @@ fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String,
     rows.collect::<std::result::Result<_, _>>().map_err(err)
 }
 
-/// The `unmat:` marker that protects a just-received record until
-/// `sync_materialize` has written it into the live tables (and cleared it).
-/// Only kinds whose materialization reports its outcome through that marker
-/// qualify; anything else would never be cleared.
 /// Where the superseded clock of a note or bookmark record is remembered.
 fn base_meta_key(kind: &str, key: &str) -> String {
     format!("base|{kind}|{key}")
+}
+
+const MAX_ANCESTORS: usize = 32;
+
+fn lineage(conn: &Connection, kind: &str, key: &str) -> Result<Vec<String>> {
+    if !matches!(kind, KIND_NOTE | KIND_BOOKMARK) {
+        return Ok(Vec::new());
+    }
+    let mut clocks: Vec<_> = meta_get(conn, &base_meta_key(kind, key))?
+        .into_iter()
+        .collect();
+    if let Some(raw) = meta_get(conn, &format!("ancestors|{kind}|{key}"))? {
+        clocks.extend(serde_json::from_str::<Vec<String>>(&raw).map_err(err)?);
+    }
+    Ok(clocks)
+}
+
+fn extend_lineage(conn: &Connection, kind: &str, key: &str, previous: &str) -> Result<()> {
+    let mut clocks = lineage(conn, kind, key)?;
+    clocks.insert(0, previous.to_owned());
+    save_lineage(conn, kind, key, clocks)
+}
+
+fn save_lineage(conn: &Connection, kind: &str, key: &str, mut clocks: Vec<String>) -> Result<()> {
+    let base = base_meta_key(kind, key);
+    let older = format!("ancestors|{kind}|{key}");
+    let mut seen = HashSet::new();
+    clocks.retain(|h| h.len() <= 128 && parse_hlc(h).is_some() && seen.insert(h.clone()));
+    // Preserve the direct base for older peers and prioritize recent
+    // clocks from both parents of a conflict merge.
+    if clocks.len() > 1 {
+        clocks[1..].sort_unstable_by(|a, b| b.cmp(a));
+    }
+    clocks.truncate(MAX_ANCESTORS);
+    if let Some((first, rest)) = clocks.split_first() {
+        meta_set(conn, &base, first)?;
+        meta_set(conn, &older, &serde_json::to_string(rest).map_err(err)?)
+    } else {
+        conn.execute(
+            "DELETE FROM sync_meta WHERE key IN (?1,?2)",
+            params![base, older],
+        )
+        .map_err(err)?;
+        Ok(())
+    }
 }
 
 fn materialization_pending(conn: &Connection, kind: &str, key: &str) -> Result<bool> {
@@ -2146,6 +2192,10 @@ fn materialization_pending(conn: &Connection, kind: &str, key: &str) -> Result<b
     Ok(false)
 }
 
+/// The `unmat:` marker that protects a just-received record until
+/// `sync_materialize` has written it into the live tables (and cleared it).
+/// Only kinds whose materialization reports its outcome through that marker
+/// qualify; anything else would never be cleared.
 fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String> {
     match kind {
         KIND_PLAYLIST_SECTION_ASSIGNMENT => {
@@ -4517,7 +4567,7 @@ impl Store {
                 &fingerprint(KIND_NOTE, &local),
                 &local,
             )?;
-            meta_set(&tx, &base_meta_key(KIND_NOTE, record_key), &previous)?;
+            extend_lineage(&tx, KIND_NOTE, record_key, &previous)?;
         } else if dead {
             tx.execute(
                 "DELETE FROM notes WHERE target_kind=?1 AND target_key=?2",
@@ -6622,6 +6672,7 @@ mod tests {
         let bad = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_SETTING.into(),
             key: "musicDirectory".into(),
             hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "evil"),
@@ -6639,6 +6690,7 @@ mod tests {
         let mut op = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
             hlc: format_hlc(now, 0, "peer"),
@@ -6707,6 +6759,7 @@ mod tests {
         let extra = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
             hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "peer"),
@@ -6727,6 +6780,7 @@ mod tests {
         let future = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_NOTE.into(),
             key: "artist|x".into(),
             hlc: format_hlc(
@@ -6741,6 +6795,7 @@ mod tests {
         let unknown = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: "secrets".into(),
             ..future.clone()
         };
@@ -6896,6 +6951,7 @@ mod tests {
         let assignment = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
             key: "playlist/stable-entry".into(),
             hlc: hlc.clone(),
@@ -6907,6 +6963,7 @@ mod tests {
         assert!(validate_op(&SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             payload: json!({}),
             ..assignment.clone()
         })
@@ -7446,6 +7503,7 @@ mod tests {
         let op = |key: String, deleted: bool| SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_DEVICE.into(),
             key: key.clone(),
             hlc: format_hlc(now, 0, &key),
@@ -7495,6 +7553,7 @@ mod tests {
                 SyncOp {
                     delivery: None,
                     base: None,
+                    ancestors: vec![],
                     kind: KIND_SAVED_TRACK.into(),
                     key: track.id.clone(),
                     hlc: format_hlc(now, index as u32, "fixture-peer"),
@@ -7889,6 +7948,7 @@ mod tests {
         let op = |hlc: String| SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_BOOKMARK.into(),
             key: "b".into(),
             hlc,
@@ -7945,6 +8005,7 @@ mod tests {
                     hlc: format_hlc(1_700_000_000_001, 0, &key),
                     delivery: None,
                     base: None,
+                    ancestors: vec![],
                     deleted: false,
                     payload: json!({}),
                 }
@@ -7958,6 +8019,7 @@ mod tests {
         let stale = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_REMOVAL.into(),
             key: "forgotten".into(),
             hlc: old,
@@ -7992,6 +8054,7 @@ mod tests {
         let op = |origin: &str| SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_DEVICE.into(),
             key: "phone".into(),
             hlc: format_hlc(now, 0, origin),
@@ -8007,6 +8070,7 @@ mod tests {
         let later = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             hlc: format_hlc(now + 1000, 0, "phone"),
             ..op("phone")
         };
@@ -8108,6 +8172,7 @@ mod tests {
         let bad = SyncOp {
             delivery: None,
             base: None,
+            ancestors: vec![],
             kind: KIND_ENTRY.into(),
             key: key.clone(),
             hlc: format_hlc(now, 0, "other"),
@@ -8151,6 +8216,7 @@ mod tests {
         let op = SyncOp {
             delivery: Some(("peer".into(), 1)),
             base: None,
+            ancestors: vec![],
             kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
             key: "playlist/entry".into(),
             origin: "peer".into(),
@@ -8234,5 +8300,38 @@ mod tests {
         // Non-UTF8 sentinel makes an accidental String decode fail.
         a.lock_connection().unwrap().execute("INSERT INTO sync_records(kind,key,hlc,origin,deleted,fp) VALUES(?1,CAST(X'FF' AS TEXT),'old','peer',1,'compacted')",[KIND_HISTORY]).unwrap();
         a.sync_collect().unwrap();
+    }
+
+    #[test]
+    fn rr3_delayed_ancestors_in_both_directions() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_track(&track("1")).unwrap();
+        let bm = a
+            .create_track_bookmark("src:1", None, &track("1"), 12.0, Some("Intro"))
+            .unwrap();
+        let edit = |s: &Store, text: &str| {
+            s.set_note("artist", "name:x", "X", text, None).unwrap();
+            s.update_track_bookmark(&bm.id, "Intro", text).unwrap();
+            s.sync_collect().unwrap();
+        };
+        edit(&a, "old");
+        let (old, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        b.sync_apply(&old, &all()).unwrap();
+        edit(&b, "middle");
+        edit(&b, "latest");
+        b.sync_apply(&old, &all()).unwrap();
+        push(&b, &a);
+        for s in [&a, &b] {
+            assert_eq!(
+                s.get_note("artist", "name:x").unwrap().unwrap().body,
+                "latest"
+            );
+            assert_eq!(
+                s.get_track_bookmark(&bm.id).unwrap().unwrap().note,
+                "latest"
+            );
+            assert_eq!(s.sync_conflict_log(10).unwrap().0, 0);
+        }
     }
 }

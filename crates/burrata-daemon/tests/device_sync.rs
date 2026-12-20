@@ -1203,6 +1203,7 @@ fn device_op(id: &str, payload: Value) -> burrata_store::storage::device_sync::S
     burrata_store::storage::device_sync::SyncOp {
         delivery: None,
         base: None,
+        ancestors: vec![],
         kind: burrata_store::storage::device_sync::KIND_DEVICE.into(),
         key: id.into(),
         hlc: burrata_store::storage::device_sync::format_hlc(
@@ -1496,6 +1497,7 @@ async fn a_sealed_secret_with_a_bad_signature_is_not_imported() {
     let op = SyncOp {
         delivery: None,
         base: None,
+        ancestors: vec![],
         kind: KIND_SEALED.into(),
         key: format!("slskd/{phone_id}"),
         hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, &desktop_id),
@@ -1648,6 +1650,7 @@ fn op_at(
     burrata_store::storage::device_sync::SyncOp {
         delivery: None,
         base: None,
+        ancestors: vec![],
         kind: kind.into(),
         key: key.into(),
         hlc: burrata_store::storage::device_sync::format_hlc(
