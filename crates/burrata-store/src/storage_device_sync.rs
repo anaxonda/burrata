@@ -285,6 +285,36 @@ pub(super) fn initialize(conn: &Connection) -> Result<()> {
         meta_set(&tx, "delivery-v2", "1")?;
         tx.commit().map_err(err)?;
     }
+    scrub_history_tombstones(conn)
+}
+
+// Older replicas kept playback details until every peer acknowledged the
+// deletion. Drain a batch on open and during maintenance, even without peers.
+// Keep clocks, fingerprints and outbox sequence numbers intact.
+fn scrub_history_tombstones(conn: &Connection) -> Result<()> {
+    // Bound reads too, using the (kind,key) primary key. Wrap to catch
+    // profiles reopened by an older version between maintenance passes.
+    const CURSOR: &str = "history-scrub-after";
+    let after = meta_get(conn, CURSOR)?.unwrap_or_default();
+    let end: Option<String> = conn
+        .query_row(
+            "SELECT max(key) FROM (SELECT key FROM sync_records
+         WHERE kind=?1 AND key>?2 ORDER BY key LIMIT 2000)",
+            params![KIND_HISTORY, after],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if let Some(end) = end {
+        conn.execute(
+            "UPDATE sync_records SET payload='null'
+             WHERE kind=?1 AND key>?2 AND key<=?3 AND deleted=1 AND payload<>'null'",
+            params![KIND_HISTORY, after, end],
+        )
+        .map_err(err)?;
+        meta_set(conn, CURSOR, &end)?;
+    } else if !after.is_empty() {
+        meta_set(conn, CURSOR, "")?;
+    }
     Ok(())
 }
 
@@ -1111,7 +1141,12 @@ impl Store {
             let seq: i64 = row.get(0).map_err(err)?;
             let kind: String = row.get(1).map_err(err)?;
             let key: String = row.get(2).map_err(err)?;
-            let payload: String = row.get(5).map_err(err)?;
+            let deleted: bool = row.get(4).map_err(err)?;
+            let payload: String = if deleted && kind == KIND_HISTORY {
+                "null".into()
+            } else {
+                row.get(5).map_err(err)?
+            };
             if payload.len() > MAX_PAYLOAD_BYTES || key.len() > MAX_KEY_BYTES || key.is_empty() {
                 // A pre-upgrade replica may already contain an unsendable record.
                 oversize = true;
@@ -1128,7 +1163,6 @@ impl Store {
             }
             bytes += size;
             leader.get_or_insert_with(|| (name.clone(), origin.clone()));
-            let deleted: bool = row.get(4).map_err(err)?;
             let base = clocks.next();
             let ancestors: Vec<_> = clocks.collect();
             ops.push(SyncOp {
@@ -1616,6 +1650,7 @@ impl Store {
         // same writer as compaction, including concurrent reactivation.
         const BATCH: usize = 2000;
         let mut writer = self.lock_connection()?;
+        scrub_history_tombstones(&writer)?;
         let conn = writer.transaction().map_err(err)?;
         for p in Self::sync_peers_in(&conn)? {
             if p.state == "active" || meta_get(&conn, &format!("removed:{}", p.peer_id))?.is_none()
@@ -8540,6 +8575,72 @@ mod tests {
         assert!(ops
             .iter()
             .any(|o| o.kind == KIND_NOTE && !o.deleted && o.payload["body"] == "new"));
+    }
+
+    #[test]
+    fn rr4_legacy_history_private_on_send_and_without_peers() {
+        let (_d, a) = open();
+        {
+            let conn = a.lock_connection().unwrap();
+            write_record(
+                &conn,
+                KIND_HISTORY,
+                "session",
+                &format_hlc(1, 0, "peer"),
+                "peer",
+                true,
+                "",
+                &Value::Null,
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE sync_records SET payload=? WHERE kind=?",
+                params![json!({"track":"private"}).to_string(), KIND_HISTORY],
+            )
+            .unwrap();
+        }
+        let (ops, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert!(ops
+            .iter()
+            .find(|o| o.kind == KIND_HISTORY)
+            .unwrap()
+            .payload
+            .is_null());
+        initialize(&a.lock_connection().unwrap()).unwrap();
+        let raw: String = a
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM sync_records WHERE kind=?",
+                [KIND_HISTORY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, "null");
+    }
+
+    #[test]
+    fn rr4_history_scrub_resumes_without_peers() {
+        let (_d, a) = open();
+        {
+            let conn = a.lock_connection().unwrap();
+            conn.execute(
+                "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<2001)
+                 INSERT INTO sync_records(kind,key,hlc,origin,deleted,payload)
+                 SELECT ?1,printf('%05d',i),'old','peer',1,'{}' FROM ids",
+                [KIND_HISTORY],
+            )
+            .unwrap();
+        }
+        let remaining = || {
+            a.lock_connection().unwrap().query_row(
+            "SELECT count(*) FROM sync_records WHERE kind=? AND deleted=1 AND payload<>'null'",
+            [KIND_HISTORY],|r|r.get::<_,i64>(0)).unwrap()
+        };
+        a.sync_compact().unwrap();
+        assert_eq!(remaining(), 1);
+        a.sync_compact().unwrap();
+        assert_eq!(remaining(), 0);
     }
 
     #[test]
