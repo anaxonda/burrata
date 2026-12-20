@@ -1273,7 +1273,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
     burrata_providers::verification_staging::inventory_interrupted(
         &service.ctx.store,
         std::path::Path::new(&settings.music_directory),
-        &service.ctx.store.list_jobs()?,
+        &service.ctx.store.list_retryable_jobs()?,
     )?;
     if let Err(error) =
         burrata_providers::slskd::resume_purges(&service.ctx.store, &settings, None).await

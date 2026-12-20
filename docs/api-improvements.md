@@ -445,3 +445,8 @@ Set the download daemon's music directory to the existing music library before e
 - `search_tracks` MusicBrainz: plain "artist title" queries are now ranked by artist credit + title; no CLI/MCP flag yet to ask for covers/remixes explicitly (it is inferred from the query words).
 - No tool reports free space of the disk SQLite temp files use; the "database or disk is full" error now names the folder.
 - `burrata-cli --read-only call get_output_delay` is refused ("changes app state") although the tool is scope read with no effects; the CLI read-only classification disagrees with commands.json (found 2026-12-20).
+
+## 2026-12-20 audit fixes (store/daemon)
+- `download_jobs` has no "any active work" query: Android's keep-alive check now reads `busy` from `get_app_status` (also true while playing or analysing). A dedicated `activeDownloads` count in `get_app_status` would be cleaner.
+- Server download operations only have a per-operation detail call (`get_download_operation`); the web client now caches finished operations, but a batched "operations with revisions" call would remove the per-operation requests.
+- When a folder-indexed file is replaced by different audio, the old recording's file record moves to `<path>.replaced-<hash>` (shows as a missing file). No tool lists or relinks these by reason yet.

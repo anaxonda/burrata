@@ -15,7 +15,7 @@ import {
   serverLabel,
   storeDestination,
 } from "./server-downloads";
-import { jobItem, operationItem } from "./server-downloads.svelte";
+import { jobItem, operationItem, ServerDownloadTracker } from "./server-downloads.svelte";
 import { webDevice } from "./web-device.svelte";
 
 const GROUP = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -255,5 +255,27 @@ describe("server label", () => {
     connect(() => { throw new Error("down"); });
     await loadServerName();
     expect(serverLabel()).toBe("On the server");
+  });
+});
+
+describe("download operation refresh", () => {
+  it("fetches the detail of a finished operation once while its summary is unchanged", async () => {
+    const summaries = [
+      { operationId: "o1", kind: "album", name: "A", createdAt: "2026-01-01", state: "completed", counts: { requested: 1, completed: 1 } },
+      { operationId: "o2", kind: "album", name: "B", createdAt: "2026-01-02", state: "downloading", counts: { requested: 2, completed: 0 } },
+    ];
+    const http = connect((tool, args) => {
+      if (tool === "download_jobs") return { items: [] };
+      if (tool === "list_download_operations") return { items: summaries };
+      if (tool === "get_download_operation") return { ...summaries.find((s) => s.operationId === args.operationId), tracks: [] };
+      return {};
+    });
+    const tracker = new ServerDownloadTracker();
+    await tracker.refresh();
+    await tracker.refresh();
+    const details = http.callTool.mock.calls.filter(([tool]) => tool === "get_download_operation").map(([, args]) => (args as { operationId: string }).operationId);
+    expect(details.filter((id) => id === "o1")).toHaveLength(1);
+    expect(details.filter((id) => id === "o2")).toHaveLength(2);
+    expect(tracker.items).toHaveLength(2);
   });
 });
