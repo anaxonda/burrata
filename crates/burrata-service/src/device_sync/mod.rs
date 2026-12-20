@@ -2036,7 +2036,7 @@ impl DeviceSyncService {
         let (served, _gate) = on_store_gated(&self.store, gate, move |s| {
             #[cfg(all(target_os = "android", debug_assertions))]
             let _sync_io = android_sync_io::sample("responder_select");
-            let (out, more) = s.sync_ops_for(&peer_vv, &send_categories, BATCH)?;
+            let (out, more) = s.sync_ops_for_peer(&peer, &peer_vv, &send_categories, BATCH)?;
             Ok::<_, String>((out, more, s.sync_vv_for(&peer)?))
         })
         .await?;
@@ -2748,7 +2748,7 @@ impl DeviceSyncService {
                     let (ops, more) = if first {
                         (Vec::new(), true)
                     } else {
-                        s.sync_ops_for(&pv, &send, BATCH)?
+                        s.sync_ops_for_peer(&peer, &pv, &send, BATCH)?
                     };
                     Ok::<_, String>((ops, more, s.sync_vv_for(&peer)?))
                 })
@@ -3279,6 +3279,7 @@ impl DeviceSyncService {
             let blocked =
                 blocked_reason(&p.role, &p.state, p.last_error.as_deref(), not_listening());
             let pending = self.store.sync_pending_for(&p.peer_id).map_err(fail)?;
+            let delivery_warning = self.store.sync_delivery_warning(&p.peer_id).map_err(fail)?;
             let removed = self.store.sync_device_removed(&p.peer_id).unwrap_or(false);
             // An old stopped direct link to a device that is now a member of the group, reachable
             // through a hub, is superseded by the membership: it is not a dead peer.
@@ -3319,7 +3320,8 @@ impl DeviceSyncService {
                 "conflictsResolved": p.conflicts_resolved, "lastError": p.last_error,
                 // When this link last moved changes, and why it is not moving right now.
                 "lastAttemptAt": p.last_sync_at,
-                "blockedReason": blocked_reason.or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
+                "deliveryWarning": delivery_warning,
+                "blockedReason": blocked_reason.or(delivery_warning.clone()).or_else(|| blocked.map(|(reason, _)| reason.to_owned())),
                 "blockedFix": blocked.and_then(|(_, fix)| fix),
                 "clockWarning": clock_warning,
                 "connectionsWarning": null,
