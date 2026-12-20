@@ -6614,6 +6614,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const updated = await call<Collection[]>("list_collections");
     if (isCurrent()) collections = updated;
   }
+  function playHistoryList(shuffle: boolean) {
+    const list = displayedHistoryItems.map(item => item.track);
+    if (shuffle) for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; }
+    if (list.length) void startPreview(list[0]!, false, false, list, 0);
+  }
   function historySearchOptions() {
     return {availability:historyDownloadAvailability,query:historyQuery,provider:historyProvider||null,stationId:historyStationId||null,from:historyFrom?new Date(`${historyFrom}T00:00:00`).toISOString():null,to:historyTo?new Date(`${historyTo}T23:59:59.999`).toISOString():null,sort:historySortField==="sourceOrder"&&historySortDirection==="asc"?"oldest":"newest",sortField:historySortField,direction:historySortDirection,minDurationSeconds:parseDurationBound(historyMinDuration),maxDurationSeconds:parseDurationBound(historyMaxDuration)};
   }
@@ -12834,7 +12839,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       <div aria-hidden="true"></div>
     {:else if view === "history"}
       <section class="history-page" aria-label="Listening history" bind:this={historyPage}>
-        <form class="history-filters sticky-bar" onsubmit={(event)=>{event.preventDefault();void loadHistory();}}>
+        <form class="history-filters sticky-bar" onsubmit={(event)=>{event.preventDefault();void loadHistory();}} onkeydown={(event)=>{ if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type !== "date") { event.preventDefault(); void loadHistory(); } }}>
           {#if phone}<h1 class="sr-only">History</h1>{@render mobileListBack()}{/if}
           {#snippet historyOptions()}
             <label>From<input type="date" aria-label="History from date" bind:value={historyFrom} onchange={() => void loadHistory()} /></label><label>To<input type="date" aria-label="History to date" bind:value={historyTo} onchange={() => void loadHistory()} /></label>
@@ -12842,12 +12847,11 @@ import { radioMarking } from "./lib/radio-marking.svelte";
           <ListHeader bind:value={historyQuery} ariaLabel="Search playback history" listName="history" spec={historySpec} bind:filter={() => historyView, setHistoryView} sourceControls={historyOptions}
             resultCount={displayedHistoryItems.length} totalCount={historyItems.length} noun="play" trailing={phone ? mobileListOptions : undefined}
             activeCount={Number(Boolean(historyFrom || historyTo))} oninput={() => void tick().then(() => { if (!historyQuery.trim()) void loadHistory(); })} onClear={() => { historyFrom = ""; historyTo = ""; void loadHistory(); }} />
-          <button class="history-search-submit" disabled={historyBusy}>Search</button>
         </form>
-        <div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"
-            onPlay={() => { const list = displayedHistoryItems.map(item => item.track); if (list.length) void startPreview(list[0]!, false, false, list, 0); }}
-            onShuffle={() => { const list = displayedHistoryItems.map(item => item.track); for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [list[i], list[j]] = [list[j]!, list[i]!]; } if (list.length) void startPreview(list[0]!, false, false, list, 0); }}
-            moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} /><small class="history-count">{historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</small></div>
+        {#if !phone}<div class="detail-actions"><CollectionActions name="listening history" disabled={!displayedHistoryItems.length} playTitle="Play listening history"
+            onPlay={() => playHistoryList(false)}
+            onShuffle={() => playHistoryList(true)}
+            moreLabel="More history actions" onMore={button => { const r = button.getBoundingClientRect(); historyMenuAnchor = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }} /><small class="history-count">{historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</small></div>{/if}
         {#if historyMenuAnchor}<ActionSheet label="History actions" title="Listening history" anchorRect={historyMenuAnchor} onClose={() => historyMenuAnchor = null} groups={[
           { id: "download", title: "Download and share", entries: [{ id: "export-history", label: "Export history…", icon: "download", destructive: false, primary: false, disabled: false, run: () => { showPortableHistory = true; } }] },
           { id: "remove", title: "Remove", entries: [{ id: "clear-history", label: "Clear history", icon: "remove", destructive: true, primary: false, disabled: !historyItems.length || !supports("clear_playback_history"), run: clearListeningHistory }] },
@@ -13671,6 +13675,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {/if}
       {#if view === "history"}
         <div class="sheet-group">
+          <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(false); }}><MenuIcon name="play" /><span>Play history · {historyTotal.toLocaleString("en-US")} {historyTotal === 1 ? "play" : "plays"}</span></button>
+          <button type="button" class="sheet-row" disabled={!displayedHistoryItems.length} onclick={() => { pinPage = null; playHistoryList(true); }}><MenuIcon name="shuffle" /><span>Shuffle history</span></button>
           <button type="button" class="sheet-row" onclick={() => { pinPage = null; showPortableHistory = true; }}><MenuIcon name="download" /><span>Export history…</span></button>
           {#if supports("clear_playback_history")}<button type="button" class="sheet-row danger" disabled={!historyItems.length} onclick={clearListeningHistory}><MenuIcon name="remove" /><span>Clear history</span></button>{/if}
         </div>

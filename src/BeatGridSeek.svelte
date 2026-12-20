@@ -315,7 +315,7 @@
   .bgs-grid::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(8,8,12,.28) 0, transparent 8%, transparent 92%, rgba(8,8,12,.28) 100%); }
   .bgs.light .bgs-grid::after { background: linear-gradient(90deg, rgba(250,248,246,.5) 0, transparent 8%, transparent 92%, rgba(250,248,246,.5) 100%); }
   /* Title block: always visible (title, then artist and album as links), centred, one line each. */
-  .g-title { display: grid; justify-items: center; gap: 2px; margin-bottom: 10px; text-align: center; text-shadow: 0 1px 8px rgba(0,0,0,.28); min-width: 0; }
+  .g-title { display: grid; justify-items: center; gap: 2px; margin-bottom: 10px; text-align: center; text-shadow: 0 1px 8px rgba(0,0,0,.28); min-width: 0; padding-inline: 12px; }
   .g-title strong { display: block; max-width: 100%; font-size: 17px; font-weight: 650; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .g-sub { display: flex; gap: 8px; justify-content: center; align-items: baseline; max-width: 100%; font-size: 13.5px; color: var(--bg-soft); white-space: nowrap; min-width: 0; }
   .g-sub > * { overflow: hidden; text-overflow: ellipsis; min-width: 0; }

@@ -404,8 +404,12 @@ h3 {
 .library-view-tabs {
   padding: 4px clamp(12px, 2vw, 26px) 10px;
   flex: none;
-  flex-wrap: wrap;
+  /* Narrow windows scroll the tabs sideways instead of wrapping onto a second row (one row of height at every width). */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.library-view-tabs::-webkit-scrollbar { display: none; }
 .library-view-tabs > button { flex: none; white-space: nowrap; }
 
 .section-switcher > button[aria-pressed],

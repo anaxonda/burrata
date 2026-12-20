@@ -595,7 +595,7 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .phone-actions button, .app-shell.phone .phone-actions select { min-height: 48px; width: 100%; margin-top: 6px; }
 .app-shell.phone .phone-actions h2 { margin: 0 0 12px; font-size: 20px; }
 .app-shell.phone .share-panel { position: fixed; inset: 64px 5vw auto; max-height: 70dvh; overflow: auto; box-sizing: border-box; }
-.app-shell.phone.phone-np .now-playing .player-heart { width: 48px; height: 48px; flex: none; }
+.app-shell.phone.phone-np .now-playing .player-heart { width: 48px; height: 48px; flex: none; font-size: 22px; }
 .app-shell.phone > .phone-offer, .app-shell.phone > .phone-notice {
   position: fixed; right: 10px; bottom: calc(var(--phone-tabs-height) + var(--player-height) + 6px); z-index: 58;
 }
@@ -637,7 +637,9 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 /* Keep queue controls reachable without reserving three rows on every visit. */
 .app-shell.phone .playback-queue-panel .phone-sheet-handle { height: 16px; flex: none; }
 .app-shell.phone .playback-queue-panel .queue-header { padding: 0 8px; gap: 4px; }
-.app-shell.phone .queue-header .queue-tools-toggle { border: none; background: transparent; font-size: 20px; }
+.app-shell.phone .queue-header .queue-tools-toggle, .app-shell.phone .playback-queue-panel .list-header .queue-tools-toggle { border: none; background: transparent; font-size: 20px; }
+/* Inline phone queue: the count and the tools button share the filter/sort row. */
+.app-shell.phone .playback-queue-panel .list-header .queue-count { margin-left: auto; font-size: 14px; white-space: nowrap; }
 .app-shell.phone .playback-queue-panel :is(button, summary, select) { min-width: 44px; min-height: 44px; }
 .app-shell.phone .playback-queue-panel .queue-selection { flex-wrap: wrap; }
 .app-shell.phone .playback-queue-panel .queue-selection span { min-width: 52px; }
@@ -902,6 +904,8 @@ html:has(.app-shell.phone) { -webkit-text-size-adjust: 100%; text-size-adjust: 1
 .app-shell.phone .shared-track-list .track-subtitle > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > span:first-of-type { flex: 0 0 auto; max-width: 55%; }
 .app-shell.phone .shared-track-list .track-subtitle > span:last-of-type { flex: 0 0 auto; }
+/* An album caption without a link is plain text: as a flex container it clipped mid-word, as a block it ends in an ellipsis. */
+.app-shell.phone .track-list-viewport li .track-subtitle > .album:not(:has(> .album-link)) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell.phone .shared-track-list .track-subtitle > .album { display: block; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter { flex: 1 1 auto; }
 .app-shell.phone .library-browser .phone-list-tools .list-filter input { min-height: 44px; }

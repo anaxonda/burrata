@@ -322,7 +322,7 @@
           <p>No playlists of your own yet.</p>
         {/each}
         <div class="guest-actions">
-          <button type="button" data-testid="guest-playlist-new" onclick={() => void newMine()}>New playlist</button>
+          <button type="button" class="primary" data-testid="guest-playlist-new" onclick={() => void newMine()}>New playlist</button>
           <label class="guest-import">Import<input type="file" accept="application/json,.json" hidden onchange={event => { void importMine(event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /></label>
         </div>
       {:else if !collections.length}
@@ -375,10 +375,14 @@
   .guest-library-filter { padding: env(safe-area-inset-top, 0px) 8px 0; }
   .guest-library :is(nav, .guest-library-pages) { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; }
   .guest-library p { margin-inline: 8px; }
-  .guest-playlist-row { display: block; width: 100%; padding: 8px; min-height: 44px; text-align: start; }
+  /* Flat list rows like the rest of the app (the bare buttons rendered as one fused grey block with rounded ends). */
+  .guest-playlist-row { display: block; width: 100%; padding: 8px 12px; min-height: 48px; text-align: start; background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; font-weight: 600; }
+  .guest-playlist-row:hover, .guest-playlist-row:focus-visible { background: var(--raised); }
+  .guest-actions { align-items: center; }
+  .guest-actions > button, .guest-actions > .guest-import { box-sizing: border-box; height: 44px; min-height: 44px; margin: 0; padding-block: 0; display: inline-flex; align-items: center; justify-content: center; }
   .guest-group { margin: 12px 8px 0; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
   .guest-note { margin: 0 8px; font-size: 12px; color: var(--muted); }
   .guest-actions, .guest-rename { display: flex; gap: 6px; padding: 8px; }
-  .guest-import { display: inline-flex; align-items: center; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600; }
+  .guest-import { display: inline-flex; align-items: center; min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-size: 12px; font-weight: 600; }
   .host-playlist-editor { display: grid; gap: 8px; padding: 8px; }
 </style>

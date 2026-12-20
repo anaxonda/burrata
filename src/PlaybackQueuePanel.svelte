@@ -483,10 +483,14 @@
 
 <aside bind:this={panel} aria-busy={movingRows} data-queue-move-failures={moveFailureSerial} class="playback-queue-panel" class:has-selection={selecting} aria-label="Playback queue">
   <div class="phone-sheet-handle" use:dragToDismiss={{ onDismiss: onClose, sheetSelector: ".playback-queue-panel" }}><span aria-hidden="true"></span></div>
+  {#snippet phoneQueueSummary()}
+    <strong class="queue-count">{inline ? "" : "Queue · "}{downloadAvailability === "all" ? queueTotal : visibleQueueRows.length + " of " + queueTotal} {queueTotal === 1 ? "track" : "tracks"}</strong>
+    <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>
+  {/snippet}
+  {#if !(phone && inline)}
   <header class="queue-header">
     {#if phone}
-      <strong>{inline ? "" : "Queue · "}{downloadAvailability === "all" ? queueTotal : visibleQueueRows.length + " of " + queueTotal} {queueTotal === 1 ? "track" : "tracks"}</strong>
-      <button class="queue-tools-toggle" aria-label="Queue actions and filters" aria-haspopup="dialog" onclick={() => queueToolsOpen = true}><MenuIcon name="more" /></button>
+      {@render phoneQueueSummary()}
     {:else}
       <div><p class="eyebrow">PLAYER</p><h2>Queue <span>{queueTotal}</span></h2></div>
       {@render identifyControl()}
@@ -498,6 +502,7 @@
     {/if}
     {#if !inline}<button class="close" aria-label="Close playback queue" onclick={onClose}>✕</button>{/if}
   </header>
+  {/if}
 
   {#snippet identifyControl()}
     {#if onIdentifyCurrent}<button class="identify" aria-label={identifyingCurrentAudio ? "Cancel current audio capture" : "Identify currently playing audio"} disabled={identifyingCurrentAudio && !onCancelIdentifyCurrent} onclick={identifyingCurrentAudio ? onCancelIdentifyCurrent ?? onIdentifyCurrent : onIdentifyCurrent}>{identifyingCurrentAudio ? onCancelIdentifyCurrent ? `Cancel capture · ${Math.floor(radioIdentifyProgress)} / 8 s` : "Identifying…" : "Identify audio"}</button>{/if}
@@ -544,7 +549,7 @@
       <button type="button" class="queue-undo-dismiss" aria-label="Dismiss notice" onclick={() => onDismissUndoNotice?.()}>×</button>
     </div>
   {/if}
-  <ListHeader bind:value={queueFilter} ariaLabel={queueTotal > tracks.length ? "Filter this page of the queue" : "Filter queue"} listName="queue" spec={QUEUE_FILTERS} bind:filter={queueFilterState} resultCount={visibleQueueRows.length} />
+  <ListHeader bind:value={queueFilter} ariaLabel={queueTotal > tracks.length ? "Filter this page of the queue" : "Filter queue"} listName="queue" spec={QUEUE_FILTERS} bind:filter={queueFilterState} resultCount={visibleQueueRows.length} trailing={phone && inline ? phoneQueueSummary : undefined} />
   <div class="queue-content">
     {#if queueTotal > tracks.length && onPageChange}
       <nav class="queue-page-controls" aria-label="Queue pages">

@@ -712,7 +712,8 @@ it("keeps phone queue tools in the menu and toggles occurrences without playing 
   const onPlay = vi.fn();
   const target = render({ phone: true, inline: true, tracks: [track, track, track], onPlay });
   await tick();
-  expect(target.querySelector(".queue-header")?.textContent).toContain("3 tracks");
+  expect(target.querySelector(".queue-header")).toBeNull(); // the count shares the filter row on the inline phone queue
+  expect(target.querySelector(".list-header .queue-count")?.textContent).toContain("3 tracks");
   expect(target.querySelector(".close, .queue-selection, .clear-queue")).toBeNull();
   target.querySelector<HTMLButtonElement>(".queue-tools-toggle")!.click();
   await tick();

@@ -225,7 +225,7 @@
 
 <div class="pl" class:standalone data-layout={layout} data-phone-landscape={layout === "phone" && width > height} data-empty={empty} role="region" aria-label="Party screen" data-testid="party-layer">
   <header class="pl-top" class:shown={controlsShown} bind:this={topEl}>
-    <h3 class="pl-name" data-testid="kiosk-name">{name}</h3>
+    <h3 class="pl-name" data-testid="kiosk-name">{name}{#if layout === "wide" && !showQr && party?.active}<span class="pl-guests-pin" data-testid="kiosk-guests-pin"> · {guestsText}</span>{/if}</h3>
     <div class="pl-controls" data-testid="party-controls" data-shown={controlsShown}>
       {#if layout === "phone"}
         <div class="pl-more">
@@ -354,6 +354,11 @@
   .pl[data-phone-landscape="true"] .pl-next li { white-space: normal; }
   .pl[data-phone-landscape="true"] .pl-next small { display: block; margin-left: 0; }
   .pl .pl-join.qr-hidden { grid-template-columns: minmax(0, 1fr); }
+  /* Wide with the QR hidden: the guest count moves next to the party name instead of floating alone at the right edge. */
+  .pl[data-layout="wide"] .pl-join.qr-hidden { display: none; }
+  .pl-guests-pin { color: var(--accent); font-weight: 500; }
+  /* The beat-grid title spans the whole width; keep it clear of the Up next column (and balanced on the right). */
+  :global(.app-shell:has(.pl[data-phone-landscape="true"]) .g-title) { padding-inline: calc(max(2.4vw, env(safe-area-inset-left, 0px)) + min(30vw, 16rem) + 12px); }
   @media (prefers-reduced-motion: no-preference) { .pl-join, .pl-next { transition: opacity .3s; } }
   /* --- header: reserved row; controls hidden until activity --- */
   .pl-top { pointer-events: none; right: 64px; flex-wrap: nowrap; justify-content: space-between; min-height: 44px; }

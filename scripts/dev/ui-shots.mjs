@@ -113,7 +113,8 @@ export async function session(viewport, theme) {
   const ws = new WebSocket(version.webSocketDebuggerUrl);
   await new Promise(r => (ws.onopen = r));
   const cdp = new Cdp(ws);
-  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  const { browserContextId } = await cdp.send("Target.createBrowserContext"); // fresh storage per scene
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank", browserContextId });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   const s = (method, params) => cdp.send(method, params, sessionId);
   await s("Page.enable"); await s("Runtime.enable");
