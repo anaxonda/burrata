@@ -725,10 +725,36 @@ impl Source for NativeDecoder {
     }
 }
 
+// Activation and initial buffering may arrive in either order. Never spawn
+// from the mixer callback, or count preload time against the refill deadline.
+#[derive(Default)]
+struct AheadActivation {
+    active: bool,
+    pending: Option<Box<dyn FnOnce() + Send>>,
+}
+impl AheadActivation {
+    fn update(
+        &mut self,
+        start: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Option<Box<dyn FnOnce() + Send>> {
+        if let Some(start) = start {
+            self.pending = Some(start);
+        } else {
+            self.active = true;
+        }
+        if self.active {
+            self.pending.take()
+        } else {
+            None
+        }
+    }
+}
+
 /// One track's decoder and downloaded ranges survive output-queue replacement.
 /// Only the decode worker takes `decoder`; the audio callback never locks it.
 #[derive(Default)]
 pub struct DecoderSession {
+    ahead_activation: std::sync::Mutex<AheadActivation>,
     ahead: std::sync::OnceLock<(
         std::sync::Weak<crate::stream_ahead::Job>,
         crate::stream_ahead::Reserve,
@@ -752,6 +778,17 @@ pub struct DecoderSession {
     retained_failure: std::sync::Mutex<Option<String>>,
 }
 impl DecoderSession {
+    fn schedule_ahead(&self, start: Option<Box<dyn FnOnce() + Send>>) {
+        let ready = self
+            .ahead_activation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update(start);
+        if let Some(start) = ready {
+            start();
+        }
+    }
+
     fn first_pcm_gate(&self, generation: u64) -> Option<&FirstPcmGate> {
         self.first_pcm_gate
             .get()
@@ -2185,6 +2222,7 @@ fn open_device_sink(
 
 fn apply_activation(current: &mut Playback, activation: Activation) {
     current.decoder_session = activation.decoder_session;
+    current.decoder_session.schedule_ahead(None);
     current.generation = activation.generation;
     current.source = activation.source;
     current.position = activation.position;
@@ -2374,6 +2412,7 @@ fn start_playback_with_reserve_policy_and_gain(
     let decode_failed = Arc::new(AtomicBool::new(false));
     let incomplete_end = Arc::new(AtomicBool::new(false));
     let incomplete_end_for_decoder = incomplete_end.clone();
+    decoder_session.schedule_ahead(None);
     let active_generation = Arc::new(AtomicU64::new(generation));
     if let Some(job) = tap.ahead.pending(generation) {
         let reserve = decoder_session.stream_stats.playback_reserve(
@@ -4211,7 +4250,7 @@ pub fn decode_with_session_and_diagnostics(
             // Avoid spawning early. The worker checks remaining playable PCM.
             if sent_samples >= u64::from(output_rate) * u64::from(output_channels) / 4 {
                 if let Some(start) = ahead_start.take() {
-                    start();
+                    session.schedule_ahead(Some(Box::new(start)));
                 }
             }
             block = Vec::with_capacity(4096);
@@ -6252,6 +6291,22 @@ pub(crate) mod tests {
             phase(kind_name, "case_done");
         }
         phase("all", "child_done");
+    }
+
+    #[test]
+    fn stream_ahead_requires_activation_and_buffer_in_either_order() {
+        for active_first in [false, true] {
+            let mut gate = AheadActivation::default();
+            let start = Some(Box::new(|| {}) as Box<dyn FnOnce() + Send>);
+            let (first, second) = if active_first {
+                (None, start)
+            } else {
+                (start, None)
+            };
+            assert!(gate.update(first).is_none());
+            assert!(gate.update(second).is_some());
+            assert!(gate.update(None).is_none());
+        }
     }
 
     #[test]
