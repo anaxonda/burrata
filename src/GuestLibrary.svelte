@@ -5,7 +5,7 @@
   import TrackList from "./TrackList.svelte";
   import type { GuestLibraryAccess, Reach } from "./lib/my-permissions";
   import type { Collection, Track } from "./lib/types";
-  import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore, type GuestPlaylists } from "./lib/guest-playlists";
+  import { ADDRESS_CHANGE_NOTE, getGuestPlaylistStore, parseGuestExport, type GuestPlaylists, type ParsedGuestExport } from "./lib/guest-playlists";
   import { FIRST_CREATE_HINT, isGuestCollection } from "./lib/guest-collections";
 
   let { access, call, onPlay, onNext, onQueue, playingTrack, bufferingTrack, paused, playbackFailed,
@@ -132,6 +132,7 @@
   }
   async function deleteMine() {
     if (!selectedPlaylist) return;
+    if (!window.confirm(`Delete "${selectedPlaylist.name}"? It is kept only in this browser, so it cannot be restored.`)) return;
     await call("delete_collection", { collectionId: selectedPlaylist.id });
     choose("playlists");
   }
@@ -156,14 +157,20 @@
   }
   async function importMine(file: File | undefined) {
     if (!file) return;
+    let parsed: ParsedGuestExport;
+    try { parsed = parseGuestExport(await file.text(), file.name.replace(/\.json$/i, "")); }
+    catch { playlistNotice = "That file is not a Burrata playlist."; return; }
     try {
-      const data = JSON.parse(await file.text()) as { name?: string; trackIds?: string[] };
-      const made = await call<Collection>("create_collection", { name: data.name || file.name.replace(/\.json$/i, "") });
-      const ids = Array.isArray(data.trackIds) ? data.trackIds.filter(id => typeof id === "string") : [];
-      if (ids.length) await call("append_playlist_entries", { collectionId: made.id, trackIds: ids });
-      playlistNotice = "Playlist imported.";
+      const made = await call<Collection>("create_collection", { name: parsed.name });
+      // Only entries with a saved snapshot can be shown and played; the order and repeats of those are kept.
+      const known = new Set(parsed.tracks.map(track => track.id));
+      const ids = parsed.trackIds.filter(id => known.has(id));
+      if (ids.length) await call("append_playlist_entries", { collectionId: made.id, trackIds: ids, tracks: parsed.tracks });
+      playlistNotice = parsed.unresolved
+        ? `Imported ${ids.length} ${ids.length === 1 ? "track" : "tracks"}. ${parsed.unresolved} could not be restored: this file was exported by an older version without track details.`
+        : "Playlist imported.";
       retry++;
-    } catch { playlistNotice = "That file is not a Burrata playlist."; }
+    } catch { playlistNotice = "Could not import that playlist."; }
   }
   async function newMine() {
     const name = window.prompt("Playlist name") ?? "";
@@ -324,8 +331,9 @@
     {:else if current.tracks?.length}
       <TrackList tracks={current.tracks} listLabel={listName} {onPlay} {onNext} {onQueue} {playingTrack}
         onPlaylist={(playlistTool && (canCreate || canChooseDestination)) || browserPlaylists ? track => openPlaylistEditor(track) : undefined}
-        reorderable={mineSelected} onReorder={mineSelected ? async (from, to) => { await call("move_playlist_entry", { collectionId: selectedPlaylist!.id, from, to }); retry++; } : undefined}
-        onRemoveRow={mineSelected ? async track => { await call("remove_from_collection", { collectionId: selectedPlaylist!.id, trackIds: [track.id] }); retry++; } : undefined}
+        reorderable={mineSelected && !query.trim()} onReorder={mineSelected && !query.trim() ? async (from, to) => { await call("move_playlist_entry", { collectionId: selectedPlaylist!.id, from: offset + from, to: offset + to }); retry++; } : undefined}
+        removeContext={mineSelected ? "playlist" : undefined}
+        onRemoveRow={mineSelected ? async (track, index) => { await call("remove_playlist_entries", { collectionId: selectedPlaylist!.id, positions: [(track as Track & { guestPosition?: number }).guestPosition ?? offset + index] }); retry++; } : undefined}
         {bufferingTrack} {paused} {playbackFailed} showNotes={false} presentation="playlist" scrollContainer={scrollElement} />
       {#if offset > 0 || offset + limit < (current.total ?? 0)}
         <div class="guest-library-pages">

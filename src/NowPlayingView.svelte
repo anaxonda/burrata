@@ -50,7 +50,7 @@
     onChooseSource?: (track: Track) => void;
     onRecordingRelease?: (release:RecordingReleaseInfo, artist:ArtistRef|null) => void; onClose: () => void; onArtist: () => void; onArtistRef?: (artist: ArtistRef) => void; onArtistName?: (name: string) => void;
     artworkGestures?: TouchGestureOptions;
-    onAlbum?: () => void; onQueue: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; onFavorite: () => void;
+    onAlbum?: () => void; onQueue: () => void; panelOpen?: boolean; immersive?: boolean; onToggleImmersive?: () => void; onArtworkTap?: () => void; onFavorite?: () => void;
     /** Saved playlist being viewed and the playing entry's 0-based position in it, when the playing track belongs to it. */
     notesPlaylistId?: string | null; notesPosition?: number | null; notesOccurrenceId?: string | null;
   } = $props();
@@ -218,7 +218,7 @@
         {#if onAlbum}<button class="album-link entity-link" onclick={onAlbum}>{track.album}</button>
         {:else}<p class="album-caption">{track.album}</p>{/if}
       {/if}
-      <button class="favorite" onclick={onFavorite} aria-label={track.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={track.favorite}><HeartIcon filled={track.favorite} /></button>
+      {#if onFavorite}<button class="favorite" onclick={onFavorite} aria-label={track.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={track.favorite}><HeartIcon filled={track.favorite} /></button>{/if}
     </div>
     <div class="cards">
       <article class="artist-card"><ArtistInformation {track} {loadArtist} {onArtist} {onArtistRef} {onArtistName} />{#if loadRecording}<RecordingInformation {onChooseSource} catalogEnrichment {track} {loadRecording} {contextLookupConfigured} {contextLookupRevision} {contextTargets} onRelease={onRecordingRelease} onArtist={onArtistRef} />{/if}</article>

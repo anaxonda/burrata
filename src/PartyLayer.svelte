@@ -182,7 +182,13 @@
     document.addEventListener("visibilitychange", visibility);
     if (document.visibilityState !== "hidden") { void refresh(); startTimers(); }
     // Capture phase + preventDefault: Escape closes the party screen first, not Now Playing underneath it.
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); onclose(); } };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // The topmost thing closes first: this layer's own menu, then any open dialog (Display, menus, sheets), then the party screen.
+      if (menuOpen) { event.preventDefault(); menuOpen = false; return; }
+      if (document.querySelector('dialog[open], .phone-sheet, .phone-actions')) return;
+      event.preventDefault(); onclose();
+    };
     const resize = () => { width = window.innerWidth; height = window.innerHeight; };
     const fs = () => { if (browserFullscreen) fullscreen = document.fullscreenElement != null; };
     const poke = () => pokeControls();
@@ -242,6 +248,7 @@
       <button class="pl-btn pl-close" type="button" aria-label="Close party screen" onclick={onclose}>✕</button>
     </div>
   </header>
+  {#if error && party?.active}<p class="pl-stale" role="status" data-testid="kiosk-error">{error}{error.startsWith("Lost contact") ? " Showing the last known state." : ""}</p>{/if}
   {#if party?.active}
     {#if empty}
       <section class="pl-first" data-testid="kiosk-empty">
@@ -304,6 +311,7 @@
   .pl-top > * { pointer-events: auto; }
   .pl-name { margin: 0 .4rem 0 0; font-size: clamp(1rem, 1.8vw, 2rem); font-weight: 600; opacity: .92; }
   .pl-btn { min-height: 40px; min-width: 40px; padding: 0 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(10,10,16,.55); color: #fff; font: inherit; font-size: 13px; cursor: pointer; text-shadow: none; backdrop-filter: blur(6px); }
+  .pl-stale { position: absolute; left: 50%; top: max(56px, 8vmin); transform: translateX(-50%); margin: 0; padding: 6px 14px; border-radius: 999px; background: rgba(120,20,20,.8); font-size: 13px; text-shadow: none; }
   .pl-btn:hover { background: rgba(10,10,16,.75); }
   .pl-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .pl-name { min-width: 0; }

@@ -41,7 +41,7 @@ describe("GuestPlaylists", () => {
     const store = make();
     const p = await store.create("X");
     await store.add(p.id, ["a"]);
-    expect(JSON.parse((await store.exportJson(p.id))!)).toEqual({ name: "X", trackIds: ["a"] });
+    expect(JSON.parse((await store.exportJson(p.id))!)).toMatchObject({ name: "X", trackIds: ["a"], version: 2 });
     expect(await store.exportJson("nope")).toBeNull();
   });
 

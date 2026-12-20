@@ -62,6 +62,7 @@
     onPlay,
     onMove,
     onSelectionAction,
+    hostActions = true,
     interactionSignal,
     queueRevision,
     onInteractionMove,
@@ -140,6 +141,8 @@
     queueRevision?: number;
     onInteractionMove?: (from:number,to:number)=>Promise<void>;
     /** Batch actions on the selected rows (phone selection bar). */
+    /** False for a guest: Like and server downloads act on the host's library and are not offered. */
+    hostActions?: boolean;
     onSelectionAction?: (action: "playlist" | "download" | "like", tracks: Track[]) => void | Promise<void>;
     onMove: (from: number, to: number, expectedQueueRevision?:number) => void | {queueRevision?:number} | Promise<void|{queueRevision?:number}>;
     onSortUpcoming?: (field: TrackSortField, direction: SortDirection) => void;
@@ -255,8 +258,10 @@
     if (!movingRows && currentIndex >= -1 && currentIndex < tracks.length && movable().length) actions.next = () => moveSelection(movable(), currentIndex + 1 - selectedRows.filter(index => index < currentIndex).length);
     if (onSelectionAction) {
       actions.playlist = () => onSelectionAction("playlist", picked());
-      actions.like = () => onSelectionAction("like", picked());
-      actions.download = () => onSelectionAction("download", picked());
+      if (hostActions) {
+        actions.like = () => onSelectionAction("like", picked());
+        actions.download = () => onSelectionAction("download", picked());
+      }
     }
     actions.invert = () => invertQueueRows();
     actions.remove = () => removeQueueRows(selectedRows);

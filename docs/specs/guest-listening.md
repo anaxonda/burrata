@@ -9,7 +9,7 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 | Search online | on/off | Search YouTube, SoundCloud, Bandcamp through the host's matching (never the host's own accounts); works with the library hidden |
 | Your playback | Listen on their own device | Ordinary guests cannot control host playback or add to the host queue, even with a saved playback grant. Party guests use the existing Party routes for host queue interactions. |
 | Playlists in their browser | on/off | The guest keeps playlists in their own browser (no server effect) |
-| Save their playlists on your server | on/off | Slice 2 (tools follow) |
+| Save their playlists on your server | on/off | The guest may create a playlist on the host (`create_playlist`) and add tracks to that playlist only; it is not a way to edit other host playlists |
 | Export playlists | on/off | Export a playlist they can see |
 | Edit your playlists | None, Selected, All | Add, append and move entries (never remove or delete) |
 | Save to their device | on/off | The guest's browser may keep a copy of a track it may play |
@@ -17,7 +17,7 @@ plain switches, and the server enforces every one. A guest starts with nothing.
 | Spotify sign-in | Off, Matching and metadata, + Spotify search, + my Spotify playlists | The host makes the calls; the guest never receives the credential |
 | YouTube sign-in | Off, + my YouTube playlists | YouTube search needs no sign-in and stays under Search online |
 | Time limit | 1 hour, Today, Until stopped | Session lifetime |
-| Require a code | on/off | The link needs the typed code (default: open); enforced with the link in slice 2 |
+| Require a code | on/off | A guest can join only with the typed or followed code (default: off, the open link works). Enforced by the host; see "Admission and the code" |
 
 Never for a guest, whatever the switches say: deleting, settings, sign-ins (the credential itself), history, notes,
 bookmarks, other guests, device pairing, sharing, and anything that needs a confirmation.
@@ -43,16 +43,30 @@ bookmarks, other guests, device pairing, sharing, and anything that needs a conf
 - Own playlists live in the guest's browser (IndexedDB, `src/lib/guest-playlists.ts`): create, add, remove, rename, delete, export as JSON. Nothing reaches the server.
 - Save to the host's server is the switch "Save their playlists on your server": `create_playlist` is allowed only with it. The playlist the guest creates is added to that guest's library and edit lists (and nothing else is), so the guest can then add tracks to it and no other playlist.
 - Not built here (needs a certificate and name-resolution change): a link on the host's `.local` name. Links keep using the host's chain URL (fixed port, LAN address fallback).
-- Still to do: "Require a code" is stored but not yet enforced on the link; party still uses its own tool list instead of `party_preset`.
+- Party still uses its own tool list instead of `party_preset`.
 
 ## Slice 3: host UI and links
 
 - Settings → Devices and Sharing → Guests (`src/GuestAccessSection.svelte`, shown while sharing is on): the "Let guests listen" switch (on = minimal policy, off = clears it), one row per permission for new guests, the Spotify and YouTube single choices, how long guests stay, "Ask guests for a code", and the guest list with "What they can do" (the same rows per guest), "Give lasting access" and "Remove". The editor is one component for the defaults and each guest.
 - Links are not announced by name (no mDNS): guest links use the IP address and the fixed port. Browser storage is per origin, so the pane advises a DHCP reservation, and the guest page shows `ADDRESS_CHANGE_NOTE` ("If the address changes, export your playlists first") beside their playlists.
 
-## Require a code
+## Admission and the code
 
-With "Ask guests for a code" on, a guest cannot join without typing or following a code: the code-free (open link) sign-in is refused with INVALID_CODE; an invite code still works.
+One normative description of how a guest gets in (the code behaviour is enforced in `crates/burrata-daemon/src/web.rs`, the
+`pair` handler, and `GuestPolicy` in the token file):
+
+* **Code required** ("Ask guests for a code" on): the code-free open-link sign-in is refused with `INVALID_CODE`. Only the
+  current invite code, typed or followed from the QR/link, admits a guest. Turning the option on while admission is open
+  creates a code; turning it off removes it.
+* **Code optional** (the default): the guest-entry link (`/#guest`) admits a guest without a code while admission is open
+  and unexpired. A correct code is also accepted. A wrong code is always refused and counts against the attempt budget.
+* **Stopping admission** revokes guest listening sessions and codes; guest entry then answers "closed".
+* **Expiry**: admission closes at its deadline (local midnight by default); new sessions end by that deadline.
+* **Restart**: defaults persist; admission reopens only when the owner enabled "Keep guest access open after restart",
+  and then only an open, unexpired admission with its original code and deadline.
+* Tests: `crates/burrata-daemon/tests/guest_access.rs` (permanent entry and stopping admission, restart preference and
+  explicit closure, admission changes with attempt auditing, and the required-code refusal) and `tests/web.rs`
+  (`INVALID_CODE` for a wrong code).
 
 ## Guest playlists screen
 

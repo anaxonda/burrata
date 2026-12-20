@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { GuestCollections, isGuestCollection } from "./guest-collections";
-import { GuestPlaylists, MemoryBackend } from "./guest-playlists";
+import { GuestPlaylists, MemoryBackend, parseGuestExport } from "./guest-playlists";
 import { HttpTransport } from "./http-transport";
 import type { Track } from "./types";
 
@@ -24,6 +24,35 @@ describe("browser playlists as ordinary collections", () => {
     expect((await c.list())[0]).toMatchObject({ name: "Renamed", trackCount: 2 });
     await c.handle("delete_collection", { collectionId: made.id });
     expect(await c.list()).toEqual([]);
+  });
+
+  it("exports with track details and imports them into a playlist that shows its tracks, repeats and order kept", async () => {
+    const source = new GuestPlaylists(new MemoryBackend());
+    const first = await source.create("Mix");
+    await source.add(first.id, ["1", "2", "1"], [track("1"), track("2")]);
+    const parsed = parseGuestExport((await source.exportJson(first.id))!);
+    expect(parsed).toMatchObject({ name: "Mix", trackIds: ["1", "2", "1"], unresolved: 0 });
+    const c = make();
+    const made = (await c.handle("create_collection", { name: parsed.name })).value as { id: string };
+    await c.handle("append_playlist_entries", { collectionId: made.id, trackIds: parsed.trackIds, tracks: parsed.tracks });
+    const page = (await c.handle("list_tracks_page", { collectionId: made.id })).value as { tracks: Track[]; total: number };
+    expect(page.tracks.map(t => t.id)).toEqual(["1", "2", "1"]);
+  });
+
+  it("reports tracks an older ids-only export cannot restore", () => {
+    expect(parseGuestExport(JSON.stringify({ name: "Old", trackIds: ["1", "2"] }))).toMatchObject({ unresolved: 2, tracks: [] });
+    expect(() => parseGuestExport("{}")).toThrow();
+  });
+
+  it("filters a browser playlist by the search text and removes exactly one repeated entry", async () => {
+    const c = make();
+    const made = (await c.handle("create_collection", { name: "Mine" })).value as { id: string };
+    await c.handle("append_playlist_entries", { collectionId: made.id, trackIds: ["1", "2", "1"], tracks: [track("1"), { ...track("2"), artist: "Zoë" }] });
+    const found = (await c.handle("list_tracks_page", { collectionId: made.id, query: "zoe" })).value as { tracks: Track[]; total: number };
+    expect(found).toMatchObject({ total: 1 });
+    await c.handle("remove_playlist_entries", { collectionId: made.id, positions: [2] });
+    const after = (await c.handle("list_tracks_page", { collectionId: made.id })).value as { tracks: Track[] };
+    expect(after.tracks.map(t => t.id)).toEqual(["1", "2"]);
   });
 
   it("leaves host collections to the host", async () => {

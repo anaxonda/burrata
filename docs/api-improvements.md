@@ -445,3 +445,5 @@ Set the download daemon's music directory to the existing music library before e
 - `search_tracks` MusicBrainz: plain "artist title" queries are now ranked by artist credit + title; no CLI/MCP flag yet to ask for covers/remixes explicitly (it is inferred from the query words).
 - No tool reports free space of the disk SQLite temp files use; the "database or disk is full" error now names the folder.
 - `burrata-cli --read-only call get_output_delay` is refused ("changes app state") although the tool is scope read with no effects; the CLI read-only classification disagrees with commands.json (found 2026-12-20).
+
+- Guest browser playlists (audit 2fe8fe63): no command lists/removes a playlist entry by position for browser-kept playlists on the host side (handled in `src/lib/guest-collections.ts` as `remove_playlist_entries` with `positions`); the guest download uses `download_on_server` with `trackId` (no guest-visible job status, by design).
