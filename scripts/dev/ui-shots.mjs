@@ -39,6 +39,7 @@ const stub = (themeName) => `(() => {
     { id: "downloads", name: "Downloads", trackCount: 4, durationSeconds: 900 },
     { id: "c1", name: "Late night", trackCount: 18, durationSeconds: 4100 },
     { id: "c2", name: "Road trip", trackCount: 32, durationSeconds: 7300 },
+    { id: "c3", name: "Deep cuts", trackCount: 5, durationSeconds: 900 },
   ];
   const albums = ["Glass Harbour","Static Garden","Low Tide","Copper Rain","Paper Moons","Night Drive"].map((name, i) => ({ id: "album:" + i, kind: "album", name, artist: ["Aurora Vale","Hollow Pines"][i % 2], trackCount: 8 + i, artworkUrl: null }));
   // Long-title fixtures (overlap regression): the grid must clamp these inside their cards.
@@ -78,7 +79,8 @@ const stub = (themeName) => `(() => {
       case "get_release_setup": return { setupComplete: true, musicDirectory: "/music", radioRecognition: true, mcpCommand: [], browser: { browsers: [] }, toolPaths: [] };
       case "get_playback_snapshot": case "playback_state": return { queue: [], queueTotal: 0, queueEntryIds: [], index: null, paused: true, position: 0, volume: 0.8, repeat: "off", shuffle: false, offset: 0, limit: 0 };
       case "list_radio_stations": return [{ id: "r1", name: "Radio Paradise", country: "United States", streamUrl: "http://x", faviconUrl: null }, { id: "r2", name: "The North 103.3", country: "United States", streamUrl: "http://y", faviconUrl: null }];
-      case "get_sidebar_layout": return { sections: [], assignments: {}, names: {} };
+      case "get_sidebar_layout": return { sections: [{ id: "s1", name: "test" }], assignments: { c2: "s1" }, names: {} };
+      case "get_playlist_hierarchy": return { folders: [{ id: "f1", name: "zz Sync test", parentId: null, position: 0 }, { id: "f2", name: "nested one", parentId: "f1", position: 0 }], playlists: [{ collectionId: "c1", folderId: "f1", position: 0 }, { collectionId: "c3", folderId: "f2", position: 0 }], orderedRootIds: [] };
       case "remote_status": return { enabled: false };
       case "list_playback_history": case "search_playback_history": return { items: [], total: 0 };
       case "check_dependencies": return [];

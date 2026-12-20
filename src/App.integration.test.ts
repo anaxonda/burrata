@@ -3487,7 +3487,7 @@ describe("saved recording navigation", () => {
     const sections = document.querySelector('[aria-label="Playlist sections"]')!;
     expect(sections.textContent).toContain("Mood");
     expect(sections.textContent).toContain("Empty Collection");
-    sections.querySelector<HTMLButtonElement>('[aria-label="Create playlist in Mood"]')!.click();
+    sections.querySelector<HTMLButtonElement>('[aria-label="Section actions for Mood"]')!.click();await settle();document.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="Create playlist in Mood"]')!.click();
     await settle();
     expect(mocks.call).toHaveBeenCalledWith("create_collection", { name: "New playlist" });
     expect(mocks.call).toHaveBeenCalledWith("save_sidebar_layout", {
