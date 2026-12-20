@@ -23,6 +23,10 @@ const ENGINE_REASONS: &[&str] = &[
 ];
 
 fn probe_unsafe(spec: &burrata_service::CommandSpec) -> bool {
+    // Opens the microphone for several seconds: never probed.
+    if spec.name == "measure_output_delay" {
+        return true;
+    }
     let required = spec.input_schema["required"].as_array().map_or(0, Vec::len);
     required == 0
         && [

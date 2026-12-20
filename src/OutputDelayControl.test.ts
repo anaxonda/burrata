@@ -21,7 +21,8 @@ it("shows the device delay with its source and offers Measure exactly and Reset"
   const target = render({ record, onMeasure, onReset });
   await tick();
   expect(target.querySelector(".od-line")?.textContent).toBe("AirPlay Living room: +1.84 s (measured)");
-  const [measure, reset] = [...target.querySelectorAll<HTMLButtonElement>(".od-actions button")];
+  const all = [...target.querySelectorAll<HTMLButtonElement>(".od-actions button")];
+  const measure = all.find((b) => b.textContent === "Measure exactly")!, reset = all.find((b) => b.textContent === "Reset")!;
   measure.click(); reset.click();
   expect(onMeasure).toHaveBeenCalledOnce(); expect(onReset).toHaveBeenCalledOnce();
 });
@@ -44,4 +45,24 @@ it("disables measuring where the browser blocks the microphone", async () => {
   await tick();
   expect(target.querySelector<HTMLButtonElement>(".od-actions button")!.disabled).toBe(true);
   expect(target.textContent).toContain("use the slider");
+});
+
+it("offers tapping without a microphone, even where measuring is blocked", async () => {
+  const onTapBeat = vi.fn(), onTapClicks = vi.fn();
+  const target = render({ record, measureNote: "Measuring needs a secure connection — use the slider", onTapBeat, onTapClicks });
+  await tick();
+  const buttons = [...target.querySelectorAll<HTMLButtonElement>(".od-actions button")];
+  const beat = buttons.find((b) => b.textContent === "Tap to the beat")!, clicks = buttons.find((b) => b.textContent === "Tap to clicks")!;
+  beat.click(); clicks.click();
+  expect(onTapBeat).toHaveBeenCalledOnce(); expect(onTapClicks).toHaveBeenCalledOnce();
+  destroy?.(); document.body.innerHTML = "";
+  const none = render({ record, tapBeatNote: "This song has no confident beat grid; use Tap to clicks." });
+  await tick();
+  expect([...none.querySelectorAll<HTMLButtonElement>(".od-actions button")].find((b) => b.textContent === "Tap to the beat")!.disabled).toBe(true);
+});
+
+it("confirms a tapped result with its steadiness", async () => {
+  const target = render({ record, pending: { delayMs: 1840, spreadMs: 12 } });
+  await tick();
+  expect(target.querySelector(".od-confirm")?.textContent).toContain("Tapped +1.84 s (taps within ±12 ms)");
 });

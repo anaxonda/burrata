@@ -35,6 +35,7 @@ fn view(key: &str, label: &str, kind: &str, system: Option<f64>, rec: &od::Delay
         "systemDelayMs": system,
         "measuredDelayMs": rec.measured_delay_ms,
         "measuredAt": rec.measured_at,
+        "measuredMethod": rec.measured_method,
         "manualAdjustMs": rec.manual_adjust_ms,
         "deviceDelayMs": rec.measured_delay_ms.or(system).unwrap_or(0.0),
         "effectiveMs": rec.effective_ms(),
@@ -53,13 +54,18 @@ async fn current_view(ctx: &ServiceCtx, requested: Option<String>) -> Value {
             None,
         ),
     };
+    // A requested key other than the host's own output (an Android route) has no host-side system report.
+    let (label, kind, system) = match &requested {
+        Some(k) if *k != key => ("This device".to_owned(), "unknown".to_owned(), None),
+        _ => (label, kind.to_owned(), system),
+    };
     let key = requested.unwrap_or(key);
     let mut rec = od::load_records(&ctx.store)
         .get(&key)
         .map(od::DelayRecord::from_json)
         .unwrap_or_default();
     rec.system_delay_ms = system;
-    view(&key, &label, kind, system, &rec)
+    view(&key, &label, &kind, system, &rec)
 }
 
 pub(super) fn call<'a>(
@@ -69,7 +75,18 @@ pub(super) fn call<'a>(
 ) -> BoxFuture<'a, Result<Value, CommandError>> {
     Box::pin(async move {
         match name {
-            "get_output_delay" => Ok(current_view(ctx, None).await),
+            "get_output_delay" => {
+                let key = match a.get("deviceKey").and_then(Value::as_str) {
+                    Some(k) if !k.is_empty() && k.len() <= 200 => Some(k.to_owned()),
+                    Some(_) => {
+                        return Err(CommandError::invalid_argument(
+                            "deviceKey must be 1–200 characters",
+                        ))
+                    }
+                    None => None,
+                };
+                Ok(current_view(ctx, key).await)
+            }
             "set_output_delay" => {
                 let found = device().await;
                 let key = match a.get("deviceKey").and_then(Value::as_str) {
@@ -106,6 +123,7 @@ pub(super) fn call<'a>(
                     if v.is_null() {
                         rec.measured_delay_ms = None;
                         rec.measured_at = None;
+                        rec.measured_method = None;
                     } else {
                         let ms = v
                             .as_f64()
@@ -114,6 +132,13 @@ pub(super) fn call<'a>(
                                 CommandError::invalid_argument("measuredDelayMs must be 0–3000")
                             })?;
                         rec.measured_delay_ms = Some(ms.round());
+                        let method = a.get("method").and_then(Value::as_str).unwrap_or("mic");
+                        if !od::METHODS.contains(&method) {
+                            return Err(CommandError::invalid_argument(
+                                "method must be mic, tap-beat or tap-clicks",
+                            ));
+                        }
+                        rec.measured_method = Some(method.to_owned());
                         rec.measured_at = Some(
                             std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)

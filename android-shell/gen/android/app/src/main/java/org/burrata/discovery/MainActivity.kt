@@ -18,6 +18,7 @@ class MainActivity : TauriActivity() {
     @Volatile var alive = false
     /** True once an activity of this process has started the native event loop. */
     @Volatile var started = false
+    private const val MIC_REQUEST = 2
   }
 
   /**
@@ -302,6 +303,25 @@ class MainActivity : TauriActivity() {
     @android.webkit.JavascriptInterface
     fun forgetRemote() { if (remoteOrigin != null) ui.post { leaveRemote() } }
 
+    /** The current audio output and the delay the system reports for it ("" when unknown or on a remote page). */
+    @android.webkit.JavascriptInterface
+    fun outputRoute(): String {
+      if (remoteOrigin != null) return ""
+      return try { OutputRoute.describe(this@MainActivity) } catch (_: Exception) { "" }
+    }
+
+    /** Microphone access, needed only while "Measure exactly" listens to the speaker. */
+    @android.webkit.JavascriptInterface
+    fun micAllowed(): Boolean =
+      checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Asks on the first "Measure exactly"; the answer arrives at `window.__burrataMicResult(granted)`. */
+    @android.webkit.JavascriptInterface
+    fun requestMic() {
+      if (remoteOrigin != null) return
+      ui.post { requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), MIC_REQUEST) }
+    }
+
     /** Battery optimisation exemption: asked for only when the user turns on something long-running. */
     @android.webkit.JavascriptInterface
     fun batteryExempt(): Boolean =
@@ -438,6 +458,13 @@ class MainActivity : TauriActivity() {
     this.webView = webView
     webView.addJavascriptInterface(FolderBridge(), "BurrataAndroid")
     installPartyFullscreen(webView)
+  }
+
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode != MIC_REQUEST) return
+    val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+    webView?.evaluateJavascript("(function(){if(typeof window.__burrataMicResult==='function')window.__burrataMicResult($granted);})()", null)
   }
 
   override fun onNewIntent(intent: android.content.Intent) {

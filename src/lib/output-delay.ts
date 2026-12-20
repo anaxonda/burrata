@@ -20,6 +20,8 @@ export const WEAK_MESSAGE = "Too quiet or too noisy — try again";
 export const INSECURE_MESSAGE = "Measuring needs a secure connection — use the slider";
 const CORRELATION_RATE = 8000;
 
+import type { MeasureMethod } from "./tap-delay";
+
 export type DelaySource = "measured" | "system" | "none";
 
 export interface OutputDelayRecord {
@@ -30,6 +32,8 @@ export interface OutputDelayRecord {
   systemDelayMs: number | null;
   measuredDelayMs: number | null;
   measuredAt: number | null;
+  /** How the measurement was made. */
+  measuredMethod?: MeasureMethod | null;
   manualAdjustMs: number;
 }
 
@@ -53,9 +57,10 @@ export function formatSeconds(ms: number): string {
 export function describeDelay(r: OutputDelayRecord): string {
   const source = delaySource(r);
   const name = r.kind === "airplay" && !/airplay/i.test(r.label) ? `AirPlay ${r.label}` : r.label;
-  const tag = source === "measured" ? "measured" : source === "system" ? "reported by system" : "not known yet";
+  const tag = source === "measured" ? (r.measuredMethod === "tap-beat" || r.measuredMethod === "tap-clicks" ? "measured by tapping" : "measured") : source === "system" ? "reported by system" : "not known yet";
   return `${name}: ${source === "none" ? "0.00 s" : formatSeconds(deviceDelayMs(r))} (${tag})${r.manualAdjustMs ? `, ${formatSeconds(r.manualAdjustMs)} adjusted` : ""}`;
 }
+const methodOf = (x: unknown): MeasureMethod | null => (x === "mic" || x === "tap-beat" || x === "tap-clicks" ? x : null);
 /** Parse a host `get_output_delay` / `set_output_delay` answer into a record. */
 export function recordFromHost(v: any): OutputDelayRecord {
   const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
@@ -66,6 +71,7 @@ export function recordFromHost(v: any): OutputDelayRecord {
     systemDelayMs: num(v?.systemDelayMs),
     measuredDelayMs: num(v?.measuredDelayMs),
     measuredAt: num(v?.measuredAt),
+    measuredMethod: methodOf(v?.measuredMethod),
     manualAdjustMs: clampManual(Number(v?.manualAdjustMs ?? 0)),
   };
 }
@@ -73,7 +79,7 @@ export function recordFromHost(v: any): OutputDelayRecord {
 // ------------------------------------------------------------ browser store
 
 export const webStoreKey = "burrata.output-delay.v1";
-type Store = Record<string, { measuredDelayMs: number | null; measuredAt: number | null; manualAdjustMs: number }>;
+type Store = Record<string, { measuredDelayMs: number | null; measuredAt: number | null; measuredMethod?: MeasureMethod | null; manualAdjustMs: number }>;
 
 function readStore(storage: Pick<Storage, "getItem">): Store {
   try {
@@ -95,13 +101,14 @@ export function loadWebRecord(storage: Pick<Storage, "getItem">, key: string, la
     deviceKey: key, label, kind: "web", systemDelayMs: system,
     measuredDelayMs: typeof s?.measuredDelayMs === "number" ? s.measuredDelayMs : null,
     measuredAt: typeof s?.measuredAt === "number" ? s.measuredAt : null,
+    measuredMethod: methodOf(s?.measuredMethod),
     manualAdjustMs: clampManual(Number(s?.manualAdjustMs ?? 0)),
   };
 }
 export function saveWebRecord(storage: Pick<Storage, "getItem" | "setItem">, r: OutputDelayRecord): void {
   const all = readStore(storage);
   if (r.measuredDelayMs == null && r.manualAdjustMs === 0) delete all[r.deviceKey];
-  else all[r.deviceKey] = { measuredDelayMs: r.measuredDelayMs, measuredAt: r.measuredAt, manualAdjustMs: clampManual(r.manualAdjustMs) };
+  else all[r.deviceKey] = { measuredDelayMs: r.measuredDelayMs, measuredAt: r.measuredAt, measuredMethod: r.measuredMethod ?? null, manualAdjustMs: clampManual(r.manualAdjustMs) };
   const keys = Object.keys(all);
   for (const k of keys.slice(0, Math.max(0, keys.length - 32))) delete all[k];
   try { storage.setItem(webStoreKey, JSON.stringify(all)); } catch { /* storage full or blocked */ }

@@ -246,6 +246,8 @@ pub struct DelayRecord {
     pub system_delay_ms: Option<f64>,
     pub measured_delay_ms: Option<f64>,
     pub measured_at: Option<i64>,
+    /// How the measurement was made: "mic", "tap-beat" or "tap-clicks".
+    pub measured_method: Option<String>,
     pub manual_adjust_ms: i64,
 }
 
@@ -278,6 +280,11 @@ impl DelayRecord {
             system_delay_ms: None,
             measured_delay_ms: num("measuredDelayMs"),
             measured_at: value.get("measuredAt").and_then(Value::as_i64),
+            measured_method: value
+                .get("measuredMethod")
+                .and_then(Value::as_str)
+                .filter(|m| METHODS.contains(m))
+                .map(str::to_owned),
             manual_adjust_ms: value
                 .get("manualAdjustMs")
                 .and_then(Value::as_i64)
@@ -289,10 +296,13 @@ impl DelayRecord {
         json!({
             "measuredDelayMs": self.measured_delay_ms,
             "measuredAt": self.measured_at,
+            "measuredMethod": self.measured_method,
             "manualAdjustMs": self.manual_adjust_ms,
         })
     }
 }
+
+pub const METHODS: [&str; 3] = ["mic", "tap-beat", "tap-clicks"];
 
 pub const PREFERENCE_KEY: &str = "outputDelay.v1";
 const MAX_DEVICES: usize = 64;
@@ -624,11 +634,13 @@ mod tests {
         let r = DelayRecord {
             measured_delay_ms: Some(1840.0),
             measured_at: Some(5),
+            measured_method: Some("tap-beat".into()),
             manual_adjust_ms: 50,
             system_delay_ms: Some(1.0),
         };
         let back = DelayRecord::from_json(&r.stored_json());
         assert_eq!(back.measured_delay_ms, Some(1840.0));
+        assert_eq!(back.measured_method.as_deref(), Some("tap-beat"));
         assert_eq!(back.system_delay_ms, None);
         assert_eq!(
             DelayRecord::from_json(&json!({"manualAdjustMs": 99999})).manual_adjust_ms,
