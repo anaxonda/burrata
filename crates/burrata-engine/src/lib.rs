@@ -38,6 +38,7 @@ pub mod opus_decoder_capability;
 #[cfg(feature = "experimental-opus")]
 mod opus_experiment;
 pub mod output_buffer;
+pub mod output_delay;
 pub mod output_progress;
 pub mod pcm_tap;
 pub mod playback;

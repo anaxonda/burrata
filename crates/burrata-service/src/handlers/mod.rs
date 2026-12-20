@@ -73,6 +73,7 @@ mod slskd_admin;
 mod speakers;
 mod ui;
 pub(crate) mod ui_gaps;
+pub(crate) mod output_delay;
 mod watches;
 mod webui;
 mod youtube_support;
@@ -145,6 +146,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
     (ui_gaps::NAMES, ui_gaps::call),
+    (output_delay::NAMES, output_delay::call),
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),

@@ -28,7 +28,7 @@
   type Loader = () => Promise<CurrentTrackLyrics>;
   type TranslationLine = { id: string; timeSeconds: number | null; text: string };
   type Translator = (sourceHash: string, lines: TranslationLine[], progress?: (result: LyricsTranslationResult)=>void, signal?:AbortSignal, options?:{useFallback?:boolean}) => Promise<LyricsTranslationResult>;
-  let { inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, onSeek, playbackControlsId = "burrata-playback-controls" }: { inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator; bottomInset?: number; onSeek?: (seconds:number) => void; playbackControlsId?:string } = $props();
+  let { inlineRequested = false, fullscreenRequested = false, onFullscreenClose, track, transcriptTrack, absolutePosition, loadLyrics, findLyrics, chooseLyrics, syncLyrics, syncScope = "", saveLyrics, exportLyrics, translationLanguage = "en", changeTranslationLanguage, translationEnabled = false, translationCredentialPresent = false, translateLyrics, bottomInset = 0, outputDelayMs = 0, onSeek, playbackControlsId = "burrata-playback-controls" }: { inlineRequested?: boolean; fullscreenRequested?: boolean; onFullscreenClose?: () => void; track: Track; transcriptTrack?: Track; absolutePosition: number; loadLyrics: Loader; findLyrics?: () => Promise<LyricCandidates>; chooseLyrics?: (scopeId: string, candidateId: string) => Promise<CurrentTrackLyrics>; syncLyrics?: () => Promise<LyricsSyncResult | null>; syncScope?: string; saveLyrics?: (sourceHash: string) => Promise<unknown>; exportLyrics?: (sourceHash: string, text: string) => Promise<{cancelled?: boolean}>; translationLanguage?: string; changeTranslationLanguage?: (language: string) => Promise<unknown>; translationEnabled?: boolean; translationCredentialPresent?: boolean; translateLyrics?: Translator; bottomInset?: number; outputDelayMs?: number; onSeek?: (seconds:number) => void; playbackControlsId?:string } = $props();
 
   let open = $state(false);
   let fullscreen = $state(false);
@@ -245,7 +245,9 @@
     return lines;
   }
   const lyricPosition=$derived(lyricsPlaybackPosition(track,absolutePosition));
-  const lyricsClock=$derived(transcriptOpen ? absolutePosition : lyricPosition+timingOffset+(anchorOffset??0)+sourceTimingOffset());
+  /** The output delay (speaker/AirPlay) shifts what is heard; the per-song timingOffset below corrects the lyric file. */
+  const outputDelaySec=$derived(Number.isFinite(outputDelayMs)?outputDelayMs/1000:0);
+  const lyricsClock=$derived(transcriptOpen ? absolutePosition : lyricPosition-outputDelaySec+timingOffset+(anchorOffset??0)+sourceTimingOffset());
   const nextTimedLine=$derived(lyrics?.status==="synced" ? lyrics.lines?.find(line=>typeof line.timeSeconds==="number"&&line.timeSeconds>lyricsClock) : undefined);
   const activeLine = $derived.by(() => {
     if (lyrics?.status !== "synced" || timingMismatch || !Number.isFinite(lyricPosition)) return -1;
@@ -439,7 +441,7 @@
   function alignTimingToLine(index:number) {
     const time=lyrics?.lines?.[index]?.timeSeconds;
     if(!timingFromLine || lyrics?.status!=="synced" || typeof time!=="number" || !Number.isFinite(time) || !Number.isFinite(lyricPosition))return;
-    const next=Math.round((time-lyricPosition-sourceTimingOffset()-(anchorOffset??0))*10)/10;
+    const next=Math.round((time-(lyricPosition-outputDelaySec)-sourceTimingOffset()-(anchorOffset??0))*10)/10;
     if(Math.abs(next)>30){timingNotice="Choose a line within 30 seconds of the current playback position.";return;}
     if(!setTimingOffset(next))return;timingFromLine=false;timingNotice="Lyrics aligned to that line.";
     clearTimeout(timingNoticeTimer);timingNoticeTimer=setTimeout(()=>timingNotice="",3500);

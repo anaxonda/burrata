@@ -636,6 +636,10 @@
       "reason": "",
       "status": "supported"
     },
+    "get_output_delay": {
+      "reason": "",
+      "status": "supported"
+    },
     "get_party": {
       "reason": "",
       "status": "supported"
@@ -1107,6 +1111,10 @@
     "measure_album_loudness": {
       "reason": "",
       "status": "supported"
+    },
+    "measure_output_delay": {
+      "reason": "needs a microphone and the engine's PCM tap; the Android shell measures through its own AudioRecord path",
+      "status": "unsupported"
     },
     "merge_recordings": {
       "reason": "",
@@ -1737,6 +1745,10 @@
       "status": "supported"
     },
     "set_note": {
+      "reason": "",
+      "status": "supported"
+    },
+    "set_output_delay": {
       "reason": "",
       "status": "supported"
     },

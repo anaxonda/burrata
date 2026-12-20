@@ -1,0 +1,641 @@
+//! Output delay: how long after the engine's reported playback position the
+//! sound actually reaches the listener's ears (AirPlay, Bluetooth, large
+//! device buffers). One value per output device, used by everything visual
+//! that follows audio (lyrics highlight, beat effects, waveform, party screen).
+//!
+//! Three sources are combined: the audio system's report (`system_delay`),
+//! an exact measurement with the microphone (`estimate_delay` over mic audio
+//! and the PCM the engine sent) and the owner's manual fine adjustment.
+//! Effective = (measured ?? system) + manual. The microphone is only opened
+//! while a measurement runs and nothing it hears is stored or sent.
+
+use serde_json::{json, Map, Value};
+
+/// Correlation sample rate. Speech/music energy that survives a speaker and
+/// a room is well below 4 kHz, and 8 kHz keeps the FFT small.
+pub const CORRELATION_RATE: u32 = 8_000;
+/// Longest delay searched.
+pub const MAX_DELAY_SECONDS: f64 = 3.0;
+/// Microphone recording length of one measurement.
+pub const MEASURE_SECONDS: f64 = 8.0;
+/// Reference PCM needed: the recording plus the search window.
+pub const REFERENCE_SECONDS: f64 = MEASURE_SECONDS + MAX_DELAY_SECONDS;
+/// Smallest (peak - mean) / stddev of the correlation that counts as a match.
+pub const MIN_CONFIDENCE: f64 = 7.0;
+pub const MANUAL_LIMIT_MS: i64 = 2000;
+pub const WEAK_MESSAGE: &str = "Too quiet or too noisy — try again";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DelayEstimate {
+    pub delay_ms: f64,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DelayError {
+    Silent,
+    Weak { confidence: f64 },
+    Ambiguous,
+    TooShort,
+}
+
+impl DelayError {
+    pub fn message(&self) -> String {
+        match self {
+            DelayError::Silent | DelayError::Weak { .. } => WEAK_MESSAGE.into(),
+            DelayError::Ambiguous => {
+                "The music repeats too exactly to tell the delay — try another song".into()
+            }
+            DelayError::TooShort => "Play music for at least ten seconds first".into(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- DSP
+
+/// Interleaved PCM to mono at `CORRELATION_RATE` (box-filter decimation).
+pub fn to_mono_8k(samples: &[f32], rate: u32, channels: u16) -> Vec<f32> {
+    let channels = usize::from(channels.max(1));
+    let frames = samples.len() / channels;
+    if rate == 0 || frames == 0 {
+        return Vec::new();
+    }
+    let ratio = f64::from(rate) / f64::from(CORRELATION_RATE);
+    let out_len = (frames as f64 / ratio).floor() as usize;
+    let mono = |i: usize| -> f32 {
+        samples[i * channels..i * channels + channels]
+            .iter()
+            .sum::<f32>()
+            / channels as f32
+    };
+    let mut out = Vec::with_capacity(out_len);
+    for n in 0..out_len {
+        let start = n as f64 * ratio;
+        let end = ((n + 1) as f64 * ratio).min(frames as f64);
+        let (a, b) = (start.floor() as usize, end.ceil() as usize);
+        let mut sum = 0.0f64;
+        let mut weight = 0.0f64;
+        for i in a..b.min(frames) {
+            let w = (end.min(i as f64 + 1.0) - start.max(i as f64)).max(0.0);
+            sum += f64::from(mono(i)) * w;
+            weight += w;
+        }
+        out.push(if weight > 0.0 { (sum / weight) as f32 } else { 0.0 });
+    }
+    out
+}
+
+fn fft(re: &mut [f64], im: &mut [f64], inverse: bool) {
+    let n = re.len();
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let angle = 2.0 * std::f64::consts::PI / len as f64 * if inverse { 1.0 } else { -1.0 };
+        let (wr, wi) = (angle.cos(), angle.sin());
+        for start in (0..n).step_by(len) {
+            let (mut cr, mut ci) = (1.0f64, 0.0f64);
+            for k in 0..len / 2 {
+                let (a, b) = (start + k, start + k + len / 2);
+                let (tr, ti) = (re[b] * cr - im[b] * ci, re[b] * ci + im[b] * cr);
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+                let next = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = next;
+            }
+        }
+        len <<= 1;
+    }
+    if inverse {
+        let scale = 1.0 / n as f64;
+        for v in re.iter_mut().chain(im.iter_mut()) {
+            *v *= scale;
+        }
+    }
+}
+
+/// RMS level of mono samples.
+pub fn level(x: &[f32]) -> f64 {
+    rms(x)
+}
+
+fn rms(x: &[f32]) -> f64 {
+    if x.is_empty() {
+        return 0.0;
+    }
+    (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+
+/// Delay of `mic` behind `reference`, both mono at `CORRELATION_RATE`, where
+/// the last sample of each was taken at the same moment and the microphone
+/// recording is shorter than the reference. GCC-PHAT over 150–3400 Hz.
+pub fn estimate_delay(reference: &[f32], mic: &[f32]) -> Result<DelayEstimate, DelayError> {
+    let fs = f64::from(CORRELATION_RATE);
+    let (r, m) = (reference.len(), mic.len());
+    if m < (fs * 4.0) as usize || r <= m {
+        return Err(DelayError::TooShort);
+    }
+    if rms(reference) < 1e-4 || rms(mic) < 1e-5 {
+        return Err(DelayError::Silent);
+    }
+    let max_lag = (MAX_DELAY_SECONDS * fs) as usize;
+    let max_lag = max_lag.min(r - m);
+    let size = (r + m).next_power_of_two();
+    let (mut ar, mut ai) = (vec![0.0f64; size], vec![0.0f64; size]);
+    let (mut br, mut bi) = (vec![0.0f64; size], vec![0.0f64; size]);
+    for (i, v) in reference.iter().enumerate() {
+        ar[i] = f64::from(*v);
+    }
+    for (i, v) in mic.iter().enumerate() {
+        br[i] = f64::from(*v);
+    }
+    fft(&mut ar, &mut ai, false);
+    fft(&mut br, &mut bi, false);
+    let bin_hz = fs / size as f64;
+    let (lo, hi) = ((150.0 / bin_hz) as usize, (3400.0 / bin_hz) as usize);
+    // Cross spectrum A * conj(B), phase transform, band limited.
+    let (mut cr, mut ci) = (vec![0.0f64; size], vec![0.0f64; size]);
+    let mut mags = Vec::with_capacity(hi - lo);
+    for k in lo..=hi {
+        let (xr, xi) = (ar[k] * br[k] + ai[k] * bi[k], ai[k] * br[k] - ar[k] * bi[k]);
+        mags.push((k, xr, xi, (xr * xr + xi * xi).sqrt()));
+    }
+    let mean_mag = mags.iter().map(|v| v.3).sum::<f64>() / mags.len().max(1) as f64;
+    let floor = mean_mag * 1e-2 + 1e-30;
+    for (k, xr, xi, mag) in mags {
+        let w = 1.0 / (mag + floor);
+        cr[k] = xr * w;
+        ci[k] = xi * w;
+        cr[size - k] = xr * w;
+        ci[size - k] = -xi * w;
+    }
+    fft(&mut cr, &mut ci, true);
+    // corr[j] peaks at j = r - m - lag.
+    let base = r - m;
+    let value = |lag: usize| cr[base - lag];
+    let (mut best_lag, mut best) = (0usize, f64::MIN);
+    for lag in 0..=max_lag {
+        if value(lag) > best {
+            best = value(lag);
+            best_lag = lag;
+        }
+    }
+    let guard = (0.05 * fs) as usize;
+    let (mut sum, mut sum2, mut count) = (0.0f64, 0.0f64, 0usize);
+    let mut second = f64::MIN;
+    for lag in 0..=max_lag {
+        if lag.abs_diff(best_lag) <= guard {
+            continue;
+        }
+        let v = value(lag);
+        sum += v;
+        sum2 += v * v;
+        count += 1;
+        second = second.max(v);
+    }
+    if count < 16 {
+        return Err(DelayError::TooShort);
+    }
+    let mean = sum / count as f64;
+    let std = (sum2 / count as f64 - mean * mean).max(0.0).sqrt();
+    let confidence = if std > 0.0 { (best - mean) / std } else { 0.0 };
+    if confidence < MIN_CONFIDENCE {
+        return Err(DelayError::Weak { confidence });
+    }
+    if (second - mean) > 0.85 * (best - mean) {
+        return Err(DelayError::Ambiguous);
+    }
+    // Parabolic refinement around the peak.
+    let mut lag_f = best_lag as f64;
+    if best_lag > 0 && best_lag < max_lag {
+        let (y0, y1, y2) = (value(best_lag - 1), best, value(best_lag + 1));
+        let denom = y0 - 2.0 * y1 + y2;
+        if denom.abs() > 1e-12 {
+            lag_f += (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
+        }
+    }
+    Ok(DelayEstimate {
+        delay_ms: lag_f / fs * 1000.0,
+        confidence,
+    })
+}
+
+// ---------------------------------------------------------- effective math
+
+/// One output device's delay record.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DelayRecord {
+    pub system_delay_ms: Option<f64>,
+    pub measured_delay_ms: Option<f64>,
+    pub measured_at: Option<i64>,
+    pub manual_adjust_ms: i64,
+}
+
+impl DelayRecord {
+    /// "measured", "system" or "none".
+    pub fn source(&self) -> &'static str {
+        if self.measured_delay_ms.is_some() {
+            "measured"
+        } else if self.system_delay_ms.is_some() {
+            "system"
+        } else {
+            "none"
+        }
+    }
+    /// Device part (measured, else system) plus the manual adjustment.
+    pub fn effective_ms(&self) -> f64 {
+        self.measured_delay_ms
+            .or(self.system_delay_ms)
+            .unwrap_or(0.0)
+            + self.manual_adjust_ms as f64
+    }
+    pub fn from_json(value: &Value) -> Self {
+        let num = |k: &str| value.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+        Self {
+            system_delay_ms: None,
+            measured_delay_ms: num("measuredDelayMs"),
+            measured_at: value.get("measuredAt").and_then(Value::as_i64),
+            manual_adjust_ms: value
+                .get("manualAdjustMs")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+                .clamp(-MANUAL_LIMIT_MS, MANUAL_LIMIT_MS),
+        }
+    }
+    pub fn stored_json(&self) -> Value {
+        json!({
+            "measuredDelayMs": self.measured_delay_ms,
+            "measuredAt": self.measured_at,
+            "manualAdjustMs": self.manual_adjust_ms,
+        })
+    }
+}
+
+pub const PREFERENCE_KEY: &str = "outputDelay.v1";
+const MAX_DEVICES: usize = 64;
+
+/// Stored records, by device key.
+pub fn load_records(store: &burrata_store::storage::Store) -> Map<String, Value> {
+    store
+        .get_json_preference(PREFERENCE_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+pub fn save_record(
+    store: &burrata_store::storage::Store,
+    device_key: &str,
+    record: &DelayRecord,
+) -> Result<(), String> {
+    let mut all = load_records(store);
+    if record.measured_delay_ms.is_none() && record.manual_adjust_ms == 0 {
+        all.remove(device_key);
+    } else {
+        all.insert(device_key.to_owned(), record.stored_json());
+    }
+    while all.len() > MAX_DEVICES {
+        let Some(first) = all.keys().next().cloned() else {
+            break;
+        };
+        all.remove(&first);
+    }
+    store
+        .set_json_preference(PREFERENCE_KEY, &Value::Object(all))
+        .map_err(|e| e.to_string())
+}
+
+// ------------------------------------------------------------- system sink
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputDevice {
+    pub key: String,
+    pub label: String,
+    pub kind: &'static str,
+    /// What the audio system says sits between the engine and the listener,
+    /// not counting the buffer the engine already compensates.
+    pub system_delay_ms: Option<f64>,
+}
+
+const RAOP_DEFAULT_LATENCY_MS: f64 = 1500.0;
+
+/// Pick the default sink out of `pactl --format=json list sinks`.
+/// `compensated_ms` is what the engine already subtracts from its position.
+pub fn parse_default_sink(
+    sinks_json: &str,
+    default_name: &str,
+    compensated_ms: f64,
+) -> Option<OutputDevice> {
+    let sinks: Value = serde_json::from_str(sinks_json).ok()?;
+    let name = default_name.trim();
+    let sink = sinks.as_array()?.iter().find(|s| s["name"] == name)?;
+    let empty = Map::new();
+    let props = sink["properties"].as_object().unwrap_or(&empty);
+    let text = |k: &str| props.get(k).and_then(Value::as_str).unwrap_or("");
+    let label = [
+        text("device.description"),
+        sink["description"].as_str().unwrap_or(""),
+        name,
+    ]
+    .into_iter()
+    .find(|v| !v.is_empty())
+    .unwrap_or(name)
+    .to_owned();
+    let network = crate::output_buffer::classify_sink(name, props)
+        == crate::output_buffer::SinkKind::Network;
+    let raop = text("media.name").starts_with("RAOP")
+        || text("sess.media") == "raop"
+        || name.starts_with("raop_sink")
+        || matches!(text("device.api"), "raop" | "airplay");
+    let reported_us = sink["latency"]["actual"].as_f64().unwrap_or(0.0);
+    let system = if raop {
+        let ms = text("raop.latency.ms")
+            .parse::<f64>()
+            .unwrap_or(RAOP_DEFAULT_LATENCY_MS);
+        Some(ms)
+    } else if reported_us > 0.0 {
+        Some((reported_us / 1000.0 - compensated_ms).max(0.0))
+    } else if network {
+        None
+    } else {
+        Some(0.0)
+    };
+    Some(OutputDevice {
+        key: name.to_owned(),
+        label,
+        kind: if raop {
+            "airplay"
+        } else if network {
+            "network"
+        } else {
+            "local"
+        },
+        system_delay_ms: system.map(|v| v.round()),
+    })
+}
+
+/// The current default output on this host. `None` where the platform does
+/// not report it yet (Windows, macOS: TODO; Android: reported by the shell).
+pub fn current_device() -> Option<OutputDevice> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{process::Command, sync::mpsc, time::Duration};
+        fn run(args: &'static [&'static str]) -> Option<String> {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(Command::new("pactl").args(args).output().ok());
+            });
+            let output = rx.recv_timeout(Duration::from_millis(1500)).ok()??;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        let name = run(&["get-default-sink"])?;
+        let sinks = run(&["--format=json", "list", "sinks"])?;
+        let compensated = crate::output_buffer::extra_latency_seconds() * 1000.0;
+        parse_default_sink(&sinks, &name, compensated)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // TODO: Windows (IAudioClient::GetStreamLatency) and macOS
+        // (kAudioDevicePropertyLatency + stream latency).
+        None
+    }
+}
+
+// ---------------------------------------------------------------- microphone
+
+/// Record `seconds` from the default input as mono f32 plus its sample rate.
+/// Blocking; call from a worker thread. The stream exists only for this call.
+pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
+    use rodio::cpal::{
+        traits::{DeviceTrait, HostTrait, StreamTrait},
+        SampleFormat,
+    };
+    use std::sync::{Arc, Mutex};
+    let device = rodio::cpal::default_host()
+        .default_input_device()
+        .ok_or("No microphone is available")?;
+    let config = device
+        .default_input_config()
+        .map_err(|e| format!("The microphone cannot be used: {e}"))?;
+    let rate = config.sample_rate();
+    let channels = usize::from(config.channels().max(1));
+    let want = (seconds * f64::from(rate)) as usize;
+    let buffer: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(want)));
+    let sink = buffer.clone();
+    let push = move |frames: &mut dyn Iterator<Item = f32>| {
+        let mut buf = sink.lock().unwrap_or_else(|e| e.into_inner());
+        let mut acc = 0.0f32;
+        let mut n = 0usize;
+        for s in frames {
+            acc += s;
+            n += 1;
+            if n == channels {
+                if buf.len() < want {
+                    buf.push(acc / channels as f32);
+                }
+                acc = 0.0;
+                n = 0;
+            }
+        }
+    };
+    let on_error = |_e| {};
+    let stream_config = config.config();
+    let stream = match config.sample_format() {
+        SampleFormat::F32 => device.build_input_stream(
+            &stream_config,
+            move |d: &[f32], _| push(&mut d.iter().copied()),
+            on_error,
+            None,
+        ),
+        SampleFormat::I16 => device.build_input_stream(
+            &stream_config,
+            move |d: &[i16], _| push(&mut d.iter().map(|v| f32::from(*v) / 32768.0)),
+            on_error,
+            None,
+        ),
+        SampleFormat::U16 => device.build_input_stream(
+            &stream_config,
+            move |d: &[u16], _| push(&mut d.iter().map(|v| (f32::from(*v) - 32768.0) / 32768.0)),
+            on_error,
+            None,
+        ),
+        other => return Err(format!("Unsupported microphone format {other:?}")),
+    }
+    .map_err(|e| format!("The microphone cannot be opened (is access allowed?): {e}"))?;
+    stream
+        .play()
+        .map_err(|e| format!("The microphone cannot be started: {e}"))?;
+    let started = std::time::Instant::now();
+    while buffer.lock().unwrap_or_else(|e| e.into_inner()).len() < want {
+        if started.elapsed().as_secs_f64() > seconds + 3.0 {
+            return Err("The microphone did not deliver audio".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    drop(stream);
+    let data = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok((rate, data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deterministic music-like signal: decaying noise bursts on a beat grid
+    /// plus a couple of tones, at 8 kHz.
+    fn song(seconds: f64, seed: u64) -> Vec<f32> {
+        let fs = f64::from(CORRELATION_RATE);
+        let n = (seconds * fs) as usize;
+        let mut state = seed;
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0
+        };
+        let mut out = vec![0.0f32; n];
+        for (i, o) in out.iter_mut().enumerate() {
+            let t = i as f64 / fs;
+            let beat_phase = (t * 2.3).fract();
+            let env = (-beat_phase * 9.0).exp();
+            let tone = (2.0 * std::f64::consts::PI * (220.0 + 55.0 * (t * 0.37).floor() % 5.0) * t).sin();
+            *o = (0.5 * env * next() + 0.2 * tone) as f32;
+        }
+        out
+    }
+
+    /// Reference ends "now"; the mic hears it `delay_ms` later, plus noise.
+    fn scenario(delay_ms: f64, noise: f64, gain: f32) -> (Vec<f32>, Vec<f32>) {
+        let fs = f64::from(CORRELATION_RATE);
+        let reference = song(REFERENCE_SECONDS, 7);
+        let m = (MEASURE_SECONDS * fs) as usize;
+        let r = reference.len();
+        let lag = (delay_ms / 1000.0 * fs).round() as usize;
+        let mut noise_state = 99u64;
+        let mic: Vec<f32> = (0..m)
+            .map(|i| {
+                noise_state = noise_state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let n = ((noise_state >> 33) as f64 / (1u64 << 31) as f64) * 2.0 - 1.0;
+                let idx = (r - m + i) as i64 - lag as i64;
+                let heard = if idx >= 0 { reference[idx as usize] } else { 0.0 };
+                heard * gain + (n * noise) as f32
+            })
+            .collect();
+        (reference, mic)
+    }
+
+    #[test]
+    fn finds_known_delays() {
+        for ms in [0.0, 120.0, 1840.0, 2900.0] {
+            let (r, m) = scenario(ms, 0.02, 0.3);
+            let e = estimate_delay(&r, &m).unwrap_or_else(|e| panic!("{ms}: {e:?}"));
+            assert!((e.delay_ms - ms).abs() < 3.0, "{ms} -> {e:?}");
+        }
+    }
+
+    #[test]
+    fn survives_noise_louder_than_a_third_of_the_music() {
+        let (r, m) = scenario(1840.0, 0.15, 0.3);
+        let e = estimate_delay(&r, &m).unwrap();
+        assert!((e.delay_ms - 1840.0).abs() < 5.0, "{e:?}");
+    }
+
+    #[test]
+    fn refuses_silence_and_pure_noise() {
+        let (r, _) = scenario(500.0, 0.0, 0.0);
+        let silent = vec![0.0f32; (MEASURE_SECONDS * 8000.0) as usize];
+        assert_eq!(estimate_delay(&r, &silent), Err(DelayError::Silent));
+        let (r, noise_only) = scenario(500.0, 0.2, 0.0);
+        assert!(matches!(
+            estimate_delay(&r, &noise_only),
+            Err(DelayError::Weak { .. })
+        ));
+        assert_eq!(WEAK_MESSAGE, DelayError::Silent.message());
+    }
+
+    #[test]
+    fn refuses_a_recording_that_is_too_short() {
+        let (r, m) = scenario(100.0, 0.0, 0.3);
+        assert_eq!(estimate_delay(&r, &m[..1000]), Err(DelayError::TooShort));
+    }
+
+    #[test]
+    fn downsamples_to_eight_khz_mono() {
+        let stereo: Vec<f32> = (0..48_000 * 2).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let out = to_mono_8k(&stereo, 48_000, 2);
+        assert_eq!(out.len(), 8_000);
+        assert!(out.iter().all(|v| v.abs() < 1e-6));
+    }
+
+    #[test]
+    fn effective_delay_prefers_measured_and_adds_manual() {
+        let mut r = DelayRecord {
+            system_delay_ms: Some(1500.0),
+            ..Default::default()
+        };
+        assert_eq!(r.effective_ms(), 1500.0);
+        assert_eq!(r.source(), "system");
+        r.manual_adjust_ms = -60;
+        assert_eq!(r.effective_ms(), 1440.0);
+        r.measured_delay_ms = Some(1840.0);
+        assert_eq!(r.effective_ms(), 1780.0);
+        assert_eq!(r.source(), "measured");
+        assert_eq!(DelayRecord::default().effective_ms(), 0.0);
+    }
+
+    #[test]
+    fn records_round_trip_and_clamp_manual() {
+        let r = DelayRecord {
+            measured_delay_ms: Some(1840.0),
+            measured_at: Some(5),
+            manual_adjust_ms: 50,
+            system_delay_ms: Some(1.0),
+        };
+        let back = DelayRecord::from_json(&r.stored_json());
+        assert_eq!(back.measured_delay_ms, Some(1840.0));
+        assert_eq!(back.system_delay_ms, None);
+        assert_eq!(
+            DelayRecord::from_json(&json!({"manualAdjustMs": 99999})).manual_adjust_ms,
+            MANUAL_LIMIT_MS
+        );
+    }
+
+    #[test]
+    fn reads_the_airplay_and_local_default_sinks() {
+        let sinks = json!([
+            {"name": "raop_sink.Living-Room.local.1.7000", "description": "Living Room",
+             "latency": {"actual": 0.0}, "properties": {"device.description": "Living Room",
+             "media.name": "RAOP to Living Room", "node.virtual": "true", "node.network": "true"}},
+            {"name": "alsa_output.pci", "latency": {"actual": 30000.0},
+             "properties": {"device.api": "alsa"}},
+            {"name": "alsa_idle", "latency": {"actual": 0.0}, "properties": {}}
+        ])
+        .to_string();
+        let air = parse_default_sink(&sinks, "raop_sink.Living-Room.local.1.7000\n", 247.0).unwrap();
+        assert_eq!(air.kind, "airplay");
+        assert_eq!(air.label, "Living Room");
+        assert_eq!(air.system_delay_ms, Some(1500.0));
+        let local = parse_default_sink(&sinks, "alsa_output.pci", 0.0).unwrap();
+        assert_eq!(local.system_delay_ms, Some(30.0));
+        assert_eq!(parse_default_sink(&sinks, "alsa_idle", 0.0).unwrap().system_delay_ms, Some(0.0));
+        assert!(parse_default_sink(&sinks, "missing", 0.0).is_none());
+    }
+}

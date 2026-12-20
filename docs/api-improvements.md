@@ -417,3 +417,12 @@ Set the download daemon's music directory to the existing music library before e
 - `compact_database` takes `pruneSnapshotHistory` (default false); `dryRun` reports `snapshots.rowsDeleted`. Old playlist-file history is never removed automatically.
 - Gap: `catalog_listings` (about 475 MB) still has no eviction because rows can be referenced by saved entities; needs a reference audit first.
 - Android: `streamingQualityMobile` follows `isActiveNetworkMetered()` polled every 10 s (no push callback).
+
+## Output delay (2026-12-19)
+
+- New tools `get_output_delay` (read), `set_output_delay` and `measure_output_delay` (manage). Gaps:
+  - `measure_output_delay` returns the result without saving; confirming means a second call (`set_output_delay` with `measuredDelayMs`). There is no single "measure and save" call on purpose (the UI asks first).
+  - No tool lists every stored device record; `get_output_delay` only describes the current output. A `list_output_delays` would help support/debug.
+  - Windows and macOS report no system delay yet (`system_delay` is null there; TODO in `burrata_engine::output_delay::current_device`). Android's native route/AudioTrack latency is not reported by the headless/daemon path; the Android app falls back to the webview's `AudioContext.outputLatency`.
+  - Microphone measurement has no automation-safe way to grant the OS microphone permission; an agent can only call the tool when the host already has access.
+  - Browser clients keep their record in `localStorage` (`burrata.output-delay.v1`), so no tool can read or set a browser's delay.

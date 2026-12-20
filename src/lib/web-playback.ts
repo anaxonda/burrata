@@ -66,6 +66,10 @@ export function wantsAac(userAgent: string = typeof navigator === "undefined" ? 
  * preloads the next track for a near-gapless handover). It speaks the same
  * snapshot and event protocol as the native engine so the UI is unchanged.
  */
+let activeBackend: WebPlaybackBackend | null = null;
+/** The browser audio element that is playing, if this client plays in the browser. */
+export function activeWebAudio(): HTMLAudioElement | null { return activeBackend?.currentAudioElement() ?? null; }
+
 export class WebPlaybackBackend implements PlaybackBackend {
   private queue: Track[] = [];
   private entryIds: string[] = [];
@@ -105,6 +109,12 @@ export class WebPlaybackBackend implements PlaybackBackend {
     this.current = this.makeSlot();
     this.standby = this.makeSlot();
     this.installMediaSession();
+    activeBackend = this;
+  }
+
+  /** The element that is playing now (the output delay measurement taps it on a user click). */
+  currentAudioElement(): HTMLAudioElement | null {
+    return this.current.entryId ? this.current.audio : null;
   }
 
   // ------------------------------------------------------------ interface
