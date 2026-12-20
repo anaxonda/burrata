@@ -4416,7 +4416,14 @@ impl Store {
         };
         // Legacy markers ("1") have no reliable baseline. Preserve any
         // extant text in that case too, including a recreated row with a new ID.
-        if Self::note_revision(&tx, &kind, &local_key)?.is_some_and(|rev| rev != base) {
+        let revision = Self::note_revision(&tx, &kind, &local_key)?;
+        if revision.is_none() && base.starts_with('[') && !dead {
+            // A captured [id, updated_at] proves a live row was deleted
+            // after merge. Publish that deletion before retiring its marker.
+            let device = sync_device_id_in(&tx)?;
+            let hlc = Self::next_hlc(&tx, &device)?;
+            write_record(&tx, KIND_NOTE, record_key, &hlc, &device, true, "", &p)?;
+        } else if revision.is_some_and(|rev| rev != base) {
             let device = sync_device_id_in(&tx)?;
             let key = record_key
                 .split_once('|')
@@ -8070,5 +8077,26 @@ mod tests {
             .iter()
             .any(|o| o.kind == KIND_ENTRY && o.key == key && !o.deleted));
         assert_eq!(a.sync_unmaterialized().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rr3_pending_note_deletion_survives_recovery() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.set_note("artist", "name:x", "X", "first", None).unwrap();
+        settle(&a, &b);
+        b.set_note("artist", "name:x", "X", "second", None).unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b.sync_ops_for(&a.sync_vv().unwrap(), &all(), 100).unwrap();
+        a.sync_apply_records(&ops, &all(), false).unwrap();
+        assert!(a.delete_note("artist", "name:x").unwrap());
+        assert_eq!(a.sync_retry_unmaterialized().unwrap(), 0);
+        assert!(a.get_note("artist", "name:x").unwrap().is_none());
+        let (out, _) = a.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap();
+        assert!(out.iter().any(|o| o.kind == KIND_NOTE
+            && o.deleted
+            && o.hlc > ops.iter().find(|op| op.kind == KIND_NOTE).unwrap().hlc));
+        settle(&a, &b);
+        assert!(b.get_note("artist", "name:x").unwrap().is_none());
     }
 }
