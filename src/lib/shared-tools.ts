@@ -108,6 +108,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "navigate_ui",
   "open_search_card",
   "party_add_to_queue",
+  "party_rename_self",
   "party_set_paused",
   "party_vote_skip",
   "pause_playback",

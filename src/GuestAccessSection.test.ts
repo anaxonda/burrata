@@ -114,29 +114,29 @@ describe("GuestAccessSection", () => {
     expect(writes()[0]?.permissions).not.toHaveProperty("libraryAccess");
   });
 
-  it("starts with no sources and combines one media server with selected playlists independently", async () => {
+  it("starts with media servers on and combines one media server with selected playlists independently", async () => {
     libraryAccessVersion = 1;
     await render({ running: true });
     byId("guest-permissions")!.click();
     await settle();
     expect(libraryGroup().open).toBe(false);
-    expect([...libraryGroup().querySelectorAll("input")].every(input => !input.checked)).toBe(true);
+    // New guests start with the media-server libraries on and none of the saved library or playlists.
+    expect(source("Jellyfin").checked).toBe(true);
+    expect(source("Saved music").checked).toBe(false);
     const select = libraryGroup().querySelector("select")!;
     expect(select.value).toBe("none");
-    source("Jellyfin").click();
-    await settle();
     select.value = "selected";
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
     source("Road").click();
     await settle();
-    expect(libraryGroup().querySelector("summary")?.textContent).toContain("Jellyfin · Road");
+    expect(libraryGroup().querySelector("summary")?.textContent).toContain("Jellyfin · Subsonic · Road");
     expect(writes()).toEqual([]);
     byId("guest-defaults-save")!.click();
     await settle();
-    const libraryAccess = { savedLibrary: false, jellyfin: true, subsonic: false, playlists: { mode: "selected", playlists: ["p1"] } };
-    expect(writes()).toMatchObject([{ permissions: { library: none, libraryAccess, editPlaylists: none, searchOnline: false } }]);
-    expect(document.querySelector(".guest-summary")?.textContent).toContain("Jellyfin · Road");
+    const libraryAccess = { savedLibrary: false, jellyfin: true, subsonic: true, playlists: { mode: "selected", playlists: ["p1"] } };
+    expect(writes()).toMatchObject([{ permissions: { library: none, libraryAccess, editPlaylists: none, searchOnline: true, browserPlaylists: true } }]);
+    expect(document.querySelector(".guest-summary")?.textContent).toContain("Jellyfin · Subsonic · Road");
     byId("guest-start")!.click();
     await settle();
     expect(writes()[1]).toMatchObject({ admission: "start", permissions: { library: none, libraryAccess } });
@@ -207,13 +207,31 @@ describe("GuestAccessSection", () => {
     expect(ensureSharing).not.toHaveBeenCalled();
   });
 
-  it("starts minimal on the explicit QR action and reuses an active link without extending it", async () => {
+  it("offers Listen only and Trusted friend presets that keep the link duration and code", async () => {
+    await render({ running: true });
+    byId("guest-permissions")!.click();
+    await settle();
+    byId("guest-preset-friend")!.click();
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes()[0]).toMatchObject({ permissions: { searchOnline: true, browserPlaylists: true, savePlaylistsOnServer: true, canStartParty: true, duration: "today", requireCode: false } });
+    byId("guest-permissions")!.click();
+    await settle();
+    byId("guest-preset-listen")!.click();
+    await settle();
+    byId("guest-defaults-save")!.click();
+    await settle();
+    expect(writes().at(-1)).toMatchObject({ permissions: { searchOnline: false, browserPlaylists: false, savePlaylistsOnServer: false, canStartParty: false } });
+  });
+
+  it("starts with the new-guest default on the explicit QR action and reuses an active link without extending it", async () => {
     await render({ running: true });
     expect(calls.some((c) => c.command === "set_guest_access")).toBe(false);
     byId("guest-start")!.click();
     await settle();
     const set = calls.find((c) => c.command === "set_guest_access");
-    expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: false, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off" } });
+    expect(set?.args).toMatchObject({ admission: "start", permissions: { duration: "today", requireCode: false, searchOnline: true, browserPlaylists: true, playback: "none", library: { mode: "none" }, spotify: "off", youtube: "off", savePlaylistsOnServer: false, canStartParty: false } });
     expect(document.querySelector("dialog .guest-qr svg")).not.toBeNull();
     expect(document.querySelector("dialog a")?.textContent).toBe("https://burrata.example/#guest");
     expect(document.querySelector("dialog")?.textContent).toContain("Copy link");

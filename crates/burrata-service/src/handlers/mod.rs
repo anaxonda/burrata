@@ -343,6 +343,7 @@ pub const APP_SIDE_NAMES: &[&str] = &[
     "party_add_to_queue",
     "party_vote_skip",
     "party_set_paused",
+    "party_rename_self",
     "get_party_state",
 ];
 
