@@ -466,12 +466,13 @@ impl ObservedAnalysis {
     /// Persist an explicitly reviewed whole-track stream measurement in the
     /// same versioned cache used by complete native playback captures.
     pub fn cache_record(&self, record: WholeTrackAnalysis) -> Result<(), String> {
-        self.cache_with(record, persist_stream_analysis_record)
+        self.cache_with(record, None, persist_stream_analysis_record)
     }
 
     fn cache_with(
         &self,
         record: WholeTrackAnalysis,
+        owner: Option<(u64, uuid::Uuid)>,
         persist: impl FnOnce(&Store, &WholeTrackAnalysis) -> Result<(), String>,
     ) -> Result<(), String> {
         record.validate().map_err(|error| error.to_string())?;
@@ -481,6 +482,24 @@ impl ObservedAnalysis {
             .lock()
             .map_err(|_| "Analysis writer unavailable")?;
         let _writer_lease = self.store.try_library_write()?;
+        // Check ownership after waiting for earlier writes. Publish in
+        // memory while fenced, then let playback revoke the generation.
+        let captures = if let Some((generation, owner)) = owner {
+            let captures = self
+                .captures
+                .lock()
+                .map_err(|_| "Capture registry unavailable")?;
+            if !captures.get(&generation).is_some_and(|capture| {
+                capture.owner == owner
+                    && record.resource.cache_identity().ok().as_deref()
+                        == Some(capture.resource_identity.as_str())
+            }) {
+                return Err("Capture was superseded".into());
+            }
+            Some(captures)
+        } else {
+            None
+        };
         let mut cache = self
             .cache
             .lock()
@@ -493,6 +512,7 @@ impl ObservedAnalysis {
             .cloned()
             .ok_or("Analysis cache record is unavailable")?;
         drop(cache);
+        drop(captures);
         persist(&self.store, &saved)
     }
 
@@ -631,17 +651,12 @@ impl ObservedAnalysis {
     }
 
     fn commit_owned(&self, generation: u64, owner: uuid::Uuid, record: WholeTrackAnalysis) -> bool {
-        let Ok(captures) = self.captures.lock() else {
-            return false;
-        };
-        if !captures.get(&generation).is_some_and(|capture| {
-            capture.owner == owner
-                && record.resource.cache_identity().ok().as_deref()
-                    == Some(capture.resource_identity.as_str())
-        }) {
-            return false;
-        }
-        self.cache_record(record).is_ok()
+        self.cache_with(
+            record,
+            Some((generation, owner)),
+            persist_stream_analysis_record,
+        )
+        .is_ok()
     }
 
     fn begin_inner(
@@ -914,8 +929,17 @@ mod tests {
         let observed = ObservedAnalysis::new(Arc::new(
             crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
         ));
+        let record = session_only_fixture_record();
+        let owner = observed
+            .register_capture(
+                7,
+                record.resource.cache_identity().unwrap(),
+                tokio::sync::watch::channel(false).0,
+            )
+            .unwrap();
         observed
-            .cache_with(session_only_fixture_record(), |_, _| {
+            .cache_with(record, Some((7, owner)), |_, _| {
+                assert!(observed.captures.try_lock().is_ok());
                 assert!(observed.cache.try_lock().is_ok());
                 assert!(observed.persistence.try_lock().is_err());
                 Ok(())
