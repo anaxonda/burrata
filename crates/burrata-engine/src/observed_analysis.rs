@@ -40,6 +40,7 @@ fn persist_stream_analysis_record(
 
 pub struct ObservedAnalysis {
     store: Arc<Store>,
+    persistence: Mutex<()>,
     cache: Mutex<StreamAnalysisCache>,
     session_only: Mutex<SessionOnlyStreamAnalysisResults>,
     captures: Mutex<HashMap<u64, ActiveCapture>>,
@@ -156,6 +157,7 @@ impl ObservedAnalysis {
         }
         Arc::new(Self {
             store,
+            persistence: Mutex::new(()),
             cache: Mutex::new(cache),
             session_only: Mutex::new(SessionOnlyStreamAnalysisResults::default()),
             captures: Mutex::new(HashMap::new()),
@@ -464,7 +466,20 @@ impl ObservedAnalysis {
     /// Persist an explicitly reviewed whole-track stream measurement in the
     /// same versioned cache used by complete native playback captures.
     pub fn cache_record(&self, record: WholeTrackAnalysis) -> Result<(), String> {
+        self.cache_with(record, persist_stream_analysis_record)
+    }
+
+    fn cache_with(
+        &self,
+        record: WholeTrackAnalysis,
+        persist: impl FnOnce(&Store, &WholeTrackAnalysis) -> Result<(), String>,
+    ) -> Result<(), String> {
         record.validate().map_err(|error| error.to_string())?;
+        // Order merged snapshots and their writes without serializing readers.
+        let _order = self
+            .persistence
+            .lock()
+            .map_err(|_| "Analysis writer unavailable")?;
         let _writer_lease = self.store.try_library_write()?;
         let mut cache = self
             .cache
@@ -477,7 +492,8 @@ impl ObservedAnalysis {
             .get_for_duration(&resource, duration)
             .cloned()
             .ok_or("Analysis cache record is unavailable")?;
-        persist_stream_analysis_record(&self.store, &saved)
+        drop(cache);
+        persist(&self.store, &saved)
     }
 
     // Once the file decoder has verified the whole resource, release the
@@ -890,6 +906,21 @@ mod tests {
             waveform: None,
             beat_grid: None,
         }
+    }
+
+    #[test]
+    fn playback_cache_available_during_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let observed = ObservedAnalysis::new(Arc::new(
+            crate::open_test_store(&dir.path().join("library.sqlite")).unwrap(),
+        ));
+        observed
+            .cache_with(session_only_fixture_record(), |_, _| {
+                assert!(observed.cache.try_lock().is_ok());
+                assert!(observed.persistence.try_lock().is_err());
+                Ok(())
+            })
+            .unwrap();
     }
 
     fn session_fixture_candidate() -> Candidate {
