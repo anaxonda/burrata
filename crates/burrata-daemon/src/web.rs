@@ -732,7 +732,7 @@ pub struct Web {
     /// The LAN plain-HTTP address of the party guest listener, while it runs.
     plain_url: std::sync::RwLock<Option<String>>,
     /// The ordinary Guest link is advertised only on the opt-in LAN listener.
-    ordinary_lan_url: OnceLock<String>,
+    ordinary_lan_url: std::sync::RwLock<Option<String>>,
     /// Why there is no plain-HTTP guest link although it was asked for.
     plain_note: std::sync::RwLock<Option<String>>,
     /// Who is signed in to this machine's Tailscale account; set when same-account pairing is on.
@@ -781,7 +781,7 @@ impl Web {
             identity: OnceLock::new(),
             setup: std::sync::RwLock::new(json!({"state":"pending"})),
             plain_url: std::sync::RwLock::new(None),
-            ordinary_lan_url: OnceLock::new(),
+            ordinary_lan_url: std::sync::RwLock::new(None),
             plain_note: std::sync::RwLock::new(None),
             tailnet: OnceLock::new(),
             url_key,
@@ -921,12 +921,18 @@ impl Web {
         *self.plain_url.write().unwrap_or_else(|p| p.into_inner()) = url;
     }
 
-    pub(crate) fn set_ordinary_lan_url(&self, url: String) {
-        let _ = self.ordinary_lan_url.set(url);
+    pub(crate) fn set_ordinary_lan_url(&self, url: Option<String>) {
+        *self
+            .ordinary_lan_url
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = url;
     }
 
-    pub(crate) fn ordinary_lan_url(&self) -> Option<&str> {
-        self.ordinary_lan_url.get().map(String::as_str)
+    pub(crate) fn ordinary_lan_url(&self) -> Option<String> {
+        self.ordinary_lan_url
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     pub fn set_plain_note(&self, note: Option<String>) {

@@ -880,8 +880,8 @@ async fn each_listener_ignores_the_other_listeners_cookie() {
         .call(&owner_cookie, "get_party_state", json!({}))
         .await;
     assert_eq!(status, 401);
-    // The owner token smuggled under the plain cookie name: a session, but
-    // not a party guest's, so 403 PLAIN_HTTP_SCOPE.
+    // The owner token smuggled under the plain cookie name: not a guest session on this
+    // listener at all, so it is refused as unauthorized.
     let (status, body) = guest
         .call(
             &format!("burrata_party={owner_token_value}"),
@@ -889,8 +889,7 @@ async fn each_listener_ignores_the_other_listeners_cookie() {
             json!({}),
         )
         .await;
-    assert_eq!(status, 403, "{body}");
-    assert_eq!(body["error"]["code"], "PLAIN_HTTP_SCOPE");
+    assert_eq!(status, 401, "{body}");
     // Both cookies together: the HTTPS one is dropped, the plain one used.
     let (status, _) = guest
         .call(
@@ -941,7 +940,7 @@ async fn events_over_plain_http_are_limited_to_party_guests() {
                 .as_u16()
         }
     };
-    // No session: 401; an owner token under the party cookie name: 403.
+    // No session: 401; an owner token under the party cookie name is no guest session: 401.
     assert_eq!(
         events(String::new(), plain.clone(), "/v1/events").await,
         401
@@ -953,7 +952,7 @@ async fn events_over_plain_http_are_limited_to_party_guests() {
             "/v1/events"
         )
         .await,
-        403
+        401
     );
     // A party guest gets the stream; a foreign Origin does not.
     assert_eq!(
@@ -973,7 +972,7 @@ async fn events_over_plain_http_are_limited_to_party_guests() {
     assert_eq!(status_of(&raw(addr, &upgrade("")).await), 401);
     assert_eq!(
         status_of(&raw(addr, &upgrade(&format!("burrata_party={owner}"))).await),
-        403
+        401
     );
     assert_eq!(status_of(&raw(addr, &upgrade(&cookie)).await), 101);
     host.stop().await;
@@ -1395,4 +1394,106 @@ async fn settings_connections_deleting_and_full_access_are_refused_on_the_plain_
     assert!(status >= 400 && cookie.is_empty(), "{status}");
     host.stop().await;
     source.shutdown().await;
+}
+
+/// The desktop's plain LAN listener serves the ordinary guest entry (no code by default),
+/// `lanGuestLink` points at it, and the entry follows the owner's admission switch.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_plain_listener_serves_the_guest_entry_and_the_link_points_at_it() {
+    let source_dir = tempfile::tempdir().unwrap();
+    let share_dir = tempfile::tempdir().unwrap();
+    let source = {
+        let mut config = DaemonConfig::new(source_dir.path().to_path_buf());
+        config.use_memory_credentials();
+        burrata_engine::native_output::use_null_output_for_tests();
+        config.start_playback = true;
+        config.remote_manage = true;
+        start(config).await.unwrap()
+    };
+    let mut managed = config(share_dir.path());
+    managed.remote_manage = true;
+    let host = start_embedded(source.service.ctx.clone(), source.bus.clone(), managed)
+        .await
+        .unwrap();
+    wait_for_tls(&host).await;
+    let https = client(share_dir.path());
+    let (_, owner) = host
+        .devices()
+        .create("Guest admin", burrata_daemon::tokens::Tier::Manage)
+        .unwrap();
+    let plain = plain_base(&host).await;
+    let http = Client::new();
+    let status = || async {
+        http.get(format!("{plain}/v1/web/status"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let enter = || async {
+        http.post(format!("{plain}/v1/web/pair"))
+            .header("x-burrata-request", "1")
+            .header("origin", plain.clone())
+            .json(&json!({"guest_entry": true, "code": null}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+
+    // Closed: the listener says it is a LAN guest listener and refuses entry.
+    let closed = status().await;
+    assert_eq!(closed["lanGuest"], true, "{closed}");
+    assert_eq!(closed["guestEntryOpen"], false);
+    assert_eq!(enter().await, 401);
+    let access = call(&https, &host, &owner, "get_guest_access", json!({})).await;
+    assert_eq!(
+        result(&access)["lanGuestLink"],
+        json!(format!("{plain}/#guest"))
+    );
+    assert!(result(&access)["lanGuestQrSvg"].is_string());
+
+    // Open without a code: entry works over plain HTTP.
+    let opened = call(
+        &https,
+        &host,
+        &owner,
+        "set_guest_access",
+        json!({"permissions": {"requireCode": false}, "admission": "start"}),
+    )
+    .await;
+    result(&opened);
+    let open = status().await;
+    assert_eq!(open["guestEntryOpen"], true, "{open}");
+    assert_eq!(open["guestEntryRequiresCode"], false);
+    assert_eq!(enter().await, 200);
+
+    // Closed again: refused again. Owner endpoints are never reachable here.
+    let stopped = call(
+        &https,
+        &host,
+        &owner,
+        "set_guest_access",
+        json!({"permissions": {"requireCode": false}, "admission": "stop"}),
+    )
+    .await;
+    result(&stopped);
+    assert_eq!(status().await["guestEntryOpen"], false);
+    assert_eq!(enter().await, 401);
+    let refused = http
+        .post(format!("{plain}/v1/pair/device"))
+        .json(&json!({"code": "12345678"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 403);
+
+    // Switching the listener off removes the link.
+    host.set_plain_http(false, 0).await.unwrap();
+    let access = call(&https, &host, &owner, "get_guest_access", json!({})).await;
+    assert!(result(&access)["lanGuestLink"].is_null());
+    host.stop().await;
 }
