@@ -10251,6 +10251,11 @@ pub fn run() {
                 // Monochrome lossless: registered always, used only when the user enabled it;
                 // without the person's check it asks (event) and playback falls back.
                 let verification = Arc::new(burrata_providers::monochrome_verification::MonochromeVerification::new());
+                // A Monochrome session the person already earned in the check window carries through restarts and upgrades (read-only).
+                if let Ok(dir) = app.path().app_data_dir() {
+                    verification.set_persisted_profile(dir.join("monochrome-check"));
+                    verification.load_persisted_session();
+                }
                 let auth = Arc::new(burrata_providers::monochrome_verification::VerificationAuthSource::new(
                     verification.clone(),
                     Some(Arc::new(monochrome_check::TauriCheckNotifier(app.handle().clone()))),
