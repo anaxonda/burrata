@@ -290,6 +290,12 @@
      Overlay slot for the beat views: above the cover, below the controls; empty (and inert) until they exist. */
   /* The halo and ring of the beat views may reach beyond the stage; the ambient cover mask stays clipped. */
   .artwork-stage:has(.bv) { overflow: visible; }
+  /* Controls hidden (auto-hide): the cover moves to the middle of the free space between the top and the slim seek line (or the bottom when
+     there is none) instead of staying centred above the now-invisible player bar. Transform only: no layout jump, and it glides back. */
+  .artwork-stage { transition: transform .3s ease; }
+  :global(.app-shell.np-idle:not(.np-gridbar)) .now-playing-view:not(.side-by-side) .artwork-stage { transform: translateY(calc((var(--player-inset, 0px) - var(--np-slim-h, 0px)) / 2)); }
+  :global(.app-shell:has(.np-slim-keep)) { --np-slim-h: 64px; }
+  @media (prefers-reduced-motion: reduce) { .artwork-stage { transition: none; } }
   /* Pulse glow and Beat ring extend ~50 px beyond the cover: keep room on the sides and below so the view never clips them and the ring never touches the title. */
   .artwork-stage:has(:global(.bv-glow)), .artwork-stage:has(:global(.bv-ring)) { padding-inline: max(var(--cover-gutter), 52px); padding-block-end: max(var(--cover-gutter), 44px); }
   /* overflow:hidden on the stage clipped the cover glow into a hard horizontal edge (the y≈426 seam on phones). */
