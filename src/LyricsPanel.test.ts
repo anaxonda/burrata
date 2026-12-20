@@ -91,6 +91,15 @@ describe("LyricsPanel", () => {
     expect(target.querySelector("p.active")?.textContent).toBe("Current cue");
     expect(target.querySelector(".lyrics-timing-preview")?.textContent).toContain("5.1 s");
   });
+  it("highlights a line later by the output delay, separate from the per-song timing offset",async()=>{
+    const lines=[{id:"a",timeSeconds:10,text:"First"},{id:"b",timeSeconds:20,text:"Second"}];
+    const noDelay=render({status:"synced",provider:"lrclib",sourceHash:"delay-source",lines},21,{inlineRequested:true});
+    await settle();expect(noDelay.target.querySelector("p.active")?.textContent).toBe("Second");
+    destroy?.();document.body.innerHTML="";
+    // AirPlay at +1.84 s: position 21 means the singer is still on the first line.
+    const delayed=render({status:"synced",provider:"lrclib",sourceHash:"delay-source",lines},21,{inlineRequested:true,outputDelayMs:1840});
+    await settle();expect(delayed.target.querySelector("p.active")?.textContent).toBe("First");
+  });
   it("shares and remembers timing per recording and source, and Reset clears the saved adjustment",async()=>{
     const saved=new Map<string,string>();savedStorageDescriptor=Object.getOwnPropertyDescriptor(window,"localStorage");
     Object.defineProperty(window,"localStorage",{configurable:true,value:{getItem:(key:string)=>saved.get(key)??null,setItem:(key:string,value:string)=>saved.set(key,value),removeItem:(key:string)=>saved.delete(key)}});

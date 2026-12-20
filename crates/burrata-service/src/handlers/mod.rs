@@ -68,6 +68,7 @@ mod remote;
 mod server_downloads;
 mod server_library;
 pub use server_downloads::linked_metadata;
+pub(crate) mod output_delay;
 mod settings;
 mod slskd_admin;
 mod speakers;
@@ -145,6 +146,7 @@ const GROUPS: &[(&[&str], Call)] = &[
     (lidarr::NAMES, lidarr::call),
     (ui::NAMES, ui::call),
     (ui_gaps::NAMES, ui_gaps::call),
+    (output_delay::NAMES, output_delay::call),
     (navigation::NAMES, navigation::call),
     (webui::NAMES, webui::call),
     (speakers::NAMES, speakers::call),

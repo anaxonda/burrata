@@ -280,6 +280,7 @@ struct Pending {
 /// Any read tool not named here is allowed, so new read tools need a decision:
 /// the `guest_policy` test pins the resulting allowed set.
 pub const GUEST_DENIED_READ: &[&str] = &[
+    "get_output_delay",
     "get_album_loudness",
     "rename_this_device",
     "get_device_name",

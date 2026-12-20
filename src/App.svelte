@@ -454,10 +454,16 @@ import { ObservedWaveformCache, prepareObservedWaveformBinding, type PreparedObs
   import BeatGridSeek from "./BeatGridSeek.svelte";
   import SlimSeekLine from "./SlimSeekLine.svelte";
   import { createReveal, gridBarKey, gridZoomKey, migrateGridBar, nearBottomEdge, parseBoolSetting, parseGridZoom, slimSeekKey, snapBeatKey, type GridZoom, type Reveal } from "./lib/beat-grid-seek";
-  import { liveBeatFrom } from "./lib/beat-source";
+  import { liveBeatFrom, parseBeatGrid, PositionClock, gridBeatPosition, gridBeatTimeMs } from "./lib/beat-source";
   import { trackWithStreamGrid } from "./lib/stream-grid";
   import { TempoLock, lockedAsEstimate } from "./lib/tempo-lock";
   import { createIdleHide, hideControlsKey, parseHideControls, type IdleHide } from "./lib/idle-hide";
+  import { recordFromHost, loadWebRecord, saveWebRecord, webDeviceKey, webSystemDelayMs, webAudioContext, measureInBrowser, canMeasureWithMic, deviceDelayMs as recordDeviceDelayMs, clampManual, INSECURE_MESSAGE, type OutputDelayRecord } from "./lib/output-delay";
+  import { activeWebAudio } from "./lib/web-playback";
+  import { androidOutputRoute, ensureAndroidMic } from "./lib/android-output";
+  import { estimateTapDelay, periodicBeats, playClickTrack, CLICK_PERIOD_MS, TAPS_WANTED, type MeasureMethod } from "./lib/tap-delay";
+  import TapDelayOverlay from "./TapDelayOverlay.svelte";
+  import OutputDelayControl from "./OutputDelayControl.svelte";
   import { loadNpAppearance, artworkBackgroundKey, artworkStyleKey, spinSpeedKey, parseSpinSpeed, backgroundMovementKey, parseBackgroundMovement, sideBySideKey, parseSideBySide, sideBySideActive, type BackgroundMovement, spinRpm, spinSeconds, trackTempo, type SpinSpeed, beatEffectKey, parseBeatStrength, type BeatStrength, beatLatencyKey, parseBeatLatency, BEAT_LATENCY_LIMIT_MS, parseGridPlacement, parseGridVertical, gridVerticalKey, type GridPlacement, type GridVertical } from "./lib/np-appearance";
   import {providerNavigationSnapshots} from "./lib/provider-navigation-snapshots";
   import { sortTracks, filterTracks, parseDurationBound, playableDuration, type TrackSortField, type SortDirection } from "./lib/track-sort";
@@ -1309,6 +1315,157 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   let npBeatLatency = $state(parseBeatLatency(readNpSetting(beatLatencyKey)));
   $effect(() => { try { localStorage.setItem(beatEffectKey("pulse"), npBeatPulse); localStorage.setItem(beatEffectKey("ring"), npBeatRing); localStorage.setItem(beatLatencyKey, String(npBeatLatency)); } catch {} });
+  // Output delay: one value per output device (system report, microphone measurement, manual fine adjustment)
+  // that every visual following the audio uses: lyrics, beat views, waveform playhead, party screen.
+  let outputDelay = $state<OutputDelayRecord | null>(null);
+  let outputDelayBusy = $state(false);
+  let outputDelayPending = $state<{ delayMs: number; confidence?: number; spreadMs?: number; method: MeasureMethod } | null>(null);
+  let outputDelayError = $state("");
+  const visualDelayMs = $derived((outputDelay ? recordDeviceDelayMs(outputDelay) : 0) + npBeatLatency);
+  const nativeOutputDelay = () => capabilities().tauri === true;
+  const outputDelayMeasureNote = $derived(nativeOutputDelay() || canMeasureWithMic() ? "" : INSECURE_MESSAGE);
+  async function refreshOutputDelay() {
+    let record: OutputDelayRecord;
+    try {
+      if (nativeOutputDelay()) {
+        const route = androidOutputRoute();
+        record = recordFromHost(await call("get_output_delay", route ? { deviceKey: route.key } : {}));
+        // Android: the system names the route (speaker, wired, Bluetooth) and reports its delay.
+        if (route) { record.deviceKey = route.key; record.label = route.label; record.kind = route.kind; record.systemDelayMs = route.latencyMs; }
+        // The host cannot always see the output (Android, Windows, macOS): the webview's own audio stack can.
+        if (record.systemDelayMs == null) record.systemDelayMs = webSystemDelayMs(webAudioContext());
+      } else {
+        record = loadWebRecord(localStorage, webDeviceKey(), "This browser", webSystemDelayMs(webAudioContext()));
+      }
+    } catch { return; }
+    const changed = !outputDelay || outputDelay.deviceKey !== record.deviceKey;
+    outputDelay = record;
+    if (changed) {
+      let manual = record.manualAdjustMs;
+      try {
+        // The earlier single "Beat latency offset" becomes the first output's fine adjustment, once.
+        if (manual === 0 && !localStorage.getItem("burrata.output-delay-migrated.v1")) {
+          manual = clampManual(npBeatLatency);
+          localStorage.setItem("burrata.output-delay-migrated.v1", "1");
+          if (manual !== 0) record.manualAdjustMs = manual;
+        }
+      } catch {}
+      npBeatLatency = manual;
+      if (manual !== record.manualAdjustMs || manual !== 0) void persistOutputDelay({ manualAdjustMs: manual });
+    }
+  }
+  async function persistOutputDelay(patch: { manualAdjustMs?: number; measuredDelayMs?: number | null; method?: MeasureMethod; reset?: boolean }) {
+    const current = outputDelay;
+    if (!current) return;
+    try {
+      if (nativeOutputDelay()) {
+        const saved = recordFromHost(await call("set_output_delay", { deviceKey: current.deviceKey, ...patch }));
+        outputDelay = { ...saved, systemDelayMs: saved.systemDelayMs ?? current.systemDelayMs };
+      } else {
+        const next: OutputDelayRecord = { ...current };
+        if (patch.reset) { next.measuredDelayMs = null; next.measuredAt = null; next.manualAdjustMs = 0; }
+        if (patch.manualAdjustMs !== undefined) next.manualAdjustMs = clampManual(patch.manualAdjustMs);
+        if (patch.measuredDelayMs !== undefined) { next.measuredDelayMs = patch.measuredDelayMs; next.measuredAt = patch.measuredDelayMs == null ? null : Date.now(); next.measuredMethod = patch.measuredDelayMs == null ? null : patch.method ?? "mic"; }
+        saveWebRecord(localStorage, next);
+        outputDelay = next;
+      }
+    } catch (error) { outputDelayError = error instanceof Error ? error.message : String(error); }
+  }
+  $effect(() => {
+    const manual = npBeatLatency;
+    if (!outputDelay || outputDelay.manualAdjustMs === manual) return;
+    const timer = setTimeout(() => void persistOutputDelay({ manualAdjustMs: manual }), 300);
+    return () => clearTimeout(timer);
+  });
+  $effect(() => {
+    if (!playingTrack) return;
+    void refreshOutputDelay();
+    const timer = setInterval(() => { if (!document.hidden) void refreshOutputDelay(); }, 15000);
+    return () => clearInterval(timer);
+  });
+  async function measureOutputDelayNow() {
+    outputDelayBusy = true; outputDelayError = ""; outputDelayPending = null;
+    try {
+      if (nativeOutputDelay()) {
+        if (!(await ensureAndroidMic())) { outputDelayError = "Microphone access was not allowed — use the slider"; return; }
+        const result = await call<{ delayMs: number; confidence: number }>("measure_output_delay", {});
+        outputDelayPending = { delayMs: result.delayMs, confidence: result.confidence, method: "mic" };
+      } else {
+        const audio = activeWebAudio();
+        if (!audio) { outputDelayError = "Play some music in this browser, then measure"; return; }
+        const result = await measureInBrowser(audio);
+        if (result.ok) outputDelayPending = { delayMs: Math.round(result.delayMs), confidence: result.confidence, method: "mic" };
+        else outputDelayError = result.message;
+      }
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      outputDelayError = /denied|NotAllowed|Permission/i.test(text) ? "Microphone access was not allowed — use the slider" : text;
+    } finally { outputDelayBusy = false; }
+  }
+  async function acceptOutputDelay() {
+    const pending = outputDelayPending;
+    outputDelayPending = null;
+    if (pending) await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
+  }
+
+  // Tap to the beat / Tap to clicks: no microphone; works on plain HTTP, phones and guests.
+  const tapClock = new PositionClock();
+  $effect(() => { tapClock.update(playerPosition, performance.now(), !paused && !bufferingAudio); });
+  const tapGrid = $derived.by(() => parseBeatGrid((expandedPlayingTrack ?? playingTrack)?.provenance));
+  const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !tapGrid || tapGrid.confidence < 0.5 ? "This song has no confident beat grid; use Tap to clicks." : "");
+  let tapSession = $state<{ mode: "beat" | "clicks"; count: number; waiting: boolean; error: string } | null>(null);
+  let tapTimes: number[] = [], tapNearest: ((t: number) => number) | null = null, tapPeriod = 500, tapPrior = 0, tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0;
+  function tapNow() { return tapSession?.mode === "beat" ? tapClock.at(performance.now()) * 1000 : performance.now(); }
+  function endTap(resume = true) {
+    tapStopClicks?.(); tapStopClicks = null; tapSession = null; tapNearest = null;
+    if (tapResume && resume) { tapResume = false; void nativeCommand({ action: "resume" }); }
+  }
+  function finishTap() {
+    const session = tapSession; const nearest = tapNearest;
+    if (!session || !nearest) return;
+    const result = estimateTapDelay(tapTimes, nearest, tapPeriod, tapPrior);
+    if (!result.ok) { tapTimes = []; tapSession = { ...session, count: 0, error: result.message, waiting: false }; if (session.mode === "clicks") endTap(); return; }
+    const method: MeasureMethod = session.mode === "beat" ? "tap-beat" : "tap-clicks";
+    endTap();
+    outputDelayPending = { delayMs: result.delayMs, spreadMs: result.spreadMs, method };
+  }
+  function onTapPressed() {
+    const session = tapSession;
+    if (!session || session.waiting) return;
+    const t = tapNow();
+    if (session.mode === "clicks" && t < tapFirstAt - 400) return;
+    tapTimes.push(t);
+    tapSession = { ...session, count: tapTimes.length, error: "" };
+    if (session.mode === "beat" && tapTimes.length >= TAPS_WANTED) finishTap();
+  }
+  function startTapBeat() {
+    const grid = tapGrid;
+    if (!grid || tapBeatNote) return;
+    outputDelayError = ""; outputDelayPending = null; tapTimes = [];
+    tapNearest = (t) => gridBeatTimeMs(grid, Math.round(gridBeatPosition(grid, t)));
+    tapPeriod = 60000 / grid.bpm; tapPrior = outputDelay ? recordDeviceDelayMs(outputDelay) : 0; tapResume = false;
+    tapSession = { mode: "beat", count: 0, waiting: false, error: "" };
+  }
+  async function startTapClicks() {
+    const ctx = webAudioContext();
+    if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
+    outputDelayError = ""; outputDelayPending = null; tapTimes = [];
+    tapResume = !paused;
+    if (tapResume) await nativeCommand({ action: "pause" });
+    try { await ctx.resume(); } catch {}
+    const clicks = playClickTrack(ctx);
+    tapNearest = periodicBeats(clicks.startMs, CLICK_PERIOD_MS); tapPeriod = CLICK_PERIOD_MS;
+    tapPrior = outputDelay ? recordDeviceDelayMs(outputDelay) : 0; tapFirstAt = clicks.startMs + tapPrior;
+    tapStopClicks = clicks.stop;
+    tapSession = { mode: "clicks", count: 0, waiting: true, error: "" };
+    setTimeout(() => { if (tapSession?.mode === "clicks") tapSession = { ...tapSession, waiting: false }; }, Math.max(0, clicks.startMs + tapPrior - 400 - performance.now()));
+    void clicks.done.then(() => setTimeout(() => { if (tapSession?.mode === "clicks") finishTap(); }, tapPrior + 800));
+  }
+  const outputDelayControlProps = $derived({
+    record: outputDelay, busy: outputDelayBusy, pending: outputDelayPending, error: outputDelayError, measureNote: outputDelayMeasureNote, tapBeatNote, onTapBeat: startTapBeat, onTapClicks: () => void startTapClicks(),
+    onMeasure: () => void measureOutputDelayNow(), onAccept: () => void acceptOutputDelay(), onDiscard: () => { outputDelayPending = null; },
+    onReset: () => { outputDelayError = ""; npBeatLatency = 0; void persistOutputDelay({ reset: true }); },
+  });
   let liveBpmReceivedAt = 0;
   let npMovement = $state<BackgroundMovement>((() => { try { return parseBackgroundMovement(localStorage.getItem(backgroundMovementKey)); } catch { return "drift"; } })());
   $effect(() => { try { localStorage.setItem(backgroundMovementKey, npMovement); } catch {} });
@@ -12299,11 +12456,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <input type="checkbox" aria-label="Snap to beat when releasing" checked={npSnapBeat} onchange={(event) => { npSnapBeat = event.currentTarget.checked; }} />
           </SettingRow>
           {/if}
-          {#if npBeatPulse !== "off" || npBeatRing !== "off" || npGridBar}
-          <SettingRow label="Beat latency offset" hint={`Shifts the beat views later (+) or earlier (-) by up to ${BEAT_LATENCY_LIMIT_MS} ms, e.g. for Bluetooth or AirPlay speakers (also in the Display menu as Visual delay). Now ${npBeatLatency > 0 ? "+" : ""}${npBeatLatency} ms.`}>
-            <input type="range" aria-label="Beat latency offset" min={-BEAT_LATENCY_LIMIT_MS} max={BEAT_LATENCY_LIMIT_MS} step="10" value={npBeatLatency} oninput={(event) => { npBeatLatency = parseBeatLatency(event.currentTarget.value); }} />
+          <SettingRow label="Output delay" hint={`Lyrics, beat views, the waveform playhead and the party screen follow the sound, not the audio buffer, so AirPlay and Bluetooth speakers need a delay. It is kept per speaker and applied automatically. The fine adjustment (${npBeatLatency > 0 ? "+" : ""}${npBeatLatency} ms) is added on top; a lyric file's own timing is separate.`}>
+            <div id="output-delay" tabindex="-1"><OutputDelayControl {...outputDelayControlProps} />
+            <input type="range" aria-label="Output delay fine adjustment" min={-BEAT_LATENCY_LIMIT_MS} max={BEAT_LATENCY_LIMIT_MS} step="10" value={npBeatLatency} oninput={(event) => { npBeatLatency = parseBeatLatency(event.currentTarget.value); }} /></div>
           </SettingRow>
-          {/if}
           {#if phone}
           <SettingRow label="Seek bar in landscape" hint="Full width puts the seek bar (or waveform) along the bottom or top of the whole screen.">
             <SettingChoice id="landscape-seek-layout" label="Seek bar in landscape" value={landscapeSeek} options={[{value:"compact",label:"Compact"},{value:"bottom",label:"Full width at the bottom"},{value:"top",label:"Full width at the top"}]} onchange={(value) => { landscapeSeek = value as LandscapeSeek; }} />
@@ -13139,6 +13295,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if showPortableHistory}<PortableHistory {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onClose={()=>showPortableHistory=false} />{/if}
     {/key}
   </main>
+  {#if tapSession}<TapDelayOverlay title={tapSession.mode === "beat" ? "Tap along with the beat you hear" : "Tap along with the clicks you hear"} hint={tapSession.mode === "beat" ? "Tap, click or press Space on every beat of the song, as you hear it from the speaker. About 12 taps." : "Music is paused. Tap, click or press Space with every click you hear from the speaker."} count={tapSession.count} wanted={tapSession.mode === "beat" ? TAPS_WANTED : 16} waiting={tapSession.waiting} error={tapSession.error} onTap={onTapPressed} onCancel={() => endTap()} />{/if}
   {#if kioskOpen && (capabilities().tauri || (capabilities().web && !capabilities().guest))}
     <PartyLayer onclose={closeKiosk} onJump={partyJump} {paused} standalone={!playingTrack} onOpenDisplay={playingTrack ? rect => openDisplayMenu(rect) : undefined} />
   {/if}
@@ -13346,15 +13503,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   <NoteEditorHost />
   {#if bookmarksDialogTrack}<TrackBookmarksDialog track={bookmarksDialogTrack} {call} onPlay={bookmark => playTrackBookmark(bookmark)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => bookmarksDialogTrack = null} />{/if}
   {#if bookmarkNoteEditor}<BookmarkEditDialog bookmark={bookmarkNoteEditor} focus="note" noteOnly onSave={savePlayingBookmark} onClose={() => bookmarkNoteEditor = null} />{/if}
-  {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} beatInfo={npBeatInfo} onEnableLiveBpm={() => { settings.liveBpmEnabled = true; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onMoreSettings={openNowPlayingSettings} onClose={() => { showDisplayMenu = false; }} />{/if}
+  {#if showDisplayMenu && (showFullNowPlaying || kioskOpen)}<NpDisplayMenu config={npConfig} presets={allPresets(npUserPresets)} activeId={npActiveId} canSideBySide={sideBySideCapable} latencyMs={npBeatLatency} onLatency={(ms) => { npBeatLatency = parseBeatLatency(ms); }} outputDelay={outputDelayControlProps} hideControls={npHideControls} onHideControls={(value) => { npHideControls = value; }} beatInfo={npBeatInfo} onEnableLiveBpm={() => { settings.liveBpmEnabled = true; void saveSettingsFields(["liveBpmEnabled"], "Live playback estimate preference saved."); }} partyScreen={partyScreenAvailable ? { label: kioskOpen ? "Close party screen" : "Party screen", onOpen: () => { if (kioskOpen) closeKiosk(); else void openPartyScreen(); } } : undefined} anchorRect={displayMenuAnchor} onChange={applyNpConfig} onApplyPreset={applyNpPreset} onSavePreset={saveCurrentNpPreset} onRenamePreset={renameCurrentNpPreset} onDeletePreset={deleteCurrentNpPreset} onMoreSettings={openNowPlayingSettings} onClose={() => { showDisplayMenu = false; }} />{/if}
   {#if seekBookmarkRequest}<SeekBookmarkMenu request={seekBookmarkRequest} playerHeight={phoneNowPlaying ? 0 : playerHeight} onAdd={addPlayingBookmark} onSeek={(value) => void seekPlayer(value)} onSave={savePlayingBookmark} onDelete={deletePlayingBookmark} onClose={() => seekBookmarkRequest = null} />{/if}
   {#if infoSearchTarget}<TrackInfoSearch track={infoSearchTarget.track} candidate={infoSearchTarget.candidate} chapterTitle={infoSearchTarget.chapterTitle} onClose={() => (infoSearchTarget=null)} onCatalogSearch={openCatalogInfoSearch} onWebSearch={openWebInfoSearch} onOpenSource={openInfoSource} />{/if}
   {#if npSlimKeep && showFullNowPlaying && !npGridMode && npControlsHidden && playingTrack && !liveRadioPlayback && playerDuration > 0}
-    <div class="np-slim-keep" style:--np-slim-inset={phone ? "16px" : "48px"}><div class="np-slim-title"><strong>{playingTrack.title}</strong>{#if playingTrack.artist}<span>{playingTrack.artist}</span>{/if}</div><SlimSeekLine positionSec={playerPosition} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} /></div>
+    <div class="np-slim-keep" style:--np-slim-inset={phone ? "16px" : "48px"}><div class="np-slim-title"><strong>{playingTrack.title}</strong>{#if playingTrack.artist}<span>{playingTrack.artist}</span>{/if}</div><SlimSeekLine positionSec={Math.max(0, playerPosition - visualDelayMs / 1000)} duration={playerDuration} bookmarks={playingBookmarkMarkers.map(b => b.positionSeconds)} canSeek={Boolean(nativeSnapshot?.canSeek)} coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} onSeek={(value) => void seekPlayer(value)} /></div>
   {/if}
   {#if npGridMode && playingTrack}
     <BeatGridSeek track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
-      live={npLocked && npLocked.estimate.trackId === playingTrack.id ? npLocked.estimate : null} liveAtMs={npLocked?.atMs ?? 0} latencyMs={npBeatLatency} waveform={playbackWaveformForDisplay}
+      live={npLocked && npLocked.estimate.trackId === playingTrack.id ? npLocked.estimate : null} liveAtMs={npLocked?.atMs ?? 0} latencyMs={visualDelayMs} waveform={playbackWaveformForDisplay}
       coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} bookmarks={playingBookmarkMarkers}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed}
       onSeek={(value) => void seekPlayer(value)} onReveal={() => npReveal?.poke()} />
@@ -13367,7 +13524,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <p class="lazy-view-status" role="status">Loading Now Playing…</p>
       </div>
     {:then NowPlayingView}
-    <NowPlayingView onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: npBeatPulse, ring: npBeatRing, latencyMs: npBeatLatency, live: npLocked && npLocked.estimate.trackId === playingTrack?.id ? npLocked.estimate : null, liveAtMs: npLocked?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
+    <NowPlayingView outputDelayMs={visualDelayMs} onOpenDisplay={capabilities().guest ? undefined : (rect) => openDisplayMenu(rect)} beat={{ track: npBeatGrid.track, pulse: npBeatPulse, ring: npBeatRing, latencyMs: visualDelayMs, live: npLocked && npLocked.estimate.trackId === playingTrack?.id ? npLocked.estimate : null, liveAtMs: npLocked?.atMs ?? 0 }} ambientBackground={npBackground === "ambient"} artworkStyle={npArtworkStyle} recordLabel={npRecordLabel} spinSeconds={npSpinSeconds} backgroundMovement={npMovement} sideBySide={sideBySideActive(npSideLyrics, phone, screenWidth)} playing={!paused && !bufferingAudio} artworkGestures={phone ? { onSwipeLeft: () => void advanceQueue(1), onSwipeRight: () => void advanceQueue(-1), onSwipeDown: closePhonePlayer, threshold: 64 } : undefined} notesPlaylistId={nowPlayingNotesSource.playlistId} notesPosition={nowPlayingNotesSource.position} notesOccurrenceId={nowPlayingNotesSource.occurrenceId} {artworkTrack} {musicVideoVersion} {showFullArtwork} onShowFullArtworkChange={changeFullscreenArtworkFit} contextLookupConfigured={contextLookupConfigured} contextLookupRevision={contextLookupRevision} setTrack={nowPlayingTrack} onSeek={seekChapter} track={expandedPlayingTrack ?? nowPlayingTrack} lyricsTrack={currentLyricsTrack ?? nowPlayingTrack} absolutePosition={position} loadLyrics={()=>call("get_current_track_lyrics",{visibleTrack:currentVisibleLyricsTrack()})} findLyrics={()=>call("search_current_track_lyric_candidates",{visibleTrack:currentVisibleLyricsTrack()})} chooseLyrics={(scopeId,candidateId)=>call("select_current_track_lyric_candidate",{visibleTrack:currentVisibleLyricsTrack(),scopeId,candidateId})} saveLyrics={async(sourceHash)=>{const result=await call("save_current_track_lyrics_to_file",{visibleTrack:currentVisibleLyricsTrack(),sourceHash});await refreshCurrentAssetFiles();return result;}} exportLyrics={(sourceHash,text)=>call("export_current_track_lyrics_text",{visibleTrack:currentVisibleLyricsTrack(),sourceHash,text})} translationLanguage={lyricsTranslationLanguage} changeTranslationLanguage={changeLyricsTranslationLanguage} translationEnabled={lyricsTranslationEnabled} translationCredentialPresent={lyricsTranslationCredentialPresent} translateLyrics={translateCurrentTrackLyrics} syncLyrics={playingTrack && currentLyricsTrack?.id === playingTrack.id && nativeSnapshot?.status === "playing" && !paused && !playingRadioStation && !playingTrack.playbackRange && !nativeSnapshot?.chapter ? () => syncLyricsWithAudio(playingTrack!.id) : undefined} syncScope={JSON.stringify([playingTrack?.id??null,nativeSnapshot?.generation??null,seekSerial,nativeSnapshot?.entryId??null])} title={playerDisplayText.title} displayArtist={showSetTitleChoice ? playerDisplayText.artist : undefined}
       titleMode={playbackDisplay.title} onTitleModeChange={showSetTitleChoice ? title => setPlaybackDisplay({ title }) : undefined}
       artworkUrl={radioStationCover ?? artworkDisplayUrls[artworkTrack.artworkUrl ?? ""]} fallbackArtworkUrl={playingFallbackCover} stationLogo={Boolean(radioStationCover)} sourceArtworkUrl={originalArtworkSource(artworkTrack.artworkUrl)} detectedArtworkUrl={segmentDisplayArtwork} artworkMode={playbackDisplay.artwork} onArtworkModeChange={artwork => setPlaybackDisplay({ artwork })} bottom={immersedNowPlaying || npGridMode ? 0 : playerHeight}
       immersive={immersedNowPlaying} onToggleImmersive={() => void toggleImmersiveNowPlaying()} onArtworkTap={phone && immersedNowPlaying ? () => void toggleImmersiveNowPlaying() : undefined}
@@ -13548,7 +13705,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       {#if !liveRadioPlayback}<div class="player-scrubber">
         <span class="time">{time(playerPosition)}</span>
         {#if waveformEnabled && (playbarLayout !== "narrow" || phoneNowPlaying)}
-          <WaveformSeek position={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
+          <WaveformSeek position={Math.max(0, playerPosition - visualDelayMs / 1000)} duration={playerDuration} playing={!paused && !bufferingAudio} playbackIdentity={`${seekIdentity}:${nativeSnapshot?.generation}:${seekSerial}`} {seekIdentity}
             disabled={!nativeSnapshot?.canSeek}
             generation={waveformGeneration} trackId={waveformTrackId} waveform={playbackWaveformForDisplay}
             detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset}

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import OutputDelayControl from "./OutputDelayControl.svelte";
+  import type { ComponentProps } from "svelte";
   /**
    * Now Playing "Display" menu: presets, background, cover, beat effects and layout in one place. Changes apply live (the parent owns the
    * state). Popover on desktop, bottom sheet on phones (ActionSheet). Fine-tuning (spin speed, latency, grid zoom) stays in Settings.
@@ -8,12 +10,14 @@
   import { cleanPresetName, MAX_PRESET_NAME, type NpDisplayConfig, type NpPreset } from "./lib/np-display";
   import type { BackgroundMovement, BeatStrength, GridPlacement, GridVertical } from "./lib/np-appearance";
 
-  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, hideControls = true, onHideControls, latencyMs = 0, onLatency, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
+  let { config, presets, activeId = null, canSideBySide = true, anchorRect = null, hideControls = true, onHideControls, latencyMs = 0, onLatency, outputDelay = null, beatInfo = null, onEnableLiveBpm, partyScreen, onChange, onApplyPreset, onSavePreset, onRenamePreset, onDeletePreset, onMoreSettings, onClose }: {
     config: NpDisplayConfig; presets: NpPreset[]; activeId?: string | null; canSideBySide?: boolean; anchorRect?: MenuAnchorRect | null;
     /** Auto-hide of the playback controls in the artwork view (a separate stored setting, not part of presets). */
     hideControls?: boolean; onHideControls?: (value: boolean) => void;
     /** Visual delay in ms (positive = beat effects later), the same stored offset as Settings → Beat latency offset. */
     latencyMs?: number; onLatency?: (ms: number) => void;
+    /** Output delay of the current device (system report, measurement) shown above the fine adjustment. */
+    outputDelay?: ComponentProps<typeof OutputDelayControl> | null;
     /** What drives Pulse and Ring for the playing track; the menu says so instead of silently doing nothing. */
     beatInfo?: { kind: "grid" | "live" | "tempo" | "analyzing" | "none"; bpm?: number | null; origin?: "library" | "stream" } | null; onEnableLiveBpm?: () => void;
     /** "Party screen" entry (starts a party when none is running). */
@@ -95,9 +99,10 @@
         {@render seg("Ring", strengths, config.ring, (value) => onChange({ ring: value }))}
         {#if onLatency}
           <div class="dm-row">
-            <label class="dm-label" for="dm-visual-delay">Visual delay <output>{latencyMs > 0 ? "+" : ""}{(latencyMs / 1000).toFixed(2)} s</output></label>
+            {#if outputDelay}<OutputDelayControl {...outputDelay} />{/if}
+            <label class="dm-label" for="dm-visual-delay">{outputDelay ? "Fine adjustment" : "Visual delay"} <output>{latencyMs > 0 ? "+" : ""}{(latencyMs / 1000).toFixed(2)} s</output></label>
             <input id="dm-visual-delay" type="range" min="-2000" max="2000" step="10" value={latencyMs} aria-label="Visual delay" oninput={(event) => onLatency?.(Number(event.currentTarget.value))} />
-            <small>Moves Pulse, Ring and the beat grid later (+) or earlier (−) to line up with slow outputs such as AirPlay or Bluetooth.{#if latencyMs !== 0} <button type="button" class="dm-link" onclick={() => onLatency?.(0)}>Reset</button>{/if}</small>
+            <small>Added on top of the output delay for lyrics, Pulse, Ring and the beat grid: later (+) or earlier (−).{#if latencyMs !== 0} <button type="button" class="dm-link" onclick={() => onLatency?.(0)}>Reset</button>{/if}</small>
           </div>
         {/if}
         {#if beatInfo && (config.pulse !== "off" || config.ring !== "off")}
