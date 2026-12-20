@@ -21,7 +21,7 @@ never used.
 ## 2. Group, ids and the account path
 
 - `group id`: random 128-bit id, created when the first link is confirmed, adopted by every device
-  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request_v2` and device records.
+  that joins. Stored in `sync_meta.group_id`; carried in `hello`, `request_v3` and device records.
   A device that already belongs to a different group refuses (`remove it there first`).
 - `device id`: random per-device id (`sync_meta.device_id`); it is the **origin** in every clock.
 - Later (not now): accounts. The account id replaces the group id, device ids stay origins, nothing
@@ -63,10 +63,10 @@ and streams from it over the pairing link when reachable; downloadable one by on
 ## 4. Link establishment (both humans confirm)
 
 1. A: `start_device_sync {peer, categories}`. A calls B's `device_sync_peer hello` (protocol,
-   hub flag, group id), then `request_v2 {deviceId,name,categories,nonce,groupId}`.
+   hub flag, group id), then `request_v3 {deviceId,name,categories,nonce,groupId}`.
 2. B stores a pending request with a 6-digit code and shows "<A> wants to sync <categories>".
    B's owner presses Accept (optionally narrowing categories). Only then does B's status show the code.
-3. A's owner types the code. A sends `confirm_v2 {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
+3. A's owner types the code. A sends `confirm_v3 {proof = HMAC-SHA256(key=nonce, msg=code)}`; B checks
    it in constant time (5 attempts, 10 minute expiry, request bound to the requesting token).
 4. Both store an `active` link; B adopts or founds the group and returns its id; A adopts it. A runs
    the first exchange immediately.
@@ -83,9 +83,18 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
 - Per-record last-writer-wins. State per `(kind,key)`: `{hlc, origin, deleted, fp, payload}`.
 - A *conflict resolved* is counted when an op and the local state came from different origins and
   differ, and one overwrote the other.
-- Notes and bookmark notes carry the direct predecessor in `base` and up to 31 older
-  clocks in the optional `ancestors` array. Both directions of known ancestry suppress
-  conflict copies. A peer that only understands `base` can lose older ancestry on relay.
+- Notes and bookmark notes carry a per-record version vector. The current write is
+  `hlc`. For each author of observed predecessors, retain its greatest HLC, with
+  the newest entry in `base` and the rest in optional `ancestors`. An author's clock
+  increases on every write, so a predecessor covers only clocks from **that author**
+  at or below that entry. Compare each head with the other record's context in
+  both directions. Total HLC order chooses the winner but cannot prove ancestry.
+- Local edits, tombstones, recreations, restores and recovery extend the context.
+  Conflict merges join both parents by per-author maximum and publish a fresh HLC.
+  A relay preserves the context and can itself merge concurrent live texts.
+  The group limit bounds context to 64 authors. With further device churn, evicted
+  evidence is unknown and a replay may preserve an extra copy. Protocol 2 stores
+  compact retained clocks by author on read. Already discarded evidence is unavailable.
 - Most local changes are found by diffing the live tables against `sync_records` (`collect`).
   An untouched default setting is not a local edit.
 - Playlist entries have a stable **entry id** and a **position key** (base-62 fractional index);
@@ -167,9 +176,9 @@ discarding their deletion evidence. Age or size alone cannot safely authorize ev
 
 Tool `device_sync_peer` runs over the existing owner-authenticated `POST /v1/call` with scope
 `control`. The handler checks the owner's token and the device binding for the link.
-Protocol **2** uses `hello`, `request_v2`, `confirm_v2`,
-`exchange_v2 {from, vv, ops[], continue} -> {protocol, vv, ops[], more}` and `unlink`.
-Versioned operations prevent a v1 build from merging a v2 page on an existing link and vice versa.
+Protocol **3** uses `hello`, `request_v3`, `confirm_v3`,
+`exchange_v3 {from, vv, ops[], continue} -> {protocol, vv, ops[], more}` and `unlink`.
+Versioned operations prevent protocol 1 or 2 builds from merging pages on existing links in either direction.
 Both endpoints must upgrade. Each wire operation includes `delivery: [sender, sequence]`.
 The sender must match the authenticated peer and sequences must increase within a page.
 Validation of every op: known kind, key <= 512 B, payload <= 256 KiB, parseable clock matching

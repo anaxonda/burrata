@@ -12,6 +12,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [sync] Candidate discovery reads the peer protocol from `hello` but exposes only its hub role → show protocol compatibility before the user starts pairing (Codex, 2026-12-20).
+
 - [enrichment] Retag acceptance checks the displayed updatedAt revision, but dismissal and undo still identify only a track → support a revision on those actions too (Codex, 2026-12-20)
 - [playback] The waveform command accepts a generation and bin count but the host selects both itself. Its description also omits the optional downloaded prefix and provisional grid → document the response and honor the requested generation and resolution (Codex, 2026-12-20).
 
