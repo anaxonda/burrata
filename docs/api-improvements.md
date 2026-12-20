@@ -12,6 +12,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [sync] `removeDevice` reports local removal even when the immediate exchange fails. Callers cannot tell which links still need the certificate → report pending delivery per link and distinguish a receipt from verified revocation (Codex, 2026-12-20).
+
 - [sync] Peer delivery warnings describe a rejection but cannot identify the affected category or the number of blocked streams → expose per-category counts and retry state without keys or payloads (Codex, 2026-12-20).
 
 - [library] Folder scan status cannot show whether packet identity backfill has reached older files → expose aggregate progress and skipped file counts without paths (Codex, 2026-12-20)

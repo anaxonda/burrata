@@ -1929,6 +1929,16 @@ impl Store {
                         drop(stmt);
                         let mut evicted = false;
                         for (k, key) in all {
+                            // The service verifies certificates after this page.
+                            // A later op (including a probe echo) must not evict
+                            // one we just receipted, even across apply chunks.
+                            if k == KIND_REMOVAL
+                                && touched
+                                    .iter()
+                                    .any(|(kind, id)| kind == KIND_REMOVAL && id == &key)
+                            {
+                                continue;
+                            }
                             if !record_protected(&tx, &device, &k, &key)? {
                                 tx.execute(
                                     "DELETE FROM sync_records WHERE kind=?1 AND key=?2",
@@ -7675,6 +7685,76 @@ mod tests {
         a.sync_set_meta("removed:dev-x", "1").unwrap();
         assert!(a.sync_device_removed("dev-x").unwrap());
         assert!(!b.sync_device_removed("dev-x").unwrap());
+    }
+
+    #[test]
+    fn probe_echo_cannot_evict_a_receipted_removal_before_verification() {
+        let (_desktop_dir, desktop) = open();
+        let (_hub_dir, hub) = open();
+        let sender = desktop.sync_device_id().unwrap();
+        let peer = hub.sync_device_id().unwrap();
+        hub.sync_set_meta("member:phone", "pinned").unwrap();
+        let phone = SyncOp {
+            kind: KIND_DEVICE.into(),
+            key: "phone".into(),
+            hlc: format_hlc(1_700_000_000_000, 0, "phone"),
+            origin: "phone".into(),
+            delivery: None,
+            base: None,
+            ancestors: vec![],
+            deleted: false,
+            payload: json!({}),
+        };
+        hub.sync_apply_with(&[phone], &all(), false).unwrap();
+        let (initial, _) = hub.sync_ops_for(&BTreeMap::new(), &all(), 500).unwrap();
+        desktop.sync_apply_with(&initial, &all(), false).unwrap();
+        // The desktop removes the phone before it sees the hub's newer records.
+        desktop
+            .sync_put_local(KIND_REMOVAL, "phone", &json!({"by":sender}))
+            .unwrap();
+        desktop.sync_set_meta("removed:phone", "1").unwrap();
+        let later = chrono::Utc::now().timestamp_millis() + 2000;
+        let flood: Vec<_> = (0..MAX_DEVICE_RECORDS)
+            .map(|n| {
+                let id = format!("pending-{n:02}");
+                SyncOp {
+                    kind: KIND_DEVICE.into(),
+                    key: id.clone(),
+                    hlc: format_hlc(later, 0, &id),
+                    origin: id,
+                    delivery: None,
+                    base: None,
+                    ancestors: vec![],
+                    deleted: false,
+                    payload: json!({}),
+                }
+            })
+            .collect();
+        hub.sync_apply_with(&flood, &all(), false).unwrap();
+        // The permissions probe downloads the flood. The first upload then
+        // contains the removal followed by relayed copies of the hub's devices.
+        let (probe, _) = hub
+            .sync_ops_for(&desktop.sync_vv_for(&peer).unwrap(), &all(), 500)
+            .unwrap();
+        desktop.sync_apply_with(&probe, &all(), false).unwrap();
+        let (upload, _) = desktop
+            .sync_ops_for(&hub.sync_vv_for(&sender).unwrap(), &all(), 500)
+            .unwrap();
+        assert_eq!(upload[0].kind, KIND_REMOVAL);
+        assert!(upload[1..].iter().any(|op| op.kind == KIND_DEVICE));
+        hub.sync_apply_with(&upload, &all(), false).unwrap();
+        let vv = hub.sync_vv_for(&sender).unwrap();
+        assert!(vv.contains_key(&cursor(&sender, KIND_REMOVAL, &sender)));
+        assert!(hub.sync_record(KIND_REMOVAL, "phone").unwrap().is_some());
+        assert_eq!(
+            hub.sync_records_of_kind(KIND_DEVICE).unwrap().len() as i64,
+            MAX_DEVICE_RECORDS - 1
+        );
+        assert!(desktop
+            .sync_ops_for_peer(&peer, &vv, &all(), 500)
+            .unwrap()
+            .0
+            .is_empty());
     }
 
     #[test]
