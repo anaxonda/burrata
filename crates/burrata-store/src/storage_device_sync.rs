@@ -181,13 +181,10 @@ pub struct SyncOp {
     pub deleted: bool,
     #[serde(default)]
     pub payload: Value,
-    /// For an edited note or bookmark: the clock of the record this edit replaced
-    /// on the device that made it. It tells a receiver whether the edit was made
-    /// with its own version in view (sequential) or without (concurrent). Absent
-    /// from older peers, which then count as concurrent, exactly as before.
+    /// Newest predecessor in the note or bookmark's per-author version vector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// Earlier causal predecessors, newest first. Older peers keep only base.
+    /// Maximum observed HLC for each remaining author, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ancestors: Vec<String>,
 }
@@ -564,11 +561,12 @@ fn local_playlist_sources(conn: &Connection) -> Result<BTreeMap<String, String>>
 
 /// Validation applied to every incoming op before it touches anything.
 pub fn validate_op(op: &SyncOp) -> std::result::Result<(), String> {
-    if op.ancestors.len() > MAX_ANCESTORS
+    if op.ancestors.len() + usize::from(op.base.is_some()) > MAX_LINEAGE_ORIGINS
         || op
-            .ancestors
+            .base
             .iter()
-            .any(|h| h.len() > 128 || parse_hlc(h).is_none() || h >= &op.hlc)
+            .chain(&op.ancestors)
+            .any(|h| predecessor_author(h).is_none() || h >= &op.hlc)
     {
         return Err("invalid predecessor clocks".into());
     }
@@ -2012,8 +2010,14 @@ impl Store {
                     // replaces it; only an edit made without it is concurrent.
                     let descendant = covers_clock(&incoming, hlc);
                     let sequential = descendant || covers_clock(&prior, &op.hlc);
-                    let cross =
-                        *cur_origin == device && op.origin != device && differs && !sequential;
+                    // A hub can be the first replica to see both branches.
+                    let preserve_text = matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK)
+                        && !*cur_dead
+                        && !op.deleted
+                        && *cur_origin != op.origin;
+                    let cross = differs
+                        && !sequential
+                        && (preserve_text || (*cur_origin == device && op.origin != device));
                     // History session IDs are immutable. A device collecting an
                     // old session for the first time may stamp it after its deletion.
                     let stale = if op.kind == KIND_HISTORY && *cur_dead != op.deleted {
@@ -2025,7 +2029,7 @@ impl Store {
                         outcome.stale += 1;
                         if cross && *hlc != op.hlc {
                             outcome.conflicts += 1;
-                            // This device's edit won; the other device's text is kept as a second note.
+                            // The stored edit won. Preserve the incoming text.
                             if !*cur_dead && !op.deleted {
                                 if let Some(text) = loser_text(&op.kind, &op.payload) {
                                     let name = device_name_in(&tx, &op.origin)?;
@@ -2045,7 +2049,7 @@ impl Store {
                     }
                     if cross {
                         outcome.conflicts += 1;
-                        // The other device's edit wins; this device's own text is kept as a second note.
+                        // The incoming edit won. Preserve the stored text.
                         if !*cur_dead && !op.deleted {
                             let old: Option<String> = tx
                                 .query_row(
@@ -2402,7 +2406,7 @@ fn base_meta_key(kind: &str, key: &str) -> String {
     format!("base|{kind}|{key}")
 }
 
-const MAX_ANCESTORS: usize = 32;
+const MAX_LINEAGE_ORIGINS: usize = MAX_DEVICE_RECORDS as usize;
 
 fn lineage(conn: &Connection, kind: &str, key: &str) -> Result<Vec<String>> {
     if !matches!(kind, KIND_NOTE | KIND_BOOKMARK) {
@@ -2414,14 +2418,35 @@ fn lineage(conn: &Connection, kind: &str, key: &str) -> Result<Vec<String>> {
     if let Some(raw) = meta_get(conn, &format!("ancestors|{kind}|{key}"))? {
         clocks.extend(serde_json::from_str::<Vec<String>>(&raw).map_err(err)?);
     }
+    // Protocol 2 stores can still have multiple entries for the same author.
+    compact_lineage(&mut clocks);
     Ok(clocks)
 }
 
-// Once the window fills, prefer supersession to appending potentially
-// deleted text below its oldest retained clock. Apply the same rule when
-// a lagging replica receives the newer version first.
-fn covers_clock(clocks: &[String], clock: &String) -> bool {
-    clocks.contains(clock) || (clocks.len() >= MAX_ANCESTORS && clocks.iter().all(|h| clock <= h))
+fn predecessor_author(clock: &str) -> Option<&str> {
+    let (_, counter, origin) = parse_hlc(clock)?;
+    (clock.len() <= 128 && counter <= MAX_HLC_COUNTER && !origin.is_empty()).then_some(origin)
+}
+
+// next_hlc strictly increases on a device. For one record, observing a
+// version therefore covers earlier writes by that author only. The current
+// write is carried separately in SyncOp.hlc.
+fn covers_clock(clocks: &[String], clock: &str) -> bool {
+    let Some((_, _, author)) = parse_hlc(clock) else {
+        return false;
+    };
+    clocks.iter().any(|seen| {
+        seen.as_str() >= clock && parse_hlc(seen).is_some_and(|(_, _, origin)| origin == author)
+    })
+}
+
+fn compact_lineage(clocks: &mut Vec<String>) {
+    clocks.sort_unstable_by(|a, b| b.cmp(a));
+    let mut authors = HashSet::new();
+    clocks
+        .retain(|h| predecessor_author(h).is_some_and(|author| authors.insert(author.to_owned())));
+    // Device churn beyond the group limit loses evidence, never infers it.
+    clocks.truncate(MAX_LINEAGE_ORIGINS);
 }
 
 fn extend_lineage(conn: &Connection, kind: &str, key: &str, previous: &str) -> Result<()> {
@@ -2436,14 +2461,7 @@ fn extend_lineage(conn: &Connection, kind: &str, key: &str, previous: &str) -> R
 fn save_lineage(conn: &Connection, kind: &str, key: &str, mut clocks: Vec<String>) -> Result<()> {
     let base = base_meta_key(kind, key);
     let older = format!("ancestors|{kind}|{key}");
-    let mut seen = HashSet::new();
-    clocks.retain(|h| h.len() <= 128 && parse_hlc(h).is_some() && seen.insert(h.clone()));
-    // Preserve the direct base for older peers and prioritize recent
-    // clocks from both parents of a conflict merge.
-    if clocks.len() > 1 {
-        clocks[1..].sort_unstable_by(|a, b| b.cmp(a));
-    }
-    clocks.truncate(MAX_ANCESTORS);
+    compact_lineage(&mut clocks);
     if let Some((first, rest)) = clocks.split_first() {
         meta_set(conn, &base, first)?;
         meta_set(conn, &older, &serde_json::to_string(rest).map_err(err)?)
@@ -8843,7 +8861,7 @@ mod tests {
 
     #[test]
     fn rr4_window_delayed_ancestors_in_both_directions() {
-        check_delayed_ancestors(MAX_ANCESTORS + 2);
+        check_delayed_ancestors(34);
     }
 
     #[test]
