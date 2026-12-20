@@ -512,6 +512,7 @@ pub fn index_folder(ctx: &crate::ServiceCtx, root_id: &str) -> Result<bool, Stri
 /// Index every folder this host has, once at start: registered roots (and watch them) and granted folders.
 /// Must be called inside the host's tokio runtime.
 pub fn start_all(ctx: &crate::ServiceCtx) {
+    crate::local_import::start_backfill(ctx);
     if let Some(browser) = &ctx.directory_browser {
         for root in browser.roots().unwrap_or_default() {
             let _ = index_folder(ctx, &root.id);
@@ -758,6 +759,88 @@ mod tests {
             store.get_track(&new.track.id).unwrap().unwrap().title,
             "Other song"
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_retag_uses_file_tags_then_requires_packet_match() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        let path = dir.path().join("legacy.wav");
+        std::fs::write(&path, wav("First Song")).unwrap();
+        let hash = burrata_core::file_identity::hash_file(&path).unwrap();
+        let first = crate::local_import::inspect(&path, &store).await.unwrap();
+        let legacy = crate::local_import::imported_asset(&path, hash, first);
+        store.save_asset(&legacy).unwrap();
+        let mut manual = store.get_track(&legacy.track.id).unwrap().unwrap();
+        store.set_favorite(&manual, true).unwrap();
+        let playlist = store.create_collection("Retags").unwrap();
+        store
+            .append_playlist_entries(&playlist.id, std::slice::from_ref(&manual))
+            .unwrap();
+        manual.title = "Personal title".into();
+        store.update_track(&manual).unwrap();
+        let import = || crate::local_import::import_path(&store, &path, None);
+        let mut bytes = wav("FIRST - song");
+        std::fs::write(&path, &bytes).unwrap();
+        let (track, updated) = import().await.unwrap();
+        assert!(updated);
+        assert_eq!(track.id, legacy.track.id);
+        assert_eq!(track.title, manual.title);
+        assert_eq!(store.list_assets().unwrap()[0].id, legacy.id);
+        for id in ["favorites", playlist.id.as_str()] {
+            assert_eq!(
+                store.playlist_asset_paths(id).unwrap(),
+                [legacy.path.clone()]
+            );
+        }
+        bytes[100] = 42;
+        std::fs::write(&path, bytes).unwrap();
+        let (next, updated) = import().await.unwrap();
+        assert!(!updated);
+        assert_ne!(next.id, track.id);
+    }
+
+    #[tokio::test]
+    async fn legacy_backfill_resumes_and_rejects_changed_bytes() {
+        if !have_ffprobe() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path());
+        let mut hashes = Vec::new();
+        for i in 0..3 {
+            let path = dir.path().join(format!("legacy-{i}.wav"));
+            std::fs::write(&path, wav(&format!("Song {i}"))).unwrap();
+            let hash = burrata_core::file_identity::hash_file(&path).unwrap();
+            let first = crate::local_import::inspect(&path, &store).await.unwrap();
+            let mut legacy = crate::local_import::imported_asset(&path, hash.clone(), first);
+            legacy.id = format!("asset-{i}");
+            store.save_asset(&legacy).unwrap();
+            hashes.push(hash);
+            if i == 1 {
+                std::fs::write(&path, wav("Changed")).unwrap();
+            }
+        }
+        let seen = |s: &Store| {
+            hashes
+                .iter()
+                .map(|h| s.local_audio_hash(h).unwrap().is_some())
+                .collect::<Vec<_>>()
+        };
+        crate::local_import::backfill_batch(&store, 2).unwrap();
+        assert_eq!(seen(&store), [true, false, false]);
+        drop(store);
+        let store = open_store(dir.path());
+        crate::local_import::backfill_batch(&store, 1).unwrap();
+        assert_eq!(seen(&store), [true, false, true]);
+        assert!(!crate::local_import::backfill_batch(&store, 1).unwrap());
+        // A previously unavailable original can be retried on the next sweep.
+        std::fs::write(dir.path().join("legacy-1.wav"), wav("Song 1")).unwrap();
+        crate::local_import::backfill_batch(&store, 1).unwrap();
+        assert_eq!(seen(&store), [true, true, true]);
     }
 
     #[tokio::test]

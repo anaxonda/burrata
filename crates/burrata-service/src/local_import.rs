@@ -110,6 +110,95 @@ pub fn collect_audio_files(directory: &Path, depth: usize, files: &mut Vec<PathB
     Ok(())
 }
 
+/// One low-priority worker per host startup. Never hold a store lock across
+/// file I/O, queue work on the async executor or retain a closed profile.
+pub(super) fn start_backfill(ctx: &crate::ServiceCtx) {
+    use std::{sync::Arc, time::Duration};
+    let store = Arc::downgrade(&ctx.store);
+    let mutations = Arc::downgrade(&ctx.mutations);
+    let _ = std::thread::Builder::new()
+        .name("audio-identity".into())
+        .spawn(move || {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            // SAFETY: on Linux this changes only this dedicated thread's priority.
+            unsafe {
+                libc::nice(15);
+            }
+            std::thread::sleep(Duration::from_secs(15));
+            loop {
+                {
+                    let (Some(store), Some(mutations)) = (store.upgrade(), mutations.upgrade())
+                    else {
+                        break;
+                    };
+                    // Give interactive edits and scans first use of the disk.
+                    if mutations.try_lock().is_ok() {
+                        let limit = if cfg!(target_os = "android") { 1 } else { 4 };
+                        if !matches!(backfill_batch(&store, limit), Ok(true)) {
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+}
+
+pub(super) fn backfill_batch(store: &Store, limit: usize) -> Result<bool> {
+    const KEY: &str = "localAudioBackfill.v1";
+    let cursor = store.get_json_preference(KEY)?.unwrap_or_default();
+    let rows = store.audio_backfill_page(cursor.as_str().unwrap_or_default())?;
+    if rows.is_empty() {
+        // Next launch retries unreadable/unsupported files and earlier inserts.
+        store.set_json_preference(KEY, &serde_json::Value::Null)?;
+        return Ok(false);
+    }
+    let started = std::time::Instant::now();
+    let mut attempts = 0;
+    let mut last = "";
+    for (id, path, expected) in &rows {
+        last = id;
+        let Some(path) = path.as_deref().map(Path::new) else {
+            continue;
+        };
+        if is_supported_import_audio(path)
+            && !is_staging_path(path)
+            && (burrata_core::local_source::is_saf(path) || path.is_file())
+        {
+            attempts += 1;
+            // Only the exact original bytes can establish packet evidence.
+            // A concurrent retag or a stale locator must never seed the old hash.
+            if let Ok((actual, Some(audio))) = identity::backfill_hashes(path) {
+                if actual == *expected {
+                    store.remember_local_audio_hash(expected, &audio)?;
+                }
+            }
+        }
+        if attempts >= limit || started.elapsed() >= std::time::Duration::from_millis(500) {
+            break;
+        }
+    }
+    store.set_json_preference(KEY, &serde_json::json!(last))?;
+    Ok(true)
+}
+
+fn legacy_tags_match(old: &Track, read: &Track) -> bool {
+    use burrata_core::matching::normalize;
+    let same_tag = |a: &str, b: &str| {
+        let key = normalize(a);
+        a == b || (!key.is_empty() && key == normalize(b))
+    };
+    let codec = old.provenance["codec"].as_str();
+    codec.is_some_and(|c| {
+        !c.is_empty() && c != "unknown" && Some(c) == read.provenance["codec"].as_str()
+    }) && old
+        .duration_seconds
+        .zip(read.duration_seconds)
+        .is_some_and(|(a, b)| a > 0.0 && b > 0.0 && (a - b).abs() <= 1.0)
+        && same_tag(&old.title, &read.title)
+        && same_tag(&old.artist, &read.artist)
+}
+
 /// Verify every seal still matches its file.
 pub fn verify_seals(seals: &[LocalAudioFileSeal]) -> Result<()> {
     if seals.is_empty() || seals.len() > MAX_IMPORT_FILES {
@@ -219,9 +308,16 @@ pub(super) async fn import_path(
         // An exact match to another asset takes precedence even when both
         // recordings have identical packets (e.g. two tagged copies swapped).
         let existing = store.find_asset_by_hash(&hash)?;
-        if existing.is_none() && audio.is_some() && store.local_audio_hash(&old.hash)? == audio {
-            let track = store.refresh_local_file_tags(&old.id, &old.hash, &hash, &t)?;
-            return Ok((track, true));
+        if existing.is_none() {
+            if let Some(track) = store.try_refresh_local_file_tags(
+                &old,
+                &hash,
+                audio.as_deref(),
+                &t,
+                legacy_tags_match,
+            )? {
+                return Ok((track, true));
+            }
         }
         let replacement = imported_asset(&path, hash, t);
         // Check the other locator outside the write transaction. A swap
@@ -322,6 +418,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn legacy_reconciliation_requires_codec_duration_and_both_tags() {
+        let original = Track {
+            artist: "Test Artist".into(),
+            title: "Some Title".into(),
+            duration_seconds: Some(120.0),
+            provenance: serde_json::json!({"codec":"flac"}),
+            ..Track::default()
+        };
+        let mut edited = original.clone();
+        edited.duration_seconds = Some(121.0);
+        edited.artist = "TEST  artist".into();
+        assert!(legacy_tags_match(&original, &edited));
+        edited.artist = "Someone else".into();
+        assert!(!legacy_tags_match(&original, &edited));
+        edited = original.clone();
+        edited.duration_seconds = Some(118.99);
+        assert!(!legacy_tags_match(&original, &edited));
+        edited.duration_seconds = None;
+        assert!(!legacy_tags_match(&original, &edited));
+        edited = original.clone();
+        edited.provenance["codec"] = "mp3".into();
+        assert!(!legacy_tags_match(&original, &edited));
     }
 
     #[test]

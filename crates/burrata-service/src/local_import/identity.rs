@@ -25,7 +25,21 @@ impl Read for HashingReader {
 }
 
 pub(super) fn hashes(path: &Path) -> io::Result<(String, Option<String>)> {
-    let file = File::open(path)?;
+    hashes_with_buffer_limit(path, 64 * 1024 * 1024)
+}
+
+pub(super) fn backfill_hashes(path: &Path) -> io::Result<(String, Option<String>)> {
+    // Keep the background worker's optional seek buffer small on phones.
+    // Larger files still get the streaming demuxer.
+    if cfg!(target_os = "android") {
+        hashes_with_buffer_limit(path, 8 * 1024 * 1024)
+    } else {
+        hashes(path)
+    }
+}
+
+fn hashes_with_buffer_limit(path: &Path, limit: u64) -> io::Result<(String, Option<String>)> {
+    let file = burrata_core::local_source::open(path)?;
     let mut hint = Hint::new();
     let ext = path
         .extension()
@@ -34,10 +48,10 @@ pub(super) fn hashes(path: &Path) -> io::Result<(String, Option<String>)> {
     hint.with_extension(ext);
     // MP4 can put its sample table after the audio. Allow seeking in memory
     // for ordinary M4As. Larger files must demux sequentially or fail closed.
-    if ext.eq_ignore_ascii_case("m4a") && file.metadata()?.len() <= 64 * 1024 * 1024 {
+    if ext.eq_ignore_ascii_case("m4a") && file.metadata()?.len() <= limit {
         let mut bytes = Vec::new();
-        file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > 64 * 1024 * 1024 {
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
             return Err(io::Error::other("File grew during import"));
         }
         let hash = format!("{:x}", Sha256::digest(&bytes));

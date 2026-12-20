@@ -8623,6 +8623,24 @@ impl Store {
             .map_err(err)?;
         rows.map(|row| { let (asset_id,input_hash,version,status,payload)=row.map_err(err)?; Ok(serde_json::json!({"assetId":asset_id,"inputHash":input_hash,"version":version,"status":status,"payload":decode::<serde_json::Value>(payload)?})) }).collect()
     }
+    /// Read a bounded keyset page even when every asset already has evidence.
+    /// A null path advances the cursor without scheduling file I/O.
+    pub fn audio_backfill_page(
+        &self,
+        after: &str,
+    ) -> Result<Vec<(String, Option<String>, String)>> {
+        let conn = self.lock_read_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
+             FROM local_assets a LEFT JOIN local_audio_hashes h ON h.file_hash=a.hash
+             WHERE a.id>?1 ORDER BY a.id LIMIT 128"
+        ).map_err(err)?;
+        let rows = stmt
+            .query_map([after], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
     /// Key by immutable file digest so a moved asset keeps its evidence and a
     /// replacement can never borrow the old digest merely by sharing a path.
     pub fn local_audio_hash(&self, file_hash: &str) -> Result<Option<String>> {
@@ -9735,13 +9753,16 @@ impl Store {
     /// A registered file's bytes changed but its audio is the same (a tag edit): store the new file digest and
     /// the file's new tags on the same asset and recording. The tags go into the listing's base metadata,
     /// never into the manual overrides, so deliberate edits keep winning.
-    pub fn refresh_local_file_tags(
+    pub fn try_refresh_local_file_tags(
         &self,
-        asset_id: &str,
-        expected_hash: &str,
+        previous: &LocalAsset,
         new_hash: &str,
+        audio: Option<&str>,
         read: &Track,
-    ) -> Result<Track> {
+        legacy_matches: impl FnOnce(&Track, &Track) -> bool,
+    ) -> Result<Option<Track>> {
+        let asset_id = &previous.id;
+        let expected_hash = &previous.hash;
         let _permit = self.try_library_write()?;
         let mut conn = self.lock_connection()?;
         let tx = conn
@@ -9757,8 +9778,29 @@ impl Store {
             .map_err(err)?
             .ok_or("This file record no longer exists")?;
         let mut asset: LocalAsset = decode(raw)?;
-        if asset.hash != expected_hash {
+        if asset.hash != *expected_hash || asset.path != previous.path {
             return Err("The file record changed while it was being re-read".into());
+        }
+        // The original bytes at this path are gone. Only legacy imports without
+        // prior packet evidence can use this fallback: codec and duration (±1 s)
+        // must agree, and both embedded tags must match apart from formatting.
+        // Compare the stored file snapshot, never hydrated manual overrides. Once
+        // packets are known, missing or different new packets always mean a split.
+        // Check inside the transaction so backfill cannot race this decision.
+        let packets: Option<String> = tx
+            .query_row(
+                "SELECT packet_hash FROM local_audio_hashes WHERE file_hash=?1",
+                [expected_hash],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let matches = match packets {
+            Some(expected) => audio == Some(expected.as_str()),
+            None => asset.processing == "existing-local-file" && legacy_matches(&asset.track, read),
+        };
+        if !matches {
+            return Ok(None);
         }
         let other: bool = tx
             .query_row(
@@ -9789,7 +9831,7 @@ impl Store {
         .map_err(err)?;
         let track = hydrate(self.hooks.as_ref(), &tx, base)?;
         tx.commit().map_err(err)?;
-        Ok(track)
+        Ok(Some(track))
     }
 
     /// The file at an asset's path was replaced by different audio. The recording keeps its history and
