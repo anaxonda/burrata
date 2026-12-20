@@ -4975,6 +4975,9 @@ impl AutomationService {
         let p = self.permissions().unwrap_or_default();
         let state = self.playback_snapshot();
         let mut status = json!({"running":true,"permissions":{"read":p.read,"control":p.control,"manage":p.manage,"uiControl":self.ui_control_enabled()},"playback":state.clone()});
+        if let Some(maintenance) = burrata_store::storage::maintenance::maintenance_status() {
+            status["maintenance"] = maintenance;
+        }
         if let Ok(settings) = self.store.settings() {
             insert_automation_matching_level(&mut status, &settings);
         }

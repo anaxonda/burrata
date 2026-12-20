@@ -510,6 +510,7 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon, String> {
         Store::open(&data_dir.join("burrata.sqlite"), hooks::store_hooks())
             .map_err(|error| error.to_string())?,
     );
+    store.spawn_background_maintenance(std::time::Duration::from_secs(60));
     let history = Arc::new(PlaybackHistory::open_with_barrier(
         &data_dir.join("playback-history.sqlite"),
         store.library_write_barrier(),

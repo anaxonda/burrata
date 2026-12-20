@@ -3863,7 +3863,10 @@ fn persist_state(store: &Store, state: &SyncState) -> Result<()> {
     store.save_playlist_sync_state(&value)?;
     if over_retention {
         // Retention is housekeeping: a failure must not fail the sync.
-        if let Err(error) = store.maintain_playlist_snapshots(retention) {
+        if let Err(error) = store.maintain_playlist_snapshots(
+            retention,
+            burrata_store::storage::maintenance::SnapshotRun::default(),
+        ) {
             eprintln!("[playlist-sync] snapshot retention skipped: {error}");
         }
     }

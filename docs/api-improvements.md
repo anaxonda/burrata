@@ -392,3 +392,9 @@ Set the download daemon's music directory to the existing music library before e
 - New manage-scope tool `compact_database` (`burrata-cli call compact_database [--dry-run] --arg vacuum=false`): prunes expired/over-cap provider-cache rows, then VACUUMs. `dryRun` reports sizes and the free disk needed. Never runs automatically.
 - Playlist snapshot history is now the settings `playlistSnapshotHistory` (default on) and `playlistSnapshotKeep` (default 20, 1-100); older copies are removed and kept ones are stored compressed. Startup also prunes expired provider-cache rows once a day (cap 128 MB).
 - Gap: `get_app_status`/`library_stats` do not report database or cache sizes; `compact_database` with `dryRun` is the only read. Gap: `catalog_listings` rows that are not in the library (about 100k on the desktop profile, never expired) have no eviction or tool yet; they need a reference audit (playlist entries, history, queue snapshots) before they can be pruned safely.
+
+## Background maintenance and compact_database (BB, 2026-12-19)
+- `get_app_status` now carries a `maintenance` object while snapshot compression or the daily cache prune is pending/running (absent when idle). A dedicated progress tool is not needed yet.
+- `compact_database` takes `pruneSnapshotHistory` (default false); `dryRun` reports `snapshots.rowsDeleted`. Old playlist-file history is never removed automatically.
+- Gap: `catalog_listings` (about 475 MB) still has no eviction because rows can be referenced by saved entities; needs a reference audit first.
+- Android: `streamingQualityMobile` follows `isActiveNetworkMetered()` polled every 10 s (no push callback).

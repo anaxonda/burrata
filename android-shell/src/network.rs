@@ -1,0 +1,74 @@
+//! Tells the shared audio-quality logic whether the active network is metered (mobile data), so the
+//! "On mobile data" streaming-quality choice applies. Polled over JNI: no Kotlin callback needed, and
+//! a metered Wi-Fi hotspot counts as mobile data on purpose.
+
+use std::time::Duration;
+
+#[cfg(target_os = "android")]
+fn active_network_metered() -> Result<bool, String> {
+    use jni::objects::{JObject, JValue};
+    let ctx = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let context = unsafe { JObject::from_raw(ctx.context().cast()) };
+    let name = env.new_string("connectivity").map_err(|e| e.to_string())?;
+    let manager = env
+        .call_method(
+            &context,
+            "getSystemService",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            &[JValue::Object(&name)],
+        )
+        .and_then(|v| v.l())
+        .map_err(|e| {
+            let _ = env.exception_clear();
+            e.to_string()
+        })?;
+    env.call_method(&manager, "isActiveNetworkMetered", "()Z", &[])
+        .and_then(|v| v.z())
+        .map_err(|e| {
+            let _ = env.exception_clear();
+            e.to_string()
+        })
+}
+
+#[cfg(not(target_os = "android"))]
+fn active_network_metered() -> Result<bool, String> {
+    Ok(false)
+}
+
+/// A failed read keeps the last known state rather than flipping quality unexpectedly.
+pub(crate) fn apply(reading: Result<bool, String>) {
+    if let Ok(metered) = reading {
+        burrata_core::audio_quality::set_on_mobile_data(metered);
+    }
+}
+
+pub(crate) fn spawn_monitor() {
+    tokio::spawn(async {
+        loop {
+            apply(active_network_metered());
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burrata_core::audio_quality::{current_target, StreamingQuality};
+
+    #[test]
+    fn metered_network_switches_to_the_mobile_choice_and_errors_keep_the_last_state() {
+        let mut settings = burrata_core::models::Settings::default();
+        settings.streaming_quality = StreamingQuality::Best;
+        settings.streaming_quality_mobile = Some(StreamingQuality::DataSaver);
+        burrata_core::audio_quality::apply_settings(&settings);
+        apply(Ok(true));
+        assert_eq!(current_target().quality, StreamingQuality::DataSaver);
+        apply(Err("no connectivity service".into()));
+        assert_eq!(current_target().quality, StreamingQuality::DataSaver);
+        apply(Ok(false));
+        assert_eq!(current_target().quality, StreamingQuality::Best);
+    }
+}

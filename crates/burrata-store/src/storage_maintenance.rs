@@ -10,7 +10,8 @@ use std::io::{Read, Write};
 const SNAPSHOT_PREFIX: &str = "playlistSnapshot.v1.";
 const COMPRESS_MIN_BYTES: usize = 4096;
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024 * 1024;
-pub const SNAPSHOT_MARKER: &str = "playlistSnapshotStorage.v2";
+pub const SNAPSHOT_MARKER: &str = "playlistSnapshotStorage.v3";
+const LEGACY_KEY: &str = "playlistSnapshotLegacy.v1";
 pub const CACHE_MAINTENANCE_KEY: &str = "cacheMaintenance.v1";
 pub const DEFAULT_PROVIDER_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
 const PERMANENT: &str = "9999-12-31T23:59:59Z";
@@ -65,6 +66,40 @@ pub fn decode_playlist_snapshot(mut value: serde_json::Value) -> Result<serde_js
     Ok(value)
 }
 
+/// How a retention pass runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotRun {
+    /// Also remove snapshots that predate retention (explicit owner request only).
+    pub prune_legacy: bool,
+    pub dry_run: bool,
+    /// Count rows and bytes before/after (scans every snapshot row; skip on the hot path).
+    pub measure: bool,
+}
+impl Default for SnapshotRun {
+    fn default() -> Self {
+        Self {
+            prune_legacy: false,
+            dry_run: false,
+            measure: false,
+        }
+    }
+}
+
+static STATUS: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
+fn set_status(value: serde_json::Value) {
+    if let Ok(mut status) = STATUS.lock() {
+        *status = Some(value);
+    }
+}
+/// Background maintenance progress, or `None` when nothing is pending or running.
+pub fn maintenance_status() -> Option<serde_json::Value> {
+    STATUS
+        .lock()
+        .ok()
+        .and_then(|status| status.clone())
+        .filter(|value| value["state"] != "idle")
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotMaintenanceReport {
@@ -73,6 +108,8 @@ pub struct SnapshotMaintenanceReport {
     pub snapshots_after: usize,
     pub rows_deleted: usize,
     pub rows_compressed: usize,
+    /// Snapshots that predate retention and are kept until the owner asks to prune them.
+    pub legacy_kept: usize,
     pub bytes_before: u64,
     pub bytes_after: u64,
 }
@@ -95,6 +132,10 @@ pub struct CompactOptions {
     pub vacuum: bool,
     #[serde(default)]
     pub dry_run: bool,
+    /// Also remove playlist snapshots older than the retention choice (the history that existed
+    /// before retention was introduced). Off unless the owner asks.
+    #[serde(default)]
+    pub prune_snapshot_history: bool,
 }
 fn yes() -> bool {
     true
@@ -117,6 +158,8 @@ pub struct CompactReport {
     pub before: DatabaseSizeReport,
     pub after: DatabaseSizeReport,
     pub cache: CachePruneReport,
+    /// With `pruneSnapshotHistory`: what was (or, in a dry run, would be) removed.
+    pub snapshots: Option<SnapshotMaintenanceReport>,
     pub vacuumed: bool,
     /// A VACUUM rewrites the database and needs about this much free disk space.
     pub vacuum_needs_free_bytes: u64,
@@ -145,9 +188,15 @@ impl Store {
         }
     }
 
-    /// Prune playlist snapshots to the newest `keep` per playlist (plus the copy that matches the
-    /// current mirror file) and compress what remains. One transaction; idempotent.
-    pub fn maintain_playlist_snapshots(&self, keep: usize) -> Result<SnapshotMaintenanceReport> {
+    /// Apply the retention choice to playlist snapshots: keep the newest `keep` per playlist
+    /// (plus the copy that matches the current mirror file). Snapshots that existed when this
+    /// feature first ran ("legacy") are never removed unless `run.prune_legacy` is set, which only
+    /// the owner's explicit `pruneSnapshotHistory` request does. One transaction; idempotent.
+    pub fn maintain_playlist_snapshots(
+        &self,
+        keep: usize,
+        run: SnapshotRun,
+    ) -> Result<SnapshotMaintenanceReport> {
         let keep = keep.clamp(1, 100);
         let conn = self.lock_connection()?;
         let tx = conn.unchecked_transaction().map_err(err)?;
@@ -160,7 +209,52 @@ impl Store {
             )
             .map_err(err)
         };
-        (report.snapshots_before, report.bytes_before) = totals(&tx)?;
+        if run.measure {
+            (report.snapshots_before, report.bytes_before) = totals(&tx)?;
+        }
+
+        // Legacy snapshots: everything that exists the first time retention runs.
+        let legacy_raw: Option<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key=?1",
+                [LEGACY_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let mut legacy: std::collections::HashSet<String> = match legacy_raw {
+            Some(raw) => decode::<serde_json::Value>(raw)?["keys"]
+                .as_array()
+                .map(|keys| {
+                    keys.iter()
+                        .filter_map(|key| key.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => {
+                let keys: Vec<String> = {
+                    let mut stmt = tx
+                        .prepare("SELECT key FROM settings WHERE key GLOB 'playlistSnapshot.v1.*'")
+                        .map_err(err)?;
+                    let rows = stmt
+                        .query_map([], |row| row.get::<_, String>(0))
+                        .map_err(err)?;
+                    rows.collect::<std::result::Result<_, _>>().map_err(err)?
+                };
+                if !run.dry_run {
+                    tx.execute(
+                        "INSERT INTO settings(key,value) VALUES(?1,?2)",
+                        params![LEGACY_KEY, encode(&serde_json::json!({"keys": keys}))?],
+                    )
+                    .map_err(err)?;
+                }
+                keys.into_iter().collect()
+            }
+        };
+        if run.prune_legacy {
+            legacy.clear();
+        }
+        report.legacy_kept = legacy.len();
 
         let raw: Option<String> = tx
             .query_row(
@@ -197,17 +291,23 @@ impl Store {
                         continue;
                     };
                     let parsed: Vec<_> = entries.iter().filter_map(ref_key_and_revision).collect();
-                    if parsed.len() != entries.len() {
-                        // Unknown reference shape: keep everything for this playlist.
+                    let eligible: Vec<usize> = parsed
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (key, _))| !legacy.contains(key))
+                        .map(|(index, _)| index)
+                        .collect();
+                    if parsed.len() != entries.len() || eligible.len() <= keep {
                         live.extend(parsed.into_iter().map(|(key, _)| key));
                         continue;
                     }
-                    if parsed.len() <= keep {
-                        live.extend(parsed.into_iter().map(|(key, _)| key));
-                        continue;
-                    }
-                    let mut keep_index: std::collections::BTreeSet<usize> =
-                        (parsed.len() - keep..parsed.len()).collect();
+                    let mut keep_index: std::collections::BTreeSet<usize> = parsed
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (key, _))| legacy.contains(key))
+                        .map(|(index, _)| index)
+                        .collect();
+                    keep_index.extend(eligible[eligible.len() - keep..].iter().copied());
                     if let Some(current) = current.get(owner) {
                         for (index, (key, revision)) in parsed.iter().enumerate() {
                             let revision = match revision {
@@ -240,7 +340,7 @@ impl Store {
                     changed = true;
                 }
             }
-            if changed {
+            if changed && !run.dry_run {
                 tx.execute(
                     "UPDATE settings SET value=?1 WHERE key='playlistSync.v1'",
                     [encode(&state)?],
@@ -252,26 +352,51 @@ impl Store {
             if !key.starts_with(SNAPSHOT_PREFIX) {
                 continue;
             }
-            report.rows_deleted += tx
-                .execute("DELETE FROM settings WHERE key=?1", [key])
-                .map_err(err)?;
+            if run.dry_run {
+                report.rows_deleted += 1;
+            } else {
+                report.rows_deleted += tx
+                    .execute("DELETE FROM settings WHERE key=?1", [key])
+                    .map_err(err)?;
+            }
         }
+        if run.prune_legacy && !run.dry_run {
+            tx.execute(
+                "UPDATE settings SET value=?2 WHERE key=?1",
+                params![
+                    LEGACY_KEY,
+                    encode(&serde_json::json!({"keys": [], "confirmed": true}))?
+                ],
+            )
+            .map_err(err)?;
+        }
+        if run.measure && !run.dry_run {
+            (report.snapshots_after, report.bytes_after) = totals(&tx)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(report)
+    }
 
-        // Compress what remains (only rows that still hold a plain `contents`).
+    /// Compress up to `limit` plain snapshot rows (lossless). Returns how many rows still need it.
+    pub fn compress_playlist_snapshots_batch(&self, limit: usize) -> Result<usize> {
+        let conn = self.lock_connection()?;
+        let tx = conn.unchecked_transaction().map_err(err)?;
         let plain: Vec<String> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT key FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' AND length(value)>?1 AND value LIKE '%\"contents\":%'",
+                    "SELECT key FROM settings WHERE key GLOB 'playlistSnapshot.v1.*' AND length(value)>?1 AND substr(value,1,200) NOT LIKE '%\"contentsZ\"%' AND value LIKE '%\"contents\":%' LIMIT ?2",
                 )
                 .map_err(err)?;
             let rows = stmt
-                .query_map([COMPRESS_MIN_BYTES as i64], |row| row.get::<_, String>(0))
+                .query_map(params![COMPRESS_MIN_BYTES as i64, limit as i64], |row| {
+                    row.get::<_, String>(0)
+                })
                 .map_err(err)?;
             rows.collect::<std::result::Result<_, _>>().map_err(err)?
         };
-        for key in plain {
+        for key in &plain {
             let raw: String = tx
-                .query_row("SELECT value FROM settings WHERE key=?1", [&key], |row| {
+                .query_row("SELECT value FROM settings WHERE key=?1", [key], |row| {
                     row.get(0)
                 })
                 .map_err(err)?;
@@ -283,17 +408,10 @@ impl Store {
                     params![encode(&packed)?, key],
                 )
                 .map_err(err)?;
-                report.rows_compressed += 1;
             }
         }
-        (report.snapshots_after, report.bytes_after) = totals(&tx)?;
-        tx.execute(
-            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![SNAPSHOT_MARKER, encode(&serde_json::json!({"keep": keep}))?],
-        )
-        .map_err(err)?;
         tx.commit().map_err(err)?;
-        Ok(report)
+        Ok(if plain.len() < limit { 0 } else { plain.len() })
     }
 
     /// Delete expired provider-cache rows, then evict the soonest-expiring rows (permanent rows
@@ -355,19 +473,56 @@ impl Store {
         Ok(report)
     }
 
-    /// Once-a-day cache upkeep and the one-time snapshot migration. Runs at startup; failures
-    /// never block opening the profile.
-    pub fn run_startup_maintenance(&self) {
-        let migrated = self
+    /// Low-priority housekeeping after the app is ready: lossless compression of existing
+    /// playlist snapshots in small batches, then the daily provider-cache prune. Never runs
+    /// inside store opening. Progress is visible through [`maintenance_status`].
+    pub fn spawn_background_maintenance(self: &std::sync::Arc<Self>, delay: std::time::Duration) {
+        let store = std::sync::Arc::clone(self);
+        set_status(serde_json::json!({"task":"playlistSnapshots","state":"pending"}));
+        let _ = std::thread::Builder::new()
+            .name("burrata-maintenance".into())
+            .spawn(move || {
+                std::thread::sleep(delay);
+                store.run_background_maintenance();
+            });
+    }
+
+    pub fn run_background_maintenance(&self) {
+        let pause = std::time::Duration::from_millis(250);
+        if self
             .read_json_preference_raw(SNAPSHOT_MARKER)
             .ok()
             .flatten()
-            .is_some();
-        if !migrated {
-            let keep = self.playlist_snapshot_retention();
-            if let Err(error) = self.maintain_playlist_snapshots(keep) {
-                eprintln!("[maintenance] playlist snapshot migration failed: {error}");
+            .is_none()
+        {
+            set_status(serde_json::json!({"task":"playlistSnapshots","state":"compressing"}));
+            let mut batches = 0u32;
+            loop {
+                match self.compress_playlist_snapshots_batch(8) {
+                    Ok(0) => break,
+                    Ok(left) => {
+                        batches += 1;
+                        set_status(
+                            serde_json::json!({"task":"playlistSnapshots","state":"compressing","batches":batches,"moreRemaining":left}),
+                        );
+                        std::thread::sleep(pause);
+                    }
+                    Err(error) => {
+                        eprintln!("[maintenance] snapshot compression failed: {error}");
+                        set_status(
+                            serde_json::json!({"task":"playlistSnapshots","state":"failed"}),
+                        );
+                        return;
+                    }
+                }
             }
+            let _ =
+                self.set_json_preference(SNAPSHOT_MARKER, &serde_json::json!({"compressed": true}));
+            // Record which snapshots predate retention so they are never removed on their own.
+            let _ = self.maintain_playlist_snapshots(
+                self.playlist_snapshot_retention(),
+                SnapshotRun::default(),
+            );
         }
         let now = chrono::Utc::now().timestamp();
         let last = self
@@ -377,6 +532,7 @@ impl Store {
             .and_then(|value| value["at"].as_i64())
             .unwrap_or(0);
         if now - last >= CACHE_MAINTENANCE_INTERVAL_SECONDS {
+            set_status(serde_json::json!({"task":"providerCache","state":"pruning"}));
             if let Err(error) = self.prune_provider_cache(DEFAULT_PROVIDER_CACHE_MAX_BYTES) {
                 eprintln!("[maintenance] provider cache pruning failed: {error}");
             } else {
@@ -384,6 +540,7 @@ impl Store {
                     .set_json_preference(CACHE_MAINTENANCE_KEY, &serde_json::json!({"at": now}));
             }
         }
+        set_status(serde_json::json!({"state":"idle"}));
     }
 
     pub fn database_size_report(&self) -> Result<DatabaseSizeReport> {
@@ -424,9 +581,25 @@ impl Store {
             vacuum_needs_free_bytes: before.file_bytes.saturating_sub(before.free_bytes_in_file),
             ..Default::default()
         };
+        let snapshot_run = SnapshotRun {
+            prune_legacy: true,
+            dry_run: options.dry_run,
+            measure: true,
+        };
         if options.dry_run {
+            if options.prune_snapshot_history {
+                report.snapshots = Some(self.maintain_playlist_snapshots(
+                    self.playlist_snapshot_retention(),
+                    snapshot_run,
+                )?);
+            }
             report.after = before;
             return Ok(report);
+        }
+        if options.prune_snapshot_history {
+            report.snapshots = Some(
+                self.maintain_playlist_snapshots(self.playlist_snapshot_retention(), snapshot_run)?,
+            );
         }
         if options.prune_caches {
             report.cache = self.prune_provider_cache(DEFAULT_PROVIDER_CACHE_MAX_BYTES)?;
@@ -512,13 +685,20 @@ mod tests {
     fn migration_keeps_newest_and_current_copy_and_is_idempotent() {
         let (_dir, store) = store();
         seed(&store, &[("history", 30), ("favorites", 3)]);
-        let report = store.maintain_playlist_snapshots(5).unwrap();
+        let report = store
+            .maintain_playlist_snapshots(
+                5,
+                SnapshotRun {
+                    prune_legacy: true,
+                    dry_run: false,
+                    measure: true,
+                },
+            )
+            .unwrap();
         assert_eq!(report.snapshots_before, 33);
         // 5 newest of history + the current copy (index 0) + all 3 of favorites.
         assert_eq!(report.snapshots_after, 9);
         assert_eq!(report.rows_deleted, 24);
-        assert_eq!(report.rows_compressed, 9);
-        assert!(report.bytes_after * 10 < report.bytes_before);
         let state = store.playlist_sync_state().unwrap().unwrap();
         let history = state["mirrorSnapshots"]["history"].as_array().unwrap();
         assert_eq!(history.len(), 6);
@@ -528,9 +708,107 @@ mod tests {
             .unwrap()
             .starts_with("#EXTM3U"));
         assert_eq!(history.last().unwrap()["revision"], "rev-history-29");
-        let again = store.maintain_playlist_snapshots(5).unwrap();
+        let again = store
+            .maintain_playlist_snapshots(
+                5,
+                SnapshotRun {
+                    prune_legacy: true,
+                    dry_run: false,
+                    measure: true,
+                },
+            )
+            .unwrap();
         assert_eq!((again.rows_deleted, again.rows_compressed), (0, 0));
         assert_eq!(again.bytes_before, again.bytes_after);
+    }
+
+    #[test]
+    fn retention_never_removes_legacy_snapshots_until_asked() {
+        let (_dir, store) = store();
+        seed(&store, &[("history", 12)]);
+        // First retention pass records the 12 existing snapshots as legacy and removes nothing.
+        let first = store
+            .maintain_playlist_snapshots(3, SnapshotRun::default())
+            .unwrap();
+        assert_eq!((first.rows_deleted, first.legacy_kept), (0, 12));
+        // New snapshots from now on are subject to keep-N.
+        let mut state = store
+            .get_json_preference("playlistSync.v1")
+            .unwrap()
+            .unwrap();
+        for i in 0..5 {
+            let key = snapshot_key(1000 + i);
+            store
+                .set_json_preference(
+                    &key,
+                    &serde_json::json!({"revision": format!("new-{i}"), "contents": "x"}),
+                )
+                .unwrap();
+            state["mirrorSnapshotRefs"]["history"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"key": key, "revision": format!("new-{i}")}));
+        }
+        store
+            .set_json_preference("playlistSync.v1", &state)
+            .unwrap();
+        let run = store
+            .maintain_playlist_snapshots(3, SnapshotRun::default())
+            .unwrap();
+        assert_eq!(run.rows_deleted, 2);
+        let count = |store: &Store| {
+            store
+                .get_json_preference("playlistSync.v1")
+                .unwrap()
+                .unwrap()["mirrorSnapshotRefs"]["history"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(&store), 15);
+        let mut settings = store.settings().unwrap();
+        settings.playlist_snapshot_keep = 3;
+        store.save_settings(&settings).unwrap();
+        // Dry run with the explicit option reports what would go, and changes nothing.
+        let plan = store
+            .compact_database(CompactOptions {
+                prune_caches: false,
+                vacuum: false,
+                dry_run: true,
+                prune_snapshot_history: true,
+            })
+            .unwrap();
+        assert_eq!(plan.snapshots.unwrap().rows_deleted, 11);
+        assert_eq!(count(&store), 15);
+        let done = store
+            .compact_database(CompactOptions {
+                prune_caches: false,
+                vacuum: false,
+                dry_run: false,
+                prune_snapshot_history: true,
+            })
+            .unwrap();
+        assert_eq!(done.snapshots.unwrap().rows_deleted, 11);
+        assert_eq!(count(&store), 4);
+    }
+
+    #[test]
+    fn background_compression_is_lossless_and_batched() {
+        let (_dir, store) = store();
+        seed(&store, &[("history", 20)]);
+        let mut rounds = 0;
+        while store.compress_playlist_snapshots_batch(8).unwrap() > 0 {
+            rounds += 1;
+            assert!(rounds < 10);
+        }
+        assert_eq!(rounds, 2);
+        let state = store.playlist_sync_state().unwrap().unwrap();
+        let history = state["mirrorSnapshots"]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 20);
+        assert!(history[3]["contents"]
+            .as_str()
+            .unwrap()
+            .contains("history 3"));
     }
 
     #[test]
@@ -549,7 +827,16 @@ mod tests {
         store
             .set_json_preference("playlistSync.v1", &state)
             .unwrap();
-        let report = store.maintain_playlist_snapshots(1).unwrap();
+        let report = store
+            .maintain_playlist_snapshots(
+                1,
+                SnapshotRun {
+                    prune_legacy: true,
+                    dry_run: false,
+                    measure: true,
+                },
+            )
+            .unwrap();
         assert_eq!(report.rows_deleted, 0);
         assert_eq!(report.snapshots_after, 4);
     }
@@ -600,12 +887,22 @@ mod tests {
     fn compact_dry_run_changes_nothing_and_vacuum_reports_sizes() {
         let (_dir, store) = store();
         seed(&store, &[("history", 10)]);
-        store.maintain_playlist_snapshots(2).unwrap();
+        store
+            .maintain_playlist_snapshots(
+                2,
+                SnapshotRun {
+                    prune_legacy: true,
+                    dry_run: false,
+                    measure: true,
+                },
+            )
+            .unwrap();
         let dry = store
             .compact_database(CompactOptions {
                 prune_caches: true,
                 vacuum: true,
                 dry_run: true,
+                prune_snapshot_history: false,
             })
             .unwrap();
         assert!(dry.dry_run && !dry.vacuumed);
@@ -614,6 +911,7 @@ mod tests {
                 prune_caches: true,
                 vacuum: true,
                 dry_run: false,
+                prune_snapshot_history: false,
             })
             .unwrap();
         assert!(real.vacuumed);
@@ -636,28 +934,57 @@ mod tests {
         .unwrap();
         let t = std::time::Instant::now();
         println!("before: {:?}", store.database_size_report().unwrap());
+        let mut batches = 0;
+        while store.compress_playlist_snapshots_batch(8).unwrap() > 0 {
+            batches += 1;
+        }
+        println!("compress-only: {batches} batches in {:?}", t.elapsed());
+        let keep = store.playlist_snapshot_retention();
         println!(
-            "snapshots: {:?} in {:?}",
-            store.maintain_playlist_snapshots(20).unwrap(),
-            t.elapsed()
+            "legacy pass: {:?}",
+            store
+                .maintain_playlist_snapshots(
+                    keep,
+                    SnapshotRun {
+                        prune_legacy: false,
+                        dry_run: false,
+                        measure: true
+                    }
+                )
+                .unwrap()
         );
-        let t = std::time::Instant::now();
         println!(
-            "cache: {:?} in {:?}",
+            "cache: {:?}",
             store
                 .prune_provider_cache(DEFAULT_PROVIDER_CACHE_MAX_BYTES)
-                .unwrap(),
-            t.elapsed()
+                .unwrap()
         );
-        println!("after prune: {:?}", store.database_size_report().unwrap());
-        let t = std::time::Instant::now();
-        let report = store
+        let opts = CompactOptions {
+            prune_caches: false,
+            vacuum: true,
+            dry_run: false,
+            prune_snapshot_history: false,
+        };
+        let r = store.compact_database(opts).unwrap();
+        println!("COMPRESS-ONLY after vacuum: {:?}", r.after);
+        let plan = store
             .compact_database(CompactOptions {
+                dry_run: true,
+                prune_snapshot_history: true,
+                vacuum: false,
                 prune_caches: false,
-                vacuum: true,
-                dry_run: false,
             })
             .unwrap();
-        println!("compact: after {:?} in {:?}", report.after, t.elapsed());
+        println!("prune plan: {:?}", plan.snapshots);
+        let r = store
+            .compact_database(CompactOptions {
+                prune_snapshot_history: true,
+                ..opts
+            })
+            .unwrap();
+        println!(
+            "COMPRESS+PRUNE after vacuum: {:?} snapshots {:?}",
+            r.after, r.snapshots
+        );
     }
 }
