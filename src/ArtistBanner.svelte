@@ -4,7 +4,7 @@
   import { observeArtwork, type ArtworkLookup } from "./lib/visible-artwork";
 
   let {
-    name, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, onArtworkError, ariaLabel, oncontextmenu,
+    name, originalName, label, artworkUrl, artworkFallback, artworkLookup, heading = "h2", class: className = "", details, actions, portraitTools, onArtworkError, ariaLabel, oncontextmenu,
   }: {
     name: string;
     originalName?: string;
@@ -18,6 +18,8 @@
     class?: string;
     details?: Snippet;
     actions?: Snippet;
+    /** Quiet controls over the portrait's corner (shown on hover, focus or touch). */
+    portraitTools?: Snippet;
     onArtworkError?: (url: string) => void;
   } = $props();
   let failedArtwork = $state<string[]>([]);
@@ -42,6 +44,7 @@
     {/if}
     {#if source}<img src={source} alt="" onerror={rejectArtwork} />{:else}<span class="placeholder">♫</span>{/if}
   </div>
+  {#if portraitTools}<div class="portrait-tools">{@render portraitTools()}</div>{/if}
   <div class="identity">
     {#if label}<p class="eyebrow">{label}</p>{/if}
     <svelte:element this={heading} class="artist-name">{name}</svelte:element>
@@ -52,6 +55,9 @@
 </header>
 
 <style>
+  .portrait-tools { position:absolute; inset-inline-start:clamp(12px,2vw,20px); bottom:clamp(12px,2vw,20px); z-index:2; opacity:0; transition:opacity .15s; }
+  .artist-banner:hover .portrait-tools, .artist-banner:focus-within .portrait-tools { opacity:1; }
+  @media (hover:none) { .portrait-tools { opacity:.85; } }
   .original-name { color: var(--muted); }
   .artist-banner {
     position:relative; isolation:isolate; display:flex; align-items:flex-end;
