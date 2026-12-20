@@ -445,7 +445,7 @@ mod tests {
                 if retry {
                     Ok(source(candidate("DDDDDDDDDDD", accepted())))
                 } else {
-                    Err("Video unavailable".to_owned())
+                    Err("The video is unavailable".to_owned())
                 }
             }
         };
@@ -478,7 +478,9 @@ mod tests {
         let (_dir, store) = store();
         let track = track();
         let chosen = candidate("CCCCCCCCCCC", json!({"userChosenSource":true}));
-        save(&store, &track, &chosen, true);
+        store
+            .set_user_chosen_playback_source(&track.id, &json!({"id": chosen.id}))
+            .unwrap();
         assert!(store
             .user_chosen_playback_source(&track.id)
             .unwrap()

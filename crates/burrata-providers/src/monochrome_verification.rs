@@ -409,7 +409,10 @@ impl MonochromeVerification {
     pub fn reject_session(&self, session: &str) {
         {
             let mut held = self.1.lock().unwrap();
-            if held.as_ref().is_some_and(|stored| stored.session != session) {
+            if held
+                .as_ref()
+                .is_some_and(|stored| stored.session != session)
+            {
                 return;
             }
             held.take();
@@ -906,7 +909,10 @@ mod tests {
             VerificationError::Malformed
         );
         let dir = tempfile::tempdir().unwrap();
-        fixture(dir.path(), Some(utf16(r#"{"session":"abc","expires":1e30}"#)));
+        fixture(
+            dir.path(),
+            Some(utf16(r#"{"session":"abc","expires":1e30}"#)),
+        );
         v.set_persisted_profile(dir.path().to_path_buf());
         assert!(!v.load_persisted_session_at(now));
     }

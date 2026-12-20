@@ -459,6 +459,10 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
     let want = (seconds * f64::from(rate)) as usize;
     let buffer: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(want)));
     let sink = buffer.clone();
+    // Signalled by the audio callback the moment the buffer is full, so the caller can capture the
+    // playback reference right then instead of up to a polling interval later.
+    let full = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let signal = full.clone();
     let push = move |frames: &mut dyn Iterator<Item = f32>| {
         let mut buf = sink.lock().unwrap_or_else(|e| e.into_inner());
         let mut acc = 0.0f32;
@@ -473,6 +477,10 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
                 acc = 0.0;
                 n = 0;
             }
+        }
+        if buf.len() >= want {
+            *signal.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            signal.1.notify_all();
         }
     };
     let on_error = |_e| {};
@@ -502,12 +510,19 @@ pub fn record_microphone(seconds: f64) -> Result<(u32, Vec<f32>), String> {
     stream
         .play()
         .map_err(|e| format!("The microphone cannot be started: {e}"))?;
-    let started = std::time::Instant::now();
-    while buffer.lock().unwrap_or_else(|e| e.into_inner()).len() < want {
-        if started.elapsed().as_secs_f64() > seconds + 3.0 {
+    {
+        let (lock, condvar) = &*full;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = condvar
+            .wait_timeout_while(
+                guard,
+                std::time::Duration::from_secs_f64(seconds + 3.0),
+                |done| !*done,
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        if !*guard {
             return Err("The microphone did not deliver audio".into());
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     drop(stream);
     let data = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));

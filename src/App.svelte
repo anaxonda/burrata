@@ -1319,7 +1319,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   // that every visual following the audio uses: lyrics, beat views, waveform playhead, party screen.
   let outputDelay = $state<OutputDelayRecord | null>(null);
   let outputDelayBusy = $state(false);
-  let outputDelayPending = $state<{ delayMs: number; confidence?: number; spreadMs?: number; method: MeasureMethod } | null>(null);
+  let outputDelayPending = $state<{ deviceKey: string; delayMs: number; confidence?: number; spreadMs?: number; method: MeasureMethod } | null>(null);
   let outputDelayError = $state("");
   const visualDelayMs = $derived((outputDelay ? recordDeviceDelayMs(outputDelay) : 0) + npBeatLatency);
   const nativeOutputDelay = () => capabilities().tauri === true;
@@ -1386,16 +1386,17 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   });
   async function measureOutputDelayNow() {
     outputDelayBusy = true; outputDelayError = ""; outputDelayPending = null;
+    const measuredKey = outputDelay?.deviceKey ?? "";
     try {
       if (nativeOutputDelay()) {
         if (!(await ensureAndroidMic())) { outputDelayError = "Microphone access was not allowed — use the slider"; return; }
         const result = await call<{ delayMs: number; confidence: number }>("measure_output_delay", {});
-        outputDelayPending = { delayMs: result.delayMs, confidence: result.confidence, method: "mic" };
+        outputDelayPending = { deviceKey: measuredKey, delayMs: result.delayMs, confidence: result.confidence, method: "mic" };
       } else {
         const audio = activeWebAudio();
         if (!audio) { outputDelayError = "Play some music in this browser, then measure"; return; }
         const result = await measureInBrowser(audio);
-        if (result.ok) outputDelayPending = { delayMs: Math.round(result.delayMs), confidence: result.confidence, method: "mic" };
+        if (result.ok) outputDelayPending = { deviceKey: measuredKey, delayMs: Math.round(result.delayMs), confidence: result.confidence, method: "mic" };
         else outputDelayError = result.message;
       }
     } catch (error) {
@@ -1406,7 +1407,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function acceptOutputDelay() {
     const pending = outputDelayPending;
     outputDelayPending = null;
-    if (pending) await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
+    if (!pending) return;
+    // The route may have changed since the measurement: never store it against a different output.
+    if (pending.deviceKey && outputDelay && pending.deviceKey !== outputDelay.deviceKey) { outputDelayError = "The output changed since this was measured — measure again"; return; }
+    await persistOutputDelay({ measuredDelayMs: pending.delayMs, method: pending.method });
   }
 
   // Tap to the beat / Tap to clicks: no microphone; works on plain HTTP, phones and guests.
@@ -1415,7 +1419,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   const tapGrid = $derived.by(() => parseBeatGrid((expandedPlayingTrack ?? playingTrack)?.provenance));
   const tapBeatNote = $derived.by(() => !playingTrack ? "Play a song first." : paused ? "Start the song first." : !tapGrid || tapGrid.confidence < 0.5 ? "This song has no confident beat grid; use Tap to clicks." : "");
   let tapSession = $state<{ mode: "beat" | "clicks"; count: number; waiting: boolean; error: string } | null>(null);
-  let tapTimes: number[] = [], tapNearest: ((t: number) => number) | null = null, tapPeriod = 500, tapPrior = 0, tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0;
+  let tapTimes: number[] = [], tapNearest: ((t: number) => number) | null = null, tapPeriod = 500, tapPrior = 0, tapStopClicks: (() => void) | null = null, tapResume = false, tapFirstAt = 0, tapDeviceKey = "";
   function tapNow() { return tapSession?.mode === "beat" ? tapClock.at(performance.now()) * 1000 : performance.now(); }
   function endTap(resume = true) {
     tapStopClicks?.(); tapStopClicks = null; tapSession = null; tapNearest = null;
@@ -1428,7 +1432,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     if (!result.ok) { tapTimes = []; tapSession = { ...session, count: 0, error: result.message, waiting: false }; if (session.mode === "clicks") endTap(); return; }
     const method: MeasureMethod = session.mode === "beat" ? "tap-beat" : "tap-clicks";
     endTap();
-    outputDelayPending = { delayMs: result.delayMs, spreadMs: result.spreadMs, method };
+    outputDelayPending = { deviceKey: tapDeviceKey, delayMs: result.delayMs, spreadMs: result.spreadMs, method };
   }
   function onTapPressed() {
     const session = tapSession;
@@ -1442,7 +1446,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   function startTapBeat() {
     const grid = tapGrid;
     if (!grid || tapBeatNote) return;
-    outputDelayError = ""; outputDelayPending = null; tapTimes = [];
+    outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
     tapNearest = (t) => gridBeatTimeMs(grid, Math.round(gridBeatPosition(grid, t)));
     tapPeriod = 60000 / grid.bpm; tapPrior = outputDelay ? recordDeviceDelayMs(outputDelay) : 0; tapResume = false;
     tapSession = { mode: "beat", count: 0, waiting: false, error: "" };
@@ -1450,7 +1454,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   async function startTapClicks() {
     const ctx = webAudioContext();
     if (!ctx) { outputDelayError = "This browser cannot play the clicks — use the slider"; return; }
-    outputDelayError = ""; outputDelayPending = null; tapTimes = [];
+    outputDelayError = ""; outputDelayPending = null; tapTimes = []; tapDeviceKey = outputDelay?.deviceKey ?? "";
     tapResume = !paused;
     if (tapResume) await nativeCommand({ action: "pause" });
     try { await ctx.resume(); } catch {}

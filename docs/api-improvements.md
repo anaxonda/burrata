@@ -445,3 +445,8 @@ Set the download daemon's music directory to the existing music library before e
 - `search_tracks` MusicBrainz: plain "artist title" queries are now ranked by artist credit + title; no CLI/MCP flag yet to ask for covers/remixes explicitly (it is inferred from the query words).
 - No tool reports free space of the disk SQLite temp files use; the "database or disk is full" error now names the folder.
 - `burrata-cli --read-only call get_output_delay` is refused ("changes app state") although the tool is scope read with no effects; the CLI read-only classification disagrees with commands.json (found 2026-12-20).
+
+## 2026-12-21 audit-fix round (perf/bugs)
+- `POST /v1/stream/sign` with `probe:true` now returns `probeError:{status}` when the server-side probe is refused (browser skips the repeat HEAD). Other clients may ignore it.
+- Playing/shuffling a whole artist or album still reads track pages from the client (now 5 pages in parallel); a server-side `play_tracks_by_query` (snapshot-validated, ordered) would remove up to 50 round trips (audit perf #11).
+- `measure_output_delay` returns no `deviceKey` of the measured output; callers must remember the key at start (audit bugs S8).
