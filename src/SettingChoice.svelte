@@ -9,7 +9,7 @@
     /** Accessible name of the setting ("Theme"); the button reads "Theme: Dark". */
     label: string;
     value: string | number;
-    options: readonly { value: string | number; label: string }[];
+    options: readonly { value: string | number; label: string; hint?: string }[];
     disabled?: boolean;
     onchange: (value: string) => void;
   } = $props();
@@ -19,7 +19,7 @@
   const current = $derived(options.find(option => String(option.value) === String(value))?.label ?? String(value));
   const groups = $derived<ActionGroup[]>([{ id: "play", title: label, entries: options.map(option => ({
     id: String(option.value), label: option.label, icon: "select", destructive: false, primary: false, disabled: false,
-    pressed: String(option.value) === String(value), detail: String(option.value) === String(value) ? "Current" : undefined,
+    pressed: String(option.value) === String(value), detail: String(option.value) === String(value) ? (option.hint ? `Current · ${option.hint}` : "Current") : option.hint,
     run: () => onchange(String(option.value)),
   })) }]);
   function show() {
