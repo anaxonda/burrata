@@ -87,7 +87,7 @@
       if (!entry) return;
       if (!entry.isIntersecting && barEl && !docked) barHeight = barEl.offsetHeight;
       // Out of view above the viewport only; below it (not yet reached) the bar stays in the page.
-      scrolledAway = !entry.isIntersecting && entry.boundingClientRect.top < (entry.rootBounds?.top ?? 0) + 1;
+      scrolledAway = !entry.isIntersecting && (entry.boundingClientRect?.top ?? 0) < (entry.rootBounds?.top ?? 0) + 1;
     });
     observer.observe(sentinel);
     return () => observer.disconnect();

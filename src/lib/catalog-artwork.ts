@@ -1,4 +1,7 @@
 import type { Track } from "./types";
+import { call } from "./api";
+import { subsonicArtworkDataUrl, subsonicTrackArtworkKey } from "./subsonic";
+import type { ArtworkLookup } from "./visible-artwork";
 
 const mbid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -18,4 +21,22 @@ export function trackArtworkSources(track: Track): (string | null | undefined)[]
     && typeof provenance?.releaseGroupId === "string" && mbid.test(provenance.releaseGroupId)
     ? `https://coverartarchive.org/release-group/${provenance.releaseGroupId}/front-250` : null;
   return [track.artworkUrl, group, musicBrainzCover(provenance?.requestedReleaseSourceUrl)];
+}
+
+/** How a track row loads artwork it does not carry as a URL (server libraries, Last.fm top tracks). */
+export function trackArtworkLookup(track: Track): ArtworkLookup | undefined {
+  if (track.provider === "subsonic" || track.provider === "jellyfin") {
+    return {
+      key: subsonicTrackArtworkKey(track),
+      load: () => call<string | null>(`get_${track.provider}_track_artwork`, { trackId: track.id }),
+      validate: subsonicArtworkDataUrl,
+    };
+  }
+
+  const provenance = track.provenance as { source?: string } | undefined;
+  if (track.provider !== "lastfm" || provenance?.source !== "Last.fm top tracks") return undefined;
+  return {
+    key: `lastfm-track:${track.id}:${track.artist}:${track.title}`,
+    load: () => call<string | null>("get_lastfm_top_track_artwork", { track }),
+  };
 }
