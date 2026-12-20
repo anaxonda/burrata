@@ -3679,6 +3679,7 @@ mod exchange_tests {
 
     #[test]
     fn protocol_v2_requires_current_version_and_authenticated_ordered_pages() {
+        assert!(require_protocol(&json!({"protocol":2})).is_err());
         assert!(require_protocol(&json!({"protocol":1})).is_err());
         assert!(require_protocol(&json!({})).is_err());
         assert!(require_protocol(&json!({"protocol":PROTOCOL})).is_ok());

@@ -8758,6 +8758,90 @@ mod tests {
     }
 
     #[test]
+    fn rr5_legacy_window_only_covers_observed_authors() {
+        let (_d, s) = open();
+        let conn = s.lock_connection().unwrap();
+        let clocks: Vec<_> = (10..42).map(|n| format_hlc(n, 0, "b")).collect();
+        meta_set(&conn, &base_meta_key(KIND_NOTE, "x"), &clocks[31]).unwrap();
+        meta_set(
+            &conn,
+            "ancestors|note|x",
+            &serde_json::to_string(&clocks[..31]).unwrap(),
+        )
+        .unwrap();
+        let context = lineage(&conn, KIND_NOTE, "x").unwrap();
+        assert!(!covers_clock(&context, &format_hlc(1, 0, "a")));
+        assert!(covers_clock(&context, &format_hlc(1, 0, "b")));
+        assert!(!covers_clock(&context, &format_hlc(42, 0, "b")));
+        assert_eq!(context, [clocks[31].clone()]);
+    }
+
+    #[test]
+    fn rr5_offline_edits_survive_in_both_directions_and_through_relay() {
+        for recreate in [false, true] {
+            let (_da, a) = open();
+            let (_db, b) = open();
+            let (_dh, hub) = open();
+            a.save_track(&track("1")).unwrap();
+            let bm = a
+                .create_track_bookmark("src:1", None, &track("1"), 12.0, Some("Intro"))
+                .unwrap();
+            let edit = |s: &Store, text: &str| {
+                s.set_note("artist", "name:x", "X", text, None).unwrap();
+                s.update_track_bookmark(&bm.id, "Intro", text).unwrap();
+                s.sync_collect().unwrap();
+            };
+            let page = |s: &Store| s.sync_ops_for(&BTreeMap::new(), &all(), 100).unwrap().0;
+            edit(&a, "base");
+            let base = page(&a);
+            b.sync_apply(&base, &all()).unwrap();
+            edit(&a, "offline");
+            let offline = page(&a);
+            hub.sync_apply(&offline, &all()).unwrap();
+            let delayed = page(&hub);
+            if recreate {
+                b.delete_note("artist", "name:x").unwrap();
+                b.delete_track_bookmark(&bm.id).unwrap();
+                b.sync_collect().unwrap();
+                b.sync_restore(KIND_BOOKMARK, &bm.id).unwrap();
+            }
+            edit(&b, "intermediate");
+            let intermediate = page(&b);
+            for i in 0..35 {
+                edit(&b, &format!("revision {i}"));
+            }
+            let latest = page(&b);
+            // Freeze both pages before either endpoint has seen a merge.
+            b.sync_apply(&delayed, &all()).unwrap();
+            a.sync_apply(&latest, &all()).unwrap();
+            hub.sync_apply(&latest, &all()).unwrap();
+            for s in [&a, &b, &hub] {
+                s.sync_apply(&base, &all()).unwrap();
+                s.sync_apply(&intermediate, &all()).unwrap();
+                s.sync_apply(&delayed, &all()).unwrap();
+                for text in [
+                    s.get_note("artist", "name:x").unwrap().unwrap().body,
+                    s.get_track_bookmark(&bm.id).unwrap().unwrap().note,
+                ] {
+                    assert!(text.starts_with("revision 34"), "{text}");
+                    assert_eq!(text.matches("offline").count(), 1, "{text}");
+                    assert!(
+                        !text.contains("base") && !text.contains("intermediate"),
+                        "{text}"
+                    );
+                }
+                assert_eq!(s.sync_conflict_log(10).unwrap().0, 2);
+            }
+            for op in latest
+                .iter()
+                .filter(|op| matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK))
+            {
+                assert!(op.ancestors.len() <= 1);
+            }
+        }
+    }
+
+    #[test]
     fn rr4_window_delayed_ancestors_in_both_directions() {
         check_delayed_ancestors(MAX_ANCESTORS + 2);
     }
