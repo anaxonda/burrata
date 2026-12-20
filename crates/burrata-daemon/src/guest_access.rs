@@ -294,12 +294,97 @@ const ACCOUNT_PLAYLIST_TOOLS: &[&str] = &[
     "get_remote_playlist",
     "search_remote_playlists",
 ];
-const SERVER_DOWNLOAD_TOOLS: &[&str] = &[
-    "download_on_server",
+/// Guests may start a server download, never read the host's queue: the list,
+/// status and server-status tools show other people's jobs and target paths,
+/// and operations carry no owner a guest could be held to.
+const SERVER_DOWNLOAD_TOOLS: &[&str] = &["download_on_server"];
+/// Tools that read the host's download queue; refused to every guest.
+pub const GUEST_DOWNLOAD_QUEUE_READS: &[&str] = &[
     "list_download_operations",
     "get_download_operation",
     "download_server_status",
 ];
+/// Render-only reads with no host data: open to every permissioned guest.
+const OPEN_TOOLS: &[&str] = &["get_capabilities", "get_sidebar_layout"];
+/// Reads of a cached analysis for a track the guest may play: allowed with any switch that lets
+/// the guest play something (the id is not host-private; the result is derived audio data).
+const PLAYABLE_READ_TOOLS: &[&str] = &["get_waveform_analysis"];
+/// Public catalog tools added to [`CATALOG_PAGE_TOOLS`]'s family: search results, radio, transcripts,
+/// identity links. They read public services and the shared catalog cache, never the host's library.
+const CATALOG_MORE_TOOLS: &[&str] = &[
+    "resolve_classical_work_composer",
+    "catalog_search_identity_links",
+    "catalog_search_release_links",
+    "resolve_bandcamp_artist_alias",
+    "browse_youtube_channel_videos",
+    "discover_music",
+    "get_station_details",
+    "search_radio_stations",
+    "get_youtube_transcript",
+    "get_track_details",
+    "get_song_radio",
+    "poll_music_search",
+    "poll_search_source",
+    "prepare_bandcamp_playback_source",
+    "prepare_playback_catalog_identity",
+    "preview_artist_links",
+    "resolve_any",
+    "search_albums",
+    "search_artists",
+    "search_tracks",
+    "youtube_upload_dates",
+];
+/// Tools that would otherwise read the host's playback or library to know the track: a guest must
+/// name the track itself (`track` for album lookups, `visibleTrack` for lyrics), never a host id.
+const NAMED_TRACK_TOOLS: &[(&str, &str)] = &[
+    ("resolve_track_album", "track"),
+    ("get_cached_track_album", "track"),
+    ("get_lyrics", "visibleTrack"),
+    ("search_lyric_candidates", "visibleTrack"),
+];
+
+/// The generic refusal a guest sees (the tool name stays in the host's log only).
+fn not_shared(name: &str) -> CommandError {
+    eprintln!("burrata-daemon: guest tool refused: {name}");
+    denied("The host has not shared this with guests")
+}
+
+/// The track ids a `get_track` / `get_tracks` call asks for.
+pub fn track_ids_of(args: &Value) -> Vec<String> {
+    arg_ids(args, &["trackId", "ids"])
+}
+
+/// The argument object a guest names a track with, when it is complete enough to use.
+fn named_track<'a>(name: &str, args: &'a Value) -> Option<&'a Value> {
+    let key = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name)?.1;
+    let object = args.get(key)?.as_object()?;
+    let text = |keys: &[&str]| {
+        keys.iter().any(|k| {
+            object
+                .get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.trim().is_empty())
+        })
+    };
+    (text(&["title", "trackName"]) && text(&["artist", "artistName"])).then(|| &args[key])
+}
+
+/// Rewrite a guest's arguments so a handler never reads a host track or the host's playback:
+/// the named track stands alone (no host `trackId`, local path or detection context).
+pub fn sanitize_named_track_args(name: &str, args: &Value) -> Value {
+    let mut args = args.clone();
+    if let Some((_, key)) = NAMED_TRACK_TOOLS.iter().find(|(tool, _)| *tool == name) {
+        if let Some(object) = args.as_object_mut() {
+            object.remove("trackId");
+            if let Some(track) = object.get_mut(*key).and_then(Value::as_object_mut) {
+                for field in ["trackId", "localPath", "detection"] {
+                    track.remove(field);
+                }
+            }
+        }
+    }
+    args
+}
 
 fn denied(message: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::TokenScopeDenied, message)
@@ -385,6 +470,20 @@ fn explicit_library_gate(
     let playlists = perms.playlists_access();
     let permitted = match name {
         "list_playlists" | "list_collections" => playlists.mode != Reach::None,
+        // The handler limits these to shared playlists; each track id is authorized by the transport.
+        "get_playlist" => args["playlistId"]
+            .as_str()
+            .or_else(|| args["collectionId"].as_str())
+            .is_some_and(|id| playlists.covers(id)),
+        "get_playlist_artwork" => {
+            let ids = arg_ids(args, &["collectionIds"]);
+            playlists.mode != Reach::None
+                && !ids.is_empty()
+                && ids.iter().all(|id| playlists.covers(id))
+        }
+        "get_track" | "get_tracks" => {
+            perms.search_online || perms.shares_saved_library() || playlists.mode != Reach::None
+        }
         "list_tracks_page" | "ui_list_tracks_page" => {
             let private_filter = args["hasNote"].as_bool() == Some(true)
                 || args.get("addedFrom").is_some_and(|v| !v.is_null())
@@ -514,7 +613,7 @@ pub fn gate(
         || SERVER_DOWNLOAD_TOOLS.contains(&name)
         || PLAYBACK_READ_TOOLS.contains(&name);
     if crate::remote::GUEST_DENIED_READ.contains(&name) && !switched {
-        return Err(denied(format!("guests cannot call {name}")));
+        return Err(not_shared(name));
     }
     if crate::party::is_library_read_tool(name) {
         if perms.has_explicit_library_access() {
@@ -632,7 +731,27 @@ pub fn gate(
             Err(denied("Guests may not download on the host's server"))
         };
     }
-    if CATALOG_PAGE_TOOLS.contains(&name) {
+    if OPEN_TOOLS.contains(&name) {
+        return Ok(());
+    }
+    if PLAYABLE_READ_TOOLS.contains(&name) {
+        return if perms.search_online
+            || perms.shares_saved_library()
+            || perms.playlists_access().mode != Reach::None
+        {
+            Ok(())
+        } else {
+            Err(not_shared(name))
+        };
+    }
+    if NAMED_TRACK_TOOLS.iter().any(|(tool, _)| *tool == name) {
+        return if perms.search_online && named_track(name, args).is_some() {
+            Ok(())
+        } else {
+            Err(not_shared(name))
+        };
+    }
+    if CATALOG_PAGE_TOOLS.contains(&name) || CATALOG_MORE_TOOLS.contains(&name) {
         // Spotify pages use the host's sign-in: they need the host's Spotify choice, not just Search online.
         let spotify = args.to_string().to_ascii_lowercase().contains("spotify");
         return if spotify && perms.spotify >= SpotifyAccess::Search
@@ -643,13 +762,60 @@ pub fn gate(
             Err(denied("Online search is not allowed for guests"))
         };
     }
-    Err(denied(format!("guests cannot call {name}")))
+    Err(not_shared(name))
 }
 
 /// Whether this tool, once allowed to a permissioned guest, runs with the full principal
 /// (the guest's token is read-only, but these control tools were just allowed by a switch).
 pub fn needs_full_principal(spec: &CommandSpec) -> bool {
     spec.scope != Scope::Read
+}
+
+/// Whether a guest may receive a bus event. Deny by default: no host-private event
+/// (downloads, library edits, settings, other guests) ever reaches an ordinary guest.
+/// `perms` is `None` for a party guest or a legacy guest.
+pub fn guest_may_see_event(perms: Option<&GuestPermissions>, party: bool, name: &str) -> bool {
+    if party {
+        return name.starts_with("party");
+    }
+    let Some(perms) = perms else { return false };
+    match name {
+        // Native playback state is the same data as the playback-read tools.
+        "native-playback-state" | "native-playback-position" => {
+            perms.playback > PlaybackAccess::None
+        }
+        // Only the shared scopes change under the guest.
+        "library-changed" | "automation-library-changed" => {
+            perms.shares_saved_library() || perms.playlists_access().mode != Reach::None
+        }
+        _ => false,
+    }
+}
+
+/// Providers of public online audio a "Search online" guest may play on its own device.
+/// Host-library, Soulseek, Spotify (the host's sign-in) and media-server ids are never here.
+pub const ONLINE_STREAM_PROVIDERS: &[&str] = &[
+    "youtube",
+    "youtube-music",
+    "soundcloud",
+    "bandcamp",
+    "monochrome",
+    "itunes",
+    "deezer",
+];
+
+/// Whether `track_id` is a public online catalog id.
+pub fn is_online_stream_id(track_id: &str) -> bool {
+    track_id.len() <= 2000
+        && !track_id.chars().any(char::is_control)
+        && track_id.split_once(':').is_some_and(|(provider, item)| {
+            !item.is_empty() && ONLINE_STREAM_PROVIDERS.contains(&provider)
+        })
+}
+
+/// A guest with Search online may stream (and, with Save to device, keep) a public online result.
+pub fn may_stream_online(perms: &GuestPermissions, track_id: &str, download: bool) -> bool {
+    perms.search_online && is_online_stream_id(track_id) && (!download || perms.save_to_device)
 }
 
 /// Whether a permissioned guest may stream (or, with `download`, keep a copy of) `track_id`.
@@ -660,6 +826,13 @@ pub fn may_stream(
     download: bool,
 ) -> bool {
     if download && !perms.save_to_device {
+        return false;
+    }
+    if may_stream_online(perms, track_id, download) {
+        return true;
+    }
+    if perms.has_explicit_library_access() {
+        // Explicit guests are authorized per listing by the stream layer, never by the legacy field.
         return false;
     }
     match perms.library.mode {
@@ -772,7 +945,8 @@ mod tests {
             ));
         }
         assert!(ok(&guest, "list_playlists", json!({})));
-        assert!(!ok(&guest, "get_playlist", json!({"playlistId":"shared"})));
+        assert!(ok(&guest, "get_playlist", json!({"playlistId":"shared"})));
+        assert!(!ok(&guest, "get_playlist", json!({"playlistId":"private"})));
         let scope = guest.library_access.as_mut().unwrap();
         scope.saved_library = true;
         scope.playlists.mode = Reach::None;
@@ -1145,14 +1319,7 @@ mod tests {
                 "{name} spotify needs its own switch"
             );
         }
-        for name in [
-            "get_lyrics",
-            "get_notes",
-            "list_playback_history",
-            "get_track",
-            "get_cached_track_album",
-            "resolve_track_album",
-        ] {
+        for name in ["get_notes", "list_playback_history", "get_track"] {
             assert!(!ok(&p, name, json!({})), "{name} stays private");
         }
         p.spotify = SpotifyAccess::Search;
@@ -1304,5 +1471,182 @@ mod tests {
         let back: GuestPermissions =
             serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+    fn junco() -> GuestPermissions {
+        serde_json::from_value(json!({
+            "libraryAccess": {"jellyfin": true, "savedLibrary": false, "playlists": {"mode": "none"}},
+            "playback": "none",
+            "searchOnline": true,
+            "saveToDevice": true,
+            "browserPlaylists": true,
+            "downloadOnServer": false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn junco_guest_allow_deny_matrix() {
+        let p = junco();
+        let named = json!({"track": {"title": "T", "artist": "A"}});
+        let lyrics =
+            json!({"visibleTrack": {"trackName": "T", "artistName": "A", "durationSeconds": 1}});
+        for (name, args) in [
+            (
+                "get_release_tracks",
+                json!({"release": {"provider": "musicbrainz", "id": "r"}}),
+            ),
+            ("get_artist_profile", json!({})),
+            ("search_albums", json!({})),
+            ("get_remote_track", json!({})),
+            ("get_capabilities", json!({})),
+            ("get_track", json!({"trackId": "youtube:x"})),
+            ("get_lyrics", lyrics.clone()),
+            ("resolve_track_album", named.clone()),
+            ("get_cached_track_album", named.clone()),
+            ("browse_jellyfin", json!({})),
+            ("get_waveform_analysis", json!({})),
+        ] {
+            assert!(ok(&p, name, args), "{name} should be allowed");
+        }
+        for (name, args) in [
+            ("get_lyrics", json!({})),
+            (
+                "get_lyrics",
+                json!({"visibleTrack": {"trackId": "local:1"}}),
+            ),
+            ("resolve_track_album", json!({"trackId": "local:1"})),
+            ("get_playlist", json!({"playlistId": "p"})),
+            ("get_app_status", json!({})),
+            ("get_playback_snapshot", json!({})),
+            ("list_download_operations", json!({})),
+            ("get_download_operation", json!({})),
+            ("download_server_status", json!({})),
+            ("download_on_server", json!({})),
+            ("list_radio_stations", json!({})),
+            ("list_favorite_track_ids", json!({})),
+            ("browse_subsonic", json!({})),
+            ("queue_tracks", json!({})),
+        ] {
+            assert!(
+                !ok(&p, name, args.clone()),
+                "{name} {args} should be denied"
+            );
+        }
+        // Errors never carry the raw tool name to the UI.
+        let error = gate(&p, spec("get_app_status"), &json!({})).unwrap_err();
+        assert!(
+            !error.message.contains("get_app_status"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn server_download_queue_is_never_readable_by_a_guest() {
+        let mut p = junco();
+        p.download_on_server = true;
+        assert!(ok(&p, "download_on_server", json!({})));
+        for name in GUEST_DOWNLOAD_QUEUE_READS {
+            assert!(!ok(&p, name, json!({"operationId": "x"})), "{name}");
+        }
+    }
+
+    #[test]
+    fn shared_library_reads_follow_the_shared_scopes() {
+        let mut p = GuestPermissions::default();
+        p.library_access = Some(GuestLibraryAccess::default());
+        assert!(!ok(&p, "get_track", json!({"trackId": "x"})));
+        assert!(!ok(&p, "get_playlist", json!({"playlistId": "a"})));
+        p.library_access = Some(GuestLibraryAccess {
+            playlists: PlaylistAccess {
+                mode: Reach::Selected,
+                playlists: vec!["a".into()],
+            },
+            ..Default::default()
+        });
+        assert!(ok(&p, "get_track", json!({"trackId": "x"})));
+        assert!(ok(&p, "get_tracks", json!({"ids": ["x"]})));
+        assert!(ok(&p, "get_playlist", json!({"playlistId": "a"})));
+        assert!(!ok(&p, "get_playlist", json!({"playlistId": "b"})));
+        assert!(ok(
+            &p,
+            "get_playlist_artwork",
+            json!({"collectionIds": ["a"]})
+        ));
+        assert!(!ok(
+            &p,
+            "get_playlist_artwork",
+            json!({"collectionIds": ["a", "b"]})
+        ));
+        assert!(!ok(&p, "search_library", json!({"query": "x"})));
+    }
+
+    #[test]
+    fn online_stream_ids_are_public_catalog_providers_only() {
+        let p = junco();
+        for id in ["youtube:abc", "bandcamp:1", "soundcloud:2", "monochrome:3"] {
+            assert!(may_stream_online(&p, id, false), "{id}");
+            assert!(may_stream_online(&p, id, true), "{id} save to device");
+        }
+        for id in [
+            "local:1",
+            "spotify:x",
+            "soulseek:y",
+            "jellyfin:z",
+            "youtube:",
+            "noprefix",
+            "radio:s",
+        ] {
+            assert!(!may_stream_online(&p, id, false), "{id}");
+        }
+        let mut no_save = junco();
+        no_save.save_to_device = false;
+        assert!(!may_stream_online(&no_save, "youtube:abc", true));
+        let mut off = junco();
+        off.search_online = false;
+        assert!(!may_stream_online(&off, "youtube:abc", false));
+    }
+
+    #[test]
+    fn named_track_arguments_never_carry_a_host_id() {
+        let args = json!({"trackId": "local:1", "track": {"title": "T", "artist": "A", "trackId": "local:1"}});
+        let clean = sanitize_named_track_args("resolve_track_album", &args);
+        assert!(clean.get("trackId").is_none());
+        assert!(clean["track"].get("trackId").is_none());
+        let lyrics = json!({"visibleTrack": {"trackName": "T", "artistName": "A", "trackId": "x", "localPath": "/p", "detection": {}}});
+        let clean = sanitize_named_track_args("get_lyrics", &lyrics);
+        for key in ["trackId", "localPath", "detection"] {
+            assert!(clean["visibleTrack"].get(key).is_none(), "{key}");
+        }
+    }
+
+    #[test]
+    fn guest_events_are_filtered_by_permission() {
+        let none = GuestPermissions::default();
+        for name in [
+            "native-playback-state",
+            "library-changed",
+            "download-operation",
+            "settings-changed",
+            "party-state",
+        ] {
+            assert!(!guest_may_see_event(Some(&none), false, name), "{name}");
+        }
+        assert!(!guest_may_see_event(None, false, "library-changed"));
+        let mut p = GuestPermissions::default();
+        p.playback = PlaybackAccess::Queue;
+        assert!(guest_may_see_event(
+            Some(&p),
+            false,
+            "native-playback-state"
+        ));
+        assert!(!guest_may_see_event(Some(&p), false, "download-progress"));
+        p.library_access = Some(GuestLibraryAccess {
+            saved_library: true,
+            ..Default::default()
+        });
+        assert!(guest_may_see_event(Some(&p), false, "library-changed"));
+        assert!(guest_may_see_event(None, true, "party-state-changed"));
+        assert!(!guest_may_see_event(None, true, "native-playback-state"));
     }
 }

@@ -395,3 +395,8 @@ Set the download daemon's music directory to the existing music library before e
 ## 2026-12-19 guest UI round
 - `get_my_permissions` returns raw switches; the page mirrors the daemon's library gate (`src/lib/guest-gate.ts`). A server-computed `effectiveViews` list (saved, playlists, jellyfin, subsonic, catalog) would remove the duplicated logic.
 - Guest refusals are `TOKEN_SCOPE_DENIED` with host-worded messages; a stable machine code per refusal reason (view/source/catalog) would let the UI word them without matching text.
+## 2026-12-19 guest server work (GS)
+- Guests cannot read download operations at all: `list_download_operations`/`get_download_operation` carry no owning device (requestedBy is a client-supplied name). Add a server-set `requestedByDeviceId` to operations so guests can follow their own server downloads.
+- `get_lyrics`/`resolve_track_album` read host playback/store unless given a named track; a `track`-only (no host id) mode should be an explicit tool contract, not a gate rewrite.
+- Event stream: operation/download events carry no owner device, so guests get none of them; events should include an optional `deviceId` for per-guest filtering.
+- `search_library` and `list_library_entities` have no shared-scope filter, so they stay denied for guests.

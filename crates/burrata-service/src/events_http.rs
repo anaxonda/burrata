@@ -79,12 +79,43 @@ pub type Revocation = Arc<
         + Sync,
 >;
 
+/// What one restricted client (a guest) may see on the stream. Built per
+/// connection from its credential; `None` means the client is unrestricted.
+/// The client's own `names` and `since` never widen a scope: both are ignored.
+pub struct EventScope {
+    /// Whether this client may receive the message (evaluated per message, so
+    /// permission edits apply to open connections).
+    pub allow: Arc<dyn Fn(&BusMessage) -> bool + Send + Sync>,
+    /// Polled about once a second; a returned wire message is sent to this
+    /// client only (for example "your permissions changed").
+    pub poll: Option<Arc<dyn Fn() -> Option<serde_json::Value> + Send + Sync>>,
+    /// Sent as the last message when the credential is revoked or expires.
+    pub ended: serde_json::Value,
+}
+
+/// Resolves the [`EventScope`] of a request, if its credential is restricted.
+pub type Scoper = Arc<dyn Fn(&HeaderMap) -> Option<EventScope> + Send + Sync>;
+
+/// How often a scope's `poll` runs.
+const SCOPE_POLL: Duration = Duration::from_secs(1);
+
+/// A wire message that did not come from the bus (`seq` 0, like `lagged`).
+pub fn synthetic(name: &str, payload: serde_json::Value) -> serde_json::Value {
+    json!({
+        "seq": 0,
+        "name": name,
+        "payload": payload,
+        "atUnixMs": chrono::Utc::now().timestamp_millis(),
+    })
+}
+
 #[derive(Clone)]
 struct State_ {
     bus: Arc<EventBus>,
     heartbeat: Duration,
     privacy: Privacy,
     revocation: Option<Revocation>,
+    scoper: Option<Scoper>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +152,17 @@ pub fn router_revocable(
     privacy: Privacy,
     revocation: Option<Revocation>,
 ) -> Router {
+    router_scoped(bus, auth, heartbeat, privacy, revocation, None)
+}
+
+pub fn router_scoped(
+    bus: Arc<EventBus>,
+    auth: Authenticator,
+    heartbeat: Duration,
+    privacy: Privacy,
+    revocation: Option<Revocation>,
+    scoper: Option<Scoper>,
+) -> Router {
     Router::new()
         .route("/v1/events", get(sse))
         .route("/v1/events/ws", get(ws))
@@ -143,6 +185,7 @@ pub fn router_revocable(
             heartbeat,
             privacy,
             revocation,
+            scoper,
         })
 }
 
@@ -154,7 +197,20 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
-fn subscribe(state: &State_, headers: &HeaderMap, query: &EventsQuery) -> Subscription {
+fn scope_of(state: &State_, headers: &HeaderMap) -> Option<EventScope> {
+    state.scoper.as_ref().and_then(|scoper| scoper(headers))
+}
+
+fn subscribe(
+    state: &State_,
+    headers: &HeaderMap,
+    query: &EventsQuery,
+    scoped: bool,
+) -> Subscription {
+    if scoped {
+        // A restricted client chooses neither names nor a replay point.
+        return state.bus.subscribe(None, NameFilter::parse(None));
+    }
     let since = query.since.or_else(|| {
         headers
             .get("last-event-id")
@@ -171,21 +227,49 @@ async fn sse(
     headers: HeaderMap,
     Query(query): Query<EventsQuery>,
 ) -> Response {
-    let subscription = subscribe(&state, &headers, &query);
+    let scope = scope_of(&state, &headers);
+    let subscription = subscribe(&state, &headers, &query, scope.is_some());
     let privacy = state.privacy;
     let revoked = revoked_future(&state, &headers);
+    let mut ticker = tokio::time::interval(SCOPE_POLL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let stream = futures_util::stream::unfold(
-        (subscription, revoked),
-        move |(mut sub, mut revoked)| async move {
-            let message = tokio::select! {
-                biased;
-                _ = wait_revoked(&mut revoked) => return None,
-                message = sub.next() => message?,
-            };
-            Some((
-                Ok::<Event, Infallible>(sse_event(&message, privacy)),
-                (sub, revoked),
-            ))
+        (subscription, revoked, scope, ticker, false),
+        move |(mut sub, mut revoked, scope, mut ticker, finished)| async move {
+            if finished {
+                return None;
+            }
+            loop {
+                let polling = scope.as_ref().is_some_and(|s| s.poll.is_some());
+                let message = tokio::select! {
+                    biased;
+                    _ = wait_revoked(&mut revoked) => {
+                        let last = scope.as_ref().map(|scope| scope.ended.clone())?;
+                        return Some((
+                            Ok::<Event, Infallible>(Event::default().data(last.to_string())),
+                            (sub, revoked, scope, ticker, true),
+                        ));
+                    }
+                    message = sub.next() => message?,
+                    _ = ticker.tick(), if polling => {
+                        let note = scope.as_ref().and_then(|s| s.poll.as_ref()).and_then(|poll| poll());
+                        if let Some(note) = note {
+                            return Some((
+                                Ok(Event::default().data(note.to_string())),
+                                (sub, revoked, scope, ticker, false),
+                            ));
+                        }
+                        continue;
+                    }
+                };
+                if scope.as_ref().is_some_and(|scope| !(scope.allow)(&message)) {
+                    continue;
+                }
+                return Some((
+                    Ok(sse_event(&message, privacy)),
+                    (sub, revoked, scope, ticker, false),
+                ));
+            }
         },
     );
     let mut response = Sse::new(stream)
@@ -226,11 +310,13 @@ async fn ws(
     Query(query): Query<EventsQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Response {
-    let subscription = subscribe(&state, &headers, &query);
+    let scope = scope_of(&state, &headers);
+    let subscription = subscribe(&state, &headers, &query, scope.is_some());
     let heartbeat = state.heartbeat;
     let privacy = state.privacy;
     let revoked = revoked_future(&state, &headers);
-    upgrade.on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat, privacy, revoked))
+    upgrade
+        .on_upgrade(move |socket| ws_loop(socket, subscription, heartbeat, privacy, revoked, scope))
 }
 
 async fn ws_loop(
@@ -239,15 +325,35 @@ async fn ws_loop(
     heartbeat: Duration,
     privacy: Privacy,
     mut revoked: RevokedFuture,
+    scope: Option<EventScope>,
 ) {
     let mut ticker = tokio::time::interval(heartbeat);
     ticker.tick().await;
+    let mut poller = tokio::time::interval(SCOPE_POLL);
+    poller.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let polling = scope.as_ref().is_some_and(|s| s.poll.is_some());
     loop {
         tokio::select! {
             biased;
-            _ = wait_revoked(&mut revoked) => break,
+            _ = wait_revoked(&mut revoked) => {
+                if let Some(scope) = &scope {
+                    let _ = socket.send(Message::Text(scope.ended.to_string().into())).await;
+                }
+                break;
+            }
+            _ = poller.tick(), if polling => {
+                let note = scope.as_ref().and_then(|s| s.poll.as_ref()).and_then(|poll| poll());
+                if let Some(note) = note {
+                    if socket.send(Message::Text(note.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             message = sub.next() => {
                 let Some(message) = message else { break };
+                if scope.as_ref().is_some_and(|scope| !(scope.allow)(&message)) {
+                    continue;
+                }
                 let text = privacy.wire(&message).to_string();
                 if socket.send(Message::Text(text.into())).await.is_err() {
                     break;
@@ -335,6 +441,46 @@ mod tests {
             assert!(n > 0, "closed before {needle:?}");
             collected.extend_from_slice(&buffer[..n]);
         }
+    }
+
+    #[tokio::test]
+    async fn a_scoped_client_sees_only_allowed_events_and_cannot_widen_the_scope() {
+        let bus = EventBus::new(None);
+        bus.emit_json("settings-changed", json!({"secret": "host-only"}));
+        let scoper: Scoper = Arc::new(|_| {
+            Some(EventScope {
+                allow: Arc::new(|message| match message {
+                    BusMessage::Event(event) => event.name == "allowed-event",
+                    _ => true,
+                }),
+                poll: None,
+                ended: synthetic("guest-access-ended", json!({})),
+            })
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = router_scoped(
+            bus.clone(),
+            auth(),
+            Duration::from_secs(60),
+            Privacy::Remote,
+            None,
+            Some(scoper),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        // since=0 and names=settings-changed would replay the private event for an owner.
+        let mut stream = open(
+            addr,
+            &get_request("/v1/events?since=0&names=settings-changed", Some(READ), ""),
+        )
+        .await;
+        read_until(&mut stream, "200 OK").await;
+        bus.emit_json("settings-changed", json!({"secret": "host-only"}));
+        bus.emit_json("allowed-event", json!({"n": 1}));
+        let seen = read_until(&mut stream, "allowed-event").await;
+        assert!(!seen.contains("host-only"), "{seen}");
     }
 
     #[tokio::test]
