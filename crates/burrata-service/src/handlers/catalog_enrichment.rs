@@ -1,11 +1,12 @@
 //! Catalog enrichment of YouTube tracks (item 54): list, accept, dismiss and
 //! undo through the store, plus an on-demand lookup.
 use crate::{
-    args::{str_arg, usize_arg},
+    args::{optional_str_arg, str_arg, usize_arg},
     BoxFuture, CommandError, ErrorCode, ServiceCtx,
 };
 use burrata_providers::{
     discovery::DiscoveryService,
+    youtube_display_resolver,
     youtube_enrichment_apply::{self as apply, Outcome},
     youtube_enrichment_runner,
 };
@@ -19,6 +20,7 @@ pub(super) const NAMES: &[&str] = &[
     "undo_enrichment",
     "enrich_youtube_track",
     "set_enrichment_backfill",
+    "resolve_youtube_display_artist",
 ];
 
 /// A record with the track's current display fields.
@@ -118,6 +120,41 @@ pub(super) fn call<'a>(
                 youtube_enrichment_runner::set_backfill_enabled(&ctx.store, enabled)
                     .map_err(CommandError::failed)?;
                 json!({"enabled": enabled})
+            }
+            "resolve_youtube_display_artist" => {
+                // Display-only: everything comes from the arguments, so no
+                // library data is read and guests may call it.
+                let video_id = str_arg(&a, "videoId", 32)?;
+                if !video_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(CommandError::invalid_argument(
+                        "videoId is not a YouTube id",
+                    ));
+                }
+                let duration = a
+                    .get("durationSeconds")
+                    .and_then(Value::as_f64)
+                    .filter(|d| d.is_finite() && *d > 0.0 && *d < 86_400.0);
+                let target = youtube_display_resolver::Target {
+                    id: format!("youtube:{video_id}"),
+                    title: str_arg(&a, "title", 500)?,
+                    channel: optional_str_arg(&a, "channel", 300)?.unwrap_or_default(),
+                    duration_seconds: duration,
+                };
+                let discovery = DiscoveryService::new(
+                    ctx.artists.clone(),
+                    ctx.acquisition.clone(),
+                    ctx.store.clone(),
+                    ctx.connections.clone(),
+                );
+                match youtube_display_resolver::resolve_cached(&ctx.store, &discovery, &target)
+                    .await
+                {
+                    Some(resolution) => resolution.to_api(),
+                    None => json!({"resolved": false}),
+                }
             }
             "enrich_youtube_track" => {
                 let id = str_arg(&a, "trackId", 300)?;

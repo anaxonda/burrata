@@ -1017,6 +1017,7 @@ mod tests {
         "get_tracks",
         "get_waveform_analysis",
         "get_youtube_transcript",
+        "resolve_youtube_display_artist",
         "get_cached_track_album",
         "resolve_track_album",
         "inspect_audio_source",

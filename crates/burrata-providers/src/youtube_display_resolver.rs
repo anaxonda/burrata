@@ -6,6 +6,7 @@
 //! Nothing is written to saved rows: callers overlay the result on their copy
 //! and mark `provenance.artistSource = "title"`.
 use crate::models::Track;
+use crate::storage::Store;
 use crate::youtube_enrichment::{self, Match, Strength, Subject};
 use burrata_core::youtube_display_artist::{self as display, Basis, DisplayParse};
 use serde_json::{json, Value};
@@ -148,6 +149,11 @@ pub fn apply_resolution(track: &mut Track, resolution: &Resolution) -> bool {
     true
 }
 
+/// Provider-cache namespace; the key is the video id.
+const NAMESPACE: &str = "youtubeDisplayArtist.v1";
+/// A found artist is kept for 180 days; a miss is retried after an hour.
+const FOUND_TTL_SECONDS: u64 = 180 * 24 * 3600;
+
 enum Cached {
     Found(Resolution),
     Nothing(Instant),
@@ -159,18 +165,61 @@ fn cache() -> &'static Mutex<HashMap<String, Cached>> {
     CACHE.get_or_init(Default::default)
 }
 
-/// The cached outcome for a row: `Some(Some(_))` found, `Some(None)` recently
-/// looked up without result, `None` not looked up (or the negative expired).
-fn cached(id: &str) -> Option<Option<Resolution>> {
-    let map = cache().lock().unwrap_or_else(|e| e.into_inner());
-    match map.get(id)? {
-        Cached::Found(r) => Some(Some(r.clone())),
-        Cached::Nothing(at) if at.elapsed() < NEGATIVE_TTL => Some(None),
-        Cached::Nothing(_) => None,
+fn video_key(id: &str) -> &str {
+    id.strip_prefix("youtube:").unwrap_or(id)
+}
+
+impl Resolution {
+    fn to_value(&self) -> Value {
+        json!({"found":true,"artist":self.artist,"title":self.title,"album":self.album,
+            "artworkUrl":self.artwork_url,"basis":self.basis})
+    }
+    fn from_value(value: &Value) -> Option<Self> {
+        let text = |key: &str| value[key].as_str().map(str::to_owned);
+        Some(Self {
+            artist: text("artist").filter(|a| !a.trim().is_empty())?,
+            title: text("title").filter(|t| !t.trim().is_empty())?,
+            album: text("album"),
+            artwork_url: text("artworkUrl").filter(|u| u.starts_with("https://")),
+            basis: if value["basis"] == "catalog" {
+                "catalog"
+            } else {
+                "channel"
+            },
+        })
+    }
+    /// The tool/API form of a resolution.
+    pub fn to_api(&self) -> Value {
+        let mut value = self.to_value();
+        value["resolved"] = json!(true);
+        value
     }
 }
 
-fn remember(id: &str, outcome: Option<Resolution>) {
+/// The remembered outcome: `Some(Some(_))` found, `Some(None)` recently
+/// looked up without result, `None` unknown. Memory first, then the store.
+fn cached(store: &Store, id: &str) -> Option<Option<Resolution>> {
+    {
+        let map = cache().lock().unwrap_or_else(|e| e.into_inner());
+        match map.get(id) {
+            Some(Cached::Found(r)) => return Some(Some(r.clone())),
+            Some(Cached::Nothing(at)) if at.elapsed() < NEGATIVE_TTL => return Some(None),
+            _ => {}
+        }
+    }
+    let stored = store.get_provider_cache(NAMESPACE, video_key(id)).ok()??;
+    if stored["found"] == true {
+        let resolution = Resolution::from_value(&stored)?;
+        remember_memory(id, Some(resolution.clone()));
+        Some(Some(resolution))
+    } else {
+        // The entry expires when the retry is due.
+        remember_memory(id, None);
+        Some(None)
+    }
+}
+
+fn remember_memory(id: &str, outcome: Option<Resolution>) {
     let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
     if map.len() >= CACHE_LIMIT {
         map.clear();
@@ -181,10 +230,41 @@ fn remember(id: &str, outcome: Option<Resolution>) {
     );
 }
 
+fn remember(store: &Store, id: &str, outcome: Option<Resolution>) {
+    let (payload, ttl) = match &outcome {
+        Some(resolution) => (resolution.to_value(), FOUND_TTL_SECONDS),
+        None => (json!({"found":false}), NEGATIVE_TTL.as_secs()),
+    };
+    let _ = store.set_provider_cache(NAMESPACE, video_key(id), &payload, ttl);
+    remember_memory(id, outcome);
+}
+
+/// Cached or freshly looked-up resolution for one row (persisted either way).
+pub async fn resolve_cached(
+    store: &Arc<Store>,
+    discovery: &crate::discovery::DiscoveryService,
+    target: &Target,
+) -> Option<Resolution> {
+    let (s, id) = (store.clone(), target.id.clone());
+    if let Ok(Some(hit)) = tokio::task::spawn_blocking(move || cached(&s, &id)).await {
+        return hit;
+    }
+    let outcome = resolve_with(target, |source, query| {
+        youtube_enrichment::discovery_search(discovery, source, query)
+    })
+    .await;
+    let (s, id, saved) = (store.clone(), target.id.clone(), outcome.clone());
+    let _ = tokio::task::spawn_blocking(move || remember(&s, &id, saved)).await;
+    outcome
+}
+
 /// Start the lazy driver. `targets()` lists the rows that want a display
 /// artist (current first, then the next few); `apply(id, resolution)`
 /// overlays a result on the owner's queue and returns whether it changed.
+/// Results and misses persist in the provider cache, so a restart or a queue
+/// rebuilt from stored manifests regains the overlay without a lookup.
 pub fn start(
+    store: Arc<Store>,
     discovery: Arc<crate::discovery::DiscoveryService>,
     targets: Arc<dyn Fn() -> Vec<Target> + Send + Sync>,
     apply: Arc<dyn Fn(&str, &Resolution) -> bool + Send + Sync>,
@@ -195,7 +275,12 @@ pub fn start(
             tokio::time::sleep(POLL).await;
             let mut looked_up = false;
             for target in targets() {
-                match cached(&target.id) {
+                let (s, id) = (store.clone(), target.id.clone());
+                let known = tokio::task::spawn_blocking(move || cached(&s, &id))
+                    .await
+                    .ok()
+                    .flatten();
+                match known {
                     Some(Some(resolution)) => {
                         apply(&target.id, &resolution);
                     }
@@ -204,12 +289,8 @@ pub fn start(
                         while crate::search_result_preparation::foreground_loading() {
                             tokio::time::sleep(Duration::from_secs(2)).await;
                         }
-                        let outcome = resolve_with(&target, |source, query| {
-                            youtube_enrichment::discovery_search(&discovery, source, query)
-                        })
-                        .await;
-                        remember(&target.id, outcome.clone());
-                        if let Some(resolution) = outcome {
+                        if let Some(resolution) = resolve_cached(&store, &discovery, &target).await
+                        {
                             apply(&target.id, &resolution);
                         }
                         looked_up = true;
@@ -346,6 +427,25 @@ mod tests {
             ("La Sonora Matancera", "channel")
         );
         assert_eq!(r.album, None);
+    }
+
+    #[test]
+    fn persisted_form_round_trips_and_rejects_empty_or_insecure_fields() {
+        let r = Resolution {
+            artist: "A".into(),
+            title: "B".into(),
+            album: Some("C".into()),
+            artwork_url: Some("https://img.example.com/x.jpg".into()),
+            basis: "catalog",
+        };
+        assert_eq!(Resolution::from_value(&r.to_value()), Some(r.clone()));
+        assert_eq!(r.to_api()["resolved"], true);
+        let mut v = r.to_value();
+        v["artworkUrl"] = json!("http://img.example.com/x.jpg");
+        assert_eq!(Resolution::from_value(&v).unwrap().artwork_url, None);
+        v["artist"] = json!(" ");
+        assert_eq!(Resolution::from_value(&v), None);
+        assert_eq!(Resolution::from_value(&json!({"found":false})), None);
     }
 
     #[test]
