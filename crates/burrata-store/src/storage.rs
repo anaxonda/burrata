@@ -873,7 +873,7 @@ pub fn download_move_job_is_active(state: &str) -> bool {
 }
 
 fn err(e: impl std::fmt::Display) -> String {
-    e.to_string()
+    crate::sqlite_tmp::explain(e.to_string())
 }
 fn encode<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(err)
