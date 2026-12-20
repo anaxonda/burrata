@@ -3916,7 +3916,7 @@ describe("saved recording navigation", () => {
     expect(document.querySelector("header.playlist-header .playlist-hero-name")?.textContent).toContain("Saved Collection");
     // The search field sits in the page below the banner; it docks into the top bar only once scrolled out of view.
     const search = document.querySelector<HTMLInputElement>('input[aria-label="Filter tracks"]');
-    expect(search?.placeholder).toBe("Search in Saved Collection");
+    expect(search?.placeholder).toBe("Filter 1 track…");
     expect(document.querySelector('main > header .header-search-slot input[aria-label="Filter tracks"]')).toBeNull();
     expect(document.querySelectorAll('input[aria-label="Filter tracks"]')).toHaveLength(1);
     expect(document.querySelector(".track-scroll .playlist-scroll-intro")).not.toBeNull();
@@ -14619,7 +14619,7 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".library-sidebar.compact.drawer-open")).toBeNull();
     const header = document.querySelector('main .phone-list-filter-with-actions [data-testid="list-header"]')!;
     expect(header).not.toBeNull();
-    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Search in Tracks");
+    expect(header.querySelector<HTMLInputElement>('input[type="search"]')?.placeholder).toBe("Filter Tracks…");
     header.querySelector<HTMLButtonElement>('button[aria-label="Sort and filter"]')!.click();
     await tick();
     const sheet = document.querySelector("dialog.phone-sheet")!;
