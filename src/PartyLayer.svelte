@@ -186,7 +186,7 @@
       if (event.key !== "Escape") return;
       // The topmost thing closes first: this layer's own menu, then any open dialog (Display, menus, sheets), then the party screen.
       if (menuOpen) { event.preventDefault(); menuOpen = false; return; }
-      if (document.querySelector('dialog[open], .phone-sheet, .phone-actions')) return;
+      if (document.querySelector('dialog[open], .phone-sheet:not(dialog), .phone-actions:not(dialog)')) return;
       event.preventDefault(); onclose();
     };
     const resize = () => { width = window.innerWidth; height = window.innerHeight; };

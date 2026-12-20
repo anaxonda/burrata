@@ -14304,6 +14304,9 @@ describe("narrow phone navigation", () => {
     expect(document.querySelectorAll(".settings-home-row")).toHaveLength(6);
   });
   it("opens the Party screen even when the narrow Library home owns the header", async () => {
+    const originalCall = mocks.call.getMockImplementation()!;
+    mocks.call.mockImplementation(async (command: string, args?: Record<string, unknown>) =>
+      command === "get_party" ? { active: true, connected: 0, guests: [], recentAdds: [] } : originalCall(command, args));
     await mountPhone();
     expect(document.querySelector(".phone-library-home")).not.toBeNull();
     window.dispatchEvent(new CustomEvent("burrata:open-kiosk"));

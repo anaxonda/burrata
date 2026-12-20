@@ -1286,6 +1286,8 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     let running: boolean | null = null;
     try { running = Boolean((await partyTool<{ active?: boolean }>("get_party"))?.active); }
     catch {
+      // A party is known to run (the share chip says so): open the layer, which reports a lost connection itself.
+      if (sharing === "party") { kioskOpen = true; return; }
       // Sharing is off (or the host is unreachable): Settings explains what sharing exposes and turns it on, so start there.
       setNotice("Turn on sharing in Settings, then start a party.");
       openShareSettings();
