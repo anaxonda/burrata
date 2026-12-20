@@ -293,6 +293,22 @@ mod tests {
     }
 
     #[test]
+    fn muxed_video_format_is_only_ever_the_last_alternative() {
+        for caps in [DecodeCapabilities::NATIVE, DecodeCapabilities::AAC_ONLY] {
+            for alt in [false, true] {
+                let selector = ytdlp_audio_selector(caps, alt, true);
+                let parts: Vec<&str> = selector.split('/').collect();
+                let (last, audio) = parts.split_last().unwrap();
+                assert!(last.starts_with("worst[ext=mp4]"), "{selector}");
+                assert!(
+                    audio.iter().all(|p| p.starts_with("bestaudio")),
+                    "{selector}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn codec_families() {
         assert_eq!(CodecFamily::from_codec("mp4a.40.2"), CodecFamily::Aac);
         assert_eq!(CodecFamily::from_codec("Opus"), CodecFamily::Opus);
