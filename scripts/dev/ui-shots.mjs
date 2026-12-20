@@ -121,6 +121,7 @@ export async function session(viewport, theme) {
   await s("Page.addScriptToEvaluateOnNewDocument", { source: stub(theme) });
   return {
     s,
+    browserSend: (m, a) => cdp.send(m, a),
     async goto(url) { await s("Page.navigate", { url }); await sleep(2500); if (theme === "light") await this.eval(`document.querySelector('.app-shell')?.classList.add('light')`); },
     async eval(expression) { const r = await s("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }); return r.result?.value; },
     async shot(file) { const { data } = await s("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(file, Buffer.from(data, "base64")); },

@@ -50,7 +50,7 @@ const playing = `(() => {
 })();`;
 const setting = (effect) => effects.includes(effect) ? (effect === "pulse" && STRENGTH === "strong" ? "subtle" : STRENGTH) : "off";
 const prefs = `localStorage.setItem("burrata.np-beat-pulse.v1", "${setting("pulse")}"); localStorage.setItem("burrata.np-beat-ring.v1", "${setting("ring")}"); localStorage.setItem("burrata.np-grid-placement.v1", "${PLACE}"); localStorage.setItem("burrata.np-grid-vertical.v1", "${arg("vertical", "bottom")}"); localStorage.setItem("burrata.np-record-label.v1", "${LABEL}"); localStorage.setItem("burrata.np-beat-gridbar.v1", "${GRIDBAR && !IDLE ? "1" : "0"}"); localStorage.setItem("burrata.np-slim-keep.v1", "1"); localStorage.setItem("burrata.np-beat-zoom.v1", "${ZOOM}"); localStorage.setItem("burrata.np-slim-seek.v1", "${SLIM}"); localStorage.setItem("burrata.np-beat-snap.v1", "${SNAP}");
-  localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "still"); localStorage.setItem("burrata.np-background.v1", "${arg("bg", "ambient")}"); localStorage.setItem("burrata.np-side-lyrics.v1", "${arg("lyrics", "") === "1" ? "1" : "0"}");
+  localStorage.setItem("burrata.np-artwork-style.v1", "${RECORD ? "record" : "square"}"); localStorage.setItem("burrata.np-bg-movement.v1", "${arg("move", "still")}"); localStorage.setItem("burrata.np-background.v1", "${arg("bg", "ambient")}"); localStorage.setItem("burrata.np-side-lyrics.v1", "${arg("lyrics", "") === "1" ? "1" : "0"}");
   ${arg("waveform", "") ? 'localStorage.setItem("burrata.waveform-enabled.v1", "true");' : ""}
   ${MEASURE ? "" : `globalThis.__burrataBeatFreeze = ${freezeSec};`}`;
 for (const theme of themes) for (const [w, h] of sizes) {
@@ -58,13 +58,13 @@ for (const theme of themes) for (const [w, h] of sizes) {
   await p.s("Page.addScriptToEvaluateOnNewDocument", { source: prefs + playing });
   await p.goto(URL_BASE + "/");
   const desktop = w > 700 && h >= 600;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 12 && arg("nonp", "") !== "1"; i++) {
     await p.eval(desktop ? `document.querySelector('footer.player button[aria-label="Full-screen Now Playing"]:not(:disabled)')?.click() ?? false` : `document.querySelector("footer.player .now-playing-open:not(:disabled)")?.click()`);
     await sleep(600);
     if (await p.eval(`Boolean(document.querySelector(".now-playing-view"))`)) break;
   }
   await sleep(2800);
-  if (!(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; p.close(); continue; }
+  if (arg("nonp", "") !== "1" && !(await p.eval(`Boolean(document.querySelector(".now-playing-view"))`))) { console.error(`FAIL: Now Playing did not open at ${w}x${h} ${theme} (server down?)`); process.exitCode = 1; p.close(); continue; }
   if (TOUCH) { await p.eval(`(() => { const g = document.querySelector(".bgs-grid"); const o = { pointerType: "touch", pointerId: 7, clientX: 180, clientY: 500, bubbles: true }; g.dispatchEvent(new PointerEvent("pointerdown", o)); g.dispatchEvent(new PointerEvent("pointerup", o)); })()`); await sleep(400); }
   if (IDLE) { await sleep(5500); }
   if (HOVER && desktop) { await p.s("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(w / 2), y: h - 90, pointerType: "mouse" }); await sleep(500); }
@@ -82,9 +82,19 @@ for (const theme of themes) for (const [w, h] of sizes) {
   if (MEASURE) {
     await p.s("Page.bringToFront").catch(() => {}); await p.s("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {}); await sleep(500);
     await p.s("Performance.enable");
+    if (arg("throttle", "")) await p.s("Emulation.setCPUThrottlingRate", { rate: Number(arg("throttle")) });
     const all = async () => Object.fromEntries((await p.s("Performance.getMetrics")).metrics.map(x => [x.name, x.value])); const task = async () => (await all()).TaskDuration ?? 0; const a0 = await all();
     console.log("probe", await p.eval(`JSON.stringify({cur: document.querySelector(".g-cur")?.textContent, tl: document.querySelector(".g-trackline")?.style.transform, np: Boolean(document.querySelector(".now-playing-view")), hidden: document.hidden, vis: document.visibilityState, bgs: document.querySelector(".bgs")?.className, anims: document.getAnimations().length, stack: document.elementsFromPoint(420, 600).map(e => e.tagName + "." + (e.className?.baseVal ?? e.className) + "|" + getComputedStyle(e).backgroundImage.slice(0, 60) + "|" + getComputedStyle(e).boxShadow.slice(0, 60)).slice(0, 8), shell: document.querySelector(".app-shell")?.className.slice(0,200)})`));
-    const secs = Number(MEASURE) || 15, t0 = await task(); await sleep(secs * 1000);
+    const secs = Number(MEASURE) || 15, t0 = await task();
+    // Process CPU (renderer + GPU/compositor + browser) from /proc and rAF frames/s, over the same window.
+    const cpuOf = (pid) => { try { const f = fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" "); return Number(f[11]) + Number(f[12]); } catch { return 0; } };
+    const procs = (await p.browserSend("SystemInfo.getProcessInfo")).processInfo ?? [];
+    const c0 = Object.fromEntries(procs.map(x => [x.id, cpuOf(x.id)]));
+    await p.eval(`globalThis.__rafN = 0; (function f(){ globalThis.__rafN++; requestAnimationFrame(f); })()`);
+    const w0 = Date.now(); await sleep(secs * 1000); const wall = (Date.now() - w0) / 1000, tick = 100;
+    const fps = (await p.eval(`globalThis.__rafN`)) / wall;
+    const by = {}; for (const x of procs) by[x.type] = (by[x.type] ?? 0) + (cpuOf(x.id) - c0[x.id]) / tick / wall * 100;
+    console.log("CPU% of one core: " + Object.entries(by).filter(([k]) => /renderer|GPU|browser/.test(k)).map(([k, v]) => `${k}=${v.toFixed(1)}`).join(" ") + ` | rAF fps(with probe)=${fps.toFixed(1)} | tag=${TAG}`);
     { const a1 = await all(); console.log("breakdown s/10s: " + ["ScriptDuration", "LayoutDuration", "RecalcStyleDuration"].map(k => k.replace("Duration", "") + "=" + ((a1[k] - a0[k]) / secs * 100).toFixed(1) + "%").join(" ")); }
     console.log(`main-thread busy ${(((await task()) - t0) / secs * 100).toFixed(1)}% over ${secs}s (${w}x${h} ${theme}, effects=${effects.join("+") || "none"} ${STRENGTH}, look=${LOOK})`);
   }

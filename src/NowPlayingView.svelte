@@ -12,6 +12,7 @@
   import type { BeatStrength } from "./lib/np-appearance";
   import type { LiveBpmEstimate } from "./lib/types";
   import { highResArtworkSources } from "./lib/artwork-url";
+  import { loadCoverPalette } from "./lib/cover-palette";
   import PlaybackDisplayChoices from "./PlaybackDisplayChoices.svelte";
   import type { PlaybackArtworkMode, PlaybackTitleMode } from "./lib/playback-display";
   import ArtistInformation from "./ArtistInformation.svelte";
@@ -108,6 +109,14 @@
   let pageHidden = $state(typeof document !== "undefined" && document.visibilityState === "hidden");
   const discState = $derived(recordPlayState(playing, pageHidden));
   const backdropUrl = $derived(artworkMode !== "set" && detectedArtworkUrl ? detectedArtworkUrl : highResArtworkSources([verifiedReleaseCover, artworkUrl, artworkTrack.artworkUrl, fallbackArtworkUrl]).find(Boolean) ?? null);
+  /** Pre-blurred ambient: the cover sampled once into a tiny smooth bitmap that the browser scales up, so no live blur filter runs on a screen-sized
+   *  (and drifting) layer. Cross-origin covers the canvas cannot read fall back to the blurred image. */
+  let backdropBlur = $state<string | null>(null);
+  $effect(() => {
+    const url = backdropUrl; let current = true; backdropBlur = null;
+    if (url) void loadCoverPalette(url).then(p => { if (current) backdropBlur = p.blurUrl; });
+    return () => { current = false; };
+  });
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
   function portal(node: HTMLElement) { (node.closest(".app-shell") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
   let reducedMotion = $state(typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
@@ -120,7 +129,7 @@
     const el = discEl; const seconds = spinSeconds;
     const still = discState !== "running" || reducedMotion;
     if (artworkStyle !== "record" || !el || typeof el.animate !== "function") { discAnim?.cancel(); discAnim = null; shownRate = 0; return; }
-    if (!discAnim) { discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1800, iterations: Infinity }); discAnim.pause(); }
+    if (!discAnim) { discAnim = el.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 1800, iterations: Infinity, easing: "steps(54, end)" /* 30 steps a second at base speed: half the compositing cost of a 60 fps rotation, 6.7° per step is not visible as judder */ }); discAnim.pause(); }
     const anim = discAnim, target = still ? 0 : 1.8 / Math.max(0.2, seconds);
     if (target > 0 && anim.playState !== "running") { anim.playbackRate = Math.max(shownRate, 0.01); anim.play(); }
     const from = shownRate, start = performance.now();
@@ -164,7 +173,7 @@
       {/if}
     </div>
   {/if}
-  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} class:drifting={driftCycle > 0} class:drift-paused={pageHidden}>{#if backdropUrl}<span class="np-backdrop-crop"><img src={backdropUrl} alt="" decoding="async" /></span>{/if}</div>{/if}
+  {#if ambientBackground}<div class="np-backdrop" aria-hidden="true" use:portal style:--np-drift={`${driftCycle}s`} style:--np-drift-steps={Math.max(1, Math.round(driftCycle * 8))} class:drifting={driftCycle > 0} class:drift-paused={pageHidden}>{#if backdropUrl}<span class="np-backdrop-crop">{#if backdropBlur}<i class="np-backdrop-tiny" style:background-image={`url(${backdropBlur})`}></i>{:else}<img src={backdropUrl} alt="" decoding="async" />{/if}</span>{/if}</div>{/if}
   <div class="artwork-stage" role="presentation" onclick={() => onArtworkTap?.()} use:touchGestures={artworkGestures ?? { accepts: () => false }}>
     {#if artworkMode !== "set" && detectedArtworkUrl}
       <img class="artwork-ambient detected-ambient" src={detectedArtworkUrl} alt="" aria-hidden="true" loading="lazy" decoding="async" />
@@ -265,10 +274,13 @@
      thumbnails never reach the backdrop. */
   .np-backdrop-crop { position: absolute; left: 50%; top: 50%; width: max(100vw, 100dvh); height: max(100vw, 100dvh); transform: translate(-50%, -50%); overflow: hidden; opacity: .5; }
   /* Slow Plexamp/Apple-Music-like drift of the ambient background: transform only, long cycles, no jumps. */
-  .np-backdrop.drifting .np-backdrop-crop { will-change: transform; animation: np-drift var(--np-drift, 70s) ease-in-out infinite alternate; }
+  .np-backdrop.drifting .np-backdrop-crop { will-change: transform; animation: np-drift var(--np-drift, 70s) steps(var(--np-drift-steps, 560), end) infinite alternate; }
+  /* 8 steps a second: the drift moves a fraction of a pixel per step (invisible), but a screen-sized layer is re-composited 8x, not 60x, a second (software compositing: ~62% -> ~12% of a core). */
   .np-backdrop.drift-paused .np-backdrop-crop { animation-play-state: paused; }
   @keyframes np-drift { from { transform: translate(-50%, -50%) scale(1.12) translate(-3%, -2%) rotate(-2deg); } to { transform: translate(-50%, -50%) scale(1.22) translate(3%, 2%) rotate(2deg); } }
   /* Blur is static on the image (rasterised once); drift animates only the wrapper's transform, which the compositor handles. */
+  .np-backdrop-tiny { display: block; width: 100%; height: 100%; background-size: 100% 100%; filter: saturate(1.2); }
+  :global(.app-shell.light) .np-backdrop-tiny { filter: saturate(1.45) brightness(1.22); }
   .np-backdrop-crop img { width: 100%; height: 100%; object-fit: cover; filter: blur(60px) saturate(1.2); }
   .np-backdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(color-mix(in srgb, var(--base, #101512) 45%, transparent), color-mix(in srgb, var(--base, #101512) 85%, transparent)); }
   /* Light theme: a clearly visible pastel of the cover (not a white wash); the base shows through only softly. */
