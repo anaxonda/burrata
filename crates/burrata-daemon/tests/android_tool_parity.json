@@ -1548,6 +1548,10 @@
       "reason": "",
       "status": "supported"
     },
+    "resolve_youtube_display_artist": {
+      "reason": "",
+      "status": "supported"
+    },
     "retry_import_failures": {
       "reason": "",
       "status": "supported"

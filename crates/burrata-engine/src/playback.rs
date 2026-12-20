@@ -4573,6 +4573,23 @@ impl PlaybackService {
         self.recording_in_use_locked(&state, recording_id)
     }
 
+    /// Start the lazy display-artist lookup for queued YouTube rows without
+    /// one. Every host (app, daemon, Android) calls this once after building
+    /// the engine, so they share the code and the persisted results.
+    pub fn start_youtube_display_resolver(
+        self: &Arc<Self>,
+        discovery: Arc<burrata_providers::discovery::DiscoveryService>,
+    ) {
+        use burrata_providers::youtube_display_resolver as resolver;
+        let (for_targets, for_apply) = (self.clone(), self.clone());
+        resolver::start(
+            self.inner.store.clone(),
+            discovery,
+            Arc::new(move || for_targets.youtube_display_targets(resolver::AHEAD)),
+            Arc::new(move |id, resolution| for_apply.apply_youtube_display_artist(id, resolution)),
+        );
+    }
+
     /// The playing queue row and the next few YouTube rows that have no artist
     /// and have not been given a display artist (current row first).
     pub fn youtube_display_targets(

@@ -341,6 +341,7 @@ const CATALOG_MORE_TOOLS: &[&str] = &[
     "get_station_details",
     "search_radio_stations",
     "get_youtube_transcript",
+    "resolve_youtube_display_artist",
     "get_track_details",
     "get_song_radio",
     "poll_music_search",

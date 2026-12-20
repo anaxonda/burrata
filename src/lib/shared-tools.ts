@@ -141,6 +141,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "resize_app_window",
   "resolve_album_import",
   "resolve_any",
+  "resolve_youtube_display_artist",
   "restore_queue",
   "restore_queue_snapshot",
   "resume_playback",
