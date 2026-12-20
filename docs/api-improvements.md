@@ -445,3 +445,5 @@ Set the download daemon's music directory to the existing music library before e
 - `search_tracks` MusicBrainz: plain "artist title" queries are now ranked by artist credit + title; no CLI/MCP flag yet to ask for covers/remixes explicitly (it is inferred from the query words).
 - No tool reports free space of the disk SQLite temp files use; the "database or disk is full" error now names the folder.
 - `burrata-cli --read-only call get_output_delay` is refused ("changes app state") although the tool is scope read with no effects; the CLI read-only classification disagrees with commands.json (found 2026-12-20).
+
+- 2026-12-20 (audit UX pass 3): `remove_playlist_entries` ordinals are occurrence counts in playlist order; a UI that filters/sorts the list has no server-side way to target a row by entry id. A stable per-entry id in list results would make removal safe under filters. Also `search_playback_history` has no unfiltered count flag (the UI sends an empty query to learn the total before Clear history).

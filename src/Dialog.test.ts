@@ -49,4 +49,15 @@ describe("confirmDialog", () => {
     expect(confirmState.current).toBeNull();
     answerConfirm(true);
   });
+
+  it("offers an extra button that runs its action and closes without confirming", async () => {
+    vi.spyOn(backStack, "pushLayer").mockImplementation(() => () => {});
+    component = mount(ConfirmHost, { target: document.body });
+    const run = vi.fn();
+    const answer = confirmDialog("Delete everything?", { confirmLabel: "Delete", danger: true, extra: { label: "Export first…", run } });
+    await tick();
+    [...document.querySelectorAll("button")].find(b => b.textContent === "Export first…")!.click();
+    await expect(answer).resolves.toBe(false);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });

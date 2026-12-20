@@ -20,12 +20,19 @@ type Setting = {
   target: string;
   keywords?: string;
   desktopOnly?: boolean;
+  /** The control is not drawn in the phone layout, so search must not offer it there. */
+  wideOnly?: boolean;
 };
 
 const settings: Setting[] = [
   { category: "general", label: "Theme", target: "appearance-theme", keywords: "appearance dark light mode colors" },
   { category: "general", label: "Show play and view counts", target: "provider-counts-setting", keywords: "appearance spotify plays youtube views provider counts popularity" },
-  { category: "general", label: "Compact playback bar", target: "compact-playback-setting", keywords: "appearance mini player layout size" },
+  { category: "general", label: "Compact playback bar", target: "compact-playback-setting", keywords: "appearance mini player layout size", wideOnly: true },
+  { category: "general", label: "Artwork background", target: "np-background-setting", keywords: "now playing display ambient blur black cover screen" },
+  { category: "general", label: "Background movement", target: "np-movement-setting", keywords: "now playing display ambient drift blurred cover animation motion still" },
+  { category: "general", label: "Hide controls in artwork view", target: "np-hide-controls-setting", keywords: "now playing display fade playback controls idle" },
+  { category: "general", label: "Keep a slim seek bar when controls hide", target: "np-slim-keep-setting", keywords: "now playing display seek line bookmarks" },
+  { category: "general", label: "Artwork and lyrics side by side", target: "np-side-lyrics-setting", keywords: "now playing display wide window synced lyrics", wideOnly: true },
   { category: "general", label: "Search suggestions", target: "search-suggestions-setting", keywords: "artist autocomplete typeahead completion" },
   { category: "playback", label: "Play from", target: "preferred-streaming-source", keywords: "primary preferred streaming source fallback order priority alternatives audio provider youtube soundcloud bandcamp monochrome" },
   { category: "playback", label: "Audio quality", target: "audio-quality-settings-title", keywords: "streaming quality best lossless high data saver hi-res bitrate mobile data fallback" },
@@ -92,13 +99,14 @@ function words(value: string): string[] {
   return value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-export function findSettings(query: string, desktop: boolean): Setting[] {
+export function findSettings(query: string, desktop: boolean, phone = false): Setting[] {
   const terms = words(query);
   if (!terms.length) return [];
 
   const matches = [];
   for (const setting of settings) {
     if (setting.desktopOnly && !desktop) continue;
+    if (setting.wideOnly && phone) continue;
     const label = words(setting.label);
     const searchable = [...label, ...words(setting.keywords ?? "")];
     const matchesTerms = (tokens: string[]) => terms.every(term => tokens.some(token => token.startsWith(term)));

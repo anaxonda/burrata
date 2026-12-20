@@ -52,7 +52,7 @@
   type ClassicalCredit = NonNullable<ReturnType<typeof classicalTrackDisplay>>["credits"][number];
   let {
     tracks, orderedRows, videoDescription, classicalHeading = "work", onPlay, onPlayWork, onDownload, onFavorite, onNext, onQueue, onSwipeRemove, removeContext, onRemoveRow, onPlaylist, onArtist, onAlbum, onInfo, queueOnly = false, showLibraryStatus = false, libraryMembership, showProviderCounts = false, showPlayCounts = false, showUpcomingAvailability = false,
-    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
+    hideSelectStart = false, hideNeedsSource = false, selectRequest = 0, onContext, onContextRow, onSelect, onRowSelect, onAddSelectedToPlaylist, onQueueSelected, onRemoveSelected, onSelectionAction, onCancelSelection, onSelectAllSelection, selectionPicked, selectionRemoveLabel, canMerge = false, onInvertSelection, selectionContext, selectionKeys, rowKeys, selectionTracks, selectionTrackKeys, selectedTrackIds = [], selectedTrackId, focusedRowKey, selectionLabel, trackTitle, selectionMode: controlledSelectionMode, position, meta, timestamp, playingTrack, bufferingTrack, isCurrentRow, playingTrackId = "", bufferingTrackId = "", playingFromStream, paused = false, playbackFailed = false, listLabel = "Tracks", logicalRowCount, initialScroll, onScroll, scrollContainer, virtualizationThreshold = 200, fixedRowHeight, presentation = "default", reorderable = false, reorderCount, onReorder, notesPlaylistId = null, showNotes = true,
   }: {
     tracks: Track[];
     showLibraryStatus?: boolean;
@@ -84,6 +84,8 @@
     videoDescription?: string | null;
     onInfo?: (track: Track) => void | Promise<void>;
     onContext?: (track: Track, event: MouseEvent) => void;
+    /** Called just before `onContext` with the row index in `tracks`, so the parent knows which occurrence the menu belongs to. */
+    onContextRow?: (track: Track, index: number) => void;
     onSelect?: (track: Track, event: MouseEvent, index: number) => void;
     onRowSelect?: (track: Track, event: MouseEvent, index: number) => void;
     onAddSelectedToPlaylist?: (tracks: Track[]) => void | Promise<void>;
@@ -109,6 +111,8 @@
     selectionTracks?: Track[];
     selectionTrackKeys?: string[];
     selectedTrackIds?: string[];
+    /** Controlled selection: the parent-resolved selected tracks across the whole list (not only the rendered window). Drives the count and every batch action. */
+    selectionPicked?: Track[];
     selectedTrackId?: string;
     /** Stable display-row key to highlight and focus after navigation. */
     focusedRowKey?: string | null;
@@ -441,7 +445,7 @@
     };
     // While rows are being selected on a phone every tap on a row (title, art or blank) toggles it instead of playing or navigating.
     const onCapture = (event: MouseEvent) => {
-      if (!(isPhone() && showSelection && selectable)) return;
+      if (!(isPhone() && showSelection && (selectable || controlledLongSelect))) return;
       // A mouse Shift/Ctrl/Cmd+click keeps range/toggle semantics (selectWithModifiers) even at phone width.
       if (event.shiftKey || event.ctrlKey || event.metaKey) return;
       const row = (event.target as Element).closest<HTMLLIElement>("[data-track-index]");
@@ -450,7 +454,9 @@
       const track = tracks[index];
       if (!track || !Number.isInteger(index)) return;
       event.preventDefault(); event.stopPropagation();
-      toggleRowSelection(track, index);
+      // A parent-controlled list toggles through the parent's own row selection (occurrence-aware).
+      if (controlledSelectionMode !== undefined) onRowSelect?.(track, event, index);
+      else toggleRowSelection(track, index);
     };
     node.addEventListener("click", onCapture, true);
     node.addEventListener("click", onClick);
@@ -535,11 +541,11 @@
     try { await soulseekShare.run(own); } catch (error) { shareError = `Could not change sharing: ${String(error)}`; } finally { shareBusy = false; }
   }
   $effect(() => { if (menu || selectedPlaylistTracks.length) void soulseekShare.load(); });
-  const controlledPicked = $derived(tracks.filter((track, index) => selectedTrackIds.includes(track.id) || selectedTrackIds.includes(selectionKey(track, index))));
+  const controlledPicked = $derived(selectionPicked ?? tracks.filter((track, index) => selectedTrackIds.includes(track.id) || selectedTrackIds.includes(selectionKey(track, index))));
   /** Controlled lists (the parent owns the selection): the same bar, acting on the tracks whose ids are selected. */
   const controlledActions = $derived.by(() => {
     const actions: Partial<Record<TrackActionId, () => void | Promise<void>>> = {};
-    const picked = () => tracks.filter((track, index) => selectedTrackIds.includes(track.id) || selectedTrackIds.includes(selectionKey(track, index)));
+    const picked = () => [...controlledPicked];
     if (onSelectionAction) {
       const run = (action: Parameters<NonNullable<typeof onSelectionAction>>[0]) => () => { const sel = picked(); if (sel.length) return onSelectionAction(action, sel); };
       if (onPlay) actions.play = run("play");
@@ -602,7 +608,7 @@
       multiMenu = { anchor: box ? { x: box.right, y: box.bottom } : { x: event.clientX, y: event.clientY } };
       return;
     }
-    if (onContext) { onContext(track, event); return; }
+    if (onContext) { onContextRow?.(track, index); onContext(track, event); return; }
     const bounds = event.type === "contextmenu" ? null : (event.currentTarget as HTMLElement).getBoundingClientRect();
     menu = {track, index, event, anchor: bounds ? {x: bounds.right, y: bounds.bottom} : {x: event.clientX, y: event.clientY}};
   }

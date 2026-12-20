@@ -50,6 +50,14 @@ describe("settings-search automation targets", () => {
     expect(findSettings(query, false)).toContainEqual(expect.objectContaining({ target: "devices-sharing-title", category: "connections" }));
   });
 
+  it("hides layout-specific settings on a phone and indexes the Now Playing display controls", () => {
+    expect(findSettings("compact playback bar", false, false)).toContainEqual(expect.objectContaining({ target: "compact-playback-setting" }));
+    expect(findSettings("compact playback bar", false, true)).toHaveLength(0);
+    expect(findSettings("artwork background", false, true)).toContainEqual(expect.objectContaining({ target: "np-background-setting" }));
+    expect(findSettings("hide controls", false, true)).toContainEqual(expect.objectContaining({ target: "np-hide-controls-setting" }));
+    expect(findSettings("side by side", false, true)).toHaveLength(0);
+  });
+
   it("names each target once, with its category, and respects desktop-only settings", () => {
     const targets = settingsSearchTargets.map(entry => entry.target);
     expect(new Set(targets).size).toBe(targets.length);

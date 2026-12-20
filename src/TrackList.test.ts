@@ -1329,4 +1329,14 @@ describe("TrackList video description", () => {
     await tick();
     expect([...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].some(b => b.textContent?.includes("Video description"))).toBe(false);
   });
+
+  it("batch actions and the count use the parent-resolved selection, not just the rendered window", async () => {
+    const onSelectionAction = vi.fn();
+    const everything = [tracks[0]!, tracks[1]!, { ...tracks[0]!, id: "offscreen" }];
+    const target = render({ tracks: [tracks[0]!], selectionMode: true, selectedTrackIds: [], selectionPicked: everything, onSelectionAction, onSelectAllSelection: () => {}, onInvertSelection: () => {}, onCancelSelection: () => {}, onPlay: () => {} });
+    await tick();
+    expect(target.querySelector(".selection-count")?.textContent).toBe("3 selected");
+    target.querySelector<HTMLButtonElement>(".action-playlist")!.click();
+    expect(onSelectionAction).toHaveBeenCalledWith("playlist", everything);
+  });
 });

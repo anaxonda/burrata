@@ -205,6 +205,20 @@ describe("WebPlaybackBackend", () => {
     expect(backend.snapshot().trackId).toBe("x");
   });
 
+  it("sorts only the upcoming entries, keeping the current one and every entry id", async () => {
+    const { backend } = setup();
+    await backend.command({ action: "play", tracks: [track("c"), track("z"), track("b"), track("a")], index: 0 });
+    const before = backend.snapshot();
+    const idOf = new Map(before.queue.map((t, i) => [t.id, before.queueEntryIds![i]]));
+    await backend.command({ action: "sort_upcoming", field: "title", direction: "asc" });
+    const after = backend.snapshot();
+    expect(after.currentIndex).toBe(0);
+    expect(after.queue[0]!.id).toBe("c");
+    expect(after.queue.slice(1).map(t => t.title)).toEqual([...after.queue.slice(1).map(t => t.title)].sort());
+    after.queue.forEach((t, i) => expect(after.queueEntryIds![i]).toBe(idOf.get(t.id)));
+    expect(after.queueRevision).toBeGreaterThan(before.queueRevision!);
+  });
+
   it("acknowledges a reorder with the new queueRevision so multi-step moves chain, and refuses a stale one", async () => {
     const { backend } = setup();
     await backend.command({ action: "play", tracks: [track("a"), track("b"), track("c"), track("d")], index: 0 });

@@ -7,7 +7,9 @@
     LENGTH_PRESETS, SHOW_LABELS, SORT_LABELS, TYPE_LABELS, VIEW_LABELS, GROUP_LABELS, chooseSort, countLabel, defaultState, isDefault, saveAsDefaultForAll, toggleIn, toggleShow,
     type ExtraFilter, type ListFilterSpec, type ListFilterState,
   } from "./lib/list-filters";
-  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls }: {
+  let { spec, filter = $bindable(), count, noun = "track", onchange, sourceControls, externalActive = false, onExternalReset }: {
+    /** Filters the page keeps outside the spec (a server, a date range): they keep Reset enabled and Reset clears them through `onExternalReset`. */
+    externalActive?: boolean; onExternalReset?: () => void;
     /** Page-specific controls drawn inside the Source section (e.g. the library server picker). */
     sourceControls?: Snippet;
     spec: ListFilterSpec; filter: ListFilterState;
@@ -157,7 +159,7 @@
   <footer class="fp-footer">
     {#if count !== undefined}<span class="fp-count" aria-live="polite">{countLabel(count, noun)}</span>{/if}
     <button type="button" class="fp-link" onclick={() => { saveAsDefaultForAll(filter); savedDefault = true; }}>{savedDefault ? "Saved as default" : "Use as default for all lists"}</button>
-    <button type="button" class="fp-reset" disabled={pristine} onclick={() => set(defaultState(spec))}>Reset</button>
+    <button type="button" class="fp-reset" disabled={pristine && !externalActive} onclick={() => { set(defaultState(spec)); onExternalReset?.(); }}>Reset</button>
   </footer>
 </div>
 

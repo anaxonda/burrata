@@ -129,7 +129,7 @@
 
 {#snippet filterControls()}
   {#if spec && filter}
-    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} /></div>
+    <div class="list-option-controls"><FilterPanel {spec} {sourceControls} bind:filter={filter} count={shownCount} {noun} onchange={filterChanged} externalActive={activeCount > 0} onExternalReset={onClear} /></div>
   {:else}
     <div class="list-option-controls">{@render options?.()}</div>
   {/if}
@@ -144,7 +144,7 @@
     </button>
     <input class="list-header-search" type="search" bind:this={inputEl} bind:value placeholder={placeholder} aria-label={shownAria ?? label} autocomplete="off" oninput={() => oninput?.()}
       onfocus={() => { focused = true; }} onblur={() => { focused = false; reveal = false; }}
-      onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); } }} />
+      onkeydown={event => { if (event.key === "Escape" && value) { value = ""; event.stopPropagation(); oninput?.(); } }} />
     {#if active}<span class="filter-count" aria-live="polite">{countLabel}{#if countLabel} · {/if}<button type="button" class="filter-clear" aria-label="Clear filter" onmousedown={event => event.preventDefault()} onclick={() => { value = ""; oninput?.(); inputEl?.focus(); }}>✕</button></span>{/if}
   </div>
   {#if hasOptions}

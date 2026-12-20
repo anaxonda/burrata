@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pushLayer } from "./lib/back-stack";
   import Notice from "./Notice.svelte";
   import Tabs from "./Tabs.svelte";
   import { dismissDetails } from "./lib/dismiss";
@@ -58,7 +59,7 @@
   export type SearchPage = { sourceId?: string; results?: SearchRow[]; nextCursor?: string | null; complete?: boolean; progress?: string | null; warnings?: string[] };
   export type Source = { id: string; name: string; kinds?: string[]; enabled?: boolean; detail?: string };
   export type SearchPlaybackChapters = { videoId: string; chapters: Pick<Chapter, "id" | "title" | "startTime" | "endTime">[] };
-  export type SearchTrackActions = { catalogAlternatives?: { label: string; title: string; subtitle?: string | null; play: () => void }[]; trackForQueue: () => Track; checkChapters?: () => void; showRecordingCredits?: () => void };
+  export type SearchTrackActions = { catalogAlternatives?: { label: string; title: string; subtitle?: string | null; play: () => void }[]; trackForQueue: () => Track; checkChapters?: () => void; showRecordingCredits?: () => void; /** Starts the Search result multi-selection with this result selected. */ startSelection?: () => void };
   type RecordingCredits = { classicalWork: unknown; recordingRelations: unknown };
 
   const phone = $derived(isPhone());
@@ -165,6 +166,8 @@
   const PHONE_PREVIEW_ROWS = 5;
   let expandedGroups = $state<Record<string, boolean>>({});
   $effect(() => { if (!phone) filtersOpen = false; });
+  // Android Back / swipe-back closes the filters sheet before it leaves the page.
+  $effect(() => { if (!(phone && filtersOpen)) return; return pushLayer(() => { filtersOpen = false; }); });
   let searchInputElement: HTMLInputElement | null = null;
   let searchHistoryIndex = $state(-1);
   import { groupArtistResults, type ArtistResultEntry, type ArtistResultInput } from "./lib/artist-result-grouping";
@@ -2176,7 +2179,7 @@
     } : undefined;
     const alternatives = mergedGroupByRow.get(identity(row))?.items ?? [];
     const catalogAlternatives = alternatives.length > 1 ? alternatives.filter(item => item.track && !upcomingOnlineResult(item.sourceId, item.track)).map(item => ({ label: sourceName(item.sourceId), title: item.title, subtitle: item.subtitle, play: () => void playSearchResult(item.track!, item.sourceId, item, true) })) : undefined;
-    onContext?.(track, event, { catalogAlternatives, trackForQueue: () => queueSearchTrack(track, row), checkChapters, showRecordingCredits });
+    onContext?.(track, event, { catalogAlternatives, trackForQueue: () => queueSearchTrack(track, row), checkChapters, showRecordingCredits, startSelection: onPlaylistTracks ? () => { searchSelectionMode = true; if (!isSearchTrackSelected(row)) toggleSelectedSearchTrack(row); } : undefined });
   }
   function loadRecordingCredits(recordingId: string) {
     recordingCredits = {
@@ -2290,7 +2293,7 @@
             </details>
           {/if}
   {/snippet}
-  <div class="search-toolbar" class:phone-sheet-open={filtersOpen}>
+  <div class="search-toolbar" class:phone-sheet-open={filtersOpen} onkeydown={event => { if (event.key === "Escape" && filtersOpen && phone) { event.preventDefault(); event.stopPropagation(); filtersOpen = false; } }} role="presentation">
   <div class="phone-sheet-head"><strong>Filters</strong><button type="button" onclick={() => filtersOpen = false}>Done</button></div>
   {#if phone && !coverageNeedsAttention}{@render sourceCoverage()}{/if}
   <div class="primary-controls-toolbar">
@@ -2380,7 +2383,7 @@
     {/if}
     {#if onPlaylistTracks && loadedSearchTrackRows.length}<div class="search-playlist-selection" role="group" aria-label="Search track selection">
       {#if searchSelectionMode}<SelectionBar count={selectedSearchTracks.length} hint={`${loadedSearchTrackRows.length} tracks loaded`} actions={searchSelectionActions} onCancel={cancelSearchTrackSelection} />
-      {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection sr-only" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
+      {:else}<span>{loadedSearchTrackRows.length} tracks loaded</span><button type="button" class="start-search-selection" aria-label="Select search tracks" onclick={() => searchSelectionMode = true}>Select</button>{/if}
     </div>{/if}
   </div>{/if}
   </div>

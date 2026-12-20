@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import { reducedMotionPref } from "./lib/reduced-motion.svelte";
   import HeartIcon from "./HeartIcon.svelte";
   import { dismissDetails } from "./lib/dismiss";
   import { onMount } from "svelte";
@@ -121,7 +122,7 @@
   });
   /** The backdrop lives beside the app shell content, not inside the (sometimes half-width) view, so it spans the whole screen. */
   function portal(node: HTMLElement) { (node.closest(".app-shell") ?? document.body).appendChild(node); return { destroy() { node.remove(); } }; }
-  let reducedMotion = $state(typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches));
+  const reducedMotion = $derived(reducedMotionPref.value);
   const driftCycle = $derived(driftSeconds(backgroundMovement, reducedMotion));
   let discEl = $state<HTMLElement>();
   let discAnim: Animation | null = null;

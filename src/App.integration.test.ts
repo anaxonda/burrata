@@ -1224,6 +1224,22 @@ beforeEach(() => {
         }
         return undefined;
       }
+      case "remove_playlist_entries": {
+        const entries = (args?.entries as { trackId: string; ordinal: number }[] | undefined) ?? [];
+        const removed: unknown[] = [];
+        if (mockCollectionRows && args?.playlistId === "collection-full") {
+          const seen = new Map<string, number>();
+          mockCollectionRows = mockCollectionRows.filter(track => {
+            const ordinal = seen.get(track.id) ?? 0;
+            seen.set(track.id, ordinal + 1);
+            const hit = entries.some(entry => entry.trackId === track.id && entry.ordinal === ordinal);
+            if (hit) removed.push({ trackId: track.id, ordinal });
+            return !hit;
+          });
+          playlistRemoved = mockCollectionRows.length === 0;
+        } else if (!mockCollectionRows) playlistRemoved = true;
+        return { playlistId: args?.playlistId, removed };
+      }
       case "move_playlist_entry": {
         if (mockCollectionRows && ["collection-full","linked-working"].includes(String(args?.collectionId))) {
           const from=Number(args?.from),to=Number(args?.to),rows=[...mockCollectionRows];
@@ -3897,10 +3913,35 @@ describe("saved recording navigation", () => {
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
     document.querySelector<HTMLButtonElement>(".selection-menu .confirm-action")?.click(); await settle();
-    expect(mocks.call).toHaveBeenCalledWith("remove_from_collection", {
-      collectionId: "collection-full", trackIds: [collectionTrack.id],
+    expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", {
+      playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 0 }],
     });
+    expect(mocks.call.mock.calls.some(([command]) => command === "remove_from_collection")).toBe(false);
     expect(document.querySelector(".shared-track-list")?.textContent).not.toContain("Existing Collection Member");
+  });
+
+  it("removes only the chosen copy of a duplicated recording through the row menu", async () => {
+    delayedBrowserImports = Promise.resolve([]);
+    mockCollectionRows = [
+      { ...collectionTrack, provenance: { playlistPosition: 1 } },
+      { ...collectionTrack, provenance: { playlistPosition: 2 } },
+    ];
+    automationTrackLookup = [collectionTrack];
+    const instance = mount(App, { target: document.body });
+    unmountApp = () => { void unmount(instance); };
+    await settle();
+    collectionCard().click(); await settle();
+    mocks.call.mockClear();
+    const rows = [...document.querySelectorAll<HTMLElement>(".shared-track-list > li")];
+    expect(rows).toHaveLength(2);
+    rows[1]!.querySelector<HTMLButtonElement>(".row-more")!.click(); await settle();
+    [...document.querySelectorAll<HTMLButtonElement>(".track-menu button")].find(item => item.textContent?.includes("Remove from playlist"))!.click(); await settle();
+    document.querySelector<HTMLButtonElement>(".confirm-action")?.click(); await settle();
+    expect(mocks.call).toHaveBeenCalledWith("remove_playlist_entries", { playlistId: "collection-full", entries: [{ trackId: collectionTrack.id, ordinal: 1 }] });
+    expect(mocks.call.mock.calls.some(([command]) => command === "remove_from_collection")).toBe(false);
+    await settle(); await settle();
+    expect(mockCollectionRows).toHaveLength(1);
+    expect(document.querySelectorAll(".shared-track-list > li")).toHaveLength(1);
   });
 
   it.each(["bandcamp","youtube","local"])("uses the shared playlist header for %s collections", async provider => {
@@ -6847,7 +6888,6 @@ describe("saved recording navigation", () => {
     query.value = "History recording";
     query.dispatchEvent(new Event("input", { bubbles: true }));
     panelExtra("Source", "YouTube").click(); await settle();
-    panelExtra("Order", "Oldest first").click(); await settle();
     panelSort("title").click(); await settle();
     document.querySelector<HTMLButtonElement>('[aria-label="Descending"], [aria-label="Ascending"]')!.click(); await settle();
     const from = document.querySelector<HTMLInputElement>('[aria-label="History from date"]')!;
@@ -6876,12 +6916,11 @@ describe("saved recording navigation", () => {
     await settle();
     expect(panelExtra("Source", "YouTube").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector<HTMLInputElement>('[aria-label="Search playback history"]')!.value).toBe("History recording");
-    expect(panelExtra("Order", "Oldest first").getAttribute("aria-pressed")).toBe("true");
     expect(panelSort("title").getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector<HTMLInputElement>('[aria-label="History from date"]')!.value).toBe("2026-01-01");
     expect(panelChip("Under 3 min").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector<HTMLElement>(".history-page")!.scrollTop).toBe(240 * 60);
-    expect(lastCallOf("search_playback_history")).toEqual(["search_playback_history", { options: expect.objectContaining({ query: "History recording", provider: "youtube", sort: "oldest", sortField: "title", direction: "desc", maxDurationSeconds: 180, from: expect.stringContaining("2026-01-01"), offset: 200, limit: 200 }) }]);
+    expect(lastCallOf("search_playback_history")).toEqual(["search_playback_history", { options: expect.objectContaining({ query: "History recording", provider: "youtube", sort: "newest", sortField: "title", direction: "desc", maxDurationSeconds: 180, from: expect.stringContaining("2026-01-01"), offset: 200, limit: 200 }) }]);
 
     (document.querySelector('[aria-label="Go forward"]') as HTMLButtonElement).click();
     await settle();
@@ -14508,6 +14547,26 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".phone-recent")).toBeNull();
     await openHome("History");
     expect(document.querySelector("main")?.dataset.view).toBe("history");
+  });
+  it("asks before clearing the whole listening history and clears nothing on cancel", async () => {
+    historyEntries = Array.from({ length: 3 }, (_, index) => {
+      const track = { ...savedTrack, id: `clear-history-${index}`, title: `Clear history ${index}` };
+      return { id: `clear-history-${index}`, track, provider: "youtube", sessionId: `clear-history-session-${index}`, playedAt: new Date(Date.UTC(2026, 0, 2, 0, index)).toISOString() };
+    });
+    await mountPhone();
+    await openHome("History");
+    mocks.call.mockClear();
+    document.querySelector<HTMLElement>("main#main-content")!.querySelector<HTMLButtonElement>('[aria-label="Page options"]')!.click();
+    await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('dialog[aria-label="Page options"] button')].find(button => button.textContent?.trim() === "Clear history")!.click();
+    await settle();
+    const dialog = document.querySelector(".confirm-dialog")!;
+    expect(dialog.textContent).toContain("ALL of your listening history");
+    expect(dialog.textContent).toContain("Export first");
+    expect(mocks.call.mock.calls.some(([command]) => command === "clear_playback_history")).toBe(false);
+    [...dialog.querySelectorAll("button")].find(button => button.textContent?.trim() === "Cancel")!.click();
+    await settle();
+    expect(mocks.call.mock.calls.some(([command]) => command === "clear_playback_history")).toBe(false);
   });
   it("scrolls phone History from main and restores the main scroll position on route return", async () => {
     historyEntries = Array.from({ length: 3 }, (_, index) => {

@@ -5,6 +5,7 @@ import type { NativeCommand } from "./native-playback";
 import type { ClientSession, PlaybackBackend, PlaybackEventName } from "./playback-backend";
 import type { NativePlaybackSnapshot, Track } from "./types";
 import { randomUuid } from "./uuid";
+import { sortTracks, type SortDirection, type TrackSortField } from "./track-sort";
 
 /** A signed, short-lived pair of URLs for one track (see `POST /v1/stream/sign`). */
 export interface SignedStream {
@@ -269,7 +270,7 @@ export class WebPlaybackBackend implements PlaybackBackend {
       case "reorder":
         return this.reorder(command.from, command.to, command.expectedQueueRevision);
       case "sort_upcoming":
-        return;
+        return this.sortUpcoming(command.field, command.direction);
       case "pause":
         this.pause();
         return;
@@ -527,6 +528,21 @@ export class WebPlaybackBackend implements PlaybackBackend {
    * Like the desktop engine, a reorder acknowledges with the new snapshot so the queue panel can chain
    * multi-step moves on `queueRevision`; a stale expected revision is refused.
    */
+  /** Sorts only the entries after the current one; the current entry and everything before it keep their places and entry ids. */
+  private sortUpcoming(field: TrackSortField, direction: SortDirection): NativePlaybackSnapshot | void {
+    const start = this.index + 1;
+    if (start < 0 || this.queue.length - start < 2) return;
+    const keyed = this.queue.slice(start).map((track, offset) => ({ ...track, __entry: offset }));
+    const order = sortTracks(keyed, field, direction).map(item => item.__entry);
+    if (order.every((value, at) => value === at)) return;
+    const tracks = this.queue.slice(start), ids = this.entryIds.slice(start);
+    this.queue.splice(start, tracks.length, ...order.map(at => tracks[at]!));
+    this.entryIds.splice(start, ids.length, ...order.map(at => ids[at]!));
+    this.queueRevision++;
+    this.planNext();
+    this.publish();
+    return this.snapshot();
+  }
   private reorder(from: number, to: number, expectedQueueRevision?: number): NativePlaybackSnapshot | void {
     const length = this.queue.length;
     if (expectedQueueRevision !== undefined && expectedQueueRevision !== this.queueRevision) throw new Error("Queue revision changed");

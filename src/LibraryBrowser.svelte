@@ -559,7 +559,7 @@
       <ListHeader dock bind:value={() => browserState.query, value => change({ query: value })} listName={headerListName} ariaLabel={trackView ? 'Filter saved tracks' : browserState.entity ? 'Filter saved albums' : browserState.tab === 'artists' ? 'Filter saved artists' : 'Filter saved albums'}
         spec={panelSpec} bind:filter={() => panelView, setPanelView} sourceControls={entitySourceControls} trailing={rowTrailing}
         resultCount={trackView ? total : entityGroups.length} noun={trackView ? 'track' : artistListView ? 'artist' : 'album'}
-        activeCount={Number(!trackView && Boolean(browserState.entitySource)) + Number(!trackView && !artistListView && Boolean(browserState.entityYear))} />
+        activeCount={Number(!trackView && Boolean(browserState.entitySource)) + Number(!trackView && !artistListView && Boolean(browserState.entityYear))} onClear={() => change({ entitySource: '', entityYear: '' })} />
     </div>
     <ListStatusLine spec={panelSpec} filter={panelView} shown={trackView ? tracks.length : entityGroups.length} onReset={setPanelView} hideCount />
     {#if browserState.entity?.kind === 'artist'}

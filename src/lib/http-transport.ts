@@ -68,6 +68,7 @@ export const EMBEDDED_ONLY_COMMANDS: ReadonlySet<string> = new Set([
   "restore_backup",
   "reset_application_settings",
   "choose_backup_restore_root",
+  "clear_playback_history",
 ]);
 
 /** A Tauri `Option` and an absent JSON property mean the same: drop top-level nulls. */
@@ -297,6 +298,9 @@ export class HttpTransport implements Transport {
       }
       case "reset_application_settings":
         return { handled: true, value: await this.twoStep("reset_application_settings", {}) };
+      case "clear_playback_history":
+        // The server's own two-step: a dry run reports the count and issues a one-time token. The page already asked the person to confirm.
+        return { handled: true, value: await this.twoStep("clear_playback_history", {}) };
       case "choose_backup_restore_root":
         // Copying media back needs a destination folder the app can write; the app restores its database and settings only.
         return { handled: true, value: null };

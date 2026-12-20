@@ -66,6 +66,17 @@ describe("FilterPanel", () => {
     expect(a.box.filter).toEqual(defaultState(full)); expect(document.querySelector<HTMLButtonElement>(".fp-reset")!.disabled).toBe(true);
     a.done();
   });
+  it("Reset stays enabled for page filters outside the spec and clears them", () => {
+    let external = true;
+    document.body.innerHTML = "";
+    const instance = mount(FilterPanel, { target: document.body, props: { spec: full, filter: defaultState(full), externalActive: true, onExternalReset: () => { external = false; } } });
+    const reset = document.querySelector<HTMLButtonElement>(".fp-reset")!;
+    expect(reset.disabled).toBe(false);
+    reset.click();
+    expect(external).toBe(false);
+    void unmount(instance); document.body.innerHTML = "";
+  });
+
   it("Downloaded and Not downloaded exclude each other", () => {
     const spec: ListFilterSpec = { id: "d", show: ["downloaded", "not-downloaded"] };
     const a = setup(spec);

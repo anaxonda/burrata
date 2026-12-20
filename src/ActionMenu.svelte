@@ -43,6 +43,9 @@
       if (event.shiftKey && document.activeElement === first && last) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last && first) { event.preventDefault(); first.focus(); }
     } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      // Editing and adjusting controls keep their own arrows/Home/End: text fields, sliders, selects.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("textarea, select, [contenteditable='true'], input:not([type='button'], [type='checkbox'], [type='radio'], [type='submit'])")) return;
       const items = focusable().filter((element) => !element.closest("header"));
       if (items.length) {
         const current = items.indexOf(document.activeElement as HTMLElement);

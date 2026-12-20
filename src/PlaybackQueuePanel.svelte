@@ -14,6 +14,14 @@
   let queueFilterState = $state(loadState(QUEUE_FILTERS));
   const downloadAvailability = $derived(downloadAvailabilityOf(queueFilterState));
   $effect(()=>{downloadAvailability;selectedRows=[];selectionAnchor=-1;});
+  // One selection scope for both filters: typing in the filter drops selected rows it hides, so Remove never acts on invisible entries.
+  $effect(() => {
+    queueNeedle;
+    untrack(() => {
+      const visible = new Set(visibleQueueRows.map(row => row.index));
+      if (selectedRows.some(index => !visible.has(index))) { selectedRows = selectedRows.filter(index => visible.has(index)); selectionAnchor = selectedRows[0] ?? -1; }
+    });
+  });
   import { planQueueSelectionMove, queueRemovalIndexes } from "./lib/playback-queue";
   import { invertSelection } from "./lib/selection";
   import { trackSortAvailability, trackSortOptionLabel } from "./lib/track-sort-availability";
@@ -531,7 +539,7 @@
       <button type="button" class="queue-undo-dismiss" aria-label="Dismiss notice" onclick={() => onDismissUndoNotice?.()}>×</button>
     </div>
   {/if}
-  <ListHeader bind:value={queueFilter} ariaLabel="Filter queue" listName="queue" spec={QUEUE_FILTERS} bind:filter={queueFilterState} resultCount={visibleQueueRows.length} />
+  <ListHeader bind:value={queueFilter} ariaLabel={queueTotal > tracks.length ? "Filter this page of the queue" : "Filter queue"} listName="queue" spec={QUEUE_FILTERS} bind:filter={queueFilterState} resultCount={visibleQueueRows.length} />
   <div class="queue-content">
     {#if queueTotal > tracks.length && onPageChange}
       <nav class="queue-page-controls" aria-label="Queue pages">
@@ -575,6 +583,9 @@
               moreActions={queueRowMoreActions(track, index, trackChapters, partyAdd)} />{/if}</details>
           </article>
         {/each}
+        {#if !visibleQueueRows.length}
+          <div class="queue-empty" role="status"><strong>No tracks match{queueTotal > tracks.length ? " on this page" : ""}</strong><p>{queueTotal > tracks.length ? "The filter only searches the tracks shown here, not the whole queue. " : ""}{queueFilter.trim() ? "Clear the filter to see every track." : "Change the download filter to see tracks."}</p>{#if queueFilter.trim()}<button type="button" onclick={() => queueFilter = ""}>Clear filter</button>{/if}</div>
+        {/if}
       </section>
     {:else}
       <div class="queue-empty"><span aria-hidden="true">♫</span><strong>Your queue is empty</strong><p>Choose a track to start listening.</p></div>
