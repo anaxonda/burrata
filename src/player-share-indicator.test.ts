@@ -43,4 +43,8 @@ describe("sharing indicator in the desktop playback bar", () => {
     expect(app).toContain("class:has-share-indicator=");
     expect(app).toContain('class:share-party={sharing === "party"}');
   });
+
+  it("in phone Now Playing the marker is an inline flex item beside the heart, never absolutely placed on its own line", () => {
+    expect(phoneLayout).toMatch(/\.app-shell\.phone\.phone-np > footer\.player > \.now-playing > \.share-indicator-button \{[^}]*position: static !important;[^}]*top: auto !important/);
+  });
 });
