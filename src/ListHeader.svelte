@@ -186,6 +186,7 @@
   .list-header-search { flex: 1 1 auto; min-width: 0; min-height: 36px; box-sizing: border-box; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; padding: 0; font-size: .85rem; color: var(--text); -webkit-appearance: none; appearance: none; }
   .list-header-search::placeholder { color: var(--muted); opacity: .85; }
   .list-header-search::-webkit-search-cancel-button { display: none; }
+  .list-header:has(.list-header-filter.collapsed) { background: transparent; width: auto; flex: none; }
   .list-header-filter.collapsed { flex: 0 0 auto; border-bottom-color: transparent; padding-inline: 0; }
   .list-header-filter.collapsed .list-header-search, .list-header-filter.collapsed .filter-count { display: none; }
   .filter-count { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: .75rem; color: var(--accent); white-space: nowrap; }

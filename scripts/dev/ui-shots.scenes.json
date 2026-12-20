@@ -204,5 +204,17 @@
     "wait": 1500
    }
   ]
+ },
+ {
+  "name": "settings-home",
+  "steps": [
+   {
+    "wait": 800
+   },
+   {
+    "click": ".header-settings, .phone-tab[aria-label='Settings']",
+    "wait": 1500
+   }
+  ]
  }
 ]
