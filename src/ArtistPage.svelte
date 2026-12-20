@@ -2810,14 +2810,15 @@ import { compareTrackText } from "./lib/track-sort";
   .overview-heading { margin: .9rem 0 .35rem; font-size: 1.05rem; }
   .overview-heading-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
   .show-all { background: transparent; border: 0; color: var(--accent); padding: .25rem .1rem; min-height: 0; font-size: .85rem; }
-  .album-strip { display: flex; gap: .6rem; overflow-x: auto; padding-bottom: .3rem; scroll-snap-type: x proximity; }
-  .overview-album { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: none; width: 112px; padding: 0; background: transparent; border: 0; text-align: start; color: inherit; scroll-snap-align: start; }
+  .album-strip { display: flex; gap: .6rem; overflow-x: auto; padding: 0 0 .3rem; margin: 0; scroll-padding-inline: 0; scroll-snap-type: x proximity; }
+  .overview-album { min-width: 0; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; flex: none; width: 112px; padding: 0; background: transparent; border: 0; text-align: start; color: inherit; scroll-snap-align: start; }
   .overview-album.wide { flex-direction: row; align-items: center; width: auto; gap: .6rem; }
   .overview-cover { display: grid; place-items: center; width: 112px; aspect-ratio: 1; overflow: hidden; border-radius: 6px; background: var(--surface); color: var(--muted); }
   .overview-album.wide .overview-cover { width: 72px; }
   .overview-cover img { width: 100%; height: 100%; object-fit: cover; }
-  .overview-album-title { font-size: .85rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .overview-album-title { max-width: 100%; min-width: 0; overflow-wrap: anywhere; word-break: break-word; font-size: .85rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .overview-album small, .rel-hint { color: var(--muted); font-size: .72rem; }
+  .overview-album:not(.wide) small { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rel-overview-group h3 { margin: .5rem 0 .25rem; font-size: .8rem; color: var(--muted); font-weight: 600; }
   .rel-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem .8rem; }
   .rel-chips li { display: flex; flex-direction: column; min-width: 0; max-width: 100%; }
