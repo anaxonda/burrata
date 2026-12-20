@@ -464,3 +464,5 @@ section .sticky-toolbar.compact-track-filter-bar > select { flex: 0 1 128px; min
 }
 /* A sticky bar whose search field moved to the header has nothing left in it. */
 .sticky-toolbar:not(:has(*)), .library-filter-bar:not(:has(*)) { display: none; }
+/* While a list's filter is docked in the app header its sticky wrapper keeps only a spacer: let it scroll away with the page instead of pinning an empty strip under the header. */
+.sticky-toolbar:has(> .list-header-spacer), .sticky-bar:has(> .list-header-spacer), .library-filter-bar:has(> .list-header-spacer) { position: static; }

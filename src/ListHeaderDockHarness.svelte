@@ -7,4 +7,4 @@
 </script>
 
 <header><div class="header-search-slot" data-testid="slot">{@render headerDock.content?.()}</div></header>
-<section data-testid="page"><ListHeader dock listName="Tracks" /></section>
+<section data-testid="page"><ListHeader dock listName="Tracks" /><div data-testid="scroller"></div></section>

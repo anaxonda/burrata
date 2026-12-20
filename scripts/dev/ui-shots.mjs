@@ -23,6 +23,8 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const VIEWPORTS = [
   { name: "1365", width: 1365, height: 800, mobile: false },
+  { name: "1440", width: 1440, height: 900, mobile: false },
+  { name: "950", width: 950, height: 1030, mobile: false },
   { name: "1640", width: 1640, height: 900, mobile: false },
   { name: "760", width: 760, height: 800, mobile: false },
   { name: "390", width: 390, height: 844, mobile: true },
@@ -71,7 +73,7 @@ const stub = (themeName) => `(() => {
       case "count_assets": return 40;
       case "get_playlist_artwork": return {};
       case "list_favorite_track_ids": return [];
-      case "get_radio_stations": return [];
+      case "get_radio_stations": return [{ id: "st1", name: "Radio Paradise \u00B7 Mellow Mix", streamUrl: "http://example.invalid/s", country: "US", description: "Curated mixes", tags: ["mellow"], codec: "FLAC", custom: false }];
       case "check_library_files": return { missing: [], warnings: [], checked: 0 };
       case "list_collections": return collections;
       case "list_tracks_page": { const o = args?.offset ?? 0, l = args?.limit ?? 200; return { tracks: tracks.slice(o, o + l), total: tracks.length, offset: o, limit: l }; }
@@ -156,6 +158,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
           if (step.clickText) await p.eval(clickText(step.clickText[0], step.clickText[1]));
           if (step.contextmenu) await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(step.contextmenu)}); if (!el) return false; const r = el.getBoundingClientRect(); el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom })); return true; })()`);
           if (step.press) await p.eval(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(step.press)}, bubbles: true }))`);
+          // { "scroll": ".track-scroll", "by": 400 } scrolls the first match (or the window) by a pixel amount.
+          if (step.scroll) await p.eval(`(() => { const el = document.querySelector(${JSON.stringify(step.scroll)}); if (el) el.scrollTop += ${Number(step.by ?? 400)}; else window.scrollBy(0, ${Number(step.by ?? 400)}); return !!el; })()`);
           if (step.wait) await sleep(step.wait);
         }
         const file = path.join(OUT, `${scene.name}-${vp.name}-${theme}.png`);

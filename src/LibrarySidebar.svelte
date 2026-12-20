@@ -650,7 +650,8 @@
   .library-primary button:hover { background: var(--raised); color: var(--text); }
   .library-primary button.active { background: var(--raised); color: var(--accent); }
   .primary-icon { width: 20px; text-align: center; font-size: 20px; line-height: 1; }
-  .library-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  /* Scrolling a row into view must stop below the sticky filter, not under it. */
+  .library-scroll { scroll-padding-block-start: 3.5rem; min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
   .sidebar-tools { display:flex; align-items:center; gap:5px; margin:0 0 12px; padding-block-start:0; background:var(--surface); }
   .collapse-sidebar { display:grid; place-items:center; flex:none; width:34px; min-height:34px; padding:0; color:var(--muted); border:0; background:transparent; box-shadow:none; }
   .collapse-sidebar:hover { color:var(--text); background:color-mix(in srgb, var(--text) 8%, transparent); }
