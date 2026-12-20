@@ -69,8 +69,8 @@
   const colors = $derived(lightUi
     ? { accent: palette.accentLight, tint: palette.tintLight, line: "rgba(24,22,30,.14)", barLine: withAlpha(palette.accentLight, 0.5) }
     : { accent: palette.accent, tint: palette.tint, line: "rgba(255,255,255,.12)", barLine: withAlpha(palette.accent, 0.55) });
-  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gridModel?.grid.firstBeatMs, gridModel?.grid.bpm, bookmarkSecs.join(",")]));
-  const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, duration, gridModel?.grid.bpm, bookmarkSecs.length]));
+  const tileKey = $derived(JSON.stringify([pps, height, dpr, colors, gridModel?.grid, bookmarkSecs.join(",")]));
+  const wholeKey = $derived(JSON.stringify([width, height, dpr, colors, duration, gridModel?.grid, bookmarkSecs.length]));
 
   $effect(() => { const url = coverUrl; let current = true; void loadCoverPalette(url).then(p => { if (current) palette = p; }); return () => { current = false; }; });
   $effect(() => { if (!dragging) clock.update(positionSec, performance.now(), playing); });
@@ -116,10 +116,12 @@
     }
     for (const [i, t] of tiles) if (i < lo - 1 || i > hi + 1) { t.canvas.remove(); tiles.delete(i); }
   }
+  let lastWholeWaveform: WaveformSnapshot | null = null;
   function ensureWhole() {
     if (!wholeBase || !wholeAccent || width <= 0 || height <= 0 || !(duration > 0)) return;
     const sig = tileSignature(plainWaveform, 0) + "|" + (plainWaveform?.bins.length ?? 0);
-    if (wholeKey === lastWholeKey && sig === lastWholeSig) return;
+    if (wholeKey === lastWholeKey && sig === lastWholeSig && plainWaveform === lastWholeWaveform) return;
+    lastWholeWaveform = plainWaveform;
     lastWholeKey = wholeKey; lastWholeSig = sig;
     const lines = wholeTrackLines(gridModel?.grid ?? null, duration, width);
     const base = { width, height, dpr, waveform: plainWaveform, gain, duration, lines: lines.times, phraseKind: lines.kind };

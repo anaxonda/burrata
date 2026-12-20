@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { beatSource, parseBeatGrid, resolveBeatModel } from "./beat-source";
-import { trackWithStreamGrid } from "./stream-grid";
+import { beatSource, gridBeatTimeMs, parseBeatGrid, resolveBeatModel } from "./beat-source";
+import { preferAhead, streamGridForPlayback, trackWithStreamGrid } from "./stream-grid";
 import type { Track } from "./types";
 
 const track = { id: "t", title: "x", artist: "y", provenance: {} } as unknown as Track;
@@ -26,4 +26,20 @@ describe("stream-content grid selection", () => {
     expect(trackWithStreamGrid(track, { bpm: { bpm: 120, confidence: 0.9 } }).origin).toBeNull();
     expect(trackWithStreamGrid(track, { beatGrid: { ...grid, firstBeatMs: -5 } }).origin).toBeNull();
   });
+});
+
+it("uses the downloaded prefix only when it adds coverage and keeps later observations", () => {
+  const peak = { min: -1, max: 1 };
+  const observed = [peak, null, null, null, null, peak];
+  expect(preferAhead(observed, [peak, peak, null])).toEqual([peak, peak, peak, peak, null, peak]);
+  expect(preferAhead(observed, [null, null])).toBe(observed);
+  expect(preferAhead(observed, [{min: 0, max: 2}])).toBe(observed);
+});
+
+it("projects a provisional grid ahead even when only BPM was cached", () => {
+  const early = { beatGrid: { ...grid, beatCount: 3, beatDeltasMs: [500, 500] } };
+  const selected = streamGridForPlayback({ bpm: analysis.bpm }, null, early);
+  const parsed = parseBeatGrid(trackWithStreamGrid(track, selected).track.provenance)!;
+  expect(gridBeatTimeMs(parsed, 24)).toBe(12480);
+  expect(streamGridForPlayback(null, analysis, early)).toBe(analysis);
 });
