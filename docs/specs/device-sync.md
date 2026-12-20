@@ -83,6 +83,9 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
 - Per-record last-writer-wins. State per `(kind,key)`: `{hlc, origin, deleted, fp, payload}`.
 - A *conflict resolved* is counted when an op and the local state came from different origins and
   differ, and one overwrote the other.
+- Notes and bookmark notes carry the direct predecessor in `base` and up to 31 older
+  clocks in the optional `ancestors` array. Both directions of known ancestry suppress
+  conflict copies. A peer that only understands `base` can lose older ancestry on relay.
 - Most local changes are found by diffing the live tables against `sync_records` (`collect`).
   An untouched default setting is not a local edit.
 - Playlist entries have a stable **entry id** and a **position key** (base-62 fractional index);
@@ -114,6 +117,13 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
   reported by that peer in `sync_peers.vv`. Pending counts, delivery and compaction all use
   the same cursors. Missing cursors start at zero. A disabled category makes no progress
   from traffic in other categories. Enabling it sends all outstanding current records.
+- Each link rotates the first stream and origin, then selects one outstanding record
+  from each in turn. Sort the selected page by sender sequence before transmission.
+  Never advance past an unsendable record in its stream. A rejected change remains
+  pending and the link reports a delivery warning until progress resumes.
+- Local changes exceeding 256 KiB of serialized JSON or 512 bytes of key stay local.
+  Status reports a warning until the record fits. An oversized playlist organization
+  must be reduced before it can sync. Other streams continue independently.
 - Each batch carries up to 500 operations in increasing sender sequence order. The initiator
   requests current permissions and receipts before uploading. Subsequent pages use `continue`
   to reuse local collection. Only the returned vector acknowledges delivery. The initiator dials
@@ -142,10 +152,12 @@ fingerprint, owner token) in the platform store; the responder is stateless apar
   most 2,000 candidate records in one transaction and persists the last clock, kind and key.
   A pass can compact zero rows before reaching the end. Later passes wrap and revisit skipped
   records. Collection uses a partial index excluding compacted evidence.
-- For a UUID session and 32-character device id, estimate roughly 550–830 bytes per compacted
-  deletion including the replica, delivery row and indexes. The partial tombstone index now
-  excludes compacted rows on new installations. Older databases retaining the previous index
-  may still use roughly 600–900 bytes. These estimates exclude WAL and free pages.
+- An in-memory SQLite fixture with 25,000 compacted history deletions, 36-character
+  UUID keys, one 32-character origin, 53-character clocks and 4 KiB pages used about
+  **532 bytes per retained deletion** including delivery indexes. Keeping the older
+  partial tombstone index raised that to **594 bytes**. New indexes exclude compacted
+  keys. These figures measure allocated page growth from an empty schema. Real profiles
+  can use more space from fragmentation, longer keys, WAL and uncompacted records.
 
 **Future work.** Introduce a 128 MiB soft budget per profile and a protocol for authoritative
 checkpoints or retired origin generations. Require stale replicas to resynchronize before

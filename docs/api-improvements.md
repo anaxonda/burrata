@@ -12,6 +12,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [sync] Peer delivery warnings describe a rejection but cannot identify the affected category or the number of blocked streams → expose per-category counts and retry state without keys or payloads (Codex, 2026-12-20).
+
 - [library] Folder scan status cannot show whether packet identity backfill has reached older files → expose aggregate progress and skipped file counts without paths (Codex, 2026-12-20)
 
 - [sync] The conflict log only describes retained second texts. A local note saved during a pending deletion can survive without a visible explanation → distinguish a recovered edit from a two-text merge in sync status and the device UI (Codex, 2026-12-20).
