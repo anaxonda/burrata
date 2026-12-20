@@ -198,7 +198,9 @@ class Schema(unittest.TestCase):
         self.assertEqual(len(occurrence_ids),2)
         self.assertEqual(len({row[0] for row in occurrence_ids}),2)
         self.assertTrue(all(uuid.UUID(row[0]) for row in occurrence_ids))
-        merge=re.split(r'\n    (?:pub )?fn ',storage.split('pub fn merge_recordings',1)[1],1)[0]
+        # merge_recordings delegates to merge_recordings_in (shared with retag acceptance); read the body that holds the SQL.
+        merge_marker='fn merge_recordings_in(' if 'fn merge_recordings_in(' in storage else 'pub fn merge_recordings'
+        merge=re.split(r'\n    (?:pub )?fn ',storage.split(merge_marker,1)[1],maxsplit=1)[0]
         sqls=[json.loads(s) for s in re.findall(r'"(?:[^"\\]|\\.)*"',merge) if s.startswith(('"UPDATE','"INSERT','"DELETE'))]
         for sql in sqls:
             count=max((int(n) for n in re.findall(r'\?(\d+)',sql)),default=0)
