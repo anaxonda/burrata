@@ -71,6 +71,12 @@ describe("live phase", () => {
   });
   it("needs a beat phase and a sane tempo", () => {
     expect(liveBeatFrom({ ...est, lastBeatAgoMs: null }, 0)).toBeNull();
+    // Tempo-only (streaming: BPM but no beat phase): the effects views still get a free-running model, capped at Subtle confidence.
+    const tempo = liveBeatFrom({ ...est, lastBeatAgoMs: null, beatPhaseConfidence: null, confidence: 0.9, bpm: 83 }, 5_000, 4, true)!;
+    expect(tempo.bpm).toBe(83); expect(tempo.confidence).toBeLessThanOrEqual(0.45); expect(effectiveStrength("strong", tempo.confidence)).toBe("subtle");
+    const src = beatSource(resolveBeatModel({ live: tempo })!, { positionSec: 0, nowMs: 5_000 + 1000 }, 0);
+    expect(src.source).toBe("live"); expect(src.bpm).toBe(83); expect(src.msSinceBeat).toBeGreaterThanOrEqual(0); expect(src.msSinceBeat).toBeLessThan(src.periodMs);
+    expect(liveBeatFrom({ ...est, bpm: 10, lastBeatAgoMs: null }, 0, 4, true)).toBeNull();
     expect(liveBeatFrom({ ...est, bpm: 10 }, 0)).toBeNull();
   });
   it("prefers the grid when the track is analysed", () => {

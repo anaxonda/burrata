@@ -16,7 +16,7 @@
     circular?: boolean; reducedMotion?: boolean; pageHidden?: boolean;
   } = $props();
 
-  const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs) }));
+  const model = $derived(resolveBeatModel({ provenance: track.provenance, live: liveBeatFrom(live, liveAtMs, 4, true) }));
   const anyOn = $derived(Boolean(model) && !reducedMotion && (pulse !== "off" || ring !== "off"));
   const running = $derived(anyOn && playing && !pageHidden);
   const segments = $derived(Math.max(2, Math.min(8, model?.source === "grid" ? model.grid.beatsPerBar : model?.source === "live" ? model.live.beatsPerBar : 4)));

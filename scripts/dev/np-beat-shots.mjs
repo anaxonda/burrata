@@ -17,6 +17,7 @@ const LOOK = arg("look", "a"), COVER = arg("cover", "warm"), PLACEMENT = arg("pl
 const effects = arg("effects", "pulse,ring").split(",").filter(Boolean), STRENGTH = arg("strength", "strong");
 const GRIDBAR = arg("gridbar", "1") === "1", ZOOM = arg("zoom", "12"), REVEALED = arg("revealed", "0") === "1", HOVER = arg("hover", "0") === "1", LABEL = arg("label", "none"), PLACE = arg("place", "bar"), IDLE = arg("idle", "0") === "1", TOUCH = arg("touch", "0") === "1", SLIM = arg("slim", "1"), SNAP = arg("snap", "0");
 const PARTY = arg("party", "") === "1";
+const NOGRID = arg("nogrid", "") === "1"; // no stored beat grid and no live BPM: the real "no beat info" case
 const BEAT = Number(arg("beat", "82")), RECORD = arg("record", "0") === "1", MEASURE = arg("measure", "");
 const TAG = arg("tag", `${COVER}-z${ZOOM}${REVEALED ? "-revealed" : ""}${HOVER ? "-hover" : ""}${LABEL === "cover" ? "-label" : ""}${PLACE === "across" ? "-across" : ""}${IDLE ? "-idle" : ""}${TOUCH ? "-touch" : ""}${RECORD ? "-record" : ""}`);
 const BPM = 124, FIRST_MS = 480, PERIOD = 60000 / BPM;
@@ -35,8 +36,8 @@ COVERS.bright = svg(`<rect width="600" height="600" fill="#fdfbf4"/><circle cx="
 const grid = { version: 1, firstBeatMs: FIRST_MS, beatsPerBar: 4, downbeatOffsetMs: FIRST_MS, downbeatConfidence: 0.8, beatCount: 700, sections: [{ startMs: FIRST_MS, bpm: BPM }] };
 const playing = `(() => {
   const inv = window.__TAURI__.core.invoke;
-  const track = { id: "np1", provider: "local", providerId: "np1", sourceUrl: "", artist: "Aurora Vale", title: "Glass Harbour", album: "Night Drive", trackNumber: 5, durationSeconds: 337, favorite: false, bpm: ${BPM}, key: "Am",
-    provenance: { bpmAnalysis: { source: "decoded audio", status: "complete", bpm: ${BPM}, confidence: 0.86, beatGrid: ${JSON.stringify(grid)} } }, localAvailability: "available", localPath: "/music/np1.flac", artworkUrl: ${JSON.stringify(COVERS[COVER])} };
+  const track = { id: "np1", provider: "local", providerId: "np1", sourceUrl: "", artist: "Aurora Vale", title: "Glass Harbour", album: "Night Drive", trackNumber: 5, durationSeconds: 337, favorite: false, ${NOGRID ? "" : `bpm: ${BPM},`} key: "Am",
+    provenance: ${NOGRID ? "{}" : `{ bpmAnalysis: { source: "decoded audio", status: "complete", bpm: ${BPM}, confidence: 0.86, beatGrid: ${JSON.stringify(grid)} } }`}, localAvailability: "available", localPath: "/music/np1.flac", artworkUrl: ${JSON.stringify(COVERS[COVER])} };
   const snap = { engine: "native", revision: 5, generation: 1, status: "playing", trackId: "np1", entryId: "e1", track, candidate: null, queue: [track], queueRevision: 1, queueOffset: 0, queueTotal: 1, queueEntryIds: ["e1"], currentIndex: 0, paused: false, position: ${freezeSec}, duration: 337, volume: 0.8, canSeek: true, canVolume: true, shuffle: false, repeat: "off", playerMessage: "", quality: {} };
   // Synthetic waveform: sections (quiet intro, build, drop) with a kick on every beat, 4096 bins like the real command.
   const bins = Array.from({ length: 4096 }, (_, i) => { const t = i * 337 / 4096, sec = t < 24 ? 0.35 : t < 60 ? 0.6 : t < 90 ? 0.95 : t < 110 ? 0.5 : 0.9; const beat = ((t - 0.48) / (60 / ${BPM})) % 1, kick = Math.exp(-Math.max(0, beat) * 5); const a = Math.min(1, sec * (0.38 + 0.62 * kick) * (0.85 + 0.15 * Math.sin(t * 7.3))); return { min: -a * 0.96, max: a }; });

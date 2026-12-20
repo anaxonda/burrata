@@ -107,7 +107,15 @@ export function gridDownbeatBeat(grid: BeatGrid, cum: number[] = cumulative(grid
   return grid.downbeatOffsetMs == null ? 0 : Math.round(gridBeatPosition(grid, grid.downbeatOffsetMs, cum));
 }
 
-export function liveBeatFrom(estimate: LiveBpmEstimate | null | undefined, receivedAtMs: number, beatsPerBar = 4): LiveBeat | null {
+/** Confidence ceiling for a tempo-only live estimate (BPM known, beat phase not): effects run at most Subtle. */
+export const TEMPO_ONLY_CONFIDENCE = 0.45;
+
+/** `tempoOnly`: when the estimate has a BPM but no beat phase (common while streaming), free-run at that tempo from the moment it arrived,
+ *  at reduced confidence, instead of showing nothing. The beat grid view keeps requiring a real phase. */
+export function liveBeatFrom(estimate: LiveBpmEstimate | null | undefined, receivedAtMs: number, beatsPerBar = 4, tempoOnly = false): LiveBeat | null {
+  if (tempoOnly && estimate && validBpm(estimate.bpm) && (!finite(estimate.lastBeatAgoMs) || estimate.lastBeatAgoMs < 0)) {
+    return { bpm: estimate.bpm, confidence: Math.min(finite(estimate.confidence) ? estimate.confidence : 0, TEMPO_ONLY_CONFIDENCE), lastBeatAtMs: receivedAtMs, beatsPerBar };
+  }
   if (!estimate || !validBpm(estimate.bpm) || !finite(estimate.lastBeatAgoMs) || estimate.lastBeatAgoMs < 0) return null;
   const phaseConfidence = finite(estimate.beatPhaseConfidence) ? Math.max(0, Math.min(1, estimate.beatPhaseConfidence)) : 0.5;
   const confidence = Math.min(finite(estimate.confidence) ? estimate.confidence : 0, phaseConfidence);
