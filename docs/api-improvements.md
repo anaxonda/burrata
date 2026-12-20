@@ -12,6 +12,8 @@ Format: `- [area] problem → proposed fix (found by, date)`
 
 ## Open
 
+- [library] `get_folder_index_status` counts replacements as additions, so callers cannot tell when a legacy file lacked audio identity evidence → report replacement and unknown-identity counts without exposing paths (Codex, 2026-12-20)
+
 - [downloads] download_jobs / list_download_operations carry no origin device or server, so a synced view cannot say where a download runs → add originDevice and server fields (assigned to the downloads agent; found by the junco agent, 2026-12-13)
 - [sync] Removing a device link on one side leaves the other side "active/waiting" with canResume false on both and no recovery → detect the one-sided removal, show it as unlinked and offer re-link or cleanup (assigned to the sync agent; found by the junco agent, 2026-12-13)
 - [sync] start_device_sync with syncNow on the responder side answers a message that gives nothing to act on → say what the initiator must do, or start the exchange from either side (found by the junco agent, 2026-12-13)

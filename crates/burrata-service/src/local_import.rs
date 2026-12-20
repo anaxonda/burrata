@@ -2,12 +2,14 @@
 //! daemon tools. A preview "seals" every file (size, mtime, inode identity) and the
 //! apply step refuses any file that changed since the reviewed preview.
 use burrata_core::{
-    file_identity::{hash_file, is_supported_import_audio},
+    file_identity::is_supported_import_audio,
     models::{LocalAsset, Track},
 };
 use burrata_store::storage::Store;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+mod identity;
 
 pub const MAX_IMPORT_FILES: usize = 1000;
 const MAX_DEPTH: usize = 8;
@@ -129,39 +131,13 @@ pub async fn inspect(path: &Path, store: &Store) -> Result<Track> {
     burrata_providers::media::inspect_local_file(path, &settings).await
 }
 
-/// Save one audio file into the library and return its track. The file must still
-/// match `expected_seal` before and after hashing.
-pub async fn import_file(
-    store: &Store,
-    selected_path: &str,
-    expected_seal: Option<&LocalAudioFileSeal>,
-) -> Result<Track> {
-    reject_staging_path(Path::new(selected_path))?;
-    let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
-    reject_staging_path(&path)?;
-    if !path.is_file() || !is_supported_import_audio(&path) {
-        return Err("Choose a supported audio file".into());
-    }
-    let changed =
-        "A selected audio file changed after preview. Choose it again and review a fresh preview.";
-    if let Some(expected) = expected_seal {
-        if file_seal(&path)? != *expected {
-            return Err(changed.into());
-        }
-    }
-    let mut t = inspect(&path, store).await?;
-    let hash = hash_file(&path)?;
-    if let Some(expected) = expected_seal {
-        if file_seal(&path)? != *expected {
-            return Err("A selected audio file changed while it was being imported. Review a fresh preview.".into());
-        }
-    }
+pub(super) fn imported_asset(path: &Path, hash: String, mut t: Track) -> LocalAsset {
     t.provider = "local".into();
     t.provider_id = hash.clone();
     t.id = format!("local:{hash}");
     t.local_path = Some(path.to_string_lossy().into_owned());
     t.source_url = format!("local:{hash}");
-    let asset = LocalAsset {
+    LocalAsset {
         sample_rate: None,
         channels: None,
         bit_depth: None,
@@ -177,8 +153,81 @@ pub async fn import_file(
         source_bitrate: t.provenance["bitrateKbps"].as_f64(),
         final_bitrate: t.provenance["bitrateKbps"].as_f64(),
         processing: "existing-local-file".into(),
-        track: t.clone(),
-    };
+        track: t,
+    }
+}
+
+/// Save one audio file into the library and return its track. The file must still
+/// match `expected_seal` before and after hashing.
+pub async fn import_file(
+    store: &Store,
+    selected_path: &str,
+    expected_seal: Option<&LocalAudioFileSeal>,
+) -> Result<Track> {
+    import_path(store, Path::new(selected_path), expected_seal)
+        .await
+        .map(|(track, _)| track)
+}
+
+/// Return whether this updated an existing file in place. Check the store even
+/// on a first scan (e.g. after losing the folder fingerprint checkpoint).
+pub(super) async fn import_path(
+    store: &Store,
+    selected_path: &Path,
+    expected_seal: Option<&LocalAudioFileSeal>,
+) -> Result<(Track, bool)> {
+    reject_staging_path(selected_path)?;
+    let path = std::fs::canonicalize(selected_path).map_err(|e| e.to_string())?;
+    reject_staging_path(&path)?;
+    if !path.is_file() || !is_supported_import_audio(&path) {
+        return Err("Choose a supported audio file".into());
+    }
+    let changed =
+        "A selected audio file changed after preview. Choose it again and review a fresh preview.";
+    let before = file_seal(&path)?;
+    if expected_seal.is_some_and(|expected| *expected != before) {
+        return Err(changed.into());
+    }
+    let input = path.clone();
+    let (hash, audio) = tokio::task::spawn_blocking(move || identity::hashes(&input))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let previous = store.get_asset_by_path(&path.to_string_lossy())?;
+    if file_seal(&path)? != before {
+        return Err(changed.into());
+    }
+    // A legacy asset can only be backfilled from bytes matching its file hash.
+    if let Some(packet_hash) = &audio {
+        store.remember_local_audio_hash(&hash, packet_hash)?;
+    }
+    if let Some(old) = &previous {
+        if old.hash == hash {
+            return Ok((old.track.clone(), true));
+        }
+    }
+    let t = burrata_providers::media::inspect_local_file_with_hash(
+        &path,
+        &store.settings()?,
+        Some(hash.clone()),
+    )
+    .await?;
+    if file_seal(&path)? != before {
+        return Err(changed.into());
+    }
+    if let Some(old) = previous {
+        if audio.is_some() && store.local_audio_hash(&old.hash)? == audio {
+            let track = store.refresh_local_file_tags(&old.id, &old.hash, &hash, &t)?;
+            return Ok((track, true));
+        }
+        let replacement = imported_asset(&path, hash, t);
+        return Ok((store.replace_local_file(&old, &replacement)?, false));
+    }
+    let asset = imported_asset(&path, hash, t);
+    register(store, &asset).map(|track| (track, false))
+}
+
+fn register(store: &Store, asset: &LocalAsset) -> Result<Track> {
     if let Some(existing) = store.find_asset_by_hash(&asset.hash)? {
         // The same contents at a new path: when the registered file is gone, this is a rename or move.
         // Follow it so playback finds the file. When the old file still exists this is a second copy,
@@ -202,9 +251,9 @@ pub async fn import_file(
         }
         return Ok(existing.track);
     }
-    store.save_asset(&asset)?;
+    store.save_asset(asset)?;
     store
-        .get_track(&t.id)?
+        .get_track(&asset.track.id)?
         .ok_or_else(|| "Imported track disappeared".into())
 }
 
@@ -230,6 +279,61 @@ mod tests {
     impl Drop for Dir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn packet_identity_ignores_container_tags_and_preserves_file_digest() {
+        use std::process::Command;
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("ffmpeg unavailable, skipping remux fixtures");
+            return;
+        }
+        let dir = Dir::new("packets");
+        for ext in ["mp3", "flac", "m4a", "ogg", "opus"] {
+            let original = dir.path().join(format!("original.{ext}"));
+            let tagged = dir.path().join(format!("tagged.{ext}"));
+            let encode = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                ])
+                .arg(&original)
+                .output()
+                .unwrap();
+            if !encode.status.success() {
+                eprintln!(
+                    "Skipping unavailable {ext} encoder: {}",
+                    String::from_utf8_lossy(&encode.stderr)
+                );
+                continue;
+            }
+            assert!(Command::new("ffmpeg")
+                .args(["-v", "error", "-nostdin", "-i"])
+                .arg(&original)
+                .args(["-c", "copy", "-metadata", "title=Another title"])
+                .arg(&tagged)
+                .status()
+                .unwrap()
+                .success());
+            let (file, audio) = identity::hashes(&original).unwrap();
+            let (new_file, new_audio) = identity::hashes(&tagged).unwrap();
+            assert_eq!(
+                file,
+                burrata_core::file_identity::hash_file(&original).unwrap()
+            );
+            assert_eq!(
+                new_file,
+                burrata_core::file_identity::hash_file(&tagged).unwrap()
+            );
+            assert_ne!(file, new_file, "{ext}");
+            assert!(audio.is_some(), "{ext}");
+            assert_eq!(audio, new_audio, "{ext}");
         }
     }
 

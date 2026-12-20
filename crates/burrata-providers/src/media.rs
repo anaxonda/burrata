@@ -6336,6 +6336,15 @@ fn local_classical_tags(tag: &Tag) -> Option<serde_json::Value> {
 }
 
 pub async fn inspect_local_file(path: &Path, settings: &Settings) -> Result<Track, String> {
+    inspect_local_file_with_hash(path, settings, None).await
+}
+
+/// Reuse the digest when the caller has already hashed the sealed input.
+pub async fn inspect_local_file_with_hash(
+    path: &Path,
+    settings: &Settings,
+    hash: Option<String>,
+) -> Result<Track, String> {
     let info = probe(path, settings).await?;
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
@@ -6345,7 +6354,10 @@ pub async fn inspect_local_file(path: &Path, settings: &Settings) -> Result<Trac
             .map_err(|e| e.to_string())?
             .read()
             .map_err(|e| e.to_string())?;
-        let hash = hash_file(&path)?;
+        let hash = match hash {
+            Some(hash) => hash,
+            None => hash_file(&path)?,
+        };
         Ok(local_track(&path, hash, info, &file))
     })
     .await

@@ -1119,6 +1119,7 @@ impl DownloadService {
                     .filter(|(_, t)| {
                         t.pick.is_none()
                             && t.state == track_state::QUEUED
+                            && t.watch_id.is_none()
                             && t.failovers < MAX_FAILOVERS
                     })
                     .filter_map(|(i, t)| t.job_id.clone().map(|id| (i, id)))
@@ -1724,6 +1725,12 @@ fn reconcile_inner(inner: &mut OpInner, jobs: &[Option<DownloadJob>]) -> bool {
         }
         let Some(job) = job else { continue };
         match job.state.as_str() {
+            // The scheduler may not yet have moved the watch back to waiting.
+            "failed" | "interrupted" if entry.watch_id.is_some() => {
+                entry.state = track_state::WATCHING;
+                entry.job_id = None;
+                entry.reason = None;
+            }
             "completed" => {
                 entry.state = track_state::COMPLETED;
                 entry.reason = None;
@@ -1759,15 +1766,13 @@ fn reconcile_inner(inner: &mut OpInner, jobs: &[Option<DownloadJob>]) -> bool {
     changed
 }
 
-/// A track waiting for a Soulseek source is followed through its watch: when the watch has queued the
-/// download the track takes its job (and is then reconciled like any queued track); when the watch was
-/// cancelled or its download is already finished and its record retired, the track ends with it.
+/// A queued job is one attempt. Keep following its watch until the request ends.
+fn follows_watch(t: &OpTrack) -> bool {
+    t.watch_id.is_some() && matches!(t.state, track_state::WATCHING | track_state::QUEUED)
+}
+
 fn follow_watches(ctx: &ServiceCtx, inner: &mut OpInner) -> bool {
-    if !inner
-        .tracks
-        .iter()
-        .any(|t| t.state == track_state::WATCHING && t.watch_id.is_some())
-    {
+    if !inner.tracks.iter().any(follows_watch) {
         return false;
     }
     let Ok(watches) = ctx.acquisition.list_download_watches() else {
@@ -1781,11 +1786,7 @@ fn apply_watches(
     watches: &[burrata_providers::acquisition::DownloadWatch],
 ) -> bool {
     let mut changed = false;
-    for entry in inner
-        .tracks
-        .iter_mut()
-        .filter(|t| t.state == track_state::WATCHING)
-    {
+    for entry in inner.tracks.iter_mut().filter(|t| follows_watch(t)) {
         let Some(watch) = entry
             .watch_id
             .as_deref()
@@ -1793,24 +1794,17 @@ fn apply_watches(
         else {
             continue;
         };
-        match (watch.state.as_str(), watch.job_id.as_ref()) {
-            ("queued" | "completed", Some(job_id)) => {
-                entry.job_id = Some(job_id.clone());
-                entry.state = track_state::QUEUED;
-                entry.reason = None;
-                changed = true;
-            }
-            ("completed", None) => {
-                entry.state = track_state::COMPLETED;
-                entry.reason = None;
-                changed = true;
-            }
-            ("cancelled", _) => {
-                entry.state = track_state::CANCELLED;
-                entry.reason = Some("Cancelled".into());
-                changed = true;
-            }
-            _ => {}
+        let (state, job_id) = match (watch.state.as_str(), watch.job_id.as_ref()) {
+            ("completed", id) => (track_state::COMPLETED, id),
+            ("cancelled", _) => (track_state::CANCELLED, None),
+            ("queued", Some(id)) => (track_state::QUEUED, Some(id)),
+            _ => (track_state::WATCHING, None),
+        };
+        if entry.state != state || entry.job_id.as_ref() != job_id {
+            entry.state = state;
+            entry.job_id = job_id.cloned();
+            entry.reason = (state == track_state::CANCELLED).then(|| "Cancelled".into());
+            changed = true;
         }
     }
     changed
@@ -1831,7 +1825,7 @@ fn with_operation_jobs<T>(
         .filter_map(|entry| entry.job_id.as_deref())
         .collect();
     let found = ctx.store.get_jobs_if_exist(&ids).unwrap_or_default();
-    let jobs = inner
+    let mut jobs = inner
         .tracks
         .iter()
         .map(|entry| {
@@ -1843,6 +1837,15 @@ fn with_operation_jobs<T>(
         })
         .collect::<Vec<_>>();
     let changed = reconcile_inner(&mut inner, &jobs) | followed;
+    // Do not project an abandoned attempt into the current operation summary.
+    for (entry, job) in inner.tracks.iter().zip(&mut jobs) {
+        if entry.state == track_state::WATCHING
+            || (entry.state == track_state::COMPLETED
+                && job.as_ref().is_some_and(|j| j.state != "completed"))
+        {
+            *job = None;
+        }
+    }
     let result = project(&inner, &jobs);
     drop(inner);
     if changed {
@@ -1917,7 +1920,12 @@ fn op_state_in(inner: &OpInner, jobs: &[Option<DownloadJob>]) -> &'static str {
     if inner.cancelled && !active {
         return "cancelled";
     }
-    if active {
+    if active
+        || inner
+            .tracks
+            .iter()
+            .any(|t| t.state == track_state::QUEUED && follows_watch(t))
+    {
         return "downloading";
     }
     if completed == inner.tracks.len() {
@@ -2522,7 +2530,7 @@ pub fn job_json(job: DownloadJob) -> Value {
 mod job_json_tests {
     use super::*;
 
-    fn job(state: &str, output: Option<&str>, provenance: Value) -> DownloadJob {
+    pub(super) fn job(state: &str, output: Option<&str>, provenance: Value) -> DownloadJob {
         let mut job: DownloadJob = serde_json::from_value(json!({
             "id": "j1", "track": {"id": "t", "provider": "library", "providerId": "t", "sourceUrl": "",
                 "artist": "A", "title": "T", "favorite": false, "provenance": provenance},
@@ -3115,6 +3123,35 @@ mod operation_state_tests {
         assert_eq!(op_state_in(&album, &[None, None]), "completed");
         let failed = inner(vec![op_track(track_state::FAILED, None, None)]);
         assert_eq!(op_state_in(&failed, &[None]), "failed");
+    }
+
+    #[test]
+    fn watch_regression_completed_with_retired_job() {
+        let mut op = inner(vec![op_track(track_state::WATCHING, None, Some("w1"))]);
+        assert!(apply_watches(&mut op, &[watch("completed", Some("gone"))]));
+        reconcile_inner(&mut op, &[None]);
+        assert_eq!(op.tracks[0].state, track_state::COMPLETED);
+        assert_eq!(counts(&op, &[None])["completed"], 1);
+    }
+
+    #[test]
+    fn watch_regression_retry_then_new_source() {
+        for state in ["failed", "interrupted"] {
+            let mut op = inner(vec![op_track(track_state::WATCHING, None, Some("w1"))]);
+            apply_watches(&mut op, &[watch("queued", Some("j1"))]);
+            reconcile_inner(
+                &mut op,
+                &[Some(job_json_tests::job(state, None, json!({})))],
+            );
+            assert_eq!(op.tracks[0].state, track_state::WATCHING);
+            assert!(op.tracks[0].job_id.is_none());
+            apply_watches(&mut op, &[watch("queued", Some("j2"))]);
+            assert_eq!(op.tracks[0].job_id.as_deref(), Some("j2"));
+            assert_eq!(op_state_in(&op, &[None]), "downloading");
+            assert!(apply_watches(&mut op, &[watch("waiting", None)]));
+            assert_eq!(op.tracks[0].state, track_state::WATCHING);
+            assert!(op.tracks[0].job_id.is_none());
+        }
     }
 
     #[test]
