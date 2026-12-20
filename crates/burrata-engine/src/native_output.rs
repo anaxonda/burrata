@@ -3791,9 +3791,8 @@ pub fn decode_with_session_and_diagnostics(
                 async move {
                     use stream_download::http::reqwest as stream_reqwest;
                     use stream_download::{
-                        http::HttpStream,
-                        storage::adaptive::AdaptiveStorageProvider,
-                        Settings, StreamDownload,
+                        http::HttpStream, storage::adaptive::AdaptiveStorageProvider, Settings,
+                        StreamDownload,
                     };
                     let mut builder = stream_reqwest::Client::builder();
                     if is_buffered_audio_relay(&input) {
@@ -3872,10 +3871,7 @@ pub fn decode_with_session_and_diagnostics(
                             .prefetch_bytes(32 * 1024)
                             .fail_on_stream_error()
                             .on_progress(move |_stream, state, _| {
-                                if state.current_chunk.start == 0 {
-                                    contiguous
-                                        .fetch_max(state.current_chunk.end, Ordering::Release);
-                                }
+                                crate::stream_ahead::advance_prefix(&contiguous, &state);
                                 progress.fetch_max(state.current_chunk.end, Ordering::Relaxed);
                                 let end = state.current_chunk.end;
                                 let old = stream_stats
@@ -3908,14 +3904,7 @@ pub fn decode_with_session_and_diagnostics(
             if let Some((job, reserve)) = ahead {
                 let stop = cancelled.clone();
                 ahead_start = Some(move || {
-                    let _ = crate::stream_ahead::start(
-                        job,
-                        local,
-                        byte_len,
-                        prefix,
-                        stop,
-                        reserve,
-                    );
+                    let _ = crate::stream_ahead::start(job, local, byte_len, prefix, stop, reserve);
                 });
             }
             *session
