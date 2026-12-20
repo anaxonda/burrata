@@ -1881,6 +1881,7 @@ impl Store {
         // Hydration and paged effective-value lookups are keyed by recording.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS local_assets_recording ON local_assets(recording_id);
+             CREATE TABLE IF NOT EXISTS local_audio_backfill_failures_v1(file_hash TEXT PRIMARY KEY);
              CREATE TABLE IF NOT EXISTS local_audio_hashes(
                 file_hash TEXT PRIMARY KEY, packet_hash TEXT NOT NULL
              );
@@ -8645,7 +8646,7 @@ impl Store {
     ) -> Result<Vec<(String, Option<String>, String)>> {
         let conn = self.lock_read_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
+            "SELECT a.id, CASE WHEN h.file_hash IS NULL AND NOT EXISTS(SELECT 1 FROM local_audio_backfill_failures_v1 f WHERE f.file_hash=a.hash) AND json_extract(a.payload,'$.processing')='existing-local-file' THEN a.path END, a.hash
              FROM local_assets a LEFT JOIN local_audio_hashes h ON h.file_hash=a.hash
              WHERE a.id>?1 ORDER BY a.id LIMIT 128"
         ).map_err(err)?;
@@ -8653,6 +8654,18 @@ impl Store {
             .query_map([after], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+
+    /// Negative evidence applies only to automatic backfill. Explicit imports
+    /// can still establish a positive identity for this file.
+    pub fn remember_audio_backfill_failure(&self, digest: &str) -> Result<()> {
+        self.lock_connection()?
+            .execute(
+                "INSERT OR IGNORE INTO local_audio_backfill_failures_v1(file_hash) VALUES(?1)",
+                [digest],
+            )
+            .map_err(err)?;
+        Ok(())
     }
 
     /// Key by immutable file digest so a moved asset keeps its evidence and a

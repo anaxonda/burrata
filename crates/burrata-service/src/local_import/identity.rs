@@ -28,14 +28,65 @@ pub(super) fn hashes(path: &Path) -> io::Result<(String, Option<String>)> {
     hashes_with_buffer_limit(path, 64 * 1024 * 1024)
 }
 
-pub(super) fn backfill_hashes(path: &Path) -> io::Result<(String, Option<String>)> {
-    // Keep the background worker's optional seek buffer small on phones.
-    // Larger files still get the streaming demuxer.
-    if cfg!(target_os = "android") {
-        hashes_with_buffer_limit(path, 8 * 1024 * 1024)
-    } else {
-        hashes(path)
+/// Keep automatic reads bounded even for growing files and SAF descriptors
+/// with unreliable metadata. None means deferred, never negative evidence.
+pub(super) fn backfill_hashes(
+    path: &Path,
+    remaining: &mut usize,
+    busy: &impl Fn() -> bool,
+) -> io::Result<Option<(String, Option<String>)>> {
+    let mut file = burrata_core::local_source::open(path)?;
+    if file.metadata()?.len() >= *remaining as u64 {
+        return Ok(None);
     }
+    let mut bytes = Vec::new();
+    let mut buf = [0; 65536];
+    loop {
+        if *remaining == 0 || busy() {
+            return Ok(None);
+        }
+        let n = file.read(&mut buf[..(*remaining).min(65536)])?;
+        if n == 0 {
+            break;
+        }
+        *remaining -= n;
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    let mut hint = Hint::new();
+    hint.with_extension(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default(),
+    );
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if busy() {
+        return Ok(None);
+    }
+    Ok(Some((
+        digest,
+        audio_hash(&hint, Box::new(Cursor::new(bytes))),
+    )))
+}
+
+#[test]
+fn backfill_byte_ceiling_and_foreground_yield() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.wav");
+    std::fs::write(&path, vec![0; 100000]).unwrap();
+    let mut budget = 90000;
+    assert!(backfill_hashes(&path, &mut budget, &|| false)
+        .unwrap()
+        .is_none());
+    assert_eq!(budget, 90000);
+    budget = 120000;
+    let calls = std::cell::Cell::new(0);
+    assert!(backfill_hashes(&path, &mut budget, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    })
+    .unwrap()
+    .is_none());
+    assert_eq!(budget, 120000 - 65536);
 }
 
 fn hashes_with_buffer_limit(path: &Path, limit: u64) -> io::Result<(String, Option<String>)> {
