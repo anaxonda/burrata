@@ -2,7 +2,7 @@
 // @ts-expect-error Exercise Svelte's browser runtime in jsdom.
 import { mount, unmount } from "../node_modules/svelte/src/index-client.js";
 import { createRawSnippet } from "svelte";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 // @ts-expect-error Match the browser runtime used by the direct import above.
 vi.mock("svelte", async () => await import("../node_modules/svelte/src/index-client.js"));
 import SettingsDisclosure from "./SettingsDisclosure.svelte";
@@ -19,22 +19,22 @@ it("labels troubleshooting clearly while preserving the advanced category", () =
   unmount(instance);
 });
 
-it("shows Integrations as its own category", () => {
+it("lists categories in order with Connections lower and no separate Integrations", () => {
   const target = document.createElement("div");
   const onchange = vi.fn();
-  const instance = mount(SettingsNavigation, { target, props: { active: "integrations", onchange } });
+  const instance = mount(SettingsNavigation, { target, props: { active: "connections", onchange } });
   const buttons = [...target.querySelectorAll<HTMLButtonElement>(".settings-nav > button")];
-  expect(buttons.map(button => button.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
-  expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Integrations");
+  expect(buttons.map(button => button.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Troubleshooting"]);
+  expect(target.querySelector('[aria-current="page"]')?.textContent).toBe("Connections");
   buttons.find(button => button.textContent === "Connections")!.click();
   expect(onchange).toHaveBeenCalledWith("connections");
   unmount(instance);
 });
 
-it("finds settings that moved into Integrations and Advanced sections", async () => {
+it("finds settings that moved into Connections and Advanced sections", async () => {
   const { findSettings } = await import("./lib/settings-search");
-  expect(findSettings("mcp", true).map(setting => setting.category)).toEqual(expect.arrayContaining(["integrations"]));
-  expect(findSettings("mcp", true).every(setting => setting.category === "integrations")).toBe(true);
+  expect(findSettings("mcp", true).map(setting => setting.category)).toEqual(expect.arrayContaining(["connections"]));
+  expect(findSettings("mcp", true).every(setting => setting.category === "connections")).toBe(true);
   expect(findSettings("music folder", true)[0]).toMatchObject({ category: "downloads", target: "music-directory-setting" });
   expect(findSettings("recording matching", true)).toEqual([expect.objectContaining({ category: "playback", target: "recording-matching" })]);
   expect(findSettings("preview delay", true)).toEqual([]);
@@ -51,7 +51,8 @@ it("marks Troubleshooting when YouTube support needs attention", () => {
   unmount(instance);
 });
 
-it("keeps a settings section closed initially and preserves inputs across toggles", () => {
+beforeEach(() => localStorage.clear());
+it("starts a settings section unfolded, remembers a fold, and preserves inputs across toggles", () => {
   const target = document.createElement("div");
   const children = createRawSnippet(() => ({
     render: () => '<label>Device name<input value="Original"></label>',
@@ -62,10 +63,8 @@ it("keeps a settings section closed initially and preserves inputs across toggle
   const details = target.querySelector("details")!;
   const summary = details.querySelector("summary")!;
   const input = details.querySelector("input")!;
-  expect(details.open).toBe(false);
-  expect(summary.querySelector("h2")?.textContent).toBe("Device settings");
-  summary.click();
   expect(details.open).toBe(true);
+  expect(summary.querySelector("h2")?.textContent).toBe("Device settings");
   input.value = "Edited";
   summary.click();
   expect(details.open).toBe(false);
@@ -81,10 +80,10 @@ it("phone: home is a list of categories with live summaries; a category opens as
   const home = mount(SettingsNavigation, { target, props: { active: "general", phone: true, home: true, summaries: { playback: "crossfade on, matching strict" }, troubleshootingBadge: true, onchange } });
   expect(target.querySelector("select")).toBeNull();
   const rows = [...target.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
-  expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
-  expect(rows[2]!.querySelector("small")!.textContent).toBe("crossfade on, matching strict");
-  expect(rows[6]!.querySelector('[aria-label="update available"]')).not.toBeNull();
-  rows[2]!.click();
+  expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Troubleshooting"]);
+  expect(rows[1]!.querySelector("small")!.textContent).toBe("crossfade on, matching strict");
+  expect(rows[5]!.querySelector('[aria-label="update available"]')).not.toBeNull();
+  rows[1]!.click();
   expect(onchange).toHaveBeenCalledWith("playback");
   unmount(home);
   const page = document.createElement("div");
@@ -92,4 +91,14 @@ it("phone: home is a list of categories with live summaries; a category opens as
   expect(page.querySelector(".settings-page-header h2")!.textContent).toBe("Playback");
   expect(page.querySelector(".settings-search")).toBeNull();
   unmount(open);
+});
+
+it("names the audio quality levels and has no separate hi-res limit setting", async () => {
+  const app = (await import("./App.svelte?raw")).default;
+  for (const label of ['label:"Hi-res"', 'label:"Lossless (CD quality)"', 'label:"High"', 'label:"Data saver"']) expect(app).toContain(label);
+  expect(app).not.toContain('label="Hi-res limit"');
+  const { settingsSearchTargets } = await import("./lib/settings-search") as { settingsSearchTargets?: unknown };
+  void settingsSearchTargets;
+  const { findSettings } = await import("./lib/settings-search");
+  expect(findSettings("hi-res limit", true).some(setting => setting.target === "hi-res-cap-setting")).toBe(false);
 });

@@ -5,7 +5,7 @@
  */
 export const LIBRARY_HASH_TABS = ["tracks", "artists", "albums", "works", "bookmarks", "notes"] as const;
 export type LibraryHashTab = (typeof LIBRARY_HASH_TABS)[number];
-export const SETTINGS_HASH_CATEGORIES = ["general", "playback", "library", "downloads", "connections", "integrations", "advanced"] as const;
+export const SETTINGS_HASH_CATEGORIES = ["general", "playback", "library", "downloads", "connections", "advanced"] as const;
 
 export type HashTarget =
   | { kind: "home" }
@@ -86,7 +86,7 @@ export function parseRouteHash(hash: string): HashTarget {
     case "radio": return a ? { kind: "radio", stationId: a } : { kind: "radio" };
     case "search": return { kind: "search", query: a ?? "" };
     case "settings":
-      return a && (SETTINGS_HASH_CATEGORIES as readonly string[]).includes(a) ? { kind: "settings", category: a } : { kind: "settings" };
+      return a === "integrations" ? { kind: "settings", category: "connections" } : a && (SETTINGS_HASH_CATEGORIES as readonly string[]).includes(a) ? { kind: "settings", category: a } : { kind: "settings" };
     default: return home;
   }
 }

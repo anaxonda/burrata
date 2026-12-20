@@ -14236,7 +14236,7 @@ describe("narrow phone navigation", () => {
     await settle(); await settle();
     expect(document.querySelector("select")).toBeNull();
     const rows = [...document.querySelectorAll<HTMLButtonElement>(".settings-home-row")];
-    expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["Connections", "General", "Playback", "Library", "Downloads", "Integrations", "Troubleshooting"]);
+    expect(rows.map(row => row.querySelector(".settings-home-name")!.textContent)).toEqual(["General", "Playback", "Library", "Downloads", "Connections", "Troubleshooting"]);
     expect(document.querySelector(".settings-content")).toBeNull();
     rows.find(row => row.textContent?.includes("Playback"))!.click();
     await settle(); await settle();
@@ -14244,7 +14244,7 @@ describe("narrow phone navigation", () => {
     expect(document.querySelector(".settings-home-row")).toBeNull();
     document.querySelector<HTMLButtonElement>('[aria-label="Go back"]')!.click();
     await settle(); await settle();
-    expect(document.querySelectorAll(".settings-home-row")).toHaveLength(7);
+    expect(document.querySelectorAll(".settings-home-row")).toHaveLength(6);
   });
   it("opens the Party screen even when the narrow Library home owns the header", async () => {
     await mountPhone();

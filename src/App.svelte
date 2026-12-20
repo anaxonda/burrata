@@ -3041,7 +3041,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
       library: settings.playlistMirroringEnabled ? "Playlist files kept in sync" : "Favorites, playlists, backup",
       downloads: settings.musicDirectory ? `Saving to ${settings.musicDirectory.split("/").filter(Boolean).pop() ?? settings.musicDirectory}` : "No music folder set",
       connections: [`Sharing ${sharing === "off" ? "off" : sharing === "party" ? "party" : "on"}`, settingsDeviceCount === null ? "" : `${settingsDeviceCount} ${settingsDeviceCount === 1 ? "device" : "devices"}`, soulseekConfigured ? "Soulseek connected" : ""].filter(Boolean).join(", "),
-      integrations: automationPermissions.control || automationPermissions.manage || automationPermissions.uiControl ? "Assistant access on" : "Assistant access off",
       advanced: ytSupportBadge ? "YouTube support update available" : "Tools, diagnostics, support",
     };
   });
@@ -10252,7 +10251,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     const browserTimer = setInterval(() => {
       if (!desktop() || !supports("get_browser_status")) return;
       if (showImport) void refreshBrowser().catch((e) => (browserMessage = String(e)));
-      else if (showReleaseSetup || (view === "settings" && settingsCategory === "integrations"))
+      else if (showReleaseSetup || (view === "settings" && settingsCategory === "connections"))
         void call<BrowserStatus>("get_browser_status").then(status => { if (!disposed) browserStatus = status; }).catch(() => {});
     }, 5000);
     if (desktop()) {
@@ -10531,7 +10530,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             if (hasSettingsControl && (target.kind !== "view" || target.view !== "settings" || target.settingsCategory !== "playback" || target.settingsControl !== "playbackStartupTimeout")) throw new Error("invalid settings control");
             if (target.kind === "view") {
               if (target.settingsCategory !== undefined) {
-                if (target.view !== "settings" || !["general","playback","library","downloads","connections","integrations","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
+                if (target.view !== "settings" || !["general","playback","library","downloads","connections","advanced"].includes(target.settingsCategory)) throw new Error("invalid settings category");
                 settingsCategory = target.settingsCategory; settingsHome = false;
               }
               if (target.settingsTarget !== undefined) {
@@ -12496,14 +12495,6 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             <AutotagSetup part="advanced" {...autotagSettings} onConfigureAcoustId={()=>void configureAcoustId()} acoustIdConfigured={autotagSettings.acoustidConfigured} onChanged={(change)=>{autotagSettings={...autotagSettings,...change};void saveAutotagSettings();}} />
           </SettingsDisclosure>
         </SettingsAdvanced>
-        {:else if settingsCategory === "integrations"}
-        <ReleaseSetup category="integrations" {browserStatus}>
-          <div id="assistant-permissions-settings">
-            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
-          </div>
-        </ReleaseSetup>
         {:else if settingsCategory === "advanced"}
         <ReleaseSetup category="advanced" onSettingsChanged={()=>void call<Settings>("get_settings").then(value=>settings={...value,matchingLevel:value.matchingLevel??"balanced",playbackStartupTimeoutSeconds:value.playbackStartupTimeoutSeconds??20})}/>
         <div id="playback-diagnostics-settings"><LazyView loader={loadPlaybackDiagnosticsSettings} label="playback diagnostics settings" componentProps={{ call, enabled: settings.playbackDiagnosticsEnabled === true, onEnabledChange: savePlaybackDiagnosticsEnabled }} /></div>
@@ -12524,6 +12515,15 @@ import { radioMarking } from "./lib/radio-marking.svelte";
               <div id="jellyfin-settings"><SubsonicSettings provider="jellyfin" {call} status={jellyfinStatus} onStatus={status => void acceptMediaServerStatus("jellyfin", status)} /></div>
             </div>
           </BrowserConnections>
+          <div class="settings-apps-assistants" data-group="apps-assistants">
+        <ReleaseSetup category="connections" {browserStatus}>
+          <div id="assistant-permissions-settings">
+            <SettingRow label="Allow playback and playlist changes"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.control} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow downloads and audio analysis"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.manage} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+            <SettingRow label="Allow agents to drive the UI"><input type="checkbox" class="setting-switch" role="switch" bind:checked={automationPermissions.uiControl} onchange={()=>void saveAutomationPermissions()} /></SettingRow>
+          </div>
+        </ReleaseSetup>
+          </div>
         </div>{/if}
         </div>{/if}
         </div>

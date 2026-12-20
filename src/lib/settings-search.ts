@@ -1,13 +1,12 @@
-export type SettingsCategory = "general" | "playback" | "library" | "downloads" | "connections" | "integrations" | "advanced";
+export type SettingsCategory = "general" | "playback" | "library" | "downloads" | "connections" | "advanced";
 
-/** Order matters: Devices & Sharing / Connections sit near the top, Troubleshooting last. */
+/** Order matters: Connections sits below the everyday categories, Troubleshooting last. */
 export const settingsCategories = [
-  { id: "connections", label: "Connections", icon: "link", blurb: "Devices & Sharing, accounts, services" },
   { id: "general", label: "General", icon: "sliders", blurb: "Appearance and layout" },
   { id: "playback", label: "Playback", icon: "play", blurb: "Sources, matching, crossfade, volume" },
   { id: "library", label: "Library", icon: "library", blurb: "Playlists, favorites, backup" },
   { id: "downloads", label: "Downloads", icon: "download", blurb: "Folder, layout, sources" },
-  { id: "integrations", label: "Integrations", icon: "plug", blurb: "Assistants and automation" },
+  { id: "connections", label: "Connections", icon: "link", blurb: "Devices & Sharing, accounts, services, assistants" },
   // The id stays "advanced" because automation navigation targets use it.
   { id: "advanced", label: "Troubleshooting", icon: "wrench", blurb: "Tools, diagnostics, support" },
 ] as const satisfies readonly { id: SettingsCategory; label: string; icon: string; blurb: string }[];
@@ -80,9 +79,9 @@ const settings: Setting[] = [
   { category: "connections", label: "AcoustID", target: "acoustid-connection", keywords: "api application key fingerprint recognition" },
   { category: "connections", label: "Keep new keys for this session only", target: "credential-session-setting", keywords: "credentials secure store keyring session" },
   { category: "connections", label: "Other connection options", target: "connections-advanced", keywords: "advanced pairing spotify durations repair diagnostics" },
-  { category: "integrations", label: "Browser companion", target: "browser-companion-title", keywords: "extension firefox chrome chromium import charts" },
-  { category: "integrations", label: "AI assistants (MCP)", target: "assistant-settings-title", keywords: "mcp assistant command automation" },
-  { category: "integrations", label: "Assistant permissions", target: "assistant-permissions-settings", keywords: "mcp assistant automation playback downloads allow" },
+  { category: "connections", label: "Browser companion", target: "browser-companion-title", keywords: "extension firefox chrome chromium import charts" },
+  { category: "connections", label: "AI assistants (MCP)", target: "assistant-settings-title", keywords: "mcp assistant command automation" },
+  { category: "connections", label: "Assistant permissions", target: "assistant-permissions-settings", keywords: "mcp assistant automation playback downloads allow" },
   { category: "advanced", label: "YouTube playback (yt-dlp)", target: "release-setup-title", keywords: "youtube support unavailable denied audio playback diagnostics 403 update nightly" },
   { category: "advanced", label: "Playback reports", target: "playback-diagnostics-settings", keywords: "diagnostics debug export log errors trace" },
   { category: "advanced", label: "Bundled audio tools", target: "tool-setup-title", keywords: "included tools ffmpeg ffprobe yt-dlp ytdlp javascript runtime deno node dependency custom path" },
