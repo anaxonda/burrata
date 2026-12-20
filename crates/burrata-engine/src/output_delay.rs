@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 /// a room is well below 4 kHz, and 8 kHz keeps the FFT small.
 pub const CORRELATION_RATE: u32 = 8_000;
 /// Longest delay searched.
-pub const MAX_DELAY_SECONDS: f64 = 3.0;
+pub const MAX_DELAY_SECONDS: f64 = 4.0;
 /// Microphone recording length of one measurement.
 pub const MEASURE_SECONDS: f64 = 8.0;
 /// Reference PCM needed: the recording plus the search window.
@@ -156,6 +156,79 @@ pub fn estimate_delay(reference: &[f32], mic: &[f32]) -> Result<DelayEstimate, D
     if rms(reference) < 1e-4 || rms(mic) < 1e-5 {
         return Err(DelayError::Silent);
     }
+    // Each window ends at the corresponding point in the longer tap.
+    let history = r - m;
+    let mut votes = Vec::new();
+    for i in 0..4 {
+        let start = i * m / 4;
+        let end = (i + 1) * m / 4;
+        if let Ok(v) = correlate(&reference[start..history + end], &mic[start..end], false) {
+            votes.push(v);
+        }
+    }
+    if votes.len() < 3 {
+        return Err(DelayError::Weak { confidence: 0.0 });
+    }
+    votes.sort_by(|a, b| a.delay_ms.total_cmp(&b.delay_ms));
+    for group in votes.windows(3) {
+        if group[2].delay_ms - group[0].delay_ms <= 20.0 {
+            if votes.len() == 4 && votes[3].delay_ms - votes[0].delay_ms <= 20.0 {
+                return Ok(DelayEstimate {
+                    delay_ms: (votes[1].delay_ms + votes[2].delay_ms) / 2.0,
+                    confidence: votes[1].confidence.min(votes[2].confidence),
+                });
+            }
+            return Ok(group[1]);
+        }
+    }
+    Err(DelayError::Ambiguous)
+}
+
+// Opposite sweep directions distinguish the two repetitions even when the
+// search range spans both. A 60 ms cosine taper avoids clicks at each end.
+pub fn calibration_signal(rate: u32) -> Vec<f32> {
+    let n = rate as usize * 3 / 2;
+    (0..2 * n)
+        .map(|i| {
+            let t = (i % n) as f64 / rate as f64;
+            let edge = (t.min(1.5 - t) / 0.06).min(1.0);
+            let cycles = if i < n {
+                350.0 * t + 700.0 * t * t
+            } else {
+                2450.0 * t - 700.0 * t * t
+            };
+            (0.04
+                * (1.0 - (std::f64::consts::PI * edge).cos())
+                * (std::f64::consts::TAU * cycles).sin()) as f32
+        })
+        .collect()
+}
+
+pub fn estimate_signal(mic: &[f32]) -> Result<DelayEstimate, String> {
+    let signal = calibration_signal(CORRELATION_RATE);
+    let n = signal.len() / 2;
+    let width = n + (MAX_DELAY_SECONDS * CORRELATION_RATE as f64) as usize;
+    if mic.len() < n + width || rms(mic) < 1e-5 {
+        return Err("No test signal heard — check the microphone and volume".into());
+    }
+    let measure = |i| {
+        correlate(&mic[i..i + width], &signal[i..i + n], true)
+            .map_err(|_| "Too noisy to hear the test signal — try again".to_owned())
+    };
+    let a = measure(0)?;
+    let b = measure(n)?;
+    if (a.delay_ms - b.delay_ms).abs() > 20.0 {
+        return Err("Inconsistent delays — keep the microphone still and try again".into());
+    }
+    Ok(DelayEstimate {
+        delay_ms: (a.delay_ms + b.delay_ms) / 2.0,
+        confidence: a.confidence.min(b.confidence),
+    })
+}
+
+fn correlate(reference: &[f32], mic: &[f32], signal: bool) -> Result<DelayEstimate, DelayError> {
+    let fs = CORRELATION_RATE as f64;
+    let (r, m) = (reference.len(), mic.len());
     let max_lag = (MAX_DELAY_SECONDS * fs) as usize;
     let max_lag = max_lag.min(r - m);
     let size = (r + m).next_power_of_two();
@@ -190,7 +263,7 @@ pub fn estimate_delay(reference: &[f32], mic: &[f32]) -> Result<DelayEstimate, D
     fft(&mut cr, &mut ci, true);
     // corr[j] peaks at j = r - m - lag.
     let base = r - m;
-    let value = |lag: usize| cr[base - lag];
+    let value = |lag: usize| cr[if signal { lag } else { base - lag }].abs();
     let (mut best_lag, mut best) = (0usize, f64::MIN);
     for lag in 0..=max_lag {
         if value(lag) > best {
@@ -200,7 +273,7 @@ pub fn estimate_delay(reference: &[f32], mic: &[f32]) -> Result<DelayEstimate, D
     }
     let guard = (0.05 * fs) as usize;
     let (mut sum, mut sum2, mut count) = (0.0f64, 0.0f64, 0usize);
-    let mut second = f64::MIN;
+
     for lag in 0..=max_lag {
         if lag.abs_diff(best_lag) <= guard {
             continue;
@@ -209,7 +282,6 @@ pub fn estimate_delay(reference: &[f32], mic: &[f32]) -> Result<DelayEstimate, D
         sum += v;
         sum2 += v * v;
         count += 1;
-        second = second.max(v);
     }
     if count < 16 {
         return Err(DelayError::TooShort);
@@ -219,9 +291,6 @@ pub fn estimate_delay(reference: &[f32], mic: &[f32]) -> Result<DelayEstimate, D
     let confidence = if std > 0.0 { (best - mean) / std } else { 0.0 };
     if confidence < MIN_CONFIDENCE {
         return Err(DelayError::Weak { confidence });
-    }
-    if (second - mean) > 0.85 * (best - mean) {
-        return Err(DelayError::Ambiguous);
     }
     // Parabolic refinement around the peak.
     let mut lag_f = best_lag as f64;
@@ -612,8 +681,60 @@ mod tests {
     }
 
     #[test]
+    fn room_matrix() {
+        for ms in [50, 500, 2270, 3800] {
+            for gain in [0.05, 0.25, 1.0] {
+                let lag = ms * 8;
+                let room = |source: &[f32], offset: usize| {
+                    let mut noise = 91u32;
+                    (0..64000)
+                        .map(|i| {
+                            noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+                            let at = |d: usize| {
+                                (offset + i)
+                                    .checked_sub(lag + d)
+                                    .and_then(|j| source.get(j))
+                                    .copied()
+                                    .unwrap_or_default()
+                            };
+                            gain * (at(0) + 0.45 * at(337) + 0.2 * at(941))
+                                + 0.004 * (noise as i32 as f32 / i32::MAX as f32)
+                                + 0.015 * (i as f32 * std::f32::consts::TAU * 440.0 / 8000.0).sin()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let signal = estimate_signal(&room(&calibration_signal(8000), 0)).unwrap();
+                let mut music = song(12.0, 77);
+                let beat = song(0.5, 4);
+                for (i, x) in music.iter_mut().enumerate() {
+                    *x += beat[i % 4000];
+                }
+                let vote = estimate_delay(&music, &room(&music, 32000)).unwrap();
+                println!(
+                    "room {ms} {gain} {:.3} {:.3}",
+                    signal.delay_ms, vote.delay_ms
+                );
+                for e in [signal, vote] {
+                    assert!((e.delay_ms - ms as f64).abs() < 3.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_missing_and_inconsistent_sweeps() {
+        let mut mic = vec![0.0; 64000];
+        assert!(estimate_signal(&mic).unwrap_err().contains("No test"));
+        let signal = calibration_signal(8000);
+        mic[800..12800].copy_from_slice(&signal[..12000]);
+        mic[13600..25600].copy_from_slice(&signal[12000..]);
+        assert!(estimate_signal(&mic).unwrap_err().contains("Inconsistent"));
+        assert!(estimate_signal(&song(8.0, 44)).is_err());
+    }
+
+    #[test]
     fn finds_known_delays() {
-        for ms in [0.0, 120.0, 1840.0, 2900.0] {
+        for ms in [0.0, 120.0, 1840.0, 2900.0, 3800.0] {
             let (r, m) = scenario(ms, 0.02, 0.3);
             let e = estimate_delay(&r, &m).unwrap_or_else(|e| panic!("{ms}: {e:?}"));
             assert!((e.delay_ms - ms).abs() < 3.0, "{ms} -> {e:?}");
