@@ -836,14 +836,148 @@ fn rank_musicbrainz_recordings(query: &str, recordings: &mut [Value]) {
         }
         best
     };
+    // Canonical-release ordering applies only among equally matching recordings, and the
+    // displayed release (first) becomes the canonical one.
+    for recording in recordings.iter_mut() {
+        sort_recording_releases(recording);
+    }
+    let matches = recordings.iter().map(&score).collect::<Vec<_>>();
+    let top = matches.iter().copied().max().unwrap_or(0);
+    let typical = median_length_ms(
+        recordings
+            .iter()
+            .zip(&matches)
+            .filter(|(_, m)| **m == top)
+            .map(|(recording, _)| recording),
+    );
     let mut scored = recordings
         .iter()
         .cloned()
-        .map(|recording| (score(&recording), recording))
+        .zip(matches)
+        .map(|(recording, m)| {
+            let canonical = recording["releases"]
+                .as_array()
+                .and_then(|rows| rows.first())
+                .map_or(0, |release| release_canonical_score(&recording, release))
+                + duration_penalty(&recording, typical);
+            let date = recording["releases"][0]["date"]
+                .as_str()
+                .map(release_date_key)
+                .unwrap_or_else(|| "9999".into());
+            (m, canonical, date, recording)
+        })
         .collect::<Vec<_>>();
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
-    for (slot, (_, recording)) in recordings.iter_mut().zip(scored) {
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    for (slot, (_, _, _, recording)) in recordings.iter_mut().zip(scored) {
         *slot = recording;
+    }
+}
+
+fn release_date_key(date: &str) -> String {
+    let date = date.trim();
+    if date.is_empty() {
+        "9999".into()
+    } else {
+        date.into()
+    }
+}
+
+/// How canonical a release looks for its recording: official studio album/single by the
+/// recording's own artist beats compilations, soundtracks, DJ mixes and various-artists sets.
+fn release_canonical_score(recording: &Value, release: &Value) -> i64 {
+    let mut score = 0i64;
+    score += match release["status"].as_str().map(str::to_lowercase).as_deref() {
+        Some("official") => 30,
+        Some("promotion") => -10,
+        Some("bootleg") | Some("pseudo-release") | Some("withdrawn") | Some("cancelled") => -30,
+        _ => 0,
+    };
+    let group = &release["release-group"];
+    score += match group["primary-type"]
+        .as_str()
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("album") => 40,
+        Some("single") => 30,
+        Some("ep") => 25,
+        Some("broadcast") | Some("other") => -10,
+        _ => 0,
+    };
+    for secondary in group["secondary-types"].as_array().into_iter().flatten() {
+        score -= match secondary.as_str().map(str::to_lowercase).as_deref() {
+            Some("compilation") | Some("dj-mix") => 50,
+            Some("soundtrack") | Some("audiobook") | Some("spokenword") | Some("interview")
+            | Some("audio drama") => 40,
+            Some("live") | Some("remix") | Some("mixtape/street") | Some("demo") => 30,
+            _ => 10,
+        };
+    }
+    let release_credit = recording_credit_text(release);
+    if release_credit.split_whitespace().eq(["various", "artists"]) {
+        score -= 30;
+    } else if !release_credit.is_empty() && release_credit == recording_credit_text(recording) {
+        score += 20;
+    }
+    score
+}
+
+/// Reorders a recording's releases, canonical first (then earliest date).
+fn sort_recording_releases(recording: &mut Value) {
+    let Some(mut releases) = recording["releases"].as_array().cloned() else {
+        return;
+    };
+    if releases.len() < 2 {
+        return;
+    }
+    let keys = releases
+        .iter()
+        .map(|release| {
+            (
+                release_canonical_score(recording, release),
+                release["date"]
+                    .as_str()
+                    .map(release_date_key)
+                    .unwrap_or_else(|| "9999".into()),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut order = (0..releases.len()).collect::<Vec<_>>();
+    order.sort_by(|a, b| {
+        keys[*b]
+            .0
+            .cmp(&keys[*a].0)
+            .then_with(|| keys[*a].1.cmp(&keys[*b].1))
+    });
+    releases = order.into_iter().map(|i| releases[i].clone()).collect();
+    recording["releases"] = Value::Array(releases);
+}
+
+fn median_length_ms<'a>(recordings: impl Iterator<Item = &'a Value>) -> Option<u64> {
+    let mut lengths = recordings
+        .filter_map(|recording| recording["length"].as_u64())
+        .filter(|length| *length > 0)
+        .collect::<Vec<_>>();
+    lengths.sort_unstable();
+    lengths.get(lengths.len() / 2).copied()
+}
+
+/// Sinks recordings whose length is far from the typical one (snippets, ringtones, long mixes).
+fn duration_penalty(recording: &Value, typical: Option<u64>) -> i64 {
+    let (Some(length), Some(typical)) = (recording["length"].as_u64(), typical) else {
+        return 0;
+    };
+    let (length, typical) = (length as f64, typical as f64);
+    if length < typical * 0.5 || length > typical * 2.0 {
+        -150
+    } else if (length - typical).abs() > typical * 0.15 {
+        -15
+    } else {
+        0
     }
 }
 
@@ -3605,6 +3739,197 @@ mod tests {
         ];
         super::rank_musicbrainz_recordings("Get Lucky Daft Punk", &mut found);
         assert_eq!(found[0]["id"], "orig");
+    }
+
+    fn ranked_rec(
+        id: &str,
+        title: &str,
+        artist: &str,
+        length: u64,
+        release: (&str, &str, &str, &[&str], &str, &str),
+    ) -> Value {
+        let (rtitle, status, primary, secondary, date, release_artist) = release;
+        json!({"id":id,"title":title,"length":length,
+            "artist-credit":[{"name":artist,"artist":{"name":artist}}],
+            "releases":[{"id":format!("rel-{id}"),"title":rtitle,"status":status,"date":date,
+                "artist-credit":[{"name":release_artist,"artist":{"name":release_artist}}],
+                "release-group":{"primary-type":primary,"secondary-types":secondary}}]})
+    }
+
+    fn order(found: &[Value]) -> Vec<String> {
+        found
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn ranking_prefers_the_canonical_studio_release_among_equal_matches() {
+        let none: &[&str] = &[];
+        let comp: &[&str] = &["Compilation"];
+        let mut found = vec![
+            ranked_rec(
+                "undercover",
+                "Get Lucky",
+                "Daft Punk",
+                369000,
+                (
+                    "Undercover Vol. 2",
+                    "Official",
+                    "Album",
+                    comp,
+                    "2013-06-01",
+                    "Various Artists",
+                ),
+            ),
+            ranked_rec(
+                "guitar",
+                "Get Lucky",
+                "Daft Punk",
+                40000,
+                (
+                    "Schule für E-Gitarre",
+                    "Official",
+                    "Album",
+                    none,
+                    "2014-01-01",
+                    "Various Artists",
+                ),
+            ),
+            ranked_rec(
+                "soundtrack",
+                "Get Lucky",
+                "Daft Punk",
+                248000,
+                (
+                    "Hits Movie",
+                    "Official",
+                    "Album",
+                    &["Soundtrack"],
+                    "2015-01-01",
+                    "Various Artists",
+                ),
+            ),
+            ranked_rec(
+                "mastermix",
+                "Get Lucky",
+                "Daft Punk",
+                245000,
+                (
+                    "Mastermix DJ Beats",
+                    "Official",
+                    "Album",
+                    &["Compilation", "DJ-mix"],
+                    "2013-07-01",
+                    "Various Artists",
+                ),
+            ),
+            ranked_rec(
+                "single",
+                "Get Lucky",
+                "Daft Punk",
+                369000,
+                (
+                    "Get Lucky",
+                    "Official",
+                    "Single",
+                    none,
+                    "2013-04-19",
+                    "Daft Punk",
+                ),
+            ),
+            ranked_rec(
+                "ram",
+                "Get Lucky",
+                "Daft Punk",
+                369000,
+                (
+                    "Random Access Memories",
+                    "Official",
+                    "Album",
+                    none,
+                    "2013-05-17",
+                    "Daft Punk",
+                ),
+            ),
+        ];
+        let before = order(&found);
+        super::rank_musicbrainz_recordings("Daft Punk Get Lucky", &mut found);
+        let after = order(&found);
+        eprintln!("before {before:?}\nafter  {after:?}");
+        assert_eq!(after[0], "ram");
+        assert_eq!(after[1], "single");
+        assert_eq!(after.last().unwrap(), "guitar");
+        assert_eq!(found[0]["releases"][0]["title"], "Random Access Memories");
+    }
+
+    #[test]
+    fn ranking_prefers_the_canonical_release_for_a_non_english_query() {
+        let none: &[&str] = &[];
+        let mut found = vec![
+            ranked_rec(
+                "best",
+                "Du hast",
+                "Rammstein",
+                234000,
+                (
+                    "Die größten Hits",
+                    "Official",
+                    "Album",
+                    &["Compilation"],
+                    "2005-01-01",
+                    "Various Artists",
+                ),
+            ),
+            ranked_rec(
+                "ringtone",
+                "Du hast",
+                "Rammstein",
+                30000,
+                (
+                    "Klingeltöne",
+                    "Official",
+                    "Single",
+                    none,
+                    "2004-01-01",
+                    "Rammstein",
+                ),
+            ),
+            ranked_rec(
+                "live",
+                "Du hast",
+                "Rammstein",
+                236000,
+                (
+                    "Live aus Berlin",
+                    "Official",
+                    "Album",
+                    &["Live"],
+                    "1998-01-01",
+                    "Rammstein",
+                ),
+            ),
+            ranked_rec(
+                "sehnsucht",
+                "Du hast",
+                "Rammstein",
+                234000,
+                (
+                    "Sehnsucht",
+                    "Official",
+                    "Album",
+                    none,
+                    "1997-08-22",
+                    "Rammstein",
+                ),
+            ),
+        ];
+        let before = order(&found);
+        super::rank_musicbrainz_recordings("Rammstein Du hast", &mut found);
+        let after = order(&found);
+        eprintln!("before {before:?}\nafter  {after:?}");
+        assert_eq!(after[0], "sehnsucht");
+        assert_eq!(after.last().unwrap(), "ringtone");
     }
 
     #[test]
