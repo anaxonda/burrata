@@ -563,6 +563,12 @@ const PORTABLE_APPLICATION_FIELDS: &[&str] = &[
     "pauseOnSourceOpen",
     "sourceOpenAtPosition",
     "npDisplayPresets",
+    "streamingQuality",
+    "streamingQualityMobile",
+    "streamingQualityFallback",
+    "hiResCap",
+    "playlistSnapshotHistory",
+    "playlistSnapshotKeep",
     "previewDelayMs",
     "playbackStartupTimeoutSeconds",
     "theme",
@@ -5515,6 +5521,20 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
             text.len() <= 64 * 1024
                 && (text.is_empty() || serde_json::from_str::<serde_json::Value>(text).is_ok())
         }),
+        "streamingQuality" => matches!(
+            value.as_str(),
+            Some("best" | "losslessMax" | "high" | "dataSaver")
+        ),
+        "streamingQualityMobile" => {
+            value.is_null()
+                || matches!(
+                    value.as_str(),
+                    Some("best" | "losslessMax" | "high" | "dataSaver")
+                )
+        }
+        "streamingQualityFallback" => matches!(value.as_str(), Some("allowLower" | "skip")),
+        "hiResCap" => matches!(value.as_str(), Some("none" | "hires96" | "cd")),
+        "playlistSnapshotKeep" => value.as_u64().is_some_and(|n| (1..=100).contains(&n)),
         "previewDelayMs" => value.as_u64().is_some_and(|n| n <= 5000),
         "crossfadeSeconds" => value.as_u64().is_some_and(|n| (1..=12).contains(&n)),
         "playbackStartupTimeoutSeconds" => matches!(value.as_u64(), Some(20 | 30 | 45)),
@@ -5548,6 +5568,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         | "softTrackSelectionEnabled"
         | "pauseOnSourceOpen"
         | "sourceOpenAtPosition"
+        | "playlistSnapshotHistory"
         | "overridePlaylistTrackUrls"
         | "streamingFallbackEnabled"
         | "bandcampFallbackEnabled"

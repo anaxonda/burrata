@@ -10049,6 +10049,7 @@ pub fn run() {
             startup_mark("store.open.begin");
             let store =
                 Arc::new(crate::storage_open::open_store_observed(&dir.join("burrata.sqlite"), startup_phases::mark).map_err(std::io::Error::other)?);
+            store.spawn_background_maintenance(std::time::Duration::from_secs(90));
             if let factory_reset::Startup::ApplyCredentials { quarantine } = reset_at_startup {
                 let mut warnings = connections::reset_profile_credentials(&store, default_profile)
                     .map_err(std::io::Error::other)?;

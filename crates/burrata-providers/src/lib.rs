@@ -90,6 +90,7 @@ pub mod audio_recognition;
 pub mod automation_resolve;
 pub mod bandcamp_fallback;
 pub mod catalog_artist_corroboration;
+pub mod catalog_artist_matching;
 pub mod chapter_hydration;
 pub mod compilation_excerpt;
 pub mod discogs_duration_orchestration;

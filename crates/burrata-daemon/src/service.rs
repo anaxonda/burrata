@@ -139,6 +139,9 @@ impl DaemonService {
             "permissions":{"read":permissions.read,"control":permissions.control,"manage":permissions.manage,"uiControl":false},
             "playback":playback,
         });
+        if let Some(maintenance) = burrata_store::storage::maintenance::maintenance_status() {
+            status["maintenance"] = maintenance;
+        }
         if summary {
             status =
                 json!({"running":true,"headless":true,"playback":status["playback"]["status"]});

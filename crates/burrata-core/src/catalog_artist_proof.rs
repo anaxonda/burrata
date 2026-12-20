@@ -29,6 +29,11 @@ pub enum Proof {
     U {
         reason: String,
     },
+    /// Name-independent link: several releases, track lists or recordings match by
+    /// title, duration and year although the artist names differ or are in another script.
+    M {
+        matches: Vec<String>,
+    },
 }
 
 impl Proof {
@@ -41,6 +46,7 @@ impl Proof {
             Self::T2 { .. } => "T2",
             Self::T3 { .. } => "T3",
             Self::U { .. } => "U",
+            Self::M { .. } => "M",
         }
     }
 }

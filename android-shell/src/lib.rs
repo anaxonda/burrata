@@ -5,6 +5,7 @@
 //! Debug builds also run the A1b diagnostics.
 
 mod diag;
+mod network;
 mod provider_login;
 mod storage;
 
@@ -112,6 +113,7 @@ async fn start_daemon(
     burrata_providers::managed_youtube::initialize_global(ytdlp.clone())?;
     let support_host: Arc<dyn burrata_service::YouTubeSupportHost> =
         Arc::new(burrata_service::android_youtube_host::AndroidYouTubeSupport::new(ytdlp.clone()));
+    network::spawn_monitor();
     tokio::spawn(async move {
         match ytdlp.health_check().await {
             Ok(v) => log(&format!("yt-dlp active: {v}")),

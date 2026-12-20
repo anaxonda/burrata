@@ -216,6 +216,10 @@
       "reason": "",
       "status": "supported"
     },
+    "compact_database": {
+      "reason": "",
+      "status": "supported"
+    },
     "complete_release_setup": {
       "reason": "",
       "status": "supported"
@@ -1148,11 +1152,11 @@
       "reason": "",
       "status": "supported"
     },
-    "party_start": {
+    "party_set_paused": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
-    "party_set_paused": {
+    "party_start": {
       "reason": "not probed here (network or host state); same shared handler as the daemon",
       "status": "supported"
     },
@@ -1356,10 +1360,6 @@
       "reason": "",
       "status": "supported"
     },
-    "remove_unavailable_downloads": {
-      "reason": "",
-      "status": "supported"
-    },
     "remove_from_collection": {
       "reason": "",
       "status": "supported"
@@ -1389,6 +1389,10 @@
       "status": "supported"
     },
     "remove_saf_library_folder": {
+      "reason": "",
+      "status": "supported"
+    },
+    "remove_unavailable_downloads": {
       "reason": "",
       "status": "supported"
     },

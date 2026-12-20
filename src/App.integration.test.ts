@@ -8256,7 +8256,7 @@ describe("saved recording navigation", () => {
     }
     expect(streamingFallbackEnabled).toBe(false);expect(playbackOrder()).toEqual(["monochrome"]);
     expect((document.querySelector('[aria-label="Use Monochrome for playback"]') as HTMLInputElement).disabled).toBe(true);
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
     const downloads=document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
     downloads.checked=true;downloads.dispatchEvent(new Event("change",{bubbles:true}));await settle();
     expect(downloadFallbackEnabled).toBe(true);expect(streamingFallbackEnabled).toBe(false);
@@ -8459,7 +8459,7 @@ describe("saved recording navigation", () => {
     configuredMusicDirectory="/saved/music";
     const instance=mount(App,{target:document.body});unmountApp=()=>{void unmount(instance);};await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.dispatchEvent(new MouseEvent("click",{bubbles:true}));await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Downloads")!.click();await settle();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
     // The music folder is chosen with the native picker: there is no typed draft to leak into other saves.
     expect(document.querySelector('input[placeholder="/home/you/Music/DJ"]')).toBeNull();
     [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(item=>item.textContent?.trim()==="Playback")!.click();await settle();
@@ -8567,13 +8567,13 @@ describe("saved recording navigation", () => {
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!
       .dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Downloads")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find((item) => item.textContent?.trim()==="Playback")!.click();
     await settle();
     const soundcloud = document.querySelector('[aria-label="Use SoundCloud for downloads"]') as HTMLInputElement;
     soundcloud.checked = true;
     soundcloud.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
-    (document.querySelector('[aria-label="Move SoundCloud up"]') as HTMLButtonElement).click();
+    (document.querySelector('#preferred-download-source [aria-label="Move SoundCloud up"]') as HTMLButtonElement).click();
     await settle();
     const saves = mocks.call.mock.calls.filter(([command]) => command === "save_settings");
     expect(saves.every(([, args]) => (args as { settings: Settings }).settings.musicDirectory === "/saved/music")).toBe(true);
@@ -8588,7 +8588,7 @@ describe("saved recording navigation", () => {
     await settle();
     document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
     await settle();
-    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(button => button.textContent?.trim() === "Downloads")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('.settings-nav button')].find(button => button.textContent?.trim() === "Playback")!.click();
     await settle();
     document.querySelector<HTMLInputElement>('[aria-label="Use Bandcamp for downloads"]')!.click();
     await settle();
@@ -13701,7 +13701,7 @@ it("hides Soulseek actions when it is enabled but the API key is missing", async
   document.querySelector<HTMLButtonElement>('.library-sidebar [aria-label="Settings"]')!.click();
   await settle();
   [...document.querySelectorAll<HTMLButtonElement>(".settings-nav button")]
-    .find(button => button.textContent?.trim() === "Downloads")!.click();
+    .find(button => button.textContent?.trim() === "Playback")!.click();
   await waitFor(() => expect(document.querySelector('#preferred-download-source')).not.toBeNull());
   expect(document.querySelector('#preferred-download-source [data-source="youtube"]')).not.toBeNull();
   expect(document.querySelector('#preferred-download-source [data-source="slskd"]')).toBeNull();

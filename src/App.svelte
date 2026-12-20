@@ -1009,6 +1009,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
     artistImageSourceOrder: [...DEFAULT_IMAGE_ORDER],
     bandcampFallbackEnabled: true,
     monochromeLosslessEnabled: false,
+    streamingQuality: "best",
+    streamingQualityMobile: null,
+    streamingQualityFallback: "allowLower",
+    hiResCap: "none",
     backgroundSourcePreparation: true,
     albumYoutubeMusicLinking: true,
     preferLibraryCopy: true,
@@ -12146,6 +12150,27 @@ import { radioMarking } from "./lib/radio-marking.svelte";
             onchange={(primary, enabled, sources) => void saveSourceOrder("streaming", primary, enabled, sources)} />
           <SettingRow label="Monochrome (lossless)" hint={supports("open_monochrome_verification") ? "Plays Monochrome in lossless quality. It asks for a quick check (a box you tick) about once an hour; until then the next source plays." : "The Monochrome check must be done in the desktop app. Until then the next source plays."}><input type="checkbox" class="setting-switch" id="monochrome-lossless-setting" aria-label="Monochrome lossless" checked={settings.monochromeLosslessEnabled === true} onchange={(event) => { settings.monochromeLosslessEnabled = event.currentTarget.checked; void saveSettingsFields(["monochromeLosslessEnabled"], "Monochrome lossless preference saved."); }} /></SettingRow>
         </SettingsDisclosure>
+        <SettingsDisclosure headingId="audio-quality-settings-title" title="Audio quality">
+          <p class="settings-group-hint">What to play when a source offers several qualities. The playing track’s info says when it had to be lower.</p>
+          <SettingRow label="Streaming quality" hint="Best may use hi-res lossless where a source has it." infoLabel="About streaming quality" info="Best: highest available, including hi-res lossless. Lossless max: lossless at CD quality. High: high-bitrate lossy streams. Data saver: the smallest acceptable streams (about 96 kbps)."><SettingChoice id="streaming-quality-setting" label="Streaming quality" value={settings.streamingQuality ?? "best"} options={[{value:"best",label:"Best"},{value:"losslessMax",label:"Lossless max"},{value:"high",label:"High"},{value:"dataSaver",label:"Data saver"}]} onchange={(value) => { settings.streamingQuality = value as Settings["streamingQuality"]; void saveSettingsFields(["streamingQuality"], "Audio quality saved."); }} /></SettingRow>
+          {#if inAndroidApp()}
+            <SettingRow label="On mobile data" hint="Used instead of the choice above when not on Wi-Fi."><SettingChoice id="streaming-quality-mobile-setting" label="Streaming quality on mobile data" value={settings.streamingQualityMobile ?? "same"} options={[{value:"same",label:"Same as above"},{value:"best",label:"Best"},{value:"losslessMax",label:"Lossless max"},{value:"high",label:"High"},{value:"dataSaver",label:"Data saver"}]} onchange={(value) => { settings.streamingQualityMobile = value === "same" ? null : value as Settings["streamingQualityMobile"]; void saveSettingsFields(["streamingQualityMobile"], "Audio quality saved."); }} /></SettingRow>
+          {/if}
+          <SettingRow label="If the quality is not available" hint="Applies to lossless choices." infoLabel="About quality fallback" info="Play lower quality plays the best the sources have and says so in the track info. Skip lower quality does not play a source that cannot deliver lossless; playback fails with an explanation if none can."><SettingChoice id="streaming-quality-fallback-setting" label="If the quality is not available" value={settings.streamingQualityFallback ?? "allowLower"} options={[{value:"allowLower",label:"Play lower quality"},{value:"skip",label:"Skip lower quality"}]} onchange={(value) => { settings.streamingQualityFallback = value as Settings["streamingQualityFallback"]; void saveSettingsFields(["streamingQualityFallback"], "Audio quality saved."); }} /></SettingRow>
+          <SettingRow label="Hi-res limit" hint="The largest hi-res format to request."><SettingChoice id="hi-res-cap-setting" label="Hi-res limit" value={settings.hiResCap ?? "none"} options={[{value:"none",label:"No limit"},{value:"hires96",label:"24-bit / 96 kHz"},{value:"cd",label:"CD quality (16-bit)"}]} onchange={(value) => { settings.hiResCap = value as Settings["hiResCap"]; void saveSettingsFields(["hiResCap"], "Audio quality saved."); }} /></SettingRow>
+          <SettingsDisclosure headingId="download-order-settings-title" title="Downloads" level={3}>
+            <p class="settings-group-hint">Tried in this order unless you pick a source yourself.</p>
+          <FallbackSettings id="preferred-download-source" label="Downloads"
+            primary={visiblePreferredDownloadSource}
+            fallbackEnabled={settings.downloadFallbackEnabled === true}
+            fallback={settings.downloadFallbackSources ?? [...defaultDownloadFallbackSources]}
+            sources={downloadSourceOptions}
+            onchange={(primary, enabled, sources) => void saveSourceOrder("download", primary, enabled, sources)} />
+          <SettingRow label="Fallback quality" hint="When a lossless download falls back to another source." info="Lossless only keeps fallbacks lossless. Chapter downloads keep their selected source.">
+            <SettingChoice id="allow-lossy-setting" label="Fallback quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy fallback"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download fallback preference saved."); }} />
+          </SettingRow>
+          </SettingsDisclosure>
+        </SettingsDisclosure>
         <SettingsDisclosure headingId="matching-settings-title" title="Matching">
           <SettingRow label="Recording matching" hint={settings.matchingLevel === "flexible" ? "Also uses the alternatives you allow under Advanced." : "Plays only the requested recording; metadata may differ."} infoLabel="About recording matching" info="This app-wide rule applies to both playback and downloads. Strict plays only the requested recording, allowing metadata and credit variations. Flexible can also use the alternatives you allow under Advanced, such as another release, live version or remix, labeled when used.">
             <SettingChoice id="recording-matching" label="Recording match level" value={settings.matchingLevel === "flexible" ? "flexible" : "balanced"} options={[{value:"balanced",label:"Strict"},{value:"flexible",label:"Flexible"}]} onchange={(value) => { settings.matchingLevel = value as "balanced" | "flexible"; void saveSettingsFields(["matchingLevel"], "Recording matching saved."); }} />
@@ -12325,6 +12350,10 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         <SettingsDisclosure headingId="playlist-files-settings-title" title="Playlist files">
           <SettingRow label="Keep playlist files (M3U) in sync" hint="Written to Music/Playlists." infoLabel="About playlist files" info="Automatically read and update playlists, Liked Songs, and listening history as M3U8 files in your Music/Playlists folder. Off leaves existing files in place. Manual playlist import and export remain available."><input type="checkbox" class="setting-switch" role="switch" id="playlist-mirroring-setting" disabled={Boolean(busy)} checked={settings.playlistMirroringEnabled !== false} onchange={(event) => { settings.playlistMirroringEnabled = event.currentTarget.checked; void saveSettingsFields(["playlistMirroringEnabled"], "Playlist mirroring preference saved."); }} /></SettingRow>
           <PlaylistFolderSetting {call} folderId={settings.playlistFolderId ?? ""} onChange={(id) => { settings.playlistFolderId = id; void saveSettingsFields(["playlistFolderId"], id ? "Playlist folder saved." : "Playlist files are no longer copied."); }} />
+          <SettingRow label="Keep older copies of playlist files" hint="So a change to a synced playlist can be undone." infoLabel="About playlist copies" info="Burrata keeps compressed copies of each synced playlist file. Off keeps only the newest copy. The newest copy is always kept; older copies beyond the number below are removed."><input type="checkbox" class="setting-switch" role="switch" id="playlist-snapshot-history-setting" disabled={Boolean(busy)} checked={settings.playlistSnapshotHistory !== false} onchange={(event) => { settings.playlistSnapshotHistory = event.currentTarget.checked; void saveSettingsFields(["playlistSnapshotHistory"], "Playlist copy history saved."); }} /></SettingRow>
+          {#if settings.playlistSnapshotHistory !== false}
+            <SettingRow label="Copies to keep per playlist" hint="Default 20." indent><input type="number" min="1" max="100" id="playlist-snapshot-keep-setting" disabled={Boolean(busy)} value={settings.playlistSnapshotKeep ?? 20} onchange={(event) => { const next = Math.min(100, Math.max(1, Math.round(Number(event.currentTarget.value) || 20))); settings.playlistSnapshotKeep = next; void saveSettingsFields(["playlistSnapshotKeep"], "Playlist copy history saved."); }} /></SettingRow>
+          {/if}
           <SettingRow label="Playlists to sync" hint="Per-playlist options for saved files." indent wrap={false}><button onclick={() => playlistMirrorSettingsTarget = { collectionId: null }}>Choose playlists to sync…</button></SettingRow>
           {#if mirrorStatus.includes("DJ XML")}<p role="status">{mirrorStatus}</p>{/if}
           <PlaylistSettings part="exports" preferences={playlistPreferences} collections={visibleCollections} {call} includeYtdlpSearchDefault={includeYtdlpSearchDefault} onYtdlpSearchDefaultChange={(enabled)=>includeYtdlpSearchDefault=enabled} onchange={(value)=>{playlistPreferences=value;void refreshFavorites();}} />
@@ -12436,15 +12465,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
         </SettingsDisclosure>
         <SettingsDisclosure headingId="download-settings-title" title="Download from">
           <p class="settings-group-hint">Tried in this order unless you pick a source yourself.</p>
-          <FallbackSettings id="preferred-download-source" label="Downloads"
-            primary={visiblePreferredDownloadSource}
-            fallbackEnabled={settings.downloadFallbackEnabled === true}
-            fallback={settings.downloadFallbackSources ?? [...defaultDownloadFallbackSources]}
-            sources={downloadSourceOptions}
-            onchange={(primary, enabled, sources) => void saveSourceOrder("download", primary, enabled, sources)} />
-          <SettingRow label="Fallback quality" hint="When a lossless download falls back to another source." info="Lossless only keeps fallbacks lossless. Chapter downloads keep their selected source.">
-            <SettingChoice id="allow-lossy-setting" label="Fallback quality" value={settings.downloadFallbackAllowLossy ? "lossy" : "lossless"} options={[{value:"lossless",label:"Lossless only"},{value:"lossy",label:"Allow lossy fallback"}]} onchange={(value) => { settings.downloadFallbackAllowLossy = value === "lossy"; void saveSettingsFields(["downloadFallbackAllowLossy"], "Download fallback preference saved."); }} />
-          </SettingRow>
+          <p class="settings-group-hint">Order and fallback quality are in Playback › Audio quality.</p>
           <ServerDownloadSettings autoPick={settings.autoPickDownloadSource === true} onAutoPick={(value) => void saveAutoPickDownloadSource(value)}
             manageIncoming={supports("get_network_share") && supports("revoke_paired_device")} />
           <SettingRow label="Clear finished downloads from the list" hint="Removes list entries only, never files or library records."><SettingChoice id="download-clear-finished" label="Clear finished downloads from the list" value={settings.downloadClearFinishedDays ?? 7} options={[{value:1,label:"After 1 day"},{value:7,label:"After 7 days"},{value:30,label:"After 30 days"},{value:0,label:"Never"}]} onchange={(value)=>{settings.downloadClearFinishedDays=Number(value) as Settings["downloadClearFinishedDays"];void saveSettingsFields(["downloadClearFinishedDays"],"Download list setting saved.");}} /></SettingRow>

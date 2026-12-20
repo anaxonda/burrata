@@ -3846,7 +3846,9 @@ fn persist_state(store: &Store, state: &SyncState) -> Result<()> {
             if !store.json_preference_exists(&key)? {
                 store.set_json_preference(
                     &key,
-                    &serde_json::to_value(snapshot).map_err(|e| e.to_string())?,
+                    &burrata_store::storage::maintenance::encode_playlist_snapshot(
+                        &serde_json::to_value(snapshot).map_err(|e| e.to_string())?,
+                    )?,
                 )?;
             }
             references.push(SnapshotReference {
@@ -3855,8 +3857,20 @@ fn persist_state(store: &Store, state: &SyncState) -> Result<()> {
             });
         }
     }
+    let retention = store.playlist_snapshot_retention();
+    let over_retention = refs.values().any(|records| records.len() > retention);
     value["mirrorSnapshotRefs"] = serde_json::to_value(refs).map_err(|e| e.to_string())?;
-    store.save_playlist_sync_state(&value)
+    store.save_playlist_sync_state(&value)?;
+    if over_retention {
+        // Retention is housekeeping: a failure must not fail the sync.
+        if let Err(error) = store.maintain_playlist_snapshots(
+            retention,
+            burrata_store::storage::maintenance::SnapshotRun::default(),
+        ) {
+            eprintln!("[playlist-sync] snapshot retention skipped: {error}");
+        }
+    }
+    Ok(())
 }
 
 fn valid_backup_projection(value: &serde_json::Value) -> bool {

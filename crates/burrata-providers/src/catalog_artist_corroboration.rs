@@ -152,7 +152,7 @@ pub fn name_matches(name: &str, aliases: &[String], candidate: &str) -> bool {
             .any(|name| name_key(name) == key)
 }
 
-fn strip_bracketed_suffixes(raw: &str) -> String {
+pub(crate) fn strip_bracketed_suffixes(raw: &str) -> String {
     let mut current = raw.trim().to_owned();
     loop {
         let trimmed = current.trim_end();
@@ -175,7 +175,7 @@ fn strip_bracketed_suffixes(raw: &str) -> String {
     current
 }
 
-fn fold_title_for_comparison(raw: &str) -> String {
+pub(crate) fn fold_title_for_comparison(raw: &str) -> String {
     search_fold(&strip_bracketed_suffixes(raw))
 }
 
@@ -524,7 +524,7 @@ fn cross_reference_sources(
     hits.into_iter().take(4).collect()
 }
 
-fn normalize_country_token(raw: &str) -> String {
+pub(crate) fn normalize_country_token(raw: &str) -> String {
     match search_fold(raw).as_str() {
         "es" | "esp" | "spain" | "espana" => "es".into(),
         "us" | "usa" | "united states" | "united states of america" => "us".into(),
@@ -1030,6 +1030,35 @@ pub fn resolve_with_settings(
     if complete && qualified.len() == 1 {
         let (artist, evidence) = qualified.pop().expect("one qualified artist");
         return Resolution::Linked { artist, evidence };
+    }
+    if qualified.is_empty() && rules.allow_name_independent && !manually_unlinked {
+        // Name-independent pass over every readable, non-label candidate of this provider,
+        // including rows whose names differ from the seed (other script, no alias).
+        let pool: Vec<&Candidate> = candidates
+            .iter()
+            .filter(|c| {
+                !c.is_label
+                    && c.artist.provider == provider
+                    && !c.artist.id.is_empty()
+                    && c.catalog.is_some()
+            })
+            .collect();
+        let catalogs: Vec<&CatalogEvidence> =
+            pool.iter().filter_map(|c| c.catalog.as_ref()).collect();
+        if pool.len() == catalogs.len() {
+            if let crate::catalog_artist_matching::Decision::Linked { index, matches } =
+                crate::catalog_artist_matching::decide(
+                    seed,
+                    &catalogs,
+                    crate::catalog_artist_matching::Rule::Hybrid,
+                )
+            {
+                return Resolution::Linked {
+                    artist: pool[index].artist.clone(),
+                    evidence: Proof::M { matches },
+                };
+            }
+        }
     }
     if qualified.len() >= 2 {
         return Resolution::Possible {

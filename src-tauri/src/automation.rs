@@ -129,6 +129,9 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("compact-playback-setting", "general"),
     ("search-suggestions-setting", "general"),
     ("preferred-streaming-source", "playback"),
+    ("audio-quality-settings-title", "playback"),
+    ("streaming-quality-setting", "playback"),
+    ("hi-res-cap-setting", "playback"),
     ("recording-matching", "playback"),
     ("crossfade-settings", "playback"),
     ("soft-next-setting", "playback"),
@@ -148,6 +151,7 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("audio-analysis-settings", "playback"),
     ("playlist-settings-title", "library"),
     ("playlist-mirroring-setting", "library"),
+    ("playlist-snapshot-history-setting", "library"),
     ("playlist-export-settings", "library"),
     ("group-unspecified-release-types-setting", "library"),
     ("library-catalog-filter-setting", "library"),
@@ -159,8 +163,8 @@ const UI_SETTINGS_SEARCH_TARGETS: &[(&str, &str)] = &[
     ("backup-settings", "library"),
     ("music-directory-setting", "downloads"),
     ("download-layout-setting", "downloads"),
-    ("preferred-download-source", "downloads"),
-    ("allow-lossy-setting", "downloads"),
+    ("preferred-download-source", "playback"),
+    ("allow-lossy-setting", "playback"),
     ("embed-lyrics-setting", "downloads"),
     ("autotag-title", "downloads"),
     ("autotag-shazam-setting", "downloads"),
@@ -4971,6 +4975,9 @@ impl AutomationService {
         let p = self.permissions().unwrap_or_default();
         let state = self.playback_snapshot();
         let mut status = json!({"running":true,"permissions":{"read":p.read,"control":p.control,"manage":p.manage,"uiControl":self.ui_control_enabled()},"playback":state.clone()});
+        if let Some(maintenance) = burrata_store::storage::maintenance::maintenance_status() {
+            status["maintenance"] = maintenance;
+        }
         if let Ok(settings) = self.store.settings() {
             insert_automation_matching_level(&mut status, &settings);
         }

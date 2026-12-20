@@ -22,6 +22,7 @@ export const SHARED_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "capture_main_ui",
   "check_youtube_support_update",
   "clear_user_chosen_playback_source",
+  "compact_database",
   "create_playlist",
   "delete_playlist",
   "delete_track_file",

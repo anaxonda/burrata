@@ -1616,7 +1616,15 @@ fn remaining_candidate_attempts(
 }
 
 fn preview_audio_quality(audio: &acquisition::PreviewAudio) -> Value {
+    let note = burrata_core::audio_quality::current_target().downgrade_note(
+        audio.codec.as_deref().unwrap_or(""),
+        burrata_core::audio_format_rank::CodecFamily::from_codec(
+            audio.codec.as_deref().unwrap_or(""),
+        ) == burrata_core::audio_format_rank::CodecFamily::Lossless,
+        audio.bitrate_kbps.map(f64::from),
+    );
     json!({
+        "qualityNote": note,
         "codec": audio.codec,
         "mimeType": audio.mime_type,
         "bitrateKbps": audio.bitrate_kbps,
@@ -2032,7 +2040,8 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
         std::sync::Arc<std::sync::Mutex<Vec<crate::playback_failure::ProviderAttemptSummary>>>,
     >,
 ) -> Result<ResolvedSource, String> {
-    resolve_with_trace_context_excluding_until_attempt_limit_collecting(
+    let user_chose = selected.is_some();
+    let resolved = resolve_with_trace_context_excluding_until_attempt_limit_collecting(
         store,
         acquisition,
         track,
@@ -2051,7 +2060,31 @@ async fn resolve_with_trace_context_excluding_until_attempt_limit_with_handoff(
         None,
         None,
     )
-    .await
+    .await?;
+    // "Skip lower quality": an automatic choice that cannot meet a lossless target is refused.
+    let target = burrata_core::audio_quality::current_target();
+    if !user_chose
+        && target.fallback == burrata_core::audio_quality::QualityFallback::Skip
+        && target.wants_lossless()
+    {
+        if let Some(codec) = resolved
+            .quality
+            .get("codec")
+            .and_then(Value::as_str)
+            .filter(|codec| !codec.is_empty())
+        {
+            let lossless = resolved.quality.get("lossless").and_then(Value::as_bool) == Some(true)
+                || burrata_core::audio_format_rank::CodecFamily::from_codec(codec)
+                    == burrata_core::audio_format_rank::CodecFamily::Lossless;
+            if !lossless {
+                return Err(format!(
+                    "Lossless is not available from any source, and Audio quality is set to skip lower quality (best found: {})",
+                    codec.to_ascii_uppercase()
+                ));
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 async fn resolve_with_trace_context_excluding_until_attempt_limit_collecting(
@@ -8354,6 +8387,7 @@ async fn resolve_serial(
         if provider == "monochrome"
             && !pinned
             && settings.monochrome_lossless_enabled
+            && burrata_core::audio_quality::QualityTarget::from_settings(&settings).wants_lossless()
             && candidates.is_empty()
         {
             if let Some(service) =
@@ -8372,6 +8406,7 @@ async fn resolve_serial(
                         trace.webview_generation.unwrap_or_default(),
                         deadline,
                         cancel.clone(),
+                        burrata_core::audio_quality::QualityTarget::from_settings(&settings),
                     )
                     .await
                 {
@@ -14139,6 +14174,7 @@ async fn recover_inner(
                 trace.webview_generation.unwrap_or_default(),
                 deadline,
                 cancel.clone(),
+                burrata_core::audio_quality::current_target(),
             )
             .await
             .map_err(|error| error.to_string())?

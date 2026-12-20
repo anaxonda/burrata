@@ -592,6 +592,8 @@ pub struct EffectiveArtistLinkingRules {
     pub min_shared_releases: u8,
     pub min_shared_tracks: u8,
     pub allow_unique_name: bool,
+    /// Link artists whose names differ (other script, no alias) by matching releases alone.
+    pub allow_name_independent: bool,
     pub release_title_minima: (u8, u8),
     pub track_title_minima: (u8, u8),
     pub unique_min_words: u8,
@@ -619,6 +621,7 @@ impl ArtistLinkingSettings {
             min_shared_releases: self.min_shared_releases.unwrap_or(min_releases).min(3),
             min_shared_tracks: self.min_shared_tracks.unwrap_or(min_tracks).min(5),
             allow_unique_name: self.allow_unique_name.unwrap_or(allow_unique),
+            allow_name_independent: self.preset != ArtistLinkingPreset::Strict,
             release_title_minima: (
                 self.distinctive_min_words.unwrap_or(min_words).clamp(1, 6),
                 self.distinctive_min_letters
@@ -690,6 +693,13 @@ pub struct Settings {
     /// Separate consent for staged weak-metadata audio verification.
     #[serde(default)]
     pub download_audio_verification_enabled: bool,
+    /// Keep older copies of mirrored playlists so a change can be undone. When off, only the
+    /// newest copy of each playlist is kept.
+    #[serde(default = "default_true")]
+    pub playlist_snapshot_history: bool,
+    /// How many copies of each mirrored playlist to keep (1-100).
+    #[serde(default = "default_playlist_snapshot_keep")]
+    pub playlist_snapshot_keep: u8,
     #[serde(default)]
     pub pause_on_source_open: bool,
     #[serde(default)]
@@ -756,6 +766,18 @@ pub struct Settings {
     /// desktop app). Off until the user enables it.
     #[serde(default)]
     pub monochrome_lossless_enabled: bool,
+    /// Streaming quality: best, lossless max, high, data saver.
+    #[serde(default)]
+    pub streaming_quality: crate::audio_quality::StreamingQuality,
+    /// Separate choice used on mobile data (Android); `None` means the same as `streamingQuality`.
+    #[serde(default)]
+    pub streaming_quality_mobile: Option<crate::audio_quality::StreamingQuality>,
+    /// What to do when a source cannot deliver the wanted quality.
+    #[serde(default)]
+    pub streaming_quality_fallback: crate::audio_quality::QualityFallback,
+    /// Largest hi-res format to request or accept.
+    #[serde(default)]
+    pub hi_res_cap: crate::audio_quality::HiResCap,
     /// Output buffer size policy. Device-specific: not synced or backed up.
     #[serde(default)]
     pub output_buffer: OutputBufferMode,
@@ -986,6 +1008,9 @@ fn deserialize_default_true<'de, D: serde::Deserializer<'de>>(
 fn default_true() -> bool {
     true
 }
+fn default_playlist_snapshot_keep() -> u8 {
+    20
+}
 /// MusicBrainz-linked Wikipedia first, then the previous built-in order
 /// (Discogs, Last.fm); single-source providers follow.
 fn default_artist_biography_source_order() -> Vec<String> {
@@ -1089,6 +1114,8 @@ impl Default for Settings {
             soft_track_selection_enabled: false,
             crossfade_seconds: default_crossfade_seconds(),
             download_audio_verification_enabled: false,
+            playlist_snapshot_history: true,
+            playlist_snapshot_keep: default_playlist_snapshot_keep(),
             pause_on_source_open: false,
             source_open_at_position: false,
             np_display_presets: String::new(),
@@ -1119,6 +1146,10 @@ impl Default for Settings {
             bandcamp_fallback_enabled: true,
             monochrome_lossless_enabled: false,
             output_buffer: OutputBufferMode::Automatic,
+            streaming_quality: Default::default(),
+            streaming_quality_mobile: None,
+            streaming_quality_fallback: Default::default(),
+            hi_res_cap: Default::default(),
             background_source_preparation: true,
             prefer_library_copy: true,
             library_copy_quality: default_library_copy_quality(),

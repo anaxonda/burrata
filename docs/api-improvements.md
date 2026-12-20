@@ -400,3 +400,20 @@ Set the download daemon's music directory to the existing music library before e
 - `get_lyrics`/`resolve_track_album` read host playback/store unless given a named track; a `track`-only (no host id) mode should be an explicit tool contract, not a gate rewrite.
 - Event stream: operation/download events carry no owner device, so guests get none of them; events should include an optional `deviceId` for per-guest filtering.
 - `search_library` and `list_library_entities` have no shared-scope filter, so they stay denied for guests.
+## Name-independent artist linking (BB, 2026-12-19)
+
+- Links made by matching releases carry evidence `{"rule":"M","matches":[...]}` ("linked by matching releases") and are returned by `catalog_artist_corroborate`, `catalog_artist_suggestions`, `preview_artist_links` and `get_artist_overrides` (`autoLinks`). They are undone with `set_artist_override` (`unlink`), like every automatic link.
+- Gap: there is no read tool that lists all automatic links by rule (to review every `M` link at once), and no tool that scores an arbitrary pair of artist ids and returns the strong matches without writing (`preview_artist_links` only previews from one anchor). A read-only `explain_artist_pair(a, b)` would make cross-script links auditable.
+- Gap: the name-independent pass reads at most three differently named candidates per provider and only when no candidate matched by name or vetted alias; the number of candidates read and why a candidate was not linked are not reported in `preview_artist_links`.
+
+## Database size (BB, 2026-12-19)
+
+- New manage-scope tool `compact_database` (`burrata-cli call compact_database [--dry-run] --arg vacuum=false`): prunes expired/over-cap provider-cache rows, then VACUUMs. `dryRun` reports sizes and the free disk needed. Never runs automatically.
+- Playlist snapshot history is now the settings `playlistSnapshotHistory` (default on) and `playlistSnapshotKeep` (default 20, 1-100); older copies are removed and kept ones are stored compressed. Startup also prunes expired provider-cache rows once a day (cap 128 MB).
+- Gap: `get_app_status`/`library_stats` do not report database or cache sizes; `compact_database` with `dryRun` is the only read. Gap: `catalog_listings` rows that are not in the library (about 100k on the desktop profile, never expired) have no eviction or tool yet; they need a reference audit (playlist entries, history, queue snapshots) before they can be pruned safely.
+
+## Background maintenance and compact_database (BB, 2026-12-19)
+- `get_app_status` now carries a `maintenance` object while snapshot compression or the daily cache prune is pending/running (absent when idle). A dedicated progress tool is not needed yet.
+- `compact_database` takes `pruneSnapshotHistory` (default false); `dryRun` reports `snapshots.rowsDeleted`. Old playlist-file history is never removed automatically.
+- Gap: `catalog_listings` (about 475 MB) still has no eviction because rows can be referenced by saved entities; needs a reference audit first.
+- Android: `streamingQualityMobile` follows `isActiveNetworkMetered()` polled every 10 s (no push callback).
