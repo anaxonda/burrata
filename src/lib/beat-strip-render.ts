@@ -151,7 +151,7 @@ export function minmaxPlan(w: WaveformSnapshot | null): { bars: { x: number; top
     const bin = i < w.bins.length ? w.bins[i] : null;
     const observed = i < w.bins.length && isUsableBin(bin);
     if (!observed && run === null) run = i;
-    if ((observed || i === w.bins.length) && run !== null) { unknown.push([run, i]); run = null; }
+    if ((observed || i === w.bins.length) && run !== null) { if (i > run) unknown.push([run, i]); run = null; }
     if (observed) {
       const a = Math.max(0, Math.min(100, 50 - amp(bin!.max) * 46)), b = Math.max(0, Math.min(100, 50 - amp(bin!.min) * 46));
       bars.push({ x: i, top: Math.min(a, b), bottom: Math.max(a, b) });

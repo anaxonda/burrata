@@ -13647,7 +13647,7 @@ import { radioMarking } from "./lib/radio-marking.svelte";
   {#if npGridMode && playingTrack}
     <BeatGridSeek reducedMotion={reducedMotionPref.value} track={npBeatGrid.track ?? expandedPlayingTrack ?? playingTrack} positionSec={playerPosition} duration={playerDuration} playing={!paused && !bufferingAudio} canSeek={Boolean(nativeSnapshot?.canSeek)} isLive={liveRadioPlayback}
       live={npLocked && npLocked.estimate.trackId === playingTrack.id ? npLocked.estimate : null} liveAtMs={npLocked?.atMs ?? 0} latencyMs={visualDelayMs} waveform={playbackWaveformForDisplay}
-      coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} bookmarks={playingBookmarkMarkers}
+      coverUrl={radioStationCover ?? artworkDisplayUrls[playingTrack.artworkUrl ?? ""] ?? playingTrack.artworkUrl ?? null} bookmarks={playingBookmarkMarkers} noteAnchors={playingNoteAnchors} detections={playbackDetectionMarkers} detectionSourceOffset={playbackDetectionMarkerSourceOffset} onBookmarkRequest={playingTrack && !liveRadioPlayback ? (request) => seekBookmarkRequest = request : undefined}
       showTitle placement={npGridPlacement} gridVertical={npGridVertical} album={playingTrack.album ?? ""} onArtist={() => void openPlayingArtist()} onAlbum={() => void openPlayingAlbum()} zoom={npGridZoom} onZoomChange={(zoom) => { npGridZoom = zoom; }} slim={npSlimSeek} snap={npSnapBeat} revealed={npRevealed}
       onSeek={(value) => void seekPlayer(value)} onReveal={() => npReveal?.poke()} />
   {/if}

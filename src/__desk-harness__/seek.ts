@@ -11,7 +11,7 @@ const bins = Array.from({ length: 1200 }, (_, i) => { const a = Math.min(0.95, 0
 const waveform = { generation: 1, trackId: "t", durationSeconds: duration, bins, source: "local-analysis", complete: true } as any;
 const bookmarks = markers ? [30, 100, 104, 108, 200].map((p, i) => ({ id: `b${i}`, name: `Bookmark ${p}`, note: "", positionSeconds: p })) : [];
 const noteAnchors = markers ? [{ id: "n1", positionSeconds: 60, body: "A note" }] as any : [];
-const detections = markers ? [{ id: "d1", title: "Detected song", artist: "Someone", startSeconds: 120, endSeconds: 170 }] as any : [];
+const detections = markers ? [{ title: "Detected song", artist: "Someone", detectedAtSeconds: 140, capturedStartSeconds: 120, capturedEndSeconds: 170, observedAt: "2026-01-01T00:00:00Z" }] as any : [];
 const cover = (c: string) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><rect width="200" height="200" fill="${c}"/><circle cx="100" cy="100" r="60" fill="#fff" opacity=".3"/></svg>`)}`;
 const tint = q.get("tint");
 let position = Number(q.get("p") ?? 63);
