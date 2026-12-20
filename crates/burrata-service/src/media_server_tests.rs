@@ -686,3 +686,56 @@ async fn jellyfin_sync_import_rejected_key_fails_without_password_fallback() {
     assert!(!status_json.contains("revoked-key"));
     upstream.abort();
 }
+
+#[tokio::test]
+async fn slskd_and_lidarr_imports_finish_a_missing_endpoint_and_keep_the_existing_credential() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, service) = jellyfin_service(root.path());
+    let builtin = builtin_connections(store.clone(), root.path(), service);
+    // An earlier import stored the credential but could not save the endpoint.
+    builtin
+        .manager
+        .set_credential("slskd", "stored-secret", false)
+        .unwrap();
+    builtin
+        .manager
+        .set_credential("lidarr", "stored-lidarr", false)
+        .unwrap();
+    assert!(builtin
+        .manager
+        .settings()
+        .unwrap()
+        .slskd
+        .base_url
+        .is_empty());
+    let slskd = ConnItem {
+        provider: "slskd".into(),
+        secret: "other-secret".into(),
+        settings: json!({"baseUrl": "http://slskd.example:5030"}),
+    };
+    assert_eq!(builtin.import(slskd, "Phone", false).await, "copied");
+    let settings = builtin.manager.settings().unwrap();
+    assert_eq!(settings.slskd.base_url, "http://slskd.example:5030");
+    assert!(settings.slskd.enabled);
+    assert_eq!(
+        builtin.manager.credential("slskd").unwrap().as_deref(),
+        Some("stored-secret"),
+        "the user's credential is not replaced"
+    );
+    let lidarr = ConnItem {
+        provider: "lidarr".into(),
+        secret: "other-lidarr".into(),
+        settings: json!({"url": "http://lidarr.example:8686"}),
+    };
+    assert_eq!(builtin.import(lidarr, "Phone", false).await, "copied");
+    let saved = crate::connectors::load_settings(&store).unwrap();
+    assert_eq!(saved.lidarr.url, "http://lidarr.example:8686");
+    assert!(saved.lidarr.enabled);
+    // Fully configured: nothing left to do.
+    let again = ConnItem {
+        provider: "slskd".into(),
+        secret: "x".into(),
+        settings: json!({"baseUrl": "http://elsewhere.example"}),
+    };
+    assert_eq!(builtin.import(again, "Phone", false).await, "kept-existing");
+}

@@ -456,3 +456,7 @@ Set the download daemon's music directory to the existing music library before e
 - `download_jobs` has no "any active work" query: Android's keep-alive check now reads `busy` from `get_app_status` (also true while playing or analysing). A dedicated `activeDownloads` count in `get_app_status` would be cleaner.
 - Server download operations only have a per-operation detail call (`get_download_operation`); the web client now caches finished operations, but a batched "operations with revisions" call would remove the per-operation requests.
 - When a folder-indexed file is replaced by different audio, the old recording's file record moves to `<path>.replaced-<hash>` (shows as a missing file). No tool lists or relinks these by reason yet.
+## Device sync audit fixes (claude-audit-fix-1, 2026-12-20)
+- [sync] `get_device_sync_status` shows a failed connection import as outcome `failed` but not that it is being retried (attempt count, next try). Surface `retryAt`/`attempts` per provider (kept in `sealed-retry:*` meta).
+- [sync] No tool lists the records still waiting to be written into the live tables (`unmat:*` markers, now set for every received record until it is materialized); `get_device_sync_status` should report the pending count.
+- [sync] History, settings and sources share the `@library:<origin>` cursor with library records (audit S2): a category enabled later can miss older records. A per-category cursor needs new capability-negotiated wire keys; status should at least warn when a link's categories changed after its first exchange.

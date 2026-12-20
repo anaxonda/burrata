@@ -9,7 +9,7 @@
 //! The tables are additive schema created on open; `user_version` is unchanged.
 use super::*;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct PlaylistEntryStamp {
@@ -172,6 +172,12 @@ pub struct SyncOp {
     pub deleted: bool,
     #[serde(default)]
     pub payload: Value,
+    /// For an edited note or bookmark: the clock of the record this edit replaced
+    /// on the device that made it. It tells a receiver whether the edit was made
+    /// with its own version in view (sequential) or without (concurrent). Absent
+    /// from older peers, which then count as concurrent, exactly as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -824,19 +830,37 @@ impl Store {
             let tx = conn.transaction().map_err(err)?;
             for (k, payload, fp) in chunk {
                 // Re-check under the writer: a sync apply may have landed in between.
-                let current: Option<(String, bool)> = tx
+                let current: Option<(String, bool, String)> = tx
                     .query_row(
-                        "SELECT fp,deleted<>0 FROM sync_records WHERE kind=?1 AND key=?2",
+                        "SELECT fp,deleted<>0,hlc FROM sync_records WHERE kind=?1 AND key=?2",
                         params![k.0, k.1],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()
                     .map_err(err)?;
                 if k.0 == KIND_SETTING && k.1 == FAVORITES_KEY && current.is_some() {
                     continue;
                 }
-                if current.is_some_and(|(old, dead)| !dead && old == *fp) {
+                if current
+                    .as_ref()
+                    .is_some_and(|(old, dead, _)| !dead && old == fp)
+                {
                     continue;
+                }
+                if matches!(k.0.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                    // This edit replaces the version held here: say which one.
+                    match &current {
+                        Some((_, _, previous)) => {
+                            meta_set(&tx, &base_meta_key(&k.0, &k.1), previous)?
+                        }
+                        None => tx
+                            .execute(
+                                "DELETE FROM sync_meta WHERE key=?1",
+                                [base_meta_key(&k.0, &k.1)],
+                            )
+                            .map(|_| ())
+                            .map_err(err)?,
+                    }
                 }
                 let hlc = Self::next_hlc(&tx, &device)?;
                 write_record(&tx, &k.0, &k.1, &hlc, &device, false, fp, payload)?;
@@ -1177,7 +1201,20 @@ impl Store {
 
     pub fn sync_retry_unmaterialized_with_organization(&self) -> Result<(usize, bool)> {
         let mut organization_changed = false;
-        for marker in self.sync_unmaterialized()? {
+        // Playlists first, then their entries, then what depends on the entries.
+        let mut markers = self.sync_unmaterialized()?;
+        let stage = |marker: &str| {
+            let kind = marker.trim_start_matches("unmat:");
+            if kind.starts_with("section-assignments") {
+                2
+            } else if kind.starts_with("entries|") || kind.starts_with(&format!("{KIND_ENTRY}|")) {
+                1
+            } else {
+                0
+            }
+        };
+        markers.sort_by_key(|marker| stage(marker));
+        for marker in markers {
             let Some((kind, key)) = marker.trim_start_matches("unmat:").split_once('|') else {
                 continue;
             };
@@ -1202,12 +1239,25 @@ impl Store {
                             self.sync_set_meta(&format!("unmat:section-assignments|{pid}"), "1")?
                         }
                     }
+                    self.replay_entry_notes(pid)?;
                 }
                 continue;
             } else {
                 vec![(kind.to_owned(), key.to_owned())]
             };
             organization_changed |= self.sync_materialize(&touched)?;
+            // A marker for a record that no longer exists has nothing to write.
+            let exists: bool = self
+                .lock_connection()?
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sync_records WHERE kind=?1 AND key=?2)",
+                    params![kind, key],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            if !exists {
+                self.sync_delete_meta(&marker)?;
+            }
         }
         Ok((self.sync_unmaterialized()?.len(), organization_changed))
     }
@@ -1505,6 +1555,31 @@ impl Store {
         categories: &[String],
         collect: bool,
     ) -> Result<ApplyOutcome> {
+        let (mut outcome, touched, keep_both) =
+            self.sync_apply_records(ops, categories, collect)?;
+        if !touched.is_empty() {
+            outcome.playlist_organization_changed = self.sync_materialize(&touched)?;
+        }
+        for (kind, key, text, name) in keep_both {
+            self.keep_both_texts(&kind, &key, &text, &name)?;
+        }
+        Ok(outcome)
+    }
+
+    /// First stage of an apply: merge the incoming records into `sync_records`
+    /// (each chunk with its pending-materialization markers). Nothing reaches the
+    /// live tables until `sync_materialize`.
+    #[allow(clippy::type_complexity)]
+    fn sync_apply_records(
+        &self,
+        ops: &[SyncOp],
+        categories: &[String],
+        collect: bool,
+    ) -> Result<(
+        ApplyOutcome,
+        Vec<(String, String)>,
+        Vec<(String, String, String, String)>,
+    )> {
         // Fold in local edits first so they take part in the merge.
         if collect {
             self.sync_collect()?;
@@ -1513,6 +1588,13 @@ impl Store {
         let mut touched: Vec<(String, String)> = Vec::new();
         // Concurrent edits of one note: (kind, key, losing text, losing device's name).
         let mut keep_both: Vec<(String, String, String, String)> = Vec::new();
+        let domain_kinds: Vec<&'static str> = self
+            .sync_domains
+            .lock()
+            .map_err(err)?
+            .iter()
+            .map(|domain| domain.kind())
+            .collect();
         // Short transactions: the writer is released every APPLY_CHUNK ops so a large
         // incoming batch does not hold up every other request behind it.
         for chunk in ops.chunks(APPLY_CHUNK) {
@@ -1553,6 +1635,17 @@ impl Store {
                 Self::observe_hlc(&tx, &op.hlc)?;
                 vv_bump(&tx, &op.origin, &op.hlc)?;
                 category_vv_bump(&tx, &op.kind, &op.origin, &op.hlc)?;
+                let entry_playlist = (op.kind == KIND_ENTRY)
+                    .then(|| op.key.split_once('/').map(|(pid, _)| pid.to_owned()))
+                    .flatten();
+                if let Some(pid) = &entry_playlist {
+                    // Local edits to this playlist that no collection has recorded yet
+                    // must become records before incoming entries are merged: rebuilding
+                    // the playlist from records would otherwise replace them.
+                    if meta_get(&tx, &format!("unmat:entries|{pid}"))?.is_none() {
+                        self.collect_playlist_entries_in(&tx, &device, pid, None)?;
+                    }
+                }
                 let fp = if op.deleted {
                     String::new()
                 } else {
@@ -1612,7 +1705,11 @@ impl Store {
                 }
                 if let Some((hlc, cur_origin, cur_fp, cur_dead)) = &current {
                     let differs = *cur_fp != fp || *cur_dead != op.deleted;
-                    let cross = *cur_origin == device && op.origin != device && differs;
+                    // An edit made with this device's current version in view
+                    // replaces it; only an edit made without it is concurrent.
+                    let sequential = op.base.as_deref() == Some(hlc.as_str());
+                    let cross =
+                        *cur_origin == device && op.origin != device && differs && !sequential;
                     if *hlc >= op.hlc {
                         outcome.stale += 1;
                         if cross && *hlc != op.hlc {
@@ -1659,6 +1756,33 @@ impl Store {
                     &fp,
                     &op.payload,
                 )?;
+                if matches!(op.kind.as_str(), KIND_NOTE | KIND_BOOKMARK) {
+                    match &op.base {
+                        Some(base) => meta_set(&tx, &base_meta_key(&op.kind, &op.key), base)?,
+                        None => tx
+                            .execute(
+                                "DELETE FROM sync_meta WHERE key=?1",
+                                [base_meta_key(&op.kind, &op.key)],
+                            )
+                            .map(|_| ())
+                            .map_err(err)?,
+                    }
+                }
+                // The record is durable now but not yet in the live tables. Mark
+                // it in the same transaction so an interruption before
+                // `sync_materialize` can never look like a local deletion.
+                if let Some(marker) = pending_marker(&op.kind, &op.key, &domain_kinds) {
+                    if let Some(pid) = &entry_playlist {
+                        // The local state this batch was merged against; the rebuild
+                        // compares it to detect an edit that raced in afterwards.
+                        if meta_get(&tx, &marker)?.is_none() {
+                            let base =
+                                serde_json::to_string(&local_entry_list(&tx, pid)?).map_err(err)?;
+                            meta_set(&tx, &format!("entries-base|{pid}"), &base)?;
+                        }
+                    }
+                    meta_set(&tx, &marker, "1")?;
+                }
                 outcome.applied += 1;
                 touched.push((op.kind.clone(), op.key.clone()));
             }
@@ -1666,13 +1790,7 @@ impl Store {
             drop(conn);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        if !touched.is_empty() {
-            outcome.playlist_organization_changed = self.sync_materialize(&touched)?;
-        }
-        for (kind, key, text, name) in keep_both {
-            self.keep_both_texts(&kind, &key, &text, &name)?;
-        }
-        Ok(outcome)
+        Ok((outcome, touched, keep_both))
     }
 
     /// Two devices changed the same note at once: the later edit won; the other text is added to
@@ -1703,7 +1821,9 @@ impl Store {
         if kept {
             payload[field] = json!(format!("{current}\n\nNote (from {device}):\n{loser}"));
             if kind == KIND_NOTE {
-                self.apply_note(false, &payload, key)?;
+                // An entry note whose occurrence is not built yet stays pending
+                // (its marker is set by materialization); that is not a failure.
+                let _ = self.apply_note(false, &payload, key);
             } else {
                 self.apply_bookmark(key, false, &payload)?;
             }
@@ -1871,6 +1991,52 @@ impl Store {
         )
         .map_err(err)?;
         Ok(())
+    }
+}
+
+/// (entry id, track id, occurrence id) of a playlist's local rows in order.
+fn local_entry_list(conn: &Connection, pid: &str) -> Result<Vec<(String, String, String)>> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT COALESCE(m.entry_id,e.occurrence_id),e.listing_id,e.occurrence_id
+             FROM playlist_ordered_entries e
+             LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+             WHERE e.collection_id=?1 ORDER BY e.position",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([pid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(err)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(err)
+}
+
+/// The `unmat:` marker that protects a just-received record until
+/// `sync_materialize` has written it into the live tables (and cleared it).
+/// Only kinds whose materialization reports its outcome through that marker
+/// qualify; anything else would never be cleared.
+/// Where the superseded clock of a note or bookmark record is remembered.
+fn base_meta_key(kind: &str, key: &str) -> String {
+    format!("base|{kind}|{key}")
+}
+
+fn pending_marker(kind: &str, key: &str, domain_kinds: &[&str]) -> Option<String> {
+    match kind {
+        KIND_ENTRY => {
+            let (pid, _) = key.split_once('/')?;
+            Some(format!("unmat:entries|{pid}"))
+        }
+        KIND_SETTING
+        | KIND_BOOKMARK
+        | KIND_SAVED_TRACK
+        | KIND_PLAYBACK_SOURCE
+        | KIND_RADIO
+        | KIND_SIDEBAR
+        | KIND_SAVED_ENTITY
+        | KIND_PLAYLIST
+        | KIND_PLAYLIST_ORGANIZATION
+        | KIND_NOTE => Some(format!("unmat:{kind}|{key}")),
+        other if domain_kinds.contains(&other) => Some(format!("unmat:{other}|{key}")),
+        _ => None,
     }
 }
 
@@ -2178,6 +2344,11 @@ fn ops_for_in(
             return Ok((ops, true));
         }
         bytes += size;
+        let base = if matches!(kind.as_str(), KIND_NOTE | KIND_BOOKMARK) && !deleted {
+            meta_get(conn, &base_meta_key(&kind, key))?
+        } else {
+            None
+        };
         ops.push(SyncOp {
             kind,
             key: key.to_owned(),
@@ -2185,6 +2356,7 @@ fn ops_for_in(
             origin,
             deleted,
             payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+            base,
         });
     }
     Ok((ops, false))
@@ -3088,6 +3260,165 @@ impl Store {
     }
 
     /// Write the winning state of the touched records into the live tables.
+    /// Record, inside the caller's transaction, local edits to one playlist's
+    /// entries as sync records. With `base` None every difference counts (new,
+    /// moved and removed entries). With a base (the local entry ids when its
+    /// pending batch was merged) only entries added since and entries removed
+    /// since are recorded: records that arrived meanwhile are never removed.
+    fn collect_playlist_entries_in(
+        &self,
+        tx: &Connection,
+        device: &str,
+        pid: &str,
+        base: Option<&HashSet<String>>,
+    ) -> Result<usize> {
+        let readable: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM playlist_ordered_collections o
+                    JOIN collections c ON c.id=o.collection_id
+                    WHERE o.collection_id=?1 AND c.deleted_at IS NULL)",
+                [pid],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !readable || SYSTEM_PLAYLIST_IDS.contains(&pid) || pid == DOWNLOADS_COLLECTION_ID {
+            return Ok(0);
+        }
+        let mut snap = Snapshot::default();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT COALESCE(m.entry_id,e.occurrence_id),l.id,
+                            json_extract(s.fp,'$.pos'),l.metadata,r.favorite,r.disposition,r.manual_metadata
+                     FROM playlist_ordered_entries e
+                     JOIN catalog_listings l ON l.id=e.listing_id
+                     JOIN recordings r ON r.id=l.recording_id
+                     LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
+                     LEFT JOIN sync_records s ON s.kind=?1 AND s.key=(e.collection_id || '/' || COALESCE(m.entry_id,e.occurrence_id)) AND s.deleted=0
+                     WHERE e.collection_id=?2
+                     ORDER BY e.position",
+                )
+                .map_err(err)?;
+            let mut rows = stmt.query(params![KIND_ENTRY, pid]).map_err(err)?;
+            let mut pending = Vec::new();
+            let mut metadata: HashMap<String, Value> = HashMap::new();
+            while let Some(row) = rows.next().map_err(err)? {
+                let track_id: String = row.get(1).map_err(err)?;
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    metadata.entry(track_id.clone())
+                {
+                    entry.insert(self.sync_track_metadata(row, 3)?);
+                }
+                pending.push((
+                    row.get::<_, String>(0).map_err(err)?,
+                    track_id,
+                    row.get::<_, Option<String>>(2).map_err(err)?,
+                ));
+            }
+            Self::snapshot_playlist_entries(&mut snap, pid, &mut pending, &metadata);
+        }
+        let prefix = format!("{pid}/");
+        let end = format!("{pid}0");
+        let existing: BTreeMap<String, (String, bool)> = {
+            let mut stmt = tx
+                .prepare_cached(
+                    "SELECT key,fp,deleted FROM sync_records WHERE kind=?1 AND key>=?2 AND key<?3",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![KIND_ENTRY, &prefix, &end], |r| {
+                    Ok((r.get(0)?, (r.get(1)?, r.get::<_, i64>(2)? != 0)))
+                })
+                .map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        let mut changed = 0;
+        for ((_, key), payload) in &snap.records {
+            let id = key.strip_prefix(&prefix).unwrap_or(key);
+            if base.is_some_and(|base| base.contains(id)) {
+                continue;
+            }
+            let fp = fingerprint(KIND_ENTRY, payload);
+            if existing
+                .get(key)
+                .is_some_and(|(old, dead)| !dead && *old == fp)
+            {
+                continue;
+            }
+            let hlc = Self::next_hlc(tx, device)?;
+            write_record(tx, KIND_ENTRY, key, &hlc, device, false, &fp, payload)?;
+            changed += 1;
+        }
+        for (key, (_, dead)) in &existing {
+            let id = key.strip_prefix(&prefix).unwrap_or(key);
+            if *dead
+                || snap
+                    .records
+                    .contains_key(&(KIND_ENTRY.to_owned(), key.clone()))
+                || base.is_some_and(|base| !base.contains(id))
+                || meta_get(tx, &format!("unmat:{KIND_ENTRY}|{key}"))?.is_some()
+            {
+                continue;
+            }
+            let mut last: Value = tx
+                .query_row(
+                    "SELECT payload FROM sync_records WHERE kind=?1 AND key=?2",
+                    params![KIND_ENTRY, key],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|p| serde_json::from_str(&p).ok())
+                .unwrap_or(Value::Null);
+            if let Some(new_id) = meta_get(tx, &format!("replaced|{key}"))? {
+                if last.is_object() {
+                    last["replacedBy"] = Value::String(new_id);
+                }
+            }
+            let hlc = Self::next_hlc(tx, device)?;
+            write_record(tx, KIND_ENTRY, key, &hlc, device, true, "", &last)?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
+    /// Re-apply the synced notes of a playlist's entries (after its occurrences
+    /// were rebuilt), setting or clearing each note's pending marker.
+    fn replay_entry_notes(&self, pid: &str) -> Result<()> {
+        let prefix = format!("playlist_entry|{pid}/");
+        let end = format!("playlist_entry|{pid}0");
+        let rows: Vec<(String, i64, String)> = {
+            let conn = self.lock_connection()?;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT key,deleted,payload FROM sync_records
+                     WHERE kind=?1 AND key>=?2 AND key<?3",
+                )
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![KIND_NOTE, prefix, end], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .map_err(err)?;
+            rows.collect::<std::result::Result<_, _>>().map_err(err)?
+        };
+        for (key, dead, payload) in rows {
+            let ok = self
+                .apply_note(
+                    dead != 0,
+                    &serde_json::from_str(&payload).unwrap_or(Value::Null),
+                    &key,
+                )
+                .is_ok();
+            let marker = format!("unmat:{KIND_NOTE}|{key}");
+            if ok {
+                self.sync_delete_meta(&marker)?;
+            } else {
+                self.sync_set_meta(&marker, "1")?;
+            }
+        }
+        Ok(())
+    }
+
     fn sync_materialize(&self, touched: &[(String, String)]) -> Result<bool> {
         let records = {
             let conn = self.lock_connection()?;
@@ -3976,6 +4307,20 @@ impl Store {
     /// Order the playlist's live entry records by (position key, entry id) and
     /// rewrite the local playlist when it differs, keeping entry identities.
     fn rebuild_playlist_entries(&self, pid: &str) -> Result<()> {
+        // A local edit that lands after the pending batch was merged is turned
+        // into records first (inside the rebuild's own transaction); the
+        // rebuild then starts over from the complete record set.
+        for _ in 0..5 {
+            if !self.rebuild_playlist_entries_once(pid)? {
+                return Ok(());
+            }
+        }
+        Err("the playlist kept changing while it was rebuilt".into())
+    }
+
+    /// One rebuild attempt. True when local edits were recorded instead and
+    /// the attempt must be repeated.
+    fn rebuild_playlist_entries_once(&self, pid: &str) -> Result<bool> {
         let mut entries: Vec<(String, String, Track)> = Vec::new(); // (pos, entry id, track)
         let mut held: Vec<String> = Vec::new();
         let prefix = format!("{pid}/");
@@ -3998,7 +4343,12 @@ impl Store {
                 return Err("the playlist has not arrived yet".into());
             }
             if !alive {
-                return Ok(());
+                conn.execute(
+                    "DELETE FROM sync_meta WHERE key=?1",
+                    [format!("entries-base|{pid}")],
+                )
+                .map_err(err)?;
+                return Ok(false);
             }
             let mut stmt = conn
                 .prepare_cached(LIVE_PLAYLIST_ENTRY_RECORDS_SQL)
@@ -4041,26 +4391,44 @@ impl Store {
             )
             .map_err(err)?;
         if !alive {
-            return Ok(());
+            tx.execute(
+                "DELETE FROM sync_meta WHERE key=?1",
+                [format!("entries-base|{pid}")],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+            return Ok(false);
         }
-        let local: Vec<(String, String, String)> = {
-            let mut stmt = tx.prepare(
-                "SELECT COALESCE(m.entry_id,e.occurrence_id),e.listing_id,e.occurrence_id
-                 FROM playlist_ordered_entries e
-                 LEFT JOIN sync_entry_ids m ON m.playlist_id=e.collection_id AND m.occurrence_id=e.occurrence_id
-                 WHERE e.collection_id=?1 ORDER BY e.position",
-            ).map_err(err)?;
-            let rows = stmt
-                .query_map([pid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(err)?;
-            rows.collect::<std::result::Result<_, _>>().map_err(err)?
-        };
+        let local = local_entry_list(&tx, pid)?;
+        let base_key = format!("entries-base|{pid}");
+        if let Some(base) = meta_get(&tx, &base_key)? {
+            let base: Vec<(String, String, String)> =
+                serde_json::from_str(&base).unwrap_or_default();
+            if base
+                .iter()
+                .map(|b| (&b.0, &b.1))
+                .ne(local.iter().map(|l| (&l.0, &l.1)))
+            {
+                // The playlist was edited after this batch was merged: record
+                // those edits, then rebuild again from the complete records.
+                let base_ids: HashSet<String> = base.into_iter().map(|b| b.0).collect();
+                let device = sync_device_id_in(&tx)?;
+                self.collect_playlist_entries_in(&tx, &device, pid, Some(&base_ids))?;
+                let fresh = serde_json::to_string(&local).map_err(err)?;
+                meta_set(&tx, &base_key, &fresh)?;
+                tx.commit().map_err(err)?;
+                return Ok(true);
+            }
+        }
         if local
             .iter()
             .map(|(id, track, _)| (id, track))
             .eq(entries.iter().map(|(_, id, track)| (id, &track.id)))
         {
-            return Ok(());
+            tx.execute("DELETE FROM sync_meta WHERE key=?1", [&base_key])
+                .map_err(err)?;
+            tx.commit().map_err(err)?;
+            return Ok(false);
         }
         // These IDs identify occurrences, even when two positions use the same
         // recording. Reusing IDs by listing would swap their local annotations.
@@ -4097,7 +4465,10 @@ impl Store {
             )
             .map_err(err)?;
         }
-        tx.commit().map_err(err)
+        tx.execute("DELETE FROM sync_meta WHERE key=?1", [&base_key])
+            .map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(false)
     }
 
     fn apply_note(&self, dead: bool, p: &Value, record_key: &str) -> Result<()> {
@@ -4124,7 +4495,17 @@ impl Store {
                 )
                 .optional()
                 .map_err(err)?;
-            let Some(occ) = occ else { return Ok(()) };
+            let Some(occ) = occ else {
+                // A live note whose occurrence has not been built here yet
+                // (its playlist or entries are still in flight) stays pending:
+                // returning success would clear its marker and let the next
+                // collection turn the missing note into a deletion.
+                return if dead {
+                    Ok(())
+                } else {
+                    Err("the note's playlist entry has not been built yet".into())
+                };
+            };
             local_key = format!("{pid}/{occ}");
         }
         if dead {
@@ -4283,6 +4664,211 @@ mod tests {
         b.sync_apply(&playlist, &all()).unwrap();
         b.sync_retry_unmaterialized().unwrap();
         assert_eq!(entry_titles(&b, &pid).len(), 5, "no entries are lost");
+    }
+
+    #[test]
+    fn entry_notes_that_arrive_before_their_playlist_survive_the_late_build() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = a.create_collection("Late notes").unwrap().id;
+        let tracks: Vec<Track> = (0..3).map(|n| track(&format!("ln{n}"))).collect();
+        for t in &tracks {
+            a.save_track(t).unwrap();
+        }
+        a.replace_playlist_entries(&pid, &tracks).unwrap();
+        let occ = a.list_playlist_occurrences(&pid).unwrap();
+        a.set_note(
+            "playlist_entry",
+            &notes::entry_note_key(&pid, &occ[1].occurrence_id),
+            "Two",
+            "keep me",
+            None,
+        )
+        .unwrap();
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        let (playlist, rest): (Vec<_>, Vec<_>) =
+            ops.into_iter().partition(|o| o.kind == KIND_PLAYLIST);
+        b.sync_apply(&rest, &all()).unwrap();
+        b.sync_apply(&playlist, &all()).unwrap();
+        b.sync_retry_unmaterialized().unwrap();
+        b.sync_retry_unmaterialized().unwrap();
+        let bocc = b.list_playlist_occurrences(&pid).unwrap();
+        assert_eq!(bocc.len(), 3);
+        let key = notes::entry_note_key(&pid, &bocc[1].occurrence_id);
+        assert_eq!(
+            b.get_note("playlist_entry", &key).unwrap().unwrap().body,
+            "keep me"
+        );
+        // Nothing may be published as a deletion of the note.
+        b.sync_collect().unwrap();
+        let dead: i64 = b
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sync_records WHERE kind=?1 AND deleted<>0",
+                [KIND_NOTE],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dead, 0, "the late note is never tombstoned");
+    }
+
+    #[test]
+    fn records_received_before_an_interruption_are_never_sent_back_as_deletions() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        let pid = a.create_collection("Interrupted").unwrap().id;
+        let tracks: Vec<Track> = (0..3).map(|n| track(&format!("int{n}"))).collect();
+        for t in &tracks {
+            a.save_track(t).unwrap();
+        }
+        a.replace_playlist_entries(&pid, &tracks).unwrap();
+        a.set_note("track", "fixture:int0", "Song", "remember", None)
+            .ok();
+        a.sync_collect().unwrap();
+        let (ops, _) = a
+            .sync_ops_for(&b.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        assert!(!ops.is_empty());
+        // The process stops after the records are durable, before they are
+        // written into the live tables.
+        b.sync_apply_records(&ops, &all(), true).unwrap();
+        assert!(b.list_playlist_occurrences(&pid).unwrap().is_empty());
+        assert!(!b.sync_unmaterialized().unwrap().is_empty());
+        // Restart: the next collection must not tombstone what was received.
+        b.sync_collect().unwrap();
+        let dead: i64 = b
+            .lock_connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sync_records WHERE deleted<>0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dead, 0, "received records must not become tombstones");
+        // Replaying the pending work completes the materialization.
+        let left = b.sync_retry_unmaterialized().unwrap();
+        assert_eq!(left, 0, "{:?}", b.sync_unmaterialized().unwrap());
+        assert_eq!(entry_titles(&b, &pid).len(), 3);
+        assert!(b.sync_unmaterialized().unwrap().is_empty());
+    }
+
+    fn synced_playlist_pair() -> (tempfile::TempDir, Store, tempfile::TempDir, Store, String) {
+        let (da, a) = open();
+        let (db, b) = open();
+        let pid = playlist_with(&a, &["1", "2", "3"]);
+        settle(&a, &b);
+        assert_eq!(entry_titles(&b, &pid).len(), 3);
+        (da, a, db, b, pid)
+    }
+
+    #[test]
+    fn a_local_playlist_edit_made_before_an_uncollected_apply_survives_it() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        // The peer adds a song; this device adds another one and has not
+        // collected it yet when the incoming operation is applied.
+        let mut peer_tracks: Vec<Track> = ["1", "2", "3", "4"].map(track).to_vec();
+        b.save_track(&peer_tracks[3]).unwrap();
+        b.replace_playlist_entries(&pid, &peer_tracks).unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b
+            .sync_ops_for(&a.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        peer_tracks.clear();
+        a.save_track(&track("5")).unwrap();
+        let mut mine: Vec<Track> = ["1", "2", "3", "5"].map(track).to_vec();
+        a.replace_playlist_entries(&pid, &mine).unwrap();
+        mine.clear();
+        a.sync_apply_with(&ops, &all(), false).unwrap();
+        let titles = entry_titles(&a, &pid);
+        assert!(titles.contains(&"fixture:4".to_owned()), "{titles:?}");
+        assert!(titles.contains(&"fixture:5".to_owned()), "{titles:?}");
+        assert_eq!(titles.len(), 5, "{titles:?}");
+        // And it travels back to the peer.
+        settle(&a, &b);
+        assert_eq!(entry_titles(&b, &pid).len(), 5);
+    }
+
+    #[test]
+    fn a_local_playlist_edit_between_merge_and_rebuild_survives() {
+        let (_da, a, _db, b, pid) = synced_playlist_pair();
+        let peer_tracks: Vec<Track> = ["1", "2", "3", "4"].map(track).to_vec();
+        b.save_track(&peer_tracks[3]).unwrap();
+        b.replace_playlist_entries(&pid, &peer_tracks).unwrap();
+        b.sync_collect().unwrap();
+        let (ops, _) = b
+            .sync_ops_for(&a.sync_vv().unwrap(), &all(), 100_000)
+            .unwrap();
+        a.sync_collect().unwrap();
+        let (_, touched, _) = a.sync_apply_records(&ops, &all(), false).unwrap();
+        // The edit arrives after the batch was merged, before the rebuild:
+        // a song is added and another removed.
+        a.save_track(&track("5")).unwrap();
+        let mine: Vec<Track> = ["1", "3", "5"].map(track).to_vec();
+        a.replace_playlist_entries(&pid, &mine).unwrap();
+        a.sync_materialize(&touched).unwrap();
+        let titles = entry_titles(&a, &pid);
+        assert!(titles.contains(&"fixture:4".to_owned()), "{titles:?}");
+        assert!(titles.contains(&"fixture:5".to_owned()), "{titles:?}");
+        assert!(!titles.contains(&"fixture:2".to_owned()), "{titles:?}");
+        settle(&a, &b);
+        assert_eq!(entry_titles(&a, &pid), entry_titles(&b, &pid));
+        assert!(entry_titles(&b, &pid).contains(&"fixture:5".to_owned()));
+    }
+
+    #[test]
+    fn a_sequential_note_edit_replaces_the_text_instead_of_keeping_both() {
+        let (_da, a) = open();
+        let (_db, b) = open();
+        a.save_track(&track("1")).unwrap();
+        let bm = a
+            .create_track_bookmark("src:1", None, &track("1"), 12.0, Some("Intro"))
+            .unwrap();
+        a.set_note("artist", "name:artist", "Artist", "Meet at noon", None)
+            .unwrap();
+        settle(&a, &b);
+        // B has A's version and deliberately replaces it.
+        b.set_note("artist", "name:artist", "Artist", "Meet at three", None)
+            .unwrap();
+        settle(&a, &b);
+        for store in [&a, &b] {
+            assert_eq!(
+                store
+                    .get_note("artist", "name:artist")
+                    .unwrap()
+                    .unwrap()
+                    .body,
+                "Meet at three"
+            );
+        }
+        assert_eq!(a.sync_conflict_log(10).unwrap().0, 0, "no conflict");
+        // A bookmark note behaves the same way.
+        a.update_track_bookmark(&bm.id, "Intro", "first note")
+            .unwrap();
+        settle(&a, &b);
+        b.update_track_bookmark(&bm.id, "Intro", "replaced on b")
+            .unwrap();
+        settle(&a, &b);
+        assert_eq!(
+            a.get_track_bookmark(&bm.id).unwrap().unwrap().note,
+            "replaced on b"
+        );
+        assert_eq!(a.sync_conflict_log(10).unwrap().0, 0);
+        // Genuinely concurrent edits still keep both texts.
+        a.set_note("artist", "name:artist", "Artist", "A says one", None)
+            .unwrap();
+        b.set_note("artist", "name:artist", "Artist", "B says two", None)
+            .unwrap();
+        settle(&a, &b);
+        let merged = a.get_note("artist", "name:artist").unwrap().unwrap().body;
+        assert!(
+            merged.contains("A says one") && merged.contains("B says two"),
+            "{merged:?}"
+        );
     }
 
     #[test]
@@ -5677,10 +6263,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .body;
-        // The newer text returns to the original occurrence and the existing
-        // cross-device conflict policy keeps the previous text once.
-        assert!(body.starts_with("edited on b\n\nNote (from "), "{body:?}");
-        assert_eq!(body.matches("first!").count(), 1, "{body:?}");
+        // b edited the text with a's version in view: it simply replaces it
+        // (only edits made without seeing each other keep both texts).
+        assert_eq!(body, "edited on b");
     }
 
     #[test]
@@ -5700,6 +6285,7 @@ mod tests {
         );
         // A malicious peer cannot write a setting that is not on the list.
         let bad = SyncOp {
+            base: None,
             kind: KIND_SETTING.into(),
             key: "musicDirectory".into(),
             hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "evil"),
@@ -5715,6 +6301,7 @@ mod tests {
         let (_dir, store) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let mut op = SyncOp {
+            base: None,
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
             hlc: format_hlc(now, 0, "peer"),
@@ -5781,6 +6368,7 @@ mod tests {
         assert!(a.get_json_preference(SIDEBAR_PREFERENCE).unwrap().is_some());
         // A field this version does not know is dropped, not stored (the reader refuses it).
         let extra = SyncOp {
+            base: None,
             kind: KIND_SIDEBAR.into(),
             key: SIDEBAR_KEY.into(),
             hlc: format_hlc(chrono::Utc::now().timestamp_millis(), 0, "peer"),
@@ -5799,6 +6387,7 @@ mod tests {
     fn far_future_clocks_and_bad_ops_are_rejected() {
         let (_d, a) = open();
         let future = SyncOp {
+            base: None,
             kind: KIND_NOTE.into(),
             key: "artist|x".into(),
             hlc: format_hlc(
@@ -5811,6 +6400,7 @@ mod tests {
             payload: json!({"kind":"artist","key":"x","body":"b"}),
         };
         let unknown = SyncOp {
+            base: None,
             kind: "secrets".into(),
             ..future.clone()
         };
@@ -5967,6 +6557,7 @@ mod tests {
         let origin = desktop.sync_device_id().unwrap();
         let hlc = format_hlc(chrono::Utc::now().timestamp_millis(), 1, &origin);
         let assignment = SyncOp {
+            base: None,
             kind: KIND_PLAYLIST_SECTION_ASSIGNMENT.into(),
             key: "playlist/stable-entry".into(),
             hlc: hlc.clone(),
@@ -5976,6 +6567,7 @@ mod tests {
         };
         assert!(validate_op(&assignment).is_ok());
         assert!(validate_op(&SyncOp {
+            base: None,
             payload: json!({}),
             ..assignment.clone()
         })
@@ -6523,6 +7115,7 @@ mod tests {
         let (_d, a) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let op = |key: String, deleted: bool| SyncOp {
+            base: None,
             kind: KIND_DEVICE.into(),
             key: key.clone(),
             hlc: format_hlc(now, 0, &key),
@@ -6570,6 +7163,7 @@ mod tests {
             .map(|(index, id)| {
                 let track = track(id);
                 SyncOp {
+                    base: None,
                     kind: KIND_SAVED_TRACK.into(),
                     key: track.id.clone(),
                     hlc: format_hlc(now, index as u32, "fixture-peer"),
@@ -6684,6 +7278,7 @@ mod tests {
         let (_d, a) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let op = |hlc: String| SyncOp {
+            base: None,
             kind: KIND_BOOKMARK.into(),
             key: "b".into(),
             hlc,
@@ -6723,6 +7318,7 @@ mod tests {
         let (_d, a) = open();
         let now = chrono::Utc::now().timestamp_millis();
         let op = |origin: &str| SyncOp {
+            base: None,
             kind: KIND_DEVICE.into(),
             key: "phone".into(),
             hlc: format_hlc(now, 0, origin),
@@ -6736,6 +7332,7 @@ mod tests {
         a.sync_set_meta("removed:phone", "1").unwrap();
         // No later record clears it.
         let later = SyncOp {
+            base: None,
             hlc: format_hlc(now + 1000, 0, "phone"),
             ..op("phone")
         };
@@ -6835,6 +7432,7 @@ mod tests {
         let now = chrono::Utc::now().timestamp_millis();
         let key = format!("{pid}/e1");
         let bad = SyncOp {
+            base: None,
             kind: KIND_ENTRY.into(),
             key: key.clone(),
             hlc: format_hlc(now, 0, "other"),
