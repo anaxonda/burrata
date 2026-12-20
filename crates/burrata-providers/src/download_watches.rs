@@ -54,6 +54,21 @@ fn next_ready_watch(items: &[DownloadWatch], now: i64, not_before: u64) -> Optio
 fn next_delay(failures: u32) -> i64 {
     HOUR * (1_i64 << failures.min(3))
 }
+/// Move a queued watch along with the end of its job: a finished or cancelled job ends the request,
+/// a failed or interrupted one sends it back to waiting (with backoff) to search again.
+fn settle_queued_watch(item: &mut DownloadWatch, job_state: &str, now: i64) {
+    match job_state {
+        "completed" => item.state = "completed".into(),
+        "cancelled" => item.state = "cancelled".into(),
+        "failed" | "interrupted" => {
+            item.state = "waiting".into();
+            item.job_id = None;
+            item.failures = item.failures.saturating_add(1);
+            item.next_check = now + next_delay(item.failures);
+        }
+        _ => {}
+    }
+}
 fn lossy(asset: &LocalAsset) -> bool {
     matches!(
         asset.final_codec.to_ascii_lowercase().as_str(),
@@ -302,6 +317,26 @@ impl AcquisitionManager {
         self.inner.watch_notify.notify_one();
         Ok(())
     }
+    /// A finished job is about to be removed from the Downloads list: settle the watch that queued it first,
+    /// so a removed failed job sends its request back to searching instead of leaving it queued forever.
+    pub async fn settle_watches_for_removed_job(&self, job: &DownloadJob) -> Result<(), String> {
+        let _gate = self.inner.watch_gate.lock().await;
+        let mut items = self.list_download_watches()?;
+        let now = Utc::now().timestamp();
+        let mut changed = false;
+        for item in items
+            .iter_mut()
+            .filter(|item| item.state == "queued" && item.job_id.as_deref() == Some(&job.id))
+        {
+            settle_queued_watch(item, &job.state, now);
+            changed = true;
+        }
+        if changed {
+            self.save_download_watches(&items)?;
+            self.inner.watch_notify.notify_one();
+        }
+        Ok(())
+    }
     pub fn start_download_watch_scheduler(&self) {
         if self
             .inner
@@ -355,17 +390,7 @@ impl AcquisitionManager {
                     .iter()
                     .find(|job| Some(&job.id) == item.job_id.as_ref())
                 {
-                    match job.state.as_str() {
-                        "completed" => item.state = "completed".into(),
-                        "cancelled" => item.state = "cancelled".into(),
-                        "failed" | "interrupted" => {
-                            item.state = "waiting".into();
-                            item.job_id = None;
-                            item.failures = item.failures.saturating_add(1);
-                            item.next_check = now + next_delay(item.failures);
-                        }
-                        _ => {}
-                    }
+                    settle_queued_watch(item, &job.state, now);
                 }
             }
             // Crash recovery between enqueue and saving job_id: the watch stamp

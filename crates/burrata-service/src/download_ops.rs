@@ -1759,14 +1759,78 @@ fn reconcile_inner(inner: &mut OpInner, jobs: &[Option<DownloadJob>]) -> bool {
     changed
 }
 
+/// A track waiting for a Soulseek source is followed through its watch: when the watch has queued the
+/// download the track takes its job (and is then reconciled like any queued track); when the watch was
+/// cancelled or its download is already finished and its record retired, the track ends with it.
+fn follow_watches(ctx: &ServiceCtx, inner: &mut OpInner) -> bool {
+    if !inner
+        .tracks
+        .iter()
+        .any(|t| t.state == track_state::WATCHING && t.watch_id.is_some())
+    {
+        return false;
+    }
+    let Ok(watches) = ctx.acquisition.list_download_watches() else {
+        return false;
+    };
+    apply_watches(inner, &watches)
+}
+
+fn apply_watches(
+    inner: &mut OpInner,
+    watches: &[burrata_providers::acquisition::DownloadWatch],
+) -> bool {
+    let mut changed = false;
+    for entry in inner
+        .tracks
+        .iter_mut()
+        .filter(|t| t.state == track_state::WATCHING)
+    {
+        let Some(watch) = entry
+            .watch_id
+            .as_deref()
+            .and_then(|id| watches.iter().find(|w| w.id == id))
+        else {
+            continue;
+        };
+        match (watch.state.as_str(), watch.job_id.as_ref()) {
+            ("queued" | "completed", Some(job_id)) => {
+                entry.job_id = Some(job_id.clone());
+                entry.state = track_state::QUEUED;
+                entry.reason = None;
+                changed = true;
+            }
+            ("completed", None) => {
+                entry.state = track_state::COMPLETED;
+                entry.reason = None;
+                changed = true;
+            }
+            ("cancelled", _) => {
+                entry.state = track_state::CANCELLED;
+                entry.reason = Some("Cancelled".into());
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
 fn with_operation_jobs<T>(
     ctx: &ServiceCtx,
     op: &Arc<Operation>,
     project: impl FnOnce(&OpInner, &[Option<DownloadJob>]) -> T,
 ) -> Option<T> {
     let mut inner = op.inner.lock().ok()?;
+    let followed = follow_watches(ctx, &mut inner);
     // Acquisition can commit independently of the operation lock. Observe
     // each job once, then use that same state for both summary and track rows.
+    let ids: Vec<&str> = inner
+        .tracks
+        .iter()
+        .filter_map(|entry| entry.job_id.as_deref())
+        .collect();
+    let found = ctx.store.get_jobs_if_exist(&ids).unwrap_or_default();
     let jobs = inner
         .tracks
         .iter()
@@ -1774,10 +1838,11 @@ fn with_operation_jobs<T>(
             entry
                 .job_id
                 .as_deref()
-                .and_then(|id| ctx.store.get_job_if_exists(id).ok().flatten())
+                // Tracks sharing one job each see it.
+                .and_then(|id| found.get(id).cloned())
         })
         .collect::<Vec<_>>();
-    let changed = reconcile_inner(&mut inner, &jobs);
+    let changed = reconcile_inner(&mut inner, &jobs) | followed;
     let result = project(&inner, &jobs);
     drop(inner);
     if changed {
@@ -1798,6 +1863,10 @@ fn counts(inner: &OpInner, jobs: &[Option<DownloadJob>]) -> Value {
     let mut interrupted = 0usize;
     for (entry, job) in inner.tracks.iter().zip(jobs) {
         *by_state.entry(entry.state).or_default() += 1;
+        if job.is_none() && entry.state == track_state::COMPLETED {
+            // The job's list entry was retired after it finished; the track keeps the outcome.
+            completed += 1;
+        }
         if let Some(job) = job {
             match job.state.as_str() {
                 "completed" => completed += 1,
@@ -1835,11 +1904,14 @@ fn op_state_in(inner: &OpInner, jobs: &[Option<DownloadJob>]) -> &'static str {
     }
     let mut active = false;
     let mut completed = 0usize;
-    for job in jobs.iter().flatten() {
-        if job.state == "completed" {
-            completed += 1;
-        } else if !job_terminal(&job.state) {
-            active = true;
+    for (entry, job) in inner.tracks.iter().zip(jobs) {
+        match job {
+            Some(job) if job.state == "completed" => completed += 1,
+            Some(job) if !job_terminal(&job.state) => active = true,
+            Some(_) => {}
+            // The job's list entry was retired after it finished; the track keeps the outcome.
+            None if entry.state == track_state::COMPLETED => completed += 1,
+            None => {}
         }
     }
     if inner.cancelled && !active {
@@ -2984,5 +3056,80 @@ mod failover_tests {
             "slskd: slskd returned HTTP 500 Internal Server Error for POST /api/v0/searches"
         ));
         assert!(!is_soulseek_down_reason("slskd: no suitable source found"));
+    }
+}
+
+#[cfg(test)]
+mod operation_state_tests {
+    use super::*;
+
+    fn op_track(state: &'static str, job_id: Option<&str>, watch_id: Option<&str>) -> OpTrack {
+        OpTrack {
+            track: serde_json::from_value(json!({
+                "id": "t", "provider": "library", "providerId": "t", "sourceUrl": "",
+                "artist": "A", "title": "T", "favorite": false, "provenance": {}
+            }))
+            .unwrap(),
+            pick: None,
+            state,
+            job_id: job_id.map(str::to_owned),
+            watch_id: watch_id.map(str::to_owned),
+            reason: None,
+            provider: None,
+            avoid: Vec::new(),
+            failovers: 0,
+        }
+    }
+
+    fn inner(tracks: Vec<OpTrack>) -> OpInner {
+        OpInner {
+            tracks,
+            matching: false,
+            cancelled: false,
+            cancel: None,
+            ready_since: None,
+        }
+    }
+
+    fn watch(state: &str, job_id: Option<&str>) -> burrata_providers::acquisition::DownloadWatch {
+        serde_json::from_value(json!({
+            "id": "w1",
+            "request": {"track": {"id": "t", "provider": "library", "providerId": "t", "sourceUrl": "",
+                "artist": "A", "title": "T", "favorite": false, "provenance": {}}, "outputProfile": "source"},
+            "kind": "op:o1", "state": state, "nextCheck": 0, "lastChecked": null, "revision": 1,
+            "jobId": job_id, "targetAssetId": null, "expectedHash": null,
+            "musicDirectory": "/m", "layout": "flat", "matchingLevel": "balanced"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_completed_download_stays_completed_after_its_job_record_is_cleaned_up() {
+        let done = inner(vec![op_track(track_state::COMPLETED, Some("j1"), None)]);
+        assert_eq!(op_state_in(&done, &[None]), "completed");
+        assert_eq!(counts(&done, &[None])["completed"], 1);
+        let album = inner(vec![
+            op_track(track_state::COMPLETED, Some("j1"), None),
+            op_track(track_state::COMPLETED, Some("j2"), None),
+        ]);
+        assert_eq!(op_state_in(&album, &[None, None]), "completed");
+        let failed = inner(vec![op_track(track_state::FAILED, None, None)]);
+        assert_eq!(op_state_in(&failed, &[None]), "failed");
+    }
+
+    #[test]
+    fn a_waiting_track_follows_its_watch_to_the_job_it_queued() {
+        let mut op = inner(vec![op_track(track_state::WATCHING, None, Some("w1"))]);
+        assert!(!apply_watches(&mut op, &[watch("waiting", None)]));
+        assert_eq!(op.tracks[0].state, track_state::WATCHING);
+        assert!(apply_watches(&mut op, &[watch("queued", Some("j9"))]));
+        assert_eq!(op.tracks[0].state, track_state::QUEUED);
+        assert_eq!(op.tracks[0].job_id.as_deref(), Some("j9"));
+        let mut cancelled = inner(vec![op_track(track_state::WATCHING, None, Some("w1"))]);
+        assert!(apply_watches(&mut cancelled, &[watch("cancelled", None)]));
+        assert_eq!(cancelled.tracks[0].state, track_state::CANCELLED);
+        let mut retired = inner(vec![op_track(track_state::WATCHING, None, Some("w1"))]);
+        assert!(apply_watches(&mut retired, &[watch("completed", None)]));
+        assert_eq!(retired.tracks[0].state, track_state::COMPLETED);
     }
 }
