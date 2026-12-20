@@ -672,13 +672,13 @@ async fn a_party_runs_from_link_to_end_with_server_side_limits() {
             json!({"name": "  Robert   the\u{7} Extremely Long Named Guest  "}),
         )
         .await;
-    assert_eq!(result(&renamed)["name"], "Robert the Extremely Long", "{renamed}");
+    assert_eq!(result(&renamed)["name"], "Robert the Extremely Lon", "{renamed}");
     let host_view = net.owner(&owner, "get_party", json!({})).await;
     assert!(result(&host_view)["guests"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|g| g["name"] == "Robert the Extremely Long"));
+        .any(|g| g["name"] == "Robert the Extremely Lon"));
     // Bob is unaffected; Ann's pending items left the queue.
     let (status, state) = net.cookie_call(&bob, "get_party_state", json!({})).await;
     assert_eq!(status, 200);

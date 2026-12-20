@@ -4,7 +4,7 @@
   import SearchPanel, { type SearchPage, type Source } from "./SearchPanel.svelte";
   import type { Track } from "./lib/types";
   import {
-    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine, rememberParty,
+    GUEST_SEARCH_SOURCES, addBlockedReason, errorText, limitText, partyTool, skipText, trackLine, rememberParty, savePartyName,
     type PartyGuestState, type PartyTrack,
   } from "./lib/party";
 
@@ -105,6 +105,25 @@
     }
   }
 
+  let renaming = $state(false);
+  let draftName = $state("");
+  async function saveName(): Promise<void> {
+    const wanted = draftName.trim();
+    if (!wanted || wanted === (you?.name ?? name)) { renaming = false; return; }
+    busy = true;
+    try {
+      const outcome = await partyTool<{ name: string }>("party_rename_self", { name: wanted });
+      savePartyName(outcome?.name ?? wanted);
+      renaming = false;
+      flash("Name changed");
+    } catch (failure) {
+      fail(errorText(failure, "Could not change your name."));
+    } finally {
+      busy = false;
+      await refresh();
+    }
+  }
+
   async function voteSkip(): Promise<void> {
     busy = true;
     notice = "";
@@ -123,7 +142,15 @@
 <main class="party-guest" data-testid="party-guest" data-tab={tab}>
   <header>
     <h1 data-testid="party-guest-title">{view?.settings?.hostName || "Party"}</h1>
-    <span class="who" data-testid="party-who">{you?.name ?? name}</span>
+    {#if renaming}
+      <form class="who-edit" data-testid="party-who-form" onsubmit={(event) => { event.preventDefault(); void saveName(); }}>
+        <input aria-label="Your name" maxlength="24" bind:value={draftName} onkeydown={(event) => { if (event.key === "Escape") renaming = false; }} />
+        <button type="submit" disabled={busy}>Save</button>
+        <button type="button" onclick={() => (renaming = false)}>Cancel</button>
+      </form>
+    {:else}
+      <button type="button" class="who" data-testid="party-who" aria-label="Your name: {you?.name ?? name}. Tap to change" onclick={() => { draftName = you?.name ?? name; renaming = true; }}>{you?.name ?? name}</button>
+    {/if}
   </header>
 
   {#if you}
@@ -224,4 +251,7 @@
     .party-guest { --text: #1a1d1b; --bg: #f6f6f3; }
     .tabs, .mini { border-top-color: rgba(0,0,0,.14); }
   }
+  button.who { background: transparent; border: 0; padding: 4px 6px; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .who-edit { display: inline-flex; gap: 6px; align-items: center; }
+  .who-edit input { min-width: 0; width: 10em; }
 </style>
