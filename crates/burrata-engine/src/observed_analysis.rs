@@ -798,9 +798,11 @@ impl ObservedAnalysis {
                         let source_id = event_source_id.clone();
                         let resource = event_resource.clone();
                         let _ = burrata_core::rt::spawn_blocking(move || {
-                            let Ok(record) =
-                                capture.finish(duration_seconds, chrono::Utc::now().to_rfc3339())
-                            else {
+                            let Ok(record) = capture.finish_while(
+                                duration_seconds,
+                                chrono::Utc::now().to_rfc3339(),
+                                || !*cancel_rx.borrow(),
+                            ) else {
                                 return;
                             };
                             let completed_record = record.clone();

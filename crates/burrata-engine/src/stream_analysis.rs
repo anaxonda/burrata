@@ -756,7 +756,7 @@ impl WholeTrackCapture {
         self.finish_inner(natural_end_position, measured_at, true, || true)
     }
 
-    pub(crate) fn finish_ahead(
+    pub(crate) fn finish_while(
         self,
         end: f64,
         now: String,
@@ -1174,6 +1174,43 @@ mod tests {
             .output()
             .iter()
             .all(|value| (*value - 0.25).abs() < 1e-6));
+    }
+
+    #[test]
+    fn stream_ahead_bpm_cancels_inside_envelope_blocks() {
+        let checks = std::cell::Cell::new(0);
+        let active = || {
+            checks.set(checks.get() + 1);
+            checks.get() < 4
+        };
+        let (bpm, key) = burrata_providers::media::analyze_pcm_while(
+            &crate::key_analyzer::NativeKeyAnalyzer,
+            &vec![0.5; BPM_PCM_RATE as usize * 32],
+            &[],
+            &active,
+        );
+        assert!(bpm.is_none() && key.is_none());
+        assert_eq!(checks.get(), 4);
+    }
+
+    #[test]
+    fn stream_ahead_cancelled_grid_cannot_publish_a_record() {
+        let samples = vec![0.25; BPM_PCM_RATE as usize * 32];
+        let mut capture = WholeTrackCapture::new_with_waveform(4, resource(), 32., 0.).unwrap();
+        capture
+            .push(PcmBatch {
+                generation: 4,
+                sample_rate: BPM_PCM_RATE,
+                channels: 1,
+                end_position_seconds: 32.,
+                interleaved: &samples,
+            })
+            .unwrap();
+        let checks = AtomicUsize::new(0);
+        let result = capture.finish_while(32., "2026-10-25T12:00:00Z".into(), || {
+            checks.fetch_add(1, Ordering::Relaxed) < 32
+        });
+        assert!(matches!(result, Err(AnalysisError::Cancelled)));
     }
 
     #[test]

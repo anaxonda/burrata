@@ -221,6 +221,7 @@ const POLL: Duration = Duration::from_millis(10);
 #[derive(Default)]
 struct Gate {
     reclaimed: bool,
+    timed_out: bool,
     running: bool,
     faults: (u64, u64),
     recover_at: Option<std::time::Instant>,
@@ -308,8 +309,11 @@ impl Owner {
     }
 
     fn wait(&self) -> bool {
-        if self.gate.lock().unwrap().reclaimed {
-            return false;
+        {
+            let gate = self.gate.lock().unwrap();
+            if gate.reclaimed || gate.timed_out {
+                return false;
+            }
         }
         // A drained queue at natural EOF may never refill. Do not pin
         // the process-wide worker or its PCM indefinitely.
@@ -333,6 +337,7 @@ impl Owner {
                 continue;
             }
             if start.elapsed() >= Duration::from_secs(30) {
+                self.gate.lock().unwrap().timed_out = true;
                 break;
             }
             if self.ready() {
@@ -632,6 +637,9 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
                 return None;
             }
             grid = capture.preview_grid(&|| owner.wait());
+            if !owner.wait() {
+                return None;
+            }
             estimate *= 2.0;
             publish = end;
         }
@@ -659,7 +667,7 @@ fn decode(reader: Prefix, lowered: bool) -> Option<WholeTrackAnalysis> {
     drop(decoder);
     let end = frames as f64 / rate as f64;
     let now = chrono::Utc::now().to_rfc3339();
-    capture.finish_ahead(end, now, || owner.wait()).ok()
+    capture.finish_while(end, now, || owner.wait()).ok()
 }
 
 #[cfg(test)]
@@ -1195,9 +1203,16 @@ mod tests {
         }
         let after = pcm_used_bytes();
         let wakes = demand.wakes.load(Ordering::Relaxed);
-        thread::sleep(Duration::from_secs(1));
+        // Run the former 100 ms parked cadence alongside the event waiter.
+        let start = Instant::now();
+        let mut polls = 0;
+        while start.elapsed() < Duration::from_secs(1) {
+            thread::sleep(Duration::from_millis(100));
+            polls += 1;
+        }
+        let baseline = polls as f64 / start.elapsed().as_secs_f64();
         let delta = demand.wakes.load(Ordering::Relaxed) - wakes;
-        eprintln!("PCM reserved {before} -> {after} bytes, idle wakes/s {delta}");
+        eprintln!("PCM reserved {before} -> {after} bytes, idle wakes/s {baseline:.2} -> {delta}");
         assert_eq!(delta, 0);
         demand.set("view", true, Instant::now());
         rx.recv_timeout(Duration::from_secs(45)).unwrap();
